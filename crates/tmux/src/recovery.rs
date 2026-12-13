@@ -266,15 +266,12 @@ impl Recovery {
 
     /// Takes the reply to the next command this recovery sent.
     pub fn reply(&mut self, reply: Reply) -> Result<Step<Rebuilt>, Error> {
-        if matches!(self.waiting, Waiting::Nothing | Waiting::Buffers) {
-            return Err(Error::UnexpectedReply);
-        }
-        if !reply.ok {
-            // tmux skips the rest of a line after a failed command.
-            return Ok(Step::Failed);
-        }
         match self.waiting {
             Waiting::Nothing | Waiting::Buffers => Err(Error::UnexpectedReply),
+            Waiting::Pause if !reply.ok => {
+                // tmux skips the rest of a line after a failed command.
+                Ok(Step::Failed)
+            }
             Waiting::Pause => {
                 self.waiting = Waiting::Line;
                 self.held = Some(Vec::new());
@@ -286,6 +283,7 @@ impl Recovery {
                     self.buffers.as_deref(),
                 )))
             }
+            Waiting::Line if !reply.ok => Ok(Step::Failed),
             Waiting::Line => {
                 self.replies.push(reply);
                 if self.replies.len() < line_replies(1, self.buffers.is_some()) {

@@ -24,6 +24,11 @@ pub struct BoundContentUpdate {
 struct State {
     request: Request,
     generation: u64,
+    /// Bumped only by [`BoundContentSource::set_request`] (not hide/show via
+    /// [`BoundContentSource::set_active`]), so reopening a kept quick view can
+    /// still probe reusable feeds via `read_knowing` instead of redownloading
+    /// every page from scratch.
+    request_generation: u64,
     active: bool,
     stopped: bool,
     /// Whether the current explicit request (`Document`) has already completed
@@ -65,6 +70,7 @@ impl BoundContentSource {
             Mutex::new(State {
                 request,
                 generation: 0,
+                request_generation: 0,
                 active,
                 stopped: false,
                 satisfied: false,
@@ -77,9 +83,10 @@ impl BoundContentSource {
             .name("bound content polling".into())
             .spawn(move || {
                 let (lock, changed) = &*shared;
-                // The last full read of a reusable request, the generation
-                // it was read for, and when. A new generation, as a refresh
-                // asks for, reads whole.
+                // The last full read of a reusable request, the request
+                // generation it was read for, and when. Visibility toggles keep
+                // it reusable across quick-view hide/reopen, while an explicit
+                // set_request bumps request_generation and reads whole.
                 let mut kept: Option<(Request, u64, Instant, content::Data)> = None;
                 loop {
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,12 +96,18 @@ impl BoundContentSource {
                     if state.stopped {
                         break;
                     }
-                    let (request, generation) = (state.request.clone(), state.generation);
+                    let (request, generation, request_generation) = (
+                        state.request.clone(),
+                        state.generation,
+                        state.request_generation,
+                    );
                     drop(state);
                     let known = kept
                         .as_ref()
                         .filter(|(kept, read_for, at, _)| {
-                            *kept == request && *read_for == generation && at.elapsed() < READ_WHOLE
+                            *kept == request
+                                && *read_for == request_generation
+                                && at.elapsed() < READ_WHOLE
                         })
                         .map(|(.., data)| data);
                     let read = content::read_knowing(&connection, &request, known, &|| {
@@ -107,7 +120,12 @@ impl BoundContentSource {
                         && let Ok(data) = &read.result
                         && known.is_none_or(|known| known != data)
                     {
-                        kept = Some((request.clone(), generation, Instant::now(), data.clone()));
+                        kept = Some((
+                            request.clone(),
+                            request_generation,
+                            Instant::now(),
+                            data.clone(),
+                        ));
                     }
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if !state.wants(generation) {
@@ -157,6 +175,7 @@ impl BoundContentSource {
         state.request = request;
         state.satisfied = false;
         state.generation += 1;
+        state.request_generation += 1;
         state.update = None;
         self.state.1.notify_one();
         state.generation

@@ -294,10 +294,24 @@ fn retired_views_and_sections_still_open() {
         pane.view.and_then(|view| view.section),
         Some(AgentSection::Overview)
     );
+    // Views the status row alone opens now, and the Tags view, leave their
+    // panes on the chooser.
+    for keys in [
+        "\"view\": \"tags\"",
+        "\"view\": \"team\"",
+        "\"view\": \"policies\"",
+        "\"view\": \"access\"",
+        "\"view\": \"reports\"",
+        "\"view\": \"reports\", \"view_feed\": \"plans\"",
+        "\"view\": \"reports\", \"view_feed\": \"interactions\"",
+    ] {
+        let pane = second(RECORD.replacen("\"empty\": true", keys, 1));
+        assert!(pane.empty && pane.view.is_none(), "{keys}");
+    }
 }
 
 #[test]
-fn workspace_view_keeps_its_feed_and_an_unknown_one_opens_waiting() {
+fn workspace_view_keeps_a_documents_or_sheets_feed() {
     let pane = |record: &str| match &parse(record).unwrap().model().workspaces[0].tabs[0].tree {
         Node::Split { second, .. } => match second.as_ref() {
             Node::Leaf(pane) => pane.clone(),
@@ -314,24 +328,30 @@ fn workspace_view_keeps_its_feed_and_an_unknown_one_opens_waiting() {
         feed("\"view\": \"reports\", \"view_feed\": \"sheets\""),
         Some(Feed::Sheets)
     );
-    // From a later version, or on another kind: Waiting on You, not a failure.
-    assert_eq!(
-        feed("\"view\": \"reports\", \"view_feed\": \"later\""),
-        None
-    );
-    assert_eq!(feed("\"view\": \"team\", \"view_feed\": \"sheets\""), None);
+    // From a later version: the chooser, not a failure.
+    let later = pane(&RECORD.replacen(
+        "\"empty\": true",
+        "\"view\": \"reports\", \"view_feed\": \"later\"",
+        1,
+    ));
+    assert!(later.empty && later.view.is_none());
 
-    let base = parse(&RECORD.replacen("\"empty\": true", "\"view\": \"reports\"", 1)).unwrap();
+    let base = parse(&RECORD.replacen(
+        "\"empty\": true",
+        "\"view\": \"reports\", \"view_feed\": \"sheets\"",
+        1,
+    ))
+    .unwrap();
     let mut local = base.model().clone();
-    assert!(local.set_feeds(|id| (id == "000000000005").then_some(Some(Feed::Plans))));
+    assert!(local.set_feeds(|id| (id == "000000000005").then_some(Some(Feed::Documents))));
     let saved = base.with_model(&local, Path::new("layouts.db")).unwrap();
     assert_eq!(
         pane(saved.raw_json()).view.and_then(|view| view.feed),
-        Some(Feed::Plans)
+        Some(Feed::Documents)
     );
-    assert!(local.set_feeds(|_| Some(None)));
-    let saved = saved.with_model(&local, Path::new("layouts.db")).unwrap();
-    assert!(!saved.raw_json().contains("view_feed"));
+    // A feed no pane shows is never saved.
+    assert!(!local.set_feeds(|_| Some(Some(Feed::Plans))));
+    assert!(!local.set_feeds(|_| Some(None)));
 }
 
 #[test]
@@ -606,7 +626,9 @@ fn concurrent_profile_changes_cannot_retarget_tab_transfers_or_view_edits() {
         .unwrap()
         .id
         .clone();
-    assert!(view.show_view(&tab, &pane, View::of(ViewKind::Reports)));
+    let mut documents = View::of(ViewKind::Reports);
+    documents.feed = Some(Feed::Documents);
+    assert!(view.show_view(&tab, &pane, documents));
     let latest = base.with_model(&initial, path).unwrap();
     assert!(base.reconcile(&view, &latest, path).unwrap().conflict);
     // Reverse writer order is equally unsafe.

@@ -3,7 +3,12 @@
 //! agent's direction side by side and zooms into one agent's plan, a
 //! direction and a work item (`plan_tree`). This view only reads them.
 
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use agent_interface_roster::{
     profiles::{Connection, Identity},
@@ -12,7 +17,14 @@ use agent_interface_roster::{
         content,
     },
 };
-use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, ListAlignment, ListOffset, ListState, Task, Window, div,
+    prelude::*, px,
+};
+
+/// Fleet overview switches to a virtualized `gpui::list` above this many plans
+/// (when no agent card is expanded, so zero `selection::text` blocks are mounted).
+const VIRTUALIZE_FLEET_ABOVE: usize = 16;
 
 use super::{
     ViewPane, listing,
@@ -107,7 +119,52 @@ impl Source {
     /// holds one without. A refused binding refuses the whole read; another
     /// failure beyond the fleet is said over what was read.
     fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
-        let fleet = content::agent_plans(&self.0).map_err(Error::of)?;
+        let (fleet_res, plan_res, detail_res, members_res) = std::thread::scope(|scope| {
+            let plan_handle = focus.map(|(author, _)| {
+                let conn = &self.0;
+                scope.spawn(move || content::agent_plan(conn, author, None))
+            });
+            let detail_handle = focus.and_then(|(author, closed)| {
+                let direction = closed?;
+                let conn = &self.0;
+                Some(scope.spawn(move || content::plan_node(conn, author, direction)))
+            });
+            let members_handle = {
+                let conn = &self.0;
+                scope.spawn(move || content::members(conn))
+            };
+            let fleet_res = content::agent_plans(&self.0);
+            let plan_res = plan_handle.map(|h| {
+                h.join().unwrap_or(Err(content::Error::Content(
+                    agent_interface_roster::views::UNAVAILABLE,
+                )))
+            });
+            let detail_res = detail_handle.map(|h| {
+                h.join().unwrap_or(Err(content::Error::Content(
+                    agent_interface_roster::views::UNAVAILABLE,
+                )))
+            });
+            let members_res = members_handle.join().unwrap_or(Err(content::Error::Content(
+                agent_interface_roster::views::UNAVAILABLE,
+            )));
+            (fleet_res, plan_res, detail_res, members_res)
+        });
+        // Inspect every joined result for a binding refusal before returning
+        // any ordinary failure so parallel reads never mask a refused binding.
+        if fleet_res.as_ref().err().is_some_and(Error::refused)
+            || plan_res
+                .as_ref()
+                .and_then(|res| res.as_ref().err())
+                .is_some_and(Error::refused)
+            || detail_res
+                .as_ref()
+                .and_then(|res| res.as_ref().err())
+                .is_some_and(Error::refused)
+            || members_res.as_ref().err().is_some_and(Error::refused)
+        {
+            return Err(Error::Refused);
+        }
+        let fleet = fleet_res.map_err(Error::of)?;
         let mut partial = None;
         let mut fail = |error: content::Error| {
             if Error::refused(&error) {
@@ -117,23 +174,23 @@ impl Source {
             Ok(())
         };
         let (mut plan, mut plan_failed, mut detail) = (None, false, None);
-        if let Some((author, closed)) = focus {
-            match content::agent_plan(&self.0, author, None) {
+        if let Some(read) = plan_res {
+            match read {
                 Ok(read) => plan = read,
                 Err(error) => {
                     plan_failed = true;
                     fail(error)?;
                 }
             }
-            if let Some(direction) = closed {
-                match content::plan_node(&self.0, author, direction) {
-                    Ok(read) => detail = read.map(|read| read.node),
-                    Err(error) => fail(error)?,
-                }
+        }
+        if let Some(read) = detail_res {
+            match read {
+                Ok(read) => detail = read.map(|read| read.node),
+                Err(error) => fail(error)?,
             }
         }
         // Only to name the agents without a plan: another failure names none.
-        let agents = match content::members(&self.0) {
+        let agents = match members_res {
             Ok(members) => members.into_keys().collect(),
             Err(error) if Error::refused(&error) => return Err(Error::Refused),
             Err(_) => Vec::new(),
@@ -209,6 +266,10 @@ struct Frame {
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
     sight: listing::Reveal,
+    /// Virtualized fleet list state when showing a large unfocused fleet.
+    fleet_list: Rc<RefCell<Option<ListState>>>,
+    fleet_keys: Rc<RefCell<Vec<String>>>,
+    fleet_reveal: Rc<Cell<bool>>,
 }
 
 /// Older pages of an agent's finished directions.
@@ -264,6 +325,21 @@ impl Frame {
 
     /// The plans as the section draws them.
     fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
+        let at_work = plan_words::AtWork::among(
+            self.fleet.plans.iter().chain(self.plan.as_deref()),
+            |name| {
+                let status = pane.agents.get(name);
+                status.state.working() && !status.stale
+            },
+        );
+        self.tree_with_at_work(pane, at_work)
+    }
+
+    fn tree_with_at_work<'a>(
+        &'a self,
+        pane: &'a ViewPane,
+        at_work: plan_words::AtWork,
+    ) -> Tree<'a> {
         Tree {
             pane,
             fleet: &self.fleet,
@@ -272,14 +348,7 @@ impl Frame {
             unfolded: &self.unfolded,
             key: self.key.as_deref(),
             sight: &self.sight,
-            // Stale, the roster's word is too old to say an agent runs.
-            at_work: plan_words::AtWork::among(
-                self.fleet.plans.iter().chain(self.plan.as_deref()),
-                |name| {
-                    let status = pane.agents.get(name);
-                    status.state.working() && !status.stale
-                },
-            ),
+            at_work,
         }
     }
 
@@ -469,12 +538,6 @@ impl Plans {
         }
     }
 
-    /// How often the focus changed: a lookup started at one place lands
-    /// only while the plans are still there.
-    pub(super) fn moves(&self) -> u64 {
-        self.moves
-    }
-
     /// Whether the section is selected; leaving it pauses the reads.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
@@ -491,40 +554,6 @@ impl Plans {
         if returning {
             self.refresh(cx);
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_read(&self) -> bool {
-        self.frame.read
-    }
-
-    #[cfg(test)]
-    pub(super) fn zoom_work_for_test(
-        &mut self,
-        author: &str,
-        direction: &str,
-        work: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.focus(
-            Some(Focus {
-                author: author.to_owned(),
-                direction: Some(direction.to_owned()),
-                work: Some(work.to_owned()),
-            }),
-            cx,
-        );
-    }
-
-    #[cfg(test)]
-    pub(super) fn focused_place(&self) -> Option<(String, Option<String>, Option<String>)> {
-        let f = self.frame.focus.as_ref()?;
-        Some((f.author.clone(), f.direction.clone(), f.work.clone()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_plan_loaded(&self) -> bool {
-        self.frame.plan.is_some()
     }
 
     /// Focus an agent's plan, a direction or a work item, or go back to the
@@ -570,8 +599,19 @@ impl Plans {
         if entered {
             self.frame.details = None;
         }
-        // Each place in the plans starts at its top.
-        self.frame.sight.to_top();
+        // Opening an agent brings its card to the top without first resetting
+        // scroll; closing back to a keyed agent keeps that agent in sight.
+        if self.frame.focus.is_some() {
+            self.frame.sight.request_opened();
+        } else if self.frame.key.is_some() {
+            self.frame.sight.request();
+            self.frame.fleet_reveal.set(true);
+        } else {
+            self.frame.sight.to_top();
+            if let Some(list) = self.frame.fleet_list.borrow().as_ref() {
+                list.scroll_to(ListOffset::default());
+            }
+        }
         // A finished direction entered is read again: the copy kept from an
         // earlier visit may be older than its page.
         let read = self
@@ -760,18 +800,6 @@ impl Plans {
         cx.notify();
     }
 
-    /// Focus `author`'s plan with its finished directions shown.
-    pub(super) fn look_back(&mut self, author: String, cx: &mut Context<Self>) {
-        self.focus(
-            Some(Focus {
-                author,
-                ..Focus::default()
-            }),
-            cx,
-        );
-        self.frame.unfolded.earlier = true;
-    }
-
     /// Hide `author`'s finished directions, going out to the plan from one
     /// of them in focus.
     pub(super) fn hide_earlier(&mut self, author: String, cx: &mut Context<Self>) {
@@ -831,11 +859,13 @@ impl Plans {
         };
         self.frame.key = Some(items[to].0.clone());
         self.frame.sight.request();
+        self.frame.fleet_reveal.set(true);
         cx.notify();
         true
     }
 
-    /// Open the item the keyboard is on; whether there was one.
+    /// Open the item the keyboard is on; whether there was one. An agent
+    /// opens on its current direction, as a click does.
     fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
         let frame = &self.frame;
         let Some(key) = frame.key.clone() else {
@@ -852,7 +882,18 @@ impl Plans {
             return false;
         };
         match to {
-            Ok(focus) => self.focus(Some(focus), cx),
+            Ok(mut focus) => {
+                if frame.focus.is_none() {
+                    focus.direction = frame
+                        .fleet
+                        .plans
+                        .iter()
+                        .find(|plan| plan.author_id == focus.author)
+                        .and_then(plan_words::current_direction)
+                        .map(|direction| direction.node_id.clone());
+                }
+                self.focus(Some(focus), cx)
+            }
             Err(step) => {
                 let unfolded = &mut self.frame.unfolded;
                 unfolded.step = (unfolded.step.as_deref() != Some(&step)).then_some(step);
@@ -1243,51 +1284,142 @@ pub(super) fn body(
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
-        (true, _, focused) => {
-            let mut column = div()
-                .w_full()
-                .max_w(px(ui::column_inner()))
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s14));
-            column = match focused {
-                Some((focus, plan)) => column.child(plan_tree::agent(&tree, plan, focus, cx)),
-                None => column
-                    .child(plan_tree::fleet(&tree, cx))
-                    .children(plan_tree::without_plan(&frame.without_plan())),
+        (true, _, None) if frame.fleet.plans.len() > VIRTUALIZE_FLEET_ABOVE => {
+            // Fleet overview has no `selection::text` blocks, so virtualizing
+            // rows with `gpui::list` keeps large fleets O(visible) without
+            // interfering with `ViewPane` text selection.
+            let plan_count = frame.fleet.plans.len();
+            let (ties, on_you) = plan_words::ties(&frame.fleet, &tree.at_work);
+            let has_between = !ties.is_empty() || on_you > 0;
+            let without_plan = frame.without_plan();
+            let has_without = !without_plan.is_empty();
+            let total_items = plan_count + usize::from(has_between) + usize::from(has_without) + 1;
+            let mut keys: Vec<String> = frame
+                .fleet
+                .plans
+                .iter()
+                .map(|plan| plan.author_id.clone())
+                .collect();
+            if has_between {
+                keys.push("\0between".into());
+            }
+            if has_without {
+                keys.push("\0without".into());
+            }
+            keys.push("\0legend".into());
+            let selected_ix = frame
+                .key
+                .as_deref()
+                .and_then(|key| frame.fleet.plans.iter().position(|p| p.author_id == key));
+            let list_state = {
+                let mut guard = frame.fleet_list.borrow_mut();
+                let mut prev_keys = frame.fleet_keys.borrow_mut();
+                let list_state = match guard.as_ref() {
+                    Some(existing) => {
+                        let old_len = existing.item_count();
+                        if old_len < total_items {
+                            existing.splice(old_len..old_len, total_items - old_len);
+                        } else if old_len > total_items {
+                            existing.splice(total_items..old_len, 0);
+                        }
+                        if *prev_keys != keys {
+                            existing.remeasure();
+                        }
+                        existing.clone()
+                    }
+                    None => {
+                        let created = ListState::new(total_items, ListAlignment::Top, px(240.0))
+                            .with_uniform_item_height(px(72.0));
+                        *guard = Some(created.clone());
+                        created
+                    }
+                };
+                *prev_keys = keys;
+                if frame.fleet_reveal.replace(false)
+                    && let Some(ix) = selected_ix
+                {
+                    let top = list_state.logical_scroll_top().item_ix;
+                    let contiguous = (top.min(ix)..=top.max(ix))
+                        .all(|i| list_state.bounds_for_item(i).is_some());
+                    if contiguous {
+                        list_state.scroll_to_reveal_item(ix);
+                    } else {
+                        list_state.scroll_to(ListOffset {
+                            item_ix: ix,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                }
+                list_state
             };
+            let between_ix = has_between.then_some(plan_count);
+            let without_ix = has_without.then_some(plan_count + usize::from(has_between));
+            let legend_ix = total_items - 1;
+            let frame_rc = Rc::new(frame.clone());
+            let at_work = tree.at_work.clone();
+            let pane_entity = cx.entity();
+            let list = gpui::list(list_state, move |ix, _window, cx| {
+                let frame_rc = Rc::clone(&frame_rc);
+                let at_work = at_work.clone();
+                pane_entity.update(cx, |pane, cx| {
+                    let t = tokens();
+                    let tree = frame_rc.tree_with_at_work(pane, at_work);
+                    if let Some(plan) = frame_rc.fleet.plans.get(ix) {
+                        plan_tree::agent_row(&tree, plan, cx).into_any_element()
+                    } else if Some(ix) == between_ix {
+                        plan_tree::between(&tree, cx)
+                            .map(|el| el.mt(px(t.space.s16)).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element())
+                    } else if Some(ix) == without_ix {
+                        plan_tree::without_plan(&frame_rc.without_plan())
+                            .map(|line| line.pt(px(t.space.s12)).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element())
+                    } else if ix == legend_ix {
+                        plan_tree::legend_row()
+                            .mt(px(t.space.s20))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
+                })
+            })
+            .flex_1()
+            .min_h_0()
+            .px(px(t.space.s16))
+            .pt(px(t.space.s2))
+            .pb(px(t.space.s16));
             div()
+                .id("plans-quick")
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(
-                    // Each place in the plans scrolls from its top.
-                    div()
-                        .id(gpui::SharedString::from(match &frame.focus {
-                            Some(focus) => format!(
-                                "plans-tree-{}-{}-{}",
-                                focus.author,
-                                focus.direction.as_deref().unwrap_or_default(),
-                                focus.work.as_deref().unwrap_or_default()
-                            ),
-                            None => "plans-tree".into(),
-                        }))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(frame.sight.handle())
-                        .px(px(t.space.s24))
-                        .pt(px(t.space.s14))
-                        .pb(px(t.space.s24))
-                        .flex()
-                        .justify_center()
-                        .items_start()
-                        .child(column),
-                )
-                .child(plan_tree::legend())
+                .child(list)
                 .into_any_element()
         }
+        (true, _, focused) => div()
+            .id(gpui::SharedString::from(match &frame.focus {
+                Some(focus) => format!("plans-quick-{}", focus.author),
+                None => "plans-quick".into(),
+            }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(frame.sight.handle())
+            .px(px(t.space.s16))
+            .pt(px(t.space.s2))
+            .pb(px(t.space.s16))
+            .flex()
+            .flex_col()
+            .child(plan_tree::quick_fleet(&tree, cx))
+            .when(focused.is_none(), |el| {
+                el.children(
+                    plan_tree::without_plan(&frame.without_plan())
+                        .map(|line| line.pt(px(t.space.s12))),
+                )
+            })
+            .child(plan_tree::legend_row().mt(px(t.space.s20)))
+            .into_any_element(),
     };
     // A notice above the plans, in the views' column as they are.
     let above = |notice: gpui::Div| {
@@ -1311,24 +1443,18 @@ pub(super) fn body(
     let lost = frame
         .lost
         .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
-    // A link chosen here that could not be opened.
-    let link = pane
-        .reports
-        .waiting
-        .link_failure(super::Shown::Plans)
-        .map(|failure| above(ui::notice("triangle-alert", failure.to_owned(), None)));
     let content = div()
         .flex()
         .flex_col()
         .size_full()
         .children(stale)
         .children(lost)
-        .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
-    reports::plain_frame(
+    reports::quick_frame(
         pane,
-        reports::Reach::Column,
-        Some(plan_tree::toolbar(&tree, cx)),
+        "each agent’s direction, what it is on now and what follows",
+        plan_tree::quick_controls(&tree, cx),
+        plan_tree::quick_path(&tree, cx),
         content,
         cx,
     )
@@ -1428,6 +1554,7 @@ mod tests {
             let cursor = backbone.request_cursor();
             window
                 .update(&mut visual, |pane, window, cx| {
+                    pane.make_quick(cx);
                     pane.open_section(Section::Plans, window, cx);
                     pane.set_visible(true, false, cx);
                 })
@@ -1878,5 +2005,237 @@ mod tests {
             .unwrap();
 
         h.finish();
+    }
+
+    fn fleet_plans_json(count: usize) -> Value {
+        let plans: Vec<Value> = (0..count)
+            .map(|i| {
+                let id = format!("019a7b201f007a528b136c4d2e9f{:04x}", i + 1);
+                let step = json!({
+                    "node_id": format!("019b0d4e000003017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Verify step {i:02}")
+                });
+                let work = json!({
+                    "node_id": format!("019b0d4e000002017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Deliver milestone {i:02}"),
+                    "steps": [step]
+                });
+                let direction = json!({
+                    "node_id": format!("019b0d4e000001017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Direction for agent {i:02}"),
+                    "summary": format!("Summary for agent {i:02}"),
+                    "work": [work]
+                });
+                json!({
+                    "author_id": id,
+                    "author_name": format!("agent-{i:02}"),
+                    "agent_name": format!("agent-{i:02}"),
+                    "revision_id": format!("019b0d4e000009017a108b203c40{:04x}", i + 1),
+                    "why": [format!("Long-term mission for agent {i:02}.")],
+                    "updated_at": "2026-11-10T10:00:00Z",
+                    "directions": [direction],
+                    "closed": { "items": [], "older": null }
+                })
+            })
+            .collect();
+        json!({ "plans": plans })
+    }
+
+    #[gpui::test]
+    fn opening_lower_agent_in_long_fleet_scrolls_card_into_view(cx: &mut gpui::TestAppContext) {
+        for (label, count, target_ix) in [
+            ("plans-scroll-inline", 14usize, 12usize),
+            ("plans-scroll-virtual", 22usize, 19usize),
+        ] {
+            let target_id = format!("019a7b201f007a528b136c4d2e9f{:04x}", target_ix + 1);
+            let fleet_payload = fleet_plans_json(count);
+            let target_plan = fleet_payload["plans"][target_ix].clone();
+            let target_path = format!("/api/agent-plans/{target_id}?limit=20");
+            let mut h = PlansHarness::open(cx, label, move |backbone| {
+                backbone.route("GET", "/api/agent-plans", FakeReply::ok(fleet_payload));
+                backbone.route("GET", &target_path, FakeReply::ok(target_plan));
+            });
+            h.visual.simulate_resize(gpui::size(px(900.0), px(480.0)));
+            draw_window(&mut h.visual);
+            assert_eq!(
+                h.window
+                    .read_with(&h.visual, |pane, cx| {
+                        pane.plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet
+                            .plans
+                            .len()
+                    })
+                    .unwrap(),
+                count
+            );
+
+            // Start from a scrolled-down fleet (as when the user scrolls down
+            // to click a lower agent) so we verify focus() does not snap back
+            // to 0 before Reveal positions the opened card.
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                h.window
+                    .update(&mut h.visual, |pane, _, cx| {
+                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
+                        let start_y = (-handle.max_offset().y).min(px(-200.));
+                        handle.set_offset(gpui::point(px(0.), start_y));
+                    })
+                    .unwrap();
+                draw_window(&mut h.visual);
+            } else {
+                h.window
+                    .update(&mut h.visual, |pane, _, cx| {
+                        if let Some(list) = pane
+                            .plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet_list
+                            .borrow()
+                            .as_ref()
+                        {
+                            list.scroll_to(ListOffset {
+                                item_ix: target_ix,
+                                offset_in_item: px(0.),
+                            });
+                        }
+                    })
+                    .unwrap();
+                draw_window(&mut h.visual);
+            }
+
+            let cursor = h.backbone.request_cursor();
+            let target_for_focus = target_id.clone();
+            let (offset_right_after_focus, virtual_top_after_focus) = h
+                .window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.focus(
+                            Some(Focus {
+                                author: target_for_focus,
+                                ..Focus::default()
+                            }),
+                            cx,
+                        );
+                    });
+                    let plans = plans.read(cx);
+                    let inline_y = plans.frame.sight.handle().offset().y;
+                    let virtual_top = plans
+                        .frame
+                        .fleet_list
+                        .borrow()
+                        .as_ref()
+                        .map(|list| list.logical_scroll_top().item_ix);
+                    (inline_y, virtual_top)
+                })
+                .unwrap();
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                assert!(
+                    offset_right_after_focus < px(-100.),
+                    "{label}: opening a lower agent must not reset scroll to top, got {offset_right_after_focus:?}"
+                );
+            } else {
+                assert!(
+                    virtual_top_after_focus.is_some_and(|ix| ix > 0),
+                    "{label}: opening a lower agent must not reset virtualized list scroll to top, got {virtual_top_after_focus:?}"
+                );
+            }
+            drive_until_request(
+                &h.backbone,
+                &mut h.visual,
+                cursor,
+                "GET",
+                &format!("/api/agent-plans/{target_id}?limit=20"),
+                TEST_TIMEOUT,
+            );
+            // Draw so Reveal::marker positions the opened card in the viewport.
+            for _ in 0..3 {
+                draw_window(&mut h.visual);
+            }
+
+            let (offset_y, max_y) = h
+                .window
+                .read_with(&h.visual, |pane, cx| {
+                    let handle = pane
+                        .plans
+                        .as_ref()
+                        .expect("plans entity")
+                        .read(cx)
+                        .frame
+                        .sight
+                        .handle();
+                    (handle.offset().y, handle.max_offset().y)
+                })
+                .unwrap();
+            assert!(
+                max_y > px(200.),
+                "{label}: expected overflowing fleet scroll range, got max_y={max_y:?}"
+            );
+            assert!(
+                offset_y <= -max_y + px(260.),
+                "{label}: expected opened lower card near bottom of scroll range, got offset_y={offset_y:?} max_y={max_y:?}"
+            );
+
+            // Closing the opened card back to the fleet keeps the agent in view
+            // in both inline (<=16) and virtualized (>16) layouts.
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| plans.focus(None, cx));
+                })
+                .unwrap();
+            for _ in 0..3 {
+                draw_window(&mut h.visual);
+            }
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                let (closed_y, closed_max_y) = h
+                    .window
+                    .read_with(&h.visual, |pane, cx| {
+                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
+                        (handle.offset().y, handle.max_offset().y)
+                    })
+                    .unwrap();
+                assert!(
+                    closed_max_y > px(100.) && closed_y <= -closed_max_y + px(200.),
+                    "{label}: expected closing inline card to keep target_ix={target_ix} in viewport, got closed_y={closed_y:?} closed_max_y={closed_max_y:?}"
+                );
+            } else {
+                let (bounds, viewport, above, below) = h
+                    .window
+                    .read_with(&h.visual, |pane, cx| {
+                        let list = pane
+                            .plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet_list
+                            .borrow()
+                            .clone()
+                            .expect("virtualized fleet list");
+                        (
+                            list.bounds_for_item(target_ix),
+                            list.viewport_bounds(),
+                            list.item_is_above_viewport(target_ix),
+                            list.item_is_below_viewport(target_ix),
+                        )
+                    })
+                    .unwrap();
+                let bounds = bounds.expect("target item bounds after close");
+                assert!(
+                    bounds.intersects(&viewport) && above == Some(false) && below == Some(false),
+                    "{label}: expected target_ix={target_ix} inside viewport {viewport:?}, got bounds={bounds:?} above={above:?} below={below:?}"
+                );
+            }
+            h.finish();
+        }
     }
 }

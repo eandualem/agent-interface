@@ -298,6 +298,9 @@ pub(super) fn body(
         .flex()
         .flex_col()
         .child(super::reports::controls(pane, &page.agents, false, cx))
+        .children(pane.reports.waiting.link_failure().map(|failure| {
+            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+        }))
         .children(
             super::additions::note(pane, super::additions::Kind::Document).map(ui::column_strip),
         )

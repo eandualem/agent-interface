@@ -106,7 +106,111 @@ impl Selectable for Conversation {
     }
 }
 
+/// Per-message key for cached parsed Markdown blocks in a [`Conversation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum BodyKey {
+    Stored(u64),
+    Local(usize),
+}
+
+/// Cached parsed Markdown blocks for one message: full text (parsed on demand)
+/// and, for an owner's own message, its folded preview if the message exceeds
+/// [`OWN_LINES`].
+#[derive(Default)]
+struct CachedBody {
+    full: Option<Rc<Vec<super::markdown::Block>>>,
+    folded: Option<Option<Rc<Vec<super::markdown::Block>>>>,
+}
+
+/// Default cap for retained [`Conversation`] maps per pane/view.
+pub(super) const RETAINED_CONVERSATION_CAP: usize = 16;
+
+/// Bounded LRU cache of retained [`Conversation`] entities (with optional
+/// per-entry subscriptions). Never evicts a protected conversation (such as
+/// the currently active one) or one with an unsent draft / in-flight message.
+pub(super) struct RetainedConversations {
+    cap: usize,
+    entries: HashMap<String, (Entity<Conversation>, Option<Subscription>, u64)>,
+    clock: u64,
+}
+
+impl RetainedConversations {
+    pub(super) fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+
+    pub(super) fn get(
+        &mut self,
+        key: &str,
+        keep: impl Fn(&Entity<Conversation>) -> bool,
+        cx: &mut App,
+    ) -> Option<Entity<Conversation>> {
+        let hit = {
+            let entry = self.entries.get_mut(key)?;
+            self.clock = self.clock.wrapping_add(1);
+            entry.2 = self.clock;
+            entry.0.clone()
+        };
+        if self.entries.len() > self.cap {
+            self.trim(|entity| *entity == hit || keep(entity), cx);
+        }
+        Some(hit)
+    }
+
+    /// Insert `conversation` under `key`, then evict the least-recently-used
+    /// evictable entries above `cap`. Evicted entries drop their subscriptions
+    /// and are deactivated cleanly.
+    pub(super) fn insert(
+        &mut self,
+        key: String,
+        conversation: Entity<Conversation>,
+        subscription: Option<Subscription>,
+        keep: impl Fn(&Entity<Conversation>) -> bool,
+        cx: &mut App,
+    ) {
+        self.clock = self.clock.wrapping_add(1);
+        self.entries
+            .insert(key, (conversation, subscription, self.clock));
+        self.trim(keep, cx);
+    }
+
+    fn trim(&mut self, keep: impl Fn(&Entity<Conversation>) -> bool, cx: &mut App) {
+        while self.entries.len() > self.cap {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .filter(|(_, (entity, _, _))| {
+                    !keep(entity) && !entity.read(cx).keep_for_eviction(cx)
+                })
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((evicted, _subscription, _)) = self.entries.remove(&victim) {
+                evicted.update(cx, |conversation, cx| conversation.set_active(false, cx));
+            }
+        }
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &Entity<Conversation>> {
+        self.entries.values().map(|(entity, _, _)| entity)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 pub(super) struct Conversation {
+    /// Its panel takes the whole place it is given, as in a quick view's
+    /// column, rather than a share of a reader.
+    pub(super) fills: bool,
     agents: crate::desktop::agent_status::LiveAgents,
     /// The record messages are about and where to send them; `None` when the
     /// owning view delivers them itself.
@@ -153,6 +257,9 @@ pub(super) struct Conversation {
     copied: Option<SharedString>,
     /// The person's long messages shown in full; the others are cut short.
     expanded: std::collections::HashSet<SharedString>,
+    /// Per-message parsed Markdown AST cache, keyed by stored entry ID or local
+    /// message index so unchanged messages neither re-parse nor re-hash on redraw.
+    parsed_bodies: RefCell<HashMap<BodyKey, CachedBody>>,
     /// Text selected in the thread, and the focus that copies it.
     selection: RefCell<Selection>,
     thread_focus: FocusHandle,
@@ -737,6 +844,26 @@ impl Conversation {
             || !self.disposable()
     }
 
+    /// Whether LRU eviction must retain this conversation: an unfinished
+    /// draft/send, an active or unconfirmed stored-message redelivery (whose
+    /// request ID must be replayed on retry), or accepted pane-local messages
+    /// (`Delivery::Sent`) that Backbone does not store and cannot reconstruct.
+    pub(super) fn keep_for_eviction(&self, cx: &App) -> bool {
+        self.unfinished(cx)
+            || self.stored.as_ref().is_some_and(|stored| {
+                stored.redelivery.values().any(|state| {
+                    matches!(
+                        state,
+                        Redelivery::Asking | Redelivery::Queued(_) | Redelivery::Unconfirmed { .. }
+                    )
+                })
+            })
+            || self
+                .messages
+                .iter()
+                .any(|message| message.delivery == Delivery::Sent)
+    }
+
     /// No message is still sending or awaiting a retry.
     fn disposable(&self) -> bool {
         self.messages.iter().all(|message| {
@@ -856,6 +983,7 @@ impl Conversation {
         // Another view's images done going up may let this one send.
         let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
         Self {
+            fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
             agent: String::new(),
@@ -882,6 +1010,7 @@ impl Conversation {
             resizing: None,
             copied: None,
             expanded: std::collections::HashSet::new(),
+            parsed_bodies: RefCell::default(),
             selection: RefCell::default(),
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
@@ -940,6 +1069,13 @@ impl Conversation {
     /// The unsent draft.
     pub fn draft<'a>(&'a self, cx: &'a App) -> &'a str {
         self.field.read(cx).value()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_draft_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text, cx);
+        });
     }
 
     #[cfg(test)]
@@ -1083,12 +1219,19 @@ impl Conversation {
             let _ = this.update(cx, |conversation, cx| {
                 let shown = conversation.shown();
                 let seen = conversation.open && shown;
-                let before = conversation.drawn();
+                let before_error = conversation.read_error;
+                let (before_supported, before_divider) = match conversation.stored.as_ref() {
+                    Some(stored) => (stored.supported, stored.divider),
+                    None => return,
+                };
+                let mut failure = None;
+                let mut changed = false;
+                let mut reset_earlier = false;
+                let mut text_changed = Vec::new();
+                conversation.read_error = result.as_ref().err().copied();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
-                let mut failure = None;
-                conversation.read_error = result.as_ref().err().copied();
                 match result {
                     Ok(page) => {
                         stored.supported = Some(true);
@@ -1097,15 +1240,20 @@ impl Conversation {
                         }
                         let mut returned: Vec<u64> =
                             page.entries.iter().map(|entry| entry.id).collect();
-                        stored.receive(page);
-                        stored.apply_older(
+                        let received = stored.receive(page);
+                        changed |= received.changed;
+                        reset_earlier |= received.reset_earlier;
+                        text_changed.extend(received.text_changed);
+                        let (older_changed, older_text_changed) = stored.apply_older(
                             older
                                 .and_then(Result::ok)
                                 .into_iter()
                                 .flat_map(|page| page.entries),
                             &mut returned,
                         );
-                        stored.settle(started, &returned);
+                        changed |= older_changed;
+                        text_changed.extend(older_text_changed);
+                        changed |= stored.settle(started, &returned);
                     }
                     // A record Backbone has no conversation for keeps the
                     // one-way messages.
@@ -1115,11 +1263,22 @@ impl Conversation {
                     // Keep the last page while Backbone is briefly unavailable.
                     Err(error) => failure = Some(error),
                 }
+                let after_supported = stored.supported;
+                let after_divider = stored.divider;
                 let follow_up = stored.finish_refresh(shown);
-                conversation.route_waiting(failure, cx);
+                if reset_earlier {
+                    conversation.prune_stored_bodies();
+                }
+                if !text_changed.is_empty() {
+                    conversation.invalidate_stored_bodies(&text_changed);
+                }
+                changed |= conversation.route_waiting(failure, cx);
+                changed |= conversation.read_error != before_error
+                    || after_supported != before_supported
+                    || after_divider != before_divider;
                 // A poll that brings nothing new does not redraw, nor one
                 // landing while it cannot be seen, which showing draws.
-                if conversation.drawn() != before && conversation.shown() {
+                if changed && conversation.shown() {
                     cx.notify();
                 }
                 if follow_up {
@@ -1130,29 +1289,62 @@ impl Conversation {
         .detach();
     }
 
-    /// What the thread draws from its reads, to tell whether one changed it.
-    fn drawn(&self) -> impl PartialEq + use<> {
-        (
-            self.stored.as_ref().map(|stored| {
-                (
-                    stored.supported,
-                    stored.page.clone(),
-                    stored.earlier.clone(),
-                    stored.divider,
-                    stored.redelivery.clone(),
-                )
-            }),
-            self.read_error,
-            self.messages
-                .iter()
-                .map(|message| message.delivery.clone())
-                .collect::<Vec<_>>(),
-        )
+    /// Cached parsed Markdown blocks for `key`, parsing `text` once per entry.
+    pub(super) fn blocks(&self, key: BodyKey, text: &str) -> Rc<Vec<super::markdown::Block>> {
+        let mut cache = self.parsed_bodies.borrow_mut();
+        let entry = cache.entry(key).or_default();
+        if let Some(blocks) = &entry.full {
+            return Rc::clone(blocks);
+        }
+        let blocks = super::markdown::authored(text);
+        entry.full = Some(Rc::clone(&blocks));
+        blocks
+    }
+
+    /// Cached folded preview blocks for a long owner message, or `None` when
+    /// the whole message fits without folding.
+    pub(super) fn folded_blocks(
+        &self,
+        key: BodyKey,
+        text: &str,
+    ) -> Option<Rc<Vec<super::markdown::Block>>> {
+        let mut cache = self.parsed_bodies.borrow_mut();
+        let entry = cache.entry(key).or_default();
+        if let Some(cached) = &entry.folded {
+            return cached.clone();
+        }
+        let blocks = folded(text).map(|start| super::markdown::authored(&start));
+        entry.folded = Some(blocks.clone());
+        blocks
+    }
+
+    fn invalidate_stored_bodies(&self, ids: &[u64]) {
+        let mut cache = self.parsed_bodies.borrow_mut();
+        for &id in ids {
+            cache.remove(&BodyKey::Stored(id));
+        }
+    }
+
+    fn prune_stored_bodies(&self) {
+        let Some(stored) = self.stored.as_ref() else {
+            return;
+        };
+        let keep: HashSet<u64> = stored
+            .earlier
+            .iter()
+            .chain(stored.page.iter().flat_map(|page| page.entries.iter()))
+            .map(|entry| entry.id)
+            .collect();
+        self.parsed_bodies.borrow_mut().retain(|key, _| match key {
+            BodyKey::Stored(id) => keep.contains(id),
+            BodyKey::Local(_) => true,
+        });
     }
 
     /// Send the messages written before Backbone first answered, now that it
     /// has; with no answer they are not sent, and Retry asks again.
-    fn route_waiting(&mut self, failure: Option<stored::Error>, cx: &mut Context<Self>) {
+    /// Returns whether any message's drawn delivery state changed.
+    fn route_waiting(&mut self, failure: Option<stored::Error>, cx: &mut Context<Self>) -> bool {
         let supported = self.stored.as_ref().and_then(|stored| stored.supported);
         let waiting: Vec<usize> = (0..self.messages.len())
             .filter(|&index| {
@@ -1160,6 +1352,7 @@ impl Conversation {
                 message.via.is_none() && message.delivery == Delivery::Sending
             })
             .collect();
+        let mut changed = false;
         for index in waiting {
             match waiting_send(supported, failure) {
                 Waiting::Post => self.post(index, cx),
@@ -1168,7 +1361,11 @@ impl Conversation {
                     self.messages[index].delivery = Delivery::NotSent(reason)
                 }
             }
+            if self.messages[index].delivery != Delivery::Sending {
+                changed = true;
+            }
         }
+        changed
     }
 
     /// Load the page before the oldest entry shown.
@@ -1196,7 +1393,9 @@ impl Conversation {
                 if let Err(error @ stored::Error::Connection(_)) = &result {
                     conversation.read_error = Some(*error);
                 }
+                let mut loaded_ids = Vec::new();
                 if let Ok(page) = result {
+                    loaded_ids.extend(page.entries.iter().map(|entry| entry.id));
                     let mut entries = page.entries;
                     entries.append(&mut stored.earlier);
                     // A retry can return an entry already in the older page.
@@ -1206,6 +1405,9 @@ impl Conversation {
                     stored.earlier_cursor = page.older;
                 }
                 let follow_up = stored.finish_refresh(shown);
+                if !loaded_ids.is_empty() {
+                    conversation.invalidate_stored_bodies(&loaded_ids);
+                }
                 if shown {
                     cx.notify();
                 }
@@ -1251,10 +1453,14 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let counts = worker.await;
             let _ = this.update(cx, |conversation, cx| {
-                let before = conversation.drawn();
+                let before_error = conversation.read_error;
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
+                let before_counts = stored
+                    .page
+                    .as_ref()
+                    .map(|page| (page.read_through, page.unread, page.total));
                 if let Err(error @ stored::Error::Connection(_)) = &counts {
                     conversation.read_error = Some(*error);
                 }
@@ -1267,7 +1473,13 @@ impl Conversation {
                     page.unread = counts.unread;
                     page.total = counts.total;
                 }
-                if conversation.drawn() != before && conversation.shown() {
+                let after_counts = stored
+                    .page
+                    .as_ref()
+                    .map(|page| (page.read_through, page.unread, page.total));
+                if (conversation.read_error != before_error || after_counts != before_counts)
+                    && conversation.shown()
+                {
                     cx.notify();
                 }
             });
@@ -1381,6 +1593,10 @@ impl Conversation {
                         if !conversation.open || !conversation.shown() {
                             conversation.release_hidden(cx);
                         }
+                        conversation
+                            .parsed_bodies
+                            .borrow_mut()
+                            .remove(&BodyKey::Local(index));
                         Delivery::Stored
                     }
                     stored::Outcome::Refused { error, message } => refused(
@@ -1442,15 +1658,17 @@ impl Conversation {
 
     /// Put an entry Backbone returned in its place, replacing the shown copy.
     fn add_entry(&mut self, entry: stored::Entry) {
+        let id = entry.id;
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
-        if let Some(shown) = stored.entry_mut(entry.id) {
+        if let Some(shown) = stored.entry_mut(id) {
             *shown = entry;
         } else if let Some(page) = stored.page.as_mut() {
             page.entries.push(entry);
             page.entries.sort_by_key(|entry| entry.id);
         }
+        self.parsed_bodies.borrow_mut().remove(&BodyKey::Stored(id));
     }
 
     /// Whether the expanded discussion currently occupies its panel width.
@@ -1692,6 +1910,9 @@ impl Conversation {
         let text = self.messages[index].text.clone();
         self.draft_images = std::mem::take(&mut self.messages[index].images);
         self.messages[index].delivery = Delivery::Moved;
+        self.parsed_bodies
+            .borrow_mut()
+            .remove(&BodyKey::Local(index));
         self.field
             .update(cx, |field, cx| field.set_value(&text, cx));
         let focus = self.field.read(cx).focus.clone();

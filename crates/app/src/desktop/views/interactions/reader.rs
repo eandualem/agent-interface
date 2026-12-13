@@ -17,10 +17,16 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
     let peer = counterparty(&item, agent);
     let header = header(view, &item, cx);
     let mut column = ui::reader_column().gap(px(t.space.s14));
-    let in_list = view
-        .filtered()
-        .iter()
-        .any(|i| view.items()[*i].id == item.id);
+    let (in_list, same_second, relations) = view.with_ledger_cache(|cache| {
+        let in_list = cache.filtered_pos.contains_key(&item.id);
+        let same_second = cache
+            .accepted_seconds
+            .get(&(epoch(&item.accepted_at).floor() as i64))
+            .copied()
+            .unwrap_or(0);
+        let relations = recorded_relations(&item, view.items(), cache);
+        (in_list, same_second, relations)
+    });
     if !in_list {
         column=column.child(ui::notice("info","This message isn’t in the list for the current window or filter. It stays open here until you choose another.",None));
     }
@@ -34,11 +40,6 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
             None,
         ));
     }
-    let same_second = view
-        .items()
-        .iter()
-        .filter(|other| epoch(&other.accepted_at).floor() == epoch(&item.accepted_at).floor())
-        .count();
     if same_second > 1 {
         column = column.child(ui::notice("clock", format!("{same_second} messages were recorded in this second. Their order here does not imply an order within the second."), None));
     }
@@ -190,7 +191,6 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
     }
     column=column.child(section("DELIVERY", "as recorded", delivery))
         .child(ui::text(div().text_color(c.muted).child("Delivery and acknowledgement show that a message reached its destination. They do not show understanding or action."),&t.text.meta));
-    let relations = recorded_relations(&item, view.items());
     if !relations.is_empty() {
         let mut links = div().flex().flex_col().gap(px(t.space.s6));
         for (n, (relation, inverse)) in relations.into_iter().enumerate() {
@@ -198,16 +198,16 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
             let action = link_action(&relation.target);
             let target = relation.target;
             let name = view
-                .items()
-                .iter()
-                .find(|m| m.id == target.id)
-                .map(|m| {
-                    format!(
-                        "{} → {} · {}",
-                        actor_name(&m.sender),
-                        actor_name(&m.recipient),
-                        render::time(epoch(&m.accepted_at))
-                    )
+                .with_ledger_cache(|cache| {
+                    cache.id_to_index.get(&target.id).map(|&idx| {
+                        let m = &view.items()[idx];
+                        format!(
+                            "{} → {} · {}",
+                            actor_name(&m.sender),
+                            actor_name(&m.recipient),
+                            render::time(epoch(&m.accepted_at))
+                        )
+                    })
                 })
                 .unwrap_or_else(|| format!("{} {}", target.kind, target.id));
             let text = format!("{label} · {name}");
@@ -350,10 +350,19 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
 fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let sent = outgoing(item, view.agent.as_deref().unwrap_or_default());
-    let indexes = view.filtered();
-    let position = indexes
-        .iter()
-        .position(|index| view.items()[*index].id == item.id);
+    let (position, total, prev_id, next_id) = view.with_ledger_cache(|cache| {
+        let position = cache.filtered_pos.get(&item.id).copied();
+        let total = cache.filtered.len();
+        let id_at = |delta: isize| {
+            position.and_then(|pos| {
+                usize::try_from(pos as isize + delta)
+                    .ok()
+                    .and_then(|next| cache.filtered.get(next))
+                    .map(|&index| view.items()[index].id.clone())
+            })
+        };
+        (position, total, id_at(-1), id_at(1))
+    });
     let mut navigation = div()
         .flex()
         .items_center()
@@ -364,20 +373,14 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             div()
                 .font_family(t.font.mono.clone())
                 .text_color(c.muted)
-                .child(format!("{} of {}", position + 1, indexes.len())),
+                .child(format!("{} of {total}", position + 1)),
             &t.text.meta,
         ));
     }
-    for (id, icon, delta) in [
-        ("interaction-previous", "chevron-up", -1),
-        ("interaction-next", "chevron-down", 1),
+    for (id, icon, delta, next) in [
+        ("interaction-previous", "chevron-up", -1, prev_id),
+        ("interaction-next", "chevron-down", 1, next_id),
     ] {
-        let next = position.and_then(|position| {
-            usize::try_from(position as isize + delta)
-                .ok()
-                .and_then(|next| indexes.get(next))
-                .map(|index| view.items()[*index].id.clone())
-        });
         navigation = navigation.child(
             ui::interaction_icon_button(
                 id,
@@ -422,6 +425,13 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         None => None,
     };
     navigation = navigation.children(chat);
+    // Side by side, the open message closes from its own column.
+    if view.split() {
+        navigation = navigation.child(
+            ui::interaction_icon_button("interaction-close", "x", "Close the message")
+                .on_click(cx.listener(|view, _, _, cx| view.close_message(cx))),
+        );
+    }
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();
@@ -434,40 +444,40 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         .p(px(t.space.s18))
         .border_b(px(t.size.hairline))
         .border_color(c.line);
-    if view.narrow_reader(cx) {
+    if !view.split() {
         header = header.child(
             ui::interaction_back_button("interaction-reader-back", "Messages")
                 .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),
         );
     }
-    header
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .child(ui::direction_tag(sent).flex_shrink_0())
-                .child(ui::text(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.text)
-                        .child(format!(
-                            "{} → {}",
-                            actor_name(&item.sender),
-                            actor_name(&item.recipient)
-                        )),
-                    &t.text.row,
-                ))
-                .child(navigation),
-        )
-        .child(ui::text(
-            div()
-                .text_color(c.muted)
-                .child(format!("{} {when}", if sent { "Sent" } else { "Received" })),
-            &t.text.meta,
-        ))
+    let route = ui::text(
+        div()
+            .min_w_0()
+            .font_family(t.font.mono.clone())
+            .text_color(c.text)
+            .child(format!(
+                "{} → {}",
+                actor_name(&item.sender),
+                actor_name(&item.recipient)
+            )),
+        &t.text.row,
+    );
+    let tag = ui::direction_tag(sent).flex_shrink_0();
+    // In its own column the route gets a line of its own under the controls.
+    let top = div().flex().items_center().gap(px(t.space.s10)).child(tag);
+    let header = if view.split() {
+        header
+            .child(top.child(div().flex_1()).child(navigation))
+            .child(route)
+    } else {
+        header.child(top.child(route.flex_1()).child(navigation))
+    };
+    header.child(ui::text(
+        div()
+            .text_color(c.muted)
+            .child(format!("{} {when}", if sent { "Sent" } else { "Received" })),
+        &t.text.meta,
+    ))
 }
 
 /// Message sections keep the label above their content, matching the original
@@ -497,10 +507,20 @@ fn section(label: &'static str, note: &'static str, body: impl IntoElement) -> g
 
 /// A provider may project an actual incoming link onto its target, including
 /// when its source lies outside this window. Preserve its source and direction.
-fn recorded_relations(item: &Interaction, visible: &[Interaction]) -> Vec<(api::Relation, bool)> {
+fn recorded_relations(
+    item: &Interaction,
+    visible: &[Interaction],
+    cache: &LedgerCache,
+) -> Vec<(api::Relation, bool)> {
     let mut links = Vec::new();
     let mut seen = HashSet::new();
-    for record in std::iter::once(item).chain(visible) {
+    let incoming_indices = cache
+        .incoming_relations
+        .get(&item.id)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let candidates = std::iter::once(item).chain(incoming_indices.iter().map(|&idx| &visible[idx]));
+    for record in candidates {
         for relation in &record.relations {
             let source = relation
                 .source_interaction_id

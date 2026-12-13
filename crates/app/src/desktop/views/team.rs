@@ -90,7 +90,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = super::view_header(pane, "bot", "Team", cx)
+    let header = ui::quick_header("Team")
         .child(format!(
             "{} · {online} online",
             match team.members.len() {
@@ -190,28 +190,11 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .size_full()
         .flex()
         .flex_col()
-        // A quick view's header spans the panel, clear of its buttons.
-        .child(if pane.quick {
-            header
-        } else {
-            ui::grouped_header(header)
-        })
+        // The header spans the panel, clear of its buttons.
+        .child(header)
         .child(ui::grouped_strip(summary))
         .children(notice.map(ui::grouped_strip))
         .child(ui::grouped_page("team-rows", column))
-        .when(!pane.quick, |el| {
-            el.child(ui::grouped_strip(ui::view_footer(
-                &[(
-                    if cfg!(target_os = "macos") {
-                        "⌥ click"
-                    } else {
-                        "Alt click"
-                    },
-                    "agent card beside",
-                )],
-                "updates every 3 s",
-            )))
-        })
         .into_any_element()
 }
 
@@ -516,7 +499,7 @@ fn by_machine(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui:
 
 /// One agent on a card: its state, name, CLI and tags, what it is doing and
 /// for how long. `guide` draws its place under a coordinator.
-pub(super) fn agent_row(
+fn agent_row(
     pane: &ViewPane,
     member: &Member,
     guide: &'static str,

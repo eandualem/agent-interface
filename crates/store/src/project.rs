@@ -295,6 +295,9 @@ pub(crate) fn apply(raw: &str, model: &Layout) -> Result<String, String> {
     if !model.show_agents || root.contains_key("show_agents") {
         root.insert("show_agents".into(), value(model.show_agents));
     }
+    if !model.show_connections || root.contains_key("show_connections") {
+        root.insert("show_connections".into(), value(model.show_connections));
+    }
     let mut output = Limited(Vec::new());
     serde_json::to_writer(&mut output, &root).map_err(|error| error.to_string())?;
     String::from_utf8(output.0).map_err(|error| error.to_string())

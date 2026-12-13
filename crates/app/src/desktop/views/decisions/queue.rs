@@ -35,30 +35,7 @@ pub(super) fn queue(
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
-        .children(joins.map(|(_, group)| group))
-        // A quick view's header already counts them, oldest first; with
-        // none, the empty state below says so.
-        .children((!pane.quick && !open.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(px(t.space.s12))
-                .gap_y(px(t.space.s4))
-                .child(
-                    ui::text(div().text_color(c.text), &t.text.figure)
-                        .text_size(px(t.size.decision_heading))
-                        .child(if open.len() == 1 {
-                            "1 decision is waiting".to_owned()
-                        } else {
-                            format!("{} decisions are waiting", open.len())
-                        }),
-                )
-                .child(
-                    ui::text(div().flex_1().text_color(c.muted), &t.text.row)
-                        .child("Oldest first. Answer any, in any order, then submit once."),
-                )
-        }));
+        .children(joins.map(|(_, group)| group));
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -72,11 +49,7 @@ pub(super) fn queue(
     if let Some(failure) = pane.reports.waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
     }
-    if let Some(failure) = pane
-        .reports
-        .waiting
-        .link_failure(super::super::Shown::Records)
-    {
+    if let Some(failure) = pane.reports.waiting.link_failure() {
         list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
     if open.is_empty() && joining == 0 {

@@ -6,10 +6,10 @@ use agent_interface_core::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
-    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, OpenSettings, ReconcileCache,
-    SelectAll, Target, agent_status, browser_view, components, design, keep_owed,
-    navigation_origin, new_pane, pane_open::attached_agent, peer_inbox, pro, recent_agents,
-    settings_window, shortcuts, terminal, views, window_controls, workspace_profiles,
+    Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
+    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
+    pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts,
+    terminal, views, window_controls, workspace_profiles,
 };
 
 impl Render for Browser {
@@ -159,10 +159,8 @@ impl Render for Browser {
             std::hash::Hash::hash(&agents.observed_seq(), &mut h);
             roster_sig ^= std::hash::Hasher::finish(&h);
         }
-        let drag_visitor = self.drag_visitor().map(str::to_owned);
         if let Some(layout) = &self.layout {
             let structure_rev = layout.structure_revision();
-            let selection_rev = layout.selection_revision();
             let profiles_rev = self.workspace_profiles.revision();
             let structure_key = (structure_rev, profiles_rev);
             if self.reconcile.structure_key != Some(structure_key) {
@@ -177,10 +175,8 @@ impl Render for Browser {
                         .iter()
                         .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
                         // A hidden saved pane keeps where it was, such as an open
-                        // document, its scroll and its chat. Access is read afresh:
-                        // a hidden one would keep its browser stream open.
-                        || (pane.view.kind != agent_interface_core::ViewKind::Access
-                            && index.has_view(id, &pane.view))
+                        // document, its scroll and its chat.
+                        || index.has_view(id, &pane.view)
                 });
                 let profiles = &self.workspace_profiles;
                 keep_owed(
@@ -236,68 +232,53 @@ impl Render for Browser {
                     });
                 }
                 self.reconcile.structure_key = Some(structure_key);
-                self.reconcile.selection_key = Some((selection_rev, drag_visitor));
                 self.reconcile.hidden_terms_key = Some((structure_rev, profiles_rev, roster_sig));
-            } else {
-                if self
-                    .reconcile
-                    .selection_key
-                    .as_ref()
-                    .map(|(rev, v)| (*rev, v.as_deref()))
-                    != Some((selection_rev, drag_visitor.as_deref()))
-                {
-                    self.views.retain(|id, (pane, _)| {
-                        let pane = pane.read(cx);
-                        pane.view.kind != agent_interface_core::ViewKind::Access
-                            || shown
-                                .iter()
-                                .any(|(leaf, view)| leaf == id && pane.view.is_same(view))
-                    });
-                    self.reconcile.selection_key = Some((selection_rev, drag_visitor));
-                }
-                if self.reconcile.hidden_terms_key
-                    != Some((structure_rev, profiles_rev, roster_sig))
-                {
-                    for (id, terminal) in &self.terminals {
-                        if drawn_terminal_ids.contains(id.as_str()) {
-                            continue;
-                        }
-                        let Some(ws_id) = self.reconcile.leaf_workspace.get(id) else {
-                            continue;
-                        };
-                        let Some(space) = layout
-                            .model()
-                            .workspaces
-                            .iter()
-                            .find(|space| &space.id == ws_id)
-                        else {
-                            continue;
-                        };
-                        let status =
-                            if let workspace_profiles::Route::Bound(connection) =
-                                self.workspace_profiles.route(space)
-                            {
-                                let leaf = &terminal.read(cx).target.leaf;
-                                if terminal.read(cx).target.connection.as_ref().is_some_and(
-                                    |held| held.connection_key() == connection.connection_key(),
-                                ) {
-                                    self.workspace_agents(space)
-                                        .and_then(|agents| attached_agent(leaf, connection, agents))
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
-                        if let Some(status) = status {
-                            terminal.update(cx, |terminal, cx| {
-                                terminal.set_restart(Some(status), cx);
-                            });
-                        }
+            } else if self.reconcile.hidden_terms_key
+                != Some((structure_rev, profiles_rev, roster_sig))
+            {
+                for (id, terminal) in &self.terminals {
+                    if drawn_terminal_ids.contains(id.as_str()) {
+                        continue;
                     }
-                    self.reconcile.hidden_terms_key =
-                        Some((structure_rev, profiles_rev, roster_sig));
+                    let Some(ws_id) = self.reconcile.leaf_workspace.get(id) else {
+                        continue;
+                    };
+                    let Some(space) = layout
+                        .model()
+                        .workspaces
+                        .iter()
+                        .find(|space| &space.id == ws_id)
+                    else {
+                        continue;
+                    };
+                    let status = if let workspace_profiles::Route::Bound(connection) =
+                        self.workspace_profiles.route(space)
+                    {
+                        let leaf = &terminal.read(cx).target.leaf;
+                        if terminal
+                            .read(cx)
+                            .target
+                            .connection
+                            .as_ref()
+                            .is_some_and(|held| {
+                                held.connection_key() == connection.connection_key()
+                            })
+                        {
+                            self.workspace_agents(space)
+                                .and_then(|agents| attached_agent(leaf, connection, agents))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(status) = status {
+                        terminal.update(cx, |terminal, cx| {
+                            terminal.set_restart(Some(status), cx);
+                        });
+                    }
                 }
+                self.reconcile.hidden_terms_key = Some((structure_rev, profiles_rev, roster_sig));
             }
         } else {
             self.window_choices.clear();
@@ -541,8 +522,6 @@ impl Render for Browser {
         let mut views_mutated = false;
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;
-            // Access panes are told their profile's name too.
-            let access = view.kind == agent_interface_core::ViewKind::Access;
             if connections
                 && self
                     .views
@@ -603,7 +582,7 @@ impl Render for Browser {
             }
             // Placed on every draw, so a profile name that loads after the
             // pane exists still reaches it.
-            if (connections || access)
+            if connections
                 && let Some((pane, _)) = self.views.get(&id)
                 && let Some(name) = &active_profile_name
             {
@@ -698,15 +677,9 @@ impl Render for Browser {
                                 return;
                             }
                             match event {
-                                views::ViewEvent::OpenBeside(view) => browser.open_beside(
-                                    &leaf,
-                                    Beside::View(view.clone()),
-                                    window,
-                                    cx,
-                                ),
                                 views::ViewEvent::OpenLinkBeside(link) => browser.open_beside(
                                     &leaf,
-                                    Beside::Opening(views::Opening::Link(link.clone())),
+                                    Beside::Link(link.clone()),
                                     window,
                                     cx,
                                 ),
@@ -731,14 +704,6 @@ impl Render for Browser {
                                         cx,
                                     )
                                 }
-                                views::ViewEvent::WatchBrowser(watch) => {
-                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
-                                    else {
-                                        return;
-                                    };
-                                    let profile = connection.identity().profile_id.clone();
-                                    browser.watch_browser(&profile, watch, window, cx)
-                                }
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)
@@ -748,6 +713,10 @@ impl Render for Browser {
                                     browser.save_feeds(cx);
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
+                                // Emitted only by quick views (Team, Access, Plans).
+                                views::ViewEvent::OpenBeside(_)
+                                | views::ViewEvent::WatchBrowser(_)
+                                | views::ViewEvent::Decide(_) => {}
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -848,6 +817,10 @@ impl Render for Browser {
         self.sync_browser_views(shown_browsers, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
+            if terminal.read(cx).is_window_hidden() != self.window_hidden {
+                let hidden = self.window_hidden;
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(hidden, cx));
+            }
             if !drawn_terminal_ids.contains(id.as_str())
                 || expanded.is_some_and(|focused| focused != id)
             {
@@ -943,11 +916,11 @@ impl Render for Browser {
         for pane in shown {
             pane.update(cx, |_, cx| cx.notify());
         }
-        let empty: Vec<String> = drawn
+        let empty: Vec<(String, Option<String>)> = drawn
             .iter()
             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
             .filter(|leaf| !self.browser_panes.contains_key(&leaf.id))
-            .map(|leaf| leaf.id.clone())
+            .map(|leaf| (leaf.id.clone(), leaf.cwd.clone()))
             .collect();
         let placement = self.selected_navigation_origin().zip(
             self.layout
@@ -956,9 +929,9 @@ impl Render for Browser {
                 .map(|tab| tab.id.clone()),
         );
         self.new_panes.retain(|id, (chooser, _)| {
-            empty.contains(id) && chooser.read(cx).placement == placement
+            empty.iter().any(|(empty, _)| empty == id) && chooser.read(cx).placement == placement
         });
-        for id in empty {
+        for (id, cwd) in empty {
             if !self.new_panes.contains_key(&id) {
                 let Ok(connection) = self.pane_connection(&id) else {
                     continue;
@@ -978,6 +951,9 @@ impl Render for Browser {
                 }
                 let socket = self.source.clone().and_then(Result::ok);
                 let pane = id.clone();
+                // A bound pane saves "/" as a placeholder; its shell starts
+                // in the profile's home, so no folder is shown for it.
+                let cwd = cwd.filter(|cwd| connection.is_none() || cwd != "/");
                 let chooser = cx.new(|cx| {
                     let mut chooser = match connection {
                         Some(connection) => {
@@ -1031,7 +1007,10 @@ impl Render for Browser {
                         });
                         browser.new_pane_choice(&pane, event, went, placed, window, cx);
                     });
-                self.new_panes.insert(id, (chooser, events));
+                self.new_panes.insert(id.clone(), (chooser, events));
+                if let Some(cwd) = cwd {
+                    self.fill_folder(&id, cwd, cx);
+                }
             }
         }
         // Only an open chooser lists them.
@@ -1196,6 +1175,12 @@ impl Render for Browser {
                         .as_ref()
                         .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
                     {
+                        return;
+                    }
+                    // Escape leaves the status row's editor.
+                    if event.keystroke.key == "escape" && browser.editing_status_row() {
+                        browser.finish_status_row(cx);
+                        cx.stop_propagation();
                         return;
                     }
                     if let Some(drag) = &mut browser.pane_drag
@@ -1714,9 +1699,6 @@ impl Browser {
             }
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
-            }
-            new_pane::NewPaneEvent::Settings => {
-                window.dispatch_action(Box::new(OpenSettings), cx);
             }
             // A saved empty pane is closed as any pane is.
             new_pane::NewPaneEvent::Dismiss => {}

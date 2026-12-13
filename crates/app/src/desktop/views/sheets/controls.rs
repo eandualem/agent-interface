@@ -872,6 +872,7 @@ impl Sheets {
                 if s.follow_link(cx) {
                     return;
                 }
+                s.sync_conversation(cx);
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
@@ -886,6 +887,7 @@ impl Sheets {
                     |s, _, _, cx| {
                         if !s.busy {
                             s.history = None;
+                            s.sync_conversation(cx);
                             cx.notify();
                         }
                     },
@@ -992,8 +994,11 @@ impl Sheets {
                 Ok(Ok(None)) => {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
-                        if !s.follow_link(cx) && s.shown && s.visible.get() {
-                            cx.notify();
+                        if !s.follow_link(cx) {
+                            s.sync_conversation(cx);
+                            if s.shown && s.visible.get() {
+                                cx.notify();
+                            }
                         }
                     });
                     return;
@@ -1001,6 +1006,7 @@ impl Sheets {
                 _ => {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
+                        s.sync_conversation(cx);
                         s.fail("Could not open the save dialog.", cx);
                         s.follow_link(cx);
                     });
@@ -1039,6 +1045,7 @@ impl Sheets {
                 if s.follow_link(cx) {
                     return;
                 }
+                s.sync_conversation(cx);
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }

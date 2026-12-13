@@ -99,8 +99,6 @@ pub enum Input {
     /// Wheel rows: negative is up. Programs with mouse reporting receive it;
     /// otherwise it navigates local history.
     Wheel(Pointer, isize),
-    /// A completed click; drag selection is handled locally before this.
-    Click(Pointer, Button),
     /// Pointer motion and button phases, encoded in order on the terminal worker.
     Mouse(Pointer, MouseAction),
 }
@@ -113,7 +111,7 @@ impl Input {
             Self::Paste(text) | Self::Place(text) => text.len(),
             Self::Scroll(_) => 0,
             Self::Wheel(_, rows) => rows.unsigned_abs().saturating_mul(64),
-            Self::Click(_, _) | Self::Mouse(_, _) => 64,
+            Self::Mouse(_, _) => 64,
         }
     }
 }
@@ -155,7 +153,6 @@ impl Terminal {
         button: Option<mouse::Button>,
         action: mouse::Action,
         count: usize,
-        release: bool,
     ) -> Result<Vec<u8>, Error> {
         if pointer.cols != self.engine.cols().map_err(Error)?
             || pointer.rows != self.engine.rows().map_err(Error)?
@@ -199,10 +196,6 @@ impl Terminal {
         for _ in 0..count {
             event.set_action(action);
             encoder.encode_to_vec(&event, &mut bytes).map_err(Error)?;
-            if release {
-                event.set_action(mouse::Action::Release);
-                encoder.encode_to_vec(&event, &mut bytes).map_err(Error)?;
-            }
         }
         if action == mouse::Action::Motion {
             // Applying terminal options resets libghostty's own last-cell cache.
@@ -257,22 +250,7 @@ impl Terminal {
                     Some(button),
                     mouse::Action::Press,
                     rows.unsigned_abs(),
-                    false,
                 )
-            }
-            Input::Click(pointer, button) => {
-                if pointer.shift
-                    || self.scrolled_row()?.is_some()
-                    || !self.engine.is_mouse_tracking().map_err(Error)?
-                {
-                    return Ok(Vec::new());
-                }
-                let button = match button {
-                    Button::Left => mouse::Button::Left,
-                    Button::Middle => mouse::Button::Middle,
-                    Button::Right => mouse::Button::Right,
-                };
-                self.encode_mouse(pointer, Some(button), mouse::Action::Press, 1, true)
             }
             Input::Mouse(pointer, action) => {
                 let mut pointer = *pointer;
@@ -318,7 +296,7 @@ impl Terminal {
                     Button::Middle => mouse::Button::Middle,
                     Button::Right => mouse::Button::Right,
                 });
-                let bytes = self.encode_mouse(&pointer, button, action, 1, false)?;
+                let bytes = self.encode_mouse(&pointer, button, action, 1)?;
                 if !bytes.is_empty()
                     && let Some(button) = pressed
                 {
@@ -657,7 +635,7 @@ mod tests {
         };
         assert!(
             terminal
-                .encode_input(&Input::Click(pointer, Button::Left))
+                .encode_input(&Input::Mouse(pointer, MouseAction::Press(Button::Left)))
                 .unwrap()
                 .is_empty()
         );
@@ -681,9 +659,15 @@ mod tests {
         assert!(!kept.mouse_input());
         assert_eq!(
             terminal
-                .encode_input(&Input::Click(pointer, Button::Left))
+                .encode_input(&Input::Mouse(pointer, MouseAction::Press(Button::Left)))
                 .unwrap(),
-            b"\x1b[<0;3;4M\x1b[<0;3;4m"
+            b"\x1b[<0;3;4M"
+        );
+        assert_eq!(
+            terminal
+                .encode_input(&Input::Mouse(pointer, MouseAction::Release(Button::Left)))
+                .unwrap(),
+            b"\x1b[<0;3;4m"
         );
         assert_eq!(
             terminal.encode_input(&Input::Wheel(pointer, -1)).unwrap(),
@@ -748,12 +732,12 @@ mod tests {
             .unwrap();
         assert!(
             terminal
-                .encode_input(&Input::Click(
+                .encode_input(&Input::Mouse(
                     Pointer {
                         cols: 79,
                         ..pointer
                     },
-                    Button::Left
+                    MouseAction::Press(Button::Left)
                 ))
                 .is_err()
         );

@@ -20,8 +20,6 @@ pub enum Request {
     Skills,
     /// The provider's policy library and bounded agent previews.
     Policies,
-    /// Tags and their configured skill and policy associations.
-    Tags,
 }
 
 /// One observation labelled with the full origin and original request.

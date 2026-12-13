@@ -304,9 +304,7 @@ fn run(
                     Err(io::Error::other("Remote terminal stopped accepting input"))
                 } else if repaint {
                     Err(io::Error::other("Waiting for terminal repaint"))
-                } else if access == Access::Watch
-                    && matches!(input, Input::Mouse(..) | Input::Click(..))
-                {
+                } else if access == Access::Watch && matches!(input, Input::Mouse(..)) {
                     // It selects in the view instead.
                     Ok(())
                 } else if access == Access::Watch && !matches!(input, Input::Scroll(_)) {

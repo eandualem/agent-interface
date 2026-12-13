@@ -1,8 +1,9 @@
 //! Work an agent runs in the background on the Rust service, such as a
 //! review, a build or a test. `GET /api/runs` lists only the active runs,
 //! queued or running; a run leaves the list when it ends. `GET
-//! /api/runs/{run_id}` reads one run, ended or not. Nothing here starts,
-//! cancels or retries a run.
+//! /api/runs/{run_id}` reads one run, ended or not. `POST
+//! /api/agents/{name}/runs/{run_id}/stop` asks for one to stop; nothing here
+//! starts or retries a run.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -76,6 +77,62 @@ pub struct Run {
     /// Who reviews, for a review.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub review: Option<Review>,
+    /// Who first asked for it to stop.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub stop_requested_by: Option<Requester>,
+    /// When it was first asked to stop, in RFC 3339.
+    #[serde(default, deserialize_with = "lenient_rfc3339")]
+    pub stop_requested_at: Option<String>,
+    /// When the stop was confirmed: a queued run withdrawn, or its wrapper
+    /// stopped it. An ended run without it ended on its own, even when a
+    /// stop had been asked for.
+    #[serde(default, deserialize_with = "lenient_rfc3339")]
+    pub stop_confirmed_at: Option<String>,
+}
+
+/// Who asked for a run to stop, as the service wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Requester {
+    /// The owner, an agent, Agent Backbone itself, or one this version
+    /// doesn't know.
+    #[serde(default, deserialize_with = "requester_kind")]
+    pub kind: RequesterKind,
+    /// Its name, as shown.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub name: Option<String>,
+}
+
+/// What kind of requester asked for a stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequesterKind {
+    /// The profile's owner.
+    Owner,
+    /// An agent, named.
+    Agent,
+    /// Agent Backbone itself.
+    System,
+    /// A kind this version doesn't know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+fn requester_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RequesterKind, D::Error> {
+    Ok(crate::lenient(d)?.unwrap_or_default())
+}
+
+fn lenient_rfc3339<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(crate::lenient::<D, String>(d)?.filter(|value| valid_rfc3339(value)))
+}
+
+/// What became of asking a run to stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Asked, or withdrawn at once while queued: the run as it is now.
+    Accepted(Run),
+    /// It had already ended: the run as it ended.
+    Ended(Run),
 }
 
 impl Run {
@@ -167,7 +224,7 @@ impl Eq for Runs {}
 
 impl Runs {
     /// Construct a run snapshot with an empty lazy registration index.
-    pub fn new(active: Vec<Run>, finished: Vec<Run>, stale: bool) -> Self {
+    fn new(active: Vec<Run>, finished: Vec<Run>, stale: bool) -> Self {
         Self {
             active,
             finished,
@@ -189,12 +246,6 @@ impl Runs {
     /// Clear active runs and invalidate the lazy registration index.
     pub fn clear_active(&mut self) {
         self.active.clear();
-        self.invalidate_index();
-    }
-
-    /// Replace active runs and invalidate the lazy registration index.
-    pub fn set_active(&mut self, active: Vec<Run>) {
-        self.active = active;
         self.invalidate_index();
     }
 
@@ -613,6 +664,168 @@ impl Connection {
         }
         Ok(run)
     }
+
+    /// Ask the run `run_id` of the agent `name` to stop, only while
+    /// `registration` is still that agent's. Asking again keeps the first
+    /// requester and time. Runs on an I/O worker.
+    pub fn stop_run(
+        &self,
+        name: &str,
+        registration: &str,
+        run_id: &str,
+    ) -> Result<Stopped, super::access::Failure> {
+        if !crate::valid_agent(name)
+            || !super::runtime_context::valid_registration(registration)
+            || run_id.len() != 32
+            || !is_uuid(run_id)
+        {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!(
+            "/api/agents/{}/runs/{run_id}/stop?expected_registration_id={registration}",
+            crate::views::encode(name)
+        );
+        let response = self.write("POST", &path, Some(b"{}".to_vec()), None)?;
+        let has_timestamp = |value: &Option<String>| value.as_deref().is_some_and(valid_rfc3339);
+        let decode = |body: &[u8]| -> Result<Run, Error> {
+            let run: Run = std::str::from_utf8(body)
+                .ok()
+                .filter(|_| within_depth(body))
+                .and_then(object)
+                .ok_or(Error::Invalid)?;
+            if run.run_id == run_id && run.agent_id.as_deref() == Some(registration) {
+                Ok(run)
+            } else {
+                Err(Error::Invalid)
+            }
+        };
+        if response.status == 409 {
+            #[derive(Deserialize)]
+            struct Body<'a> {
+                #[serde(borrow)]
+                detail: Detail<'a>,
+            }
+            #[derive(Deserialize)]
+            struct Detail<'a> {
+                #[serde(default)]
+                reason: Option<String>,
+                #[serde(borrow, default)]
+                current: Option<&'a RawValue>,
+            }
+            if let Ok(Body { detail }) = serde_json::from_slice::<Body>(&response.body)
+                && detail.reason.as_deref() == Some("run_ended")
+                && let Some(current) = detail.current
+            {
+                let run = decode(current.get().as_bytes())?;
+                if matches!(
+                    run.state.as_str(),
+                    "finished" | "failed" | "cancelled" | "lost"
+                ) {
+                    return Ok(Stopped::Ended(run));
+                }
+                return Err(Error::Invalid.into());
+            }
+        }
+        super::access::refusal(&response)?;
+        let run = decode(&response.body)?;
+        let accepted = (matches!(run.state.as_str(), "queued" | "running")
+            && has_timestamp(&run.stop_requested_at))
+            || (run.state == "cancelled" && has_timestamp(&run.stop_confirmed_at));
+        if accepted {
+            Ok(Stopped::Accepted(run))
+        } else {
+            Err(Error::Invalid.into())
+        }
+    }
+}
+
+/// Validate an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`).
+fn valid_rfc3339(text: &str) -> bool {
+    let Some((date, rest)) = text.split_once(['T', 't']) else {
+        return false;
+    };
+    let date_bytes = date.as_bytes();
+    if date_bytes.len() != 10 || date_bytes[4] != b'-' || date_bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (Some(year), Some(month), Some(day)) = (
+        digits(&date[0..4])
+            .then(|| date[0..4].parse::<u32>().ok())
+            .flatten(),
+        digits(&date[5..7])
+            .then(|| date[5..7].parse::<u32>().ok())
+            .flatten(),
+        digits(&date[8..10])
+            .then(|| date[8..10].parse::<u32>().ok())
+            .flatten(),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) {
+        return false;
+    }
+    let (time, offset_minutes) = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
+        (time, 0i32)
+    } else if rest.len() > 6 && matches!(rest.as_bytes()[rest.len() - 6], b'+' | b'-') {
+        let sign = if rest.as_bytes()[rest.len() - 6] == b'-' {
+            -1i32
+        } else {
+            1i32
+        };
+        let offset = &rest[rest.len() - 5..];
+        if offset.as_bytes()[2] != b':' || !digits(&offset[0..2]) || !digits(&offset[3..5]) {
+            return false;
+        }
+        let (Some(oh), Some(om)) = (
+            offset[0..2].parse::<u8>().ok().filter(|&h| h <= 23),
+            offset[3..5].parse::<u8>().ok().filter(|&m| m <= 59),
+        ) else {
+            return false;
+        };
+        (
+            &rest[..rest.len() - 6],
+            sign * (i32::from(oh) * 60 + i32::from(om)),
+        )
+    } else {
+        return false;
+    };
+    let (hms, frac) = match time.split_once('.') {
+        Some((hms, frac)) => (hms, Some(frac)),
+        None => (time, None),
+    };
+    if frac.is_some_and(|f| !digits(f)) {
+        return false;
+    }
+    let hms_bytes = hms.as_bytes();
+    if hms_bytes.len() != 8 || hms_bytes[2] != b':' || hms_bytes[5] != b':' {
+        return false;
+    }
+    if !digits(&hms[0..2]) || !digits(&hms[3..5]) || !digits(&hms[6..8]) {
+        return false;
+    }
+    let (Some(hour), Some(minute), Some(second)) = (
+        hms[0..2].parse::<u8>().ok().filter(|&h| h <= 23),
+        hms[3..5].parse::<u8>().ok().filter(|&m| m <= 59),
+        hms[6..8].parse::<u8>().ok().filter(|&s| s <= 60),
+    ) else {
+        return false;
+    };
+    // RFC 3339 §5.7: leap second 60 can only occur at 23:59 UTC.
+    if second == 60 {
+        let utc_minute =
+            (i32::from(hour) * 60 + i32::from(minute) - offset_minutes).rem_euclid(24 * 60);
+        return utc_minute == 23 * 60 + 59;
+    }
+    true
 }
 
 /// Below this active-run count, a linear scan avoids allocating and hashing a

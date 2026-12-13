@@ -330,7 +330,6 @@ fn a_run_view_on_its_profile_server_is_shown_read_only() {
     for kept in [
         Input::Scroll(Scroll::Lines(-1)),
         Input::Wheel(pointer, -1),
-        Input::Click(pointer, Button::Left),
         Input::Mouse(pointer, MouseAction::Press(Button::Left)),
     ] {
         view.send_reserved_input(ready.input, kept, None).unwrap();

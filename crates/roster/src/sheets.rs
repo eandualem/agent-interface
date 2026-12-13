@@ -112,7 +112,7 @@ impl Client {
         Self { connection }
     }
     /// Full origin for deferred results and pane ownership.
-    pub fn identity(&self) -> &Identity {
+    fn identity(&self) -> &Identity {
         self.connection.identity()
     }
     fn request(&self, path: &str, body: Option<Vec<u8>>, limit: usize) -> Result<Vec<u8>, Error> {

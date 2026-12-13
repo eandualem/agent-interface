@@ -136,7 +136,7 @@ impl Attributes {
     }
 
     /// Clears every attribute in `other`.
-    pub fn remove(&mut self, other: Self) {
+    fn remove(&mut self, other: Self) {
         self.0 &= !other.0;
     }
 }

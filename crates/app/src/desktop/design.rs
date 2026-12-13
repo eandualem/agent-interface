@@ -254,6 +254,8 @@ group!(
         quick_width: f32 = number, quick_height: f32 = number,
         quick_header: f32 = number, quick_actions: f32 = number,
         notes_width: f32 = number, notes_height: f32 = number, notes_list: f32 = number,
+        quick_list: f32 = number, quick_list_row: f32 = number, quick_split: f32 = number,
+        quick_agents: f32 = number, quick_agents_narrow: f32 = number, quick_messages: f32 = number, quick_reader: f32 = number,
         scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
@@ -261,13 +263,13 @@ group!(
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
         pane_number_width: f32 = number, view_toolbar: f32 = number, toolbar_title: f32 = number, view_bar: f32 = number,
-        view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
+        view_footer: f32 = number, view_tile: f32 = number,
         choice_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
-        fact_label: f32 = number, prompt: f32 = number, prompt_column: f32 = number, finder_top: f32 = number,
-        prompt_field: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
+        fact_label: f32 = number, prompt: f32 = number, entry_row: f32 = number, entry_name: f32 = number,
+        entry_state: f32 = number, access_stacked: f32 = number, activity_axis: f32 = number,
         filter: f32 = number,
-        choice_row: f32 = number, hint_bar: f32 = number,
+        choice_row: f32 = number,
         tag_card_label: f32 = number, grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number,
         list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
@@ -279,7 +281,7 @@ group!(
         conversation_width: f32 = number, conversation_header: f32 = number,
         composer_field: f32 = number, send_button: f32 = number, anchor: f32 = number,
         chooser_height: f32 = number, keep_owners: f32 = number,
-        plan_dot: f32 = number, plan_card: f32 = number, plan_title: f32 = number, action: f32 = number, revision_step: f32 = number,
+        plan_dot: f32 = number, plan_title: f32 = number, action: f32 = number, revision_step: f32 = number,
         sheet_tabs: f32 = number, sheet_header: f32 = number, sheet_row: f32 = number,
         sheet_number: f32 = number,
         decision_heading: f32 = number,
@@ -293,6 +295,8 @@ group!(
         inbox_reader: f32 = number,
         table_column: f32 = number,
         interaction_rail: f32 = number,
+        interaction_rail_compact: f32 = number,
+        interaction_compact: f32 = number,
         interaction_gutter: f32 = number,
         interaction_gap_unit: f32 = number,
         interaction_gap_max: f32 = number,
@@ -302,9 +306,6 @@ group!(
         interaction_time: f32 = number,
         interaction_who: f32 = number,
         interaction_status: f32 = number,
-        interaction_reader: f32 = number,
-        interaction_reader_chat: f32 = number,
-        interaction_split: f32 = number,
         interaction_quiet_row: f32 = number,
         interaction_burst_row: f32 = number,
         interaction_lifecycle_row: f32 = number,
@@ -563,8 +564,8 @@ pub fn with_lifted<R>(draw: impl FnOnce() -> R) -> R {
     draw()
 }
 
-/// An element drawn in the lifted colours, as a quick view or the new-pane
-/// card: views and entities inside it read them from [`colors`] unaware.
+/// An element drawn in the lifted colours, as a quick view or overlay:
+/// views and entities inside it read them from [`colors`] unaware.
 pub struct Lifted(pub AnyElement);
 
 impl IntoElement for Lifted {
@@ -661,6 +662,8 @@ fn lift(design: &Design) -> Colors {
         selected: over(page, c.text, 0.1),
         line: over(page, white, 0.08),
         line_strong: over(page, white, 0.12),
+        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
+        muted: over(c.muted, c.text, 0.1),
         ..c.clone()
     }
 }

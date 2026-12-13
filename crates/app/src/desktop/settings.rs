@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use super::quick::Quick;
+use super::quick::{Group, Quick};
 
 /// Terminal text sizes the settings accept, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=24;
@@ -50,17 +50,16 @@ impl PaneHeaders {
 }
 
 /// What the status row shows besides the mode you are in: the quick views,
-/// in their order and each on or off, and the row's other items.
+/// in their order within their groups and each on or off, which groups are
+/// folded to their names, and the presence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusRow {
     /// Every quick view once, in the row's order, with whether it is shown.
     pub views: Vec<(Quick, bool)>,
     /// The profile's presence.
     pub presence: bool,
-    /// The switch that shows or hides the agents.
-    pub agents_switch: bool,
-    /// Saved, when the layout is; saving and its failures always show.
-    pub saved: bool,
+    /// The groups folded to their names, in the row's order.
+    pub folded: Vec<Group>,
 }
 
 impl Default for StatusRow {
@@ -71,17 +70,14 @@ impl Default for StatusRow {
                 .map(|&kind| (kind, kind != Quick::Team))
                 .collect(),
             presence: true,
-            agents_switch: true,
-            saved: true,
+            folded: Vec::new(),
         }
     }
 }
 
 impl StatusRow {
-    /// The names the settings file uses for the items that are not views.
+    /// The name the settings file uses for the presence.
     const PRESENCE: &str = "presence";
-    const AGENTS_SWITCH: &str = "agents_switch";
-    const SAVED: &str = "saved";
 
     /// The quick views shown, in order.
     pub fn shown(&self) -> impl Iterator<Item = Quick> + '_ {
@@ -91,8 +87,20 @@ impl StatusRow {
             .map(|(kind, _)| *kind)
     }
 
-    /// Put `kind` where `to` is now, moving those between along.
+    /// The quick views of `group`, in order, shown or not.
+    pub fn in_group(&self, group: Group) -> impl Iterator<Item = (Quick, bool)> + '_ {
+        self.views
+            .iter()
+            .copied()
+            .filter(move |(kind, _)| kind.group() == group)
+    }
+
+    /// Put `kind` where `to` is now, moving those between along; a view
+    /// moves only within its own group.
     pub fn move_view(&mut self, kind: Quick, to: Quick) {
+        if kind.group() != to.group() {
+            return;
+        }
         let (Some(from), Some(at)) = (
             self.views.iter().position(|(view, _)| *view == kind),
             self.views.iter().position(|(view, _)| *view == to),
@@ -110,8 +118,23 @@ impl StatusRow {
         }
     }
 
-    /// `order` lists the views by name, `off` what is switched off. A view
-    /// the file does not name keeps its place after those it does, and shows.
+    pub fn is_folded(&self, group: Group) -> bool {
+        self.folded.contains(&group)
+    }
+
+    /// Fold `group` to its name, or unfold it.
+    pub fn set_folded(&mut self, group: Group, folded: bool) {
+        self.folded.retain(|kept| *kept != group);
+        if folded {
+            self.folded.push(group);
+            self.folded
+                .sort_by_key(|kept| Group::ALL.iter().position(|g| g == kept));
+        }
+    }
+
+    /// `order` lists the views by name, `off` what is switched off, `fold`
+    /// the folded groups. A view the file does not name keeps its place after
+    /// those it does, and shows; a name it no longer knows is passed over.
     fn parse(table: &toml::Table) -> Self {
         let names = |key| -> Vec<&str> {
             table
@@ -120,7 +143,7 @@ impl StatusRow {
                 .map(|list| list.iter().filter_map(toml::Value::as_str).collect())
                 .unwrap_or_default()
         };
-        let (order, off) = (names("order"), names("off"));
+        let (order, off, fold) = (names("order"), names("off"), names("fold"));
         let mut views: Vec<Quick> = Vec::new();
         for name in order {
             if let Some(kind) = Quick::ALL.into_iter().find(|kind| kind.id() == name)
@@ -141,8 +164,10 @@ impl StatusRow {
                 .map(|kind| (kind, on(kind.id())))
                 .collect(),
             presence: on(Self::PRESENCE),
-            agents_switch: on(Self::AGENTS_SWITCH),
-            saved: on(Self::SAVED),
+            folded: Group::ALL
+                .into_iter()
+                .filter(|group| fold.contains(&group.id()))
+                .collect(),
         }
     }
 
@@ -162,14 +187,17 @@ impl StatusRow {
             .filter(|(_, on)| !on)
             .map(|(kind, _)| kind.id())
             .chain((!self.presence).then_some(Self::PRESENCE))
-            .chain((!self.agents_switch).then_some(Self::AGENTS_SWITCH))
-            .chain((!self.saved).then_some(Self::SAVED))
             .collect();
-        format!(
+        let mut text = format!(
             "\n[status_row]\norder = {}\noff = {}\n",
             list(order),
             list(off)
-        )
+        );
+        if !self.folded.is_empty() {
+            let fold = self.folded.iter().map(|group| group.id()).collect();
+            text.push_str(&format!("fold = {}\n", list(fold)));
+        }
+        text
     }
 }
 
@@ -182,6 +210,13 @@ pub fn status_row() -> StatusRow {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
         .unwrap_or_default()
+}
+
+/// Use a changed status row now, without saving it.
+pub fn set_status_row(row: StatusRow) {
+    *STATUS_ROW
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row);
 }
 
 static PANE_HEADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1228,10 +1263,11 @@ mod tests {
             pane_headers: PaneHeaders::Hover,
             status_row: {
                 let mut row = StatusRow::default();
-                row.move_view(Quick::Team, Quick::Decisions);
+                row.move_view(Quick::Team, Quick::Plans);
                 row.set_view(Quick::Team, true);
                 row.set_view(Quick::Usage, false);
-                row.saved = false;
+                row.set_folded(Group::Setup, true);
+                row.set_folded(Group::ForYou, true);
                 row
             },
             intro_seen: true,
@@ -1247,9 +1283,10 @@ mod tests {
         assert_eq!(Settings::parse("theme = ["), Settings::default());
 
         // The status row keeps the views it names in their order, once,
-        // and shows the views it does not name after them.
+        // and shows the views it does not name after them. Names it no
+        // longer knows, as the old Agents switch and Saved, are passed over.
         let row = Settings::parse(
-            "[status_row]\norder = ['usage', 'notes', 'usage', 'decisions']\noff = ['decisions', 'presence']\n",
+            "[status_row]\norder = ['usage', 'notes', 'usage', 'decisions']\noff = ['decisions', 'presence', 'agents_switch', 'saved']\nfold = ['setup', 'gone']\n",
         )
         .status_row;
         assert_eq!(
@@ -1259,12 +1296,23 @@ mod tests {
                 (Quick::Notes, true),
                 (Quick::Decisions, false),
                 (Quick::Responses, true),
-                (Quick::Access, true),
+                (Quick::Plans, true),
                 (Quick::Activity, true),
+                (Quick::Interactions, true),
                 (Quick::Team, true),
+                (Quick::Access, true),
+                (Quick::Skills, true),
+                (Quick::Policies, true),
             ]
         );
-        assert!(!row.presence && row.agents_switch && row.saved);
+        assert!(!row.presence);
+        assert_eq!(row.folded, [Group::Setup]);
+        assert!(!row.to_toml().contains("agents_switch"));
+
+        // A view moves only within its own group.
+        let mut moved = row.clone();
+        moved.move_view(Quick::Team, Quick::Decisions);
+        assert_eq!(moved, row);
 
         // Parsing without saved widths avoids resolving theme sizes on startup.
         let mut resolved = false;

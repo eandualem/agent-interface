@@ -5,14 +5,18 @@
 //! again. Nothing leaves the list but by the person's hand.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    rc::Rc,
 };
 
-use agent_interface_roster::views::{ReportContent, ReportItem, ReportPage, decisions::Block};
+use agent_interface_roster::views::{
+    ReportContent, ReportItem, ReportPage, ReportQuery, decisions::Block,
+};
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ListAlignment, ListOffset,
+    ListState, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::{
@@ -58,6 +62,10 @@ pub(super) struct State {
     undo_serial: u64,
     /// Keeps the row the keyboard reached, or the search, in sight.
     reveal: listing::Reveal,
+    /// Virtualized list state for the responses column (variable-height rows).
+    list_state: RefCell<Option<ListState>>,
+    list_keys: RefCell<Vec<SharedString>>,
+    reveal_list: Cell<bool>,
     /// The width the list and reader share, to show one at a time when
     /// both do not fit.
     width: listing::Width,
@@ -75,13 +83,21 @@ pub(super) struct State {
 /// The most answers whose chain is remembered beyond the page read.
 const CHAINS: usize = 4096;
 
+/// The inbox's current tab and open-response selection, used to detect user
+/// navigation while an async linked-response read is in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    tab: Tab,
+    selected: Option<String>,
+    opened: Option<u64>,
+}
+
 impl State {
     /// Entered again: Unread lists only what is unread now.
     pub(super) fn enter(&mut self) {
         self.visit.clear();
         self.undo = None;
         self.close();
-        self.folded.get_mut().clear();
     }
 
     /// Another page of responses, or another agent's: nothing open, and
@@ -89,6 +105,23 @@ impl State {
     pub(super) fn leave_page(&mut self) {
         self.undo = None;
         self.close();
+        self.to_top();
+    }
+
+    pub(super) fn to_top(&self) {
+        self.reveal.to_top();
+        if let Some(list) = self.list_state.borrow().as_ref() {
+            list.scroll_to(ListOffset::default());
+        }
+    }
+
+    /// What tab and response are currently selected in the inbox.
+    pub(super) fn selection(&self) -> Selection {
+        Selection {
+            tab: self.tab,
+            selected: self.selected.clone(),
+            opened: self.opened.as_ref().map(|item| item.id),
+        }
     }
 
     /// Nothing open: for another agent, another page or another tab.
@@ -424,6 +457,7 @@ fn newest<'a>(page: &'a ReportPage, key: &str) -> Option<&'a ReportItem> {
 /// opened while unread stays on Unread for this visit.
 /// One the page does not hold leaves nothing open.
 fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     pane.reports.inbox.close();
     if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data)
         && let Some(item) = newest(page, &key)
@@ -435,28 +469,45 @@ fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) 
     cx.notify();
 }
 
+/// Mark `item` read; if it was unread, keep its chain on Unread for this visit.
+pub(super) fn mark_seen(pane: &mut ViewPane, item: &ReportItem, cx: &mut Context<ViewPane>) {
+    if let Some(connection) = &pane.connection {
+        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
+            seen.item(item).0
+        });
+        if !read {
+            pane.reports.inbox.visit.insert(chain(item));
+        }
+        seen::mark(item, connection.identity(), cx);
+    }
+}
+
 /// Keep `item` as the open response, and mark it read: unread, it stays on
 /// Unread for this visit.
 fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
-    if let Some(connection) = &pane.connection {
-        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
-            seen.item(&item).0
-        });
-        if !read {
-            pane.reports.inbox.visit.insert(chain(&item));
-        }
-        seen::mark(&item, connection.identity(), cx);
-    }
+    mark_seen(pane, &item, cx);
     pane.reports.inbox.opened = Some(item);
 }
 
-/// The open response under the key its chain has now, when a read named
-/// the chain since it was opened: it stays open, and on Unread.
+/// The open response and visited chains under the key their chain has now,
+/// when a read named the chain since it was opened: it stays open, and on Unread.
 fn follow_chain(pane: &mut ViewPane) {
     let Some(super::Data::Reports(page)) = &pane.data else {
         return;
     };
-    let inbox = &pane.reports.inbox;
+    let mut promote = Vec::new();
+    for item in &page.items {
+        let key = chain(item);
+        if let Some((first, _)) = key.split_once('@')
+            && pane.reports.inbox.visit.contains(first)
+        {
+            promote.push(key);
+        }
+    }
+    let inbox = &mut pane.reports.inbox;
+    for key in promote {
+        inbox.visit.insert(key);
+    }
     let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {
         return;
     };
@@ -474,7 +525,7 @@ fn follow_chain(pane: &mut ViewPane) {
     };
     let inbox = &mut pane.reports.inbox;
     let (was, key) = (inbox.selected.take(), chain(&now));
-    if was.is_some_and(|was| inbox.visit.remove(&was)) {
+    if was.as_ref().is_some_and(|was| inbox.visit.contains(was)) {
         inbox.visit.insert(key.clone());
     }
     inbox.selected = Some(key);
@@ -681,6 +732,7 @@ pub(super) fn key(
             };
             if let Some(next) = next.cloned() {
                 pane.reports.inbox.reveal.request();
+                pane.reports.inbox.reveal_list.set(true);
                 select(pane, Some(next), cx);
             }
             true
@@ -735,13 +787,21 @@ pub(super) fn body(
     let t = tokens();
     let state = &pane.reports.inbox;
     let entries = entries(origin(pane), page);
+    // Register age-label redraw deadlines during render, before ViewPane::render
+    // calls Clock::end (the virtualized list renders its rows later during layout).
+    for entry in &entries {
+        if let Some(at) = agent_interface_roster::views::epoch_seconds(&entry.item.created_at)
+            && at > 0.0
+        {
+            super::clock::track_since(Some(at));
+        }
+    }
     let unread = unread_of(&entries);
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
     let order = keys(&groups);
     let open = current(state, &entries, &order, query, marks_in(pane));
     let narrow = narrow(state);
-    let back = narrow && open.is_some();
     // The list and the reader share the views' centred column, so the list
     // starts under the bar's tabs however wide the pane is.
     let mut split = div()
@@ -775,35 +835,10 @@ pub(super) fn body(
             (unread > 0).then(|| format!("{unread} unread")),
             cx,
         ))
-        .child(listing::over_bottom(split, undo_note(pane, cx)))
-        // A quick view stays light: its keys work without the key row.
-        .children((!pane.quick).then(|| {
-            ui::column_footer(
-                &[
-                    ("↑↓", "move"),
-                    ("E", "archive"),
-                    ("P", "pin or unpin"),
-                    (
-                        if cfg!(target_os = "macos") {
-                            "⌘Z"
-                        } else {
-                            "Ctrl-Z"
-                        },
-                        "undo",
-                    ),
-                    (
-                        "esc",
-                        if back {
-                            "back to the list"
-                        } else {
-                            "sessions and all views"
-                        },
-                    ),
-                ],
-                "The list and the open response scroll separately",
-            )
-            .min_h(px(t.size.chip))
+        .children(pane.reports.waiting.link_failure().map(|failure| {
+            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
         }))
+        .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()
 }
 
@@ -846,8 +881,10 @@ fn list(
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
                 if pane.reports.inbox.tab != which {
+                    pane.reports.waiting.drop_links();
                     pane.reports.inbox.tab = which;
                     pane.reports.inbox.close();
+                    pane.reports.inbox.to_top();
                 }
                 cx.notify();
             }))
@@ -894,25 +931,43 @@ fn list(
             cx,
         ));
     }
-    let mut rows = div()
-        .flex()
-        .flex_col()
-        .gap(px(t.size.hairline))
-        .pr(px(t.space.s8));
+    enum ListRow {
+        Header(&'static str),
+        Response {
+            key: String,
+            question: String,
+            author: String,
+            created_at: String,
+            unread: bool,
+        },
+        Note(String),
+        Older(ReportQuery),
+        Newer,
+    }
+
     let count: usize = groups.iter().map(|(_, group)| group.len()).sum();
+    let mut items = Vec::with_capacity(count + groups.len() + 3);
+    let mut keys = Vec::with_capacity(count + groups.len() + 3);
+    let mut selected_ix = None;
     for (label, group) in groups {
         if let Some(label) = label
             && !group.is_empty()
         {
-            rows = rows.child(
-                ui::reader_label(*label)
-                    .px(px(t.space.s10))
-                    .pt(px(t.space.s10))
-                    .pb(px(t.space.s4)),
-            );
+            items.push(ListRow::Header(label));
+            keys.push(SharedString::from(format!("h:{label}")));
         }
         for entry in group {
-            rows = rows.child(row(pane, entry, cx));
+            if state.selected.as_deref() == Some(entry.key.as_str()) {
+                selected_ix = Some(items.len());
+            }
+            keys.push(SharedString::from(format!("r:{}", entry.key)));
+            items.push(ListRow::Response {
+                key: entry.key.clone(),
+                question: entry.question.to_owned(),
+                author: entry.item.author.clone(),
+                created_at: entry.item.created_at.clone(),
+                unread: entry.unread,
+            });
         }
     }
     let note = match state.tab {
@@ -931,34 +986,133 @@ fn list(
         Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
         Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
     };
-    rows = rows.child(ui::group_note(note).px(px(t.space.s10)).pt(px(t.space.s14)));
+    items.push(ListRow::Note(note));
+    keys.push(SharedString::from("note"));
     if let Some(next) = page.next.clone() {
-        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
-            ui::chip("responses-older", "Older responses", false).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.reports.previous.push(pane.reports.query.clone());
-                    pane.reports.query = next.clone();
-                    pane.reports.inbox.leave_page();
-                    pane.reports.inbox.reveal.to_top();
-                    pane.refetch(true, cx);
-                },
-            )),
-        ));
+        items.push(ListRow::Older(next));
+        keys.push(SharedString::from("older"));
     }
     if !pane.reports.previous.is_empty() {
-        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
-            ui::chip("responses-newer", "Newer responses", false).on_click(cx.listener(
-                |pane, _, _, cx| {
-                    if let Some(query) = pane.reports.previous.pop() {
-                        pane.reports.query = query;
-                        pane.reports.inbox.leave_page();
-                        pane.reports.inbox.reveal.to_top();
-                        pane.refetch(true, cx);
-                    }
-                },
-            )),
-        ));
+        items.push(ListRow::Newer);
+        keys.push(SharedString::from("newer"));
     }
+
+    let list_state = {
+        let mut guard = state.list_state.borrow_mut();
+        let mut prev_keys = state.list_keys.borrow_mut();
+        let list_state = match guard.as_ref() {
+            Some(existing) => {
+                let old_len = existing.item_count();
+                let new_len = items.len();
+                if old_len < new_len {
+                    existing.splice(old_len..old_len, new_len - old_len);
+                } else if old_len > new_len {
+                    existing.splice(new_len..old_len, 0);
+                }
+                if *prev_keys != keys {
+                    existing.remeasure();
+                }
+                existing.clone()
+            }
+            None => {
+                let created = ListState::new(items.len(), ListAlignment::Top, px(240.0))
+                    .with_uniform_item_height(px(56.0));
+                *guard = Some(created.clone());
+                created
+            }
+        };
+        *prev_keys = keys;
+        if state.reveal_list.replace(false)
+            && let Some(ix) = selected_ix
+        {
+            let top = list_state.logical_scroll_top().item_ix;
+            let contiguous =
+                (top.min(ix)..=top.max(ix)).all(|i| list_state.bounds_for_item(i).is_some());
+            if contiguous {
+                list_state.scroll_to_reveal_item(ix);
+            } else {
+                list_state.scroll_to(ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        list_state
+    };
+
+    let items = Rc::new(items);
+    let item_count = items.len();
+    let pane_entity = cx.entity();
+    let rows = gpui::list(list_state, move |ix, _window, cx| {
+        let items = Rc::clone(&items);
+        pane_entity.update(cx, |pane, cx| {
+            let t = tokens();
+            let Some(item) = items.get(ix) else {
+                return div().into_any_element();
+            };
+            let el = match item {
+                ListRow::Header(label) => ui::reader_label(*label)
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s10))
+                    .pb(px(t.space.s4))
+                    .into_any_element(),
+                ListRow::Response {
+                    key,
+                    question,
+                    author,
+                    created_at,
+                    unread,
+                } => row(pane, key, question, author, created_at, *unread, cx).into_any_element(),
+                ListRow::Note(note) => ui::group_note(note.clone())
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s14))
+                    .into_any_element(),
+                ListRow::Older(next) => {
+                    let next = next.clone();
+                    div()
+                        .flex()
+                        .justify_center()
+                        .pt(px(t.space.s8))
+                        .child(
+                            ui::chip("responses-older", "Older responses", false).on_click(
+                                cx.listener(move |pane, _, _, cx| {
+                                    pane.reports.previous.push(pane.reports.query.clone());
+                                    pane.reports.query = next.clone();
+                                    pane.reports.inbox.leave_page();
+                                    pane.refetch(true, cx);
+                                }),
+                            ),
+                        )
+                        .into_any_element()
+                }
+                ListRow::Newer => div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(t.space.s8))
+                    .child(
+                        ui::chip("responses-newer", "Newer responses", false).on_click(
+                            cx.listener(|pane, _, _, cx| {
+                                if let Some(query) = pane.reports.previous.pop() {
+                                    pane.reports.query = query;
+                                    pane.reports.inbox.leave_page();
+                                    pane.refetch(true, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            };
+            if ix + 1 < item_count {
+                div().pb(px(t.size.hairline)).child(el).into_any_element()
+            } else {
+                el
+            }
+        })
+    })
+    .flex_1()
+    .min_h_0()
+    .w_full()
+    .pr(px(t.space.s8));
     div()
         .id("responses-list")
         .when(alone, |el| el.flex_1().min_w_0())
@@ -977,8 +1131,6 @@ fn list(
         .ml(px(-t.space.s10))
         .pt(px(t.space.s10))
         .pb(px(t.space.s12))
-        .overflow_y_scroll()
-        .track_scroll(state.reveal.handle())
         .child(head)
         .child(rows)
 }
@@ -994,18 +1146,26 @@ fn asked(created_at: &str) -> String {
 
 /// One response in the list: a dot while unread, its question, who answered
 /// and when.
-fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::Stateful<Div> {
+fn row(
+    pane: &ViewPane,
+    entry_key: &str,
+    question: &str,
+    author: &str,
+    created_at: &str,
+    unread: bool,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
-    let selected = state.selected.as_deref() == Some(entry.key.as_str());
-    let mut meta = format!("{} · {}", entry.item.author, asked(&entry.item.created_at));
+    let selected = state.selected.as_deref() == Some(entry_key);
+    let mut meta = format!("{author} · {}", asked(created_at));
     if selected {
         meta.push_str(" · reading now");
     }
-    let key = entry.key.clone();
+    let key = entry_key.to_owned();
     ui::text(
         div()
-            .id(SharedString::from(format!("response-{}", entry.key)))
+            .id(SharedString::from(format!("response-{entry_key}")))
             .relative()
             .w_full()
             .flex()
@@ -1014,7 +1174,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
             .py(px(t.space.s8))
             .rounded(px(t.radius.row))
             .cursor_pointer()
-            .when(selected, |el| el.bg(c.selected).child(state.reveal.mark()))
+            .when(selected, |el| el.bg(c.selected))
             .when(!selected, |el| el.hover(|el| el.bg(colors().hover))),
         &t.text.row,
     )
@@ -1027,7 +1187,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
                 div()
                     .size(px(t.space.s6))
                     .rounded_full()
-                    .when(entry.unread, |el| el.bg(c.accent)),
+                    .when(unread, |el| el.bg(c.accent)),
             ),
     )
     .child(
@@ -1046,7 +1206,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
                     // A question cut at two lines ends in an ellipsis.
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(line(entry.question)),
+                    .child(line(question)),
             )
             .child(ui::text(div().text_color(c.muted), &t.text.meta).child(meta)),
     )
@@ -1623,14 +1783,16 @@ mod tests {
                 .expect("start bound live agents");
             let pane_agents = agents.clone();
             let (window, mut visual) = open_window(cx, |window, cx| {
-                ViewPane::new_bound(
+                let mut pane = ViewPane::new_bound(
                     View::of(ViewKind::Reports),
                     connection,
                     pane_agents,
                     test_folders(),
                     window,
                     cx,
-                )
+                );
+                pane.make_quick(cx);
+                pane
             });
 
             let cursor = backbone.request_cursor();
@@ -1994,6 +2156,64 @@ mod tests {
             })
             .unwrap();
 
+        h.finish();
+    }
+
+    #[gpui::test]
+    fn opening_response_link_in_quick_responses_opens_linked_response(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use agent_interface_roster::views::decisions::{Link, Target};
+        let mut h = InboxHarness::open(cx, "inbox-response-link");
+        h.backbone.route(
+            "GET",
+            "/api/responses/404",
+            FakeReply::ok(response_record(
+                404,
+                404,
+                "2026-12-10T12:00:00Z",
+                "Did the build pass?",
+                "All checks passed.",
+                None,
+            )),
+        );
+        let cursor = h.backbone.request_cursor();
+        let link = Link {
+            title: "Did the build pass?".into(),
+            target: Target::Response {
+                conversation_id: 404,
+            },
+            state: Default::default(),
+        };
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.open_on(super::super::Opening::Link(link), window, cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/responses/404",
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.reports
+                .open
+                .as_ref()
+                .is_some_and(|item| item.id == 404)
+        });
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let origin = origin(pane).expect("origin");
+                let opened = pane.reports.open.as_ref().expect("opened linked response");
+                assert!(
+                    seen::lookup(&origin, |s| s.item(opened).0),
+                    "opening a linked response must mark it seen"
+                );
+            })
+            .unwrap();
         h.finish();
     }
 }

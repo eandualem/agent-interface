@@ -1,4 +1,5 @@
 use super::*;
+use crate::profiles::access::Failure;
 use crate::profiles::secrets::tests::served;
 use serde_json::{Value as Json, json};
 
@@ -7,6 +8,12 @@ fn fixture(name: &str) -> Json {
     serde_json::from_str(match name {
         "runs" => include_str!("fixtures/runs.json"),
         "run" => include_str!("fixtures/run.json"),
+        "run-stop-pending" => include_str!("fixtures/run-stop-pending.json"),
+        "run-stop-confirmed" => include_str!("fixtures/run-stop-confirmed.json"),
+        "run-stop-unconfirmed" => include_str!("fixtures/run-stop-unconfirmed.json"),
+        "run-stop-withdrawn" => include_str!("fixtures/run-stop-withdrawn.json"),
+        "error-run-ended" => include_str!("fixtures/error-run-ended.json"),
+        "error-run-not-found" => include_str!("fixtures/error-run-not-found.json"),
         _ => panic!("no fixture {name}"),
     })
     .unwrap()
@@ -141,6 +148,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
         progress: None,
         session: session.map(str::to_owned),
         review: None,
+        stop_requested_by: None,
+        stop_requested_at: None,
+        stop_confirmed_at: None,
     };
 
     // Run::view only accepts `run-<own_run_id>` (rejecting other IDs or non-view sessions).
@@ -161,7 +171,7 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert_eq!(own_view.view(), Some(format!("run-{REVIEW}")).as_deref());
     assert_eq!(other_view.view(), None);
 
-    // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on set_active/clear_active,
+    // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on clear_active,
     // and hides active runs while keeping finished runs when stale.
     let mut many_active = Vec::new();
     for i in 0..40u32 {
@@ -198,11 +208,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert_eq!(runs.of("reg-a").finished().len(), 1);
 
     runs.stale = false;
-    runs.set_active(vec![make_run(REVIEW, "reg-b", "running", None, None)]);
-    assert!(runs.of("reg-a").active().is_empty());
-    assert_eq!(runs.of("reg-b").active().len(), 1);
     runs.clear_active();
-    assert!(runs.of("reg-b").active().is_empty());
+    assert!(runs.of("reg-a").active().is_empty());
+    assert_eq!(runs.of("reg-a").finished().len(), 1);
 
     // Book::recalling filters invalid/duplicate IDs and preserves recall order in finished_ids.
     let mut book = Book::recalling(vec![
@@ -285,4 +293,174 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert!(requests[4].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
     assert!(requests[5].starts_with(&format!("GET /api/runs/{THIRD} HTTP/1.1\r\n")));
     assert!(requests[8].starts_with(&format!("GET /api/runs/{BUILD} HTTP/1.1\r\n")));
+}
+
+const AGENT: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b";
+
+#[test]
+fn stopping_a_run_reads_who_asked_and_whether_it_was_confirmed() {
+    let (connection, server) = served(vec![
+        (200, fixture("run-stop-pending")),
+        (409, fixture("error-run-ended")),
+        (404, fixture("error-run-not-found")),
+    ]);
+    let Stopped::Accepted(pending) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("a running run is accepted");
+    };
+    let by = pending.stop_requested_by.unwrap();
+    assert_eq!(
+        (by.kind, by.name.as_deref()),
+        (RequesterKind::Agent, Some("builder"))
+    );
+    assert_eq!(
+        pending.stop_requested_at.as_deref(),
+        Some("2026-11-10T10:16:00Z")
+    );
+    assert_eq!(pending.stop_confirmed_at, None);
+    let Stopped::Ended(ended) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("an ended run comes back as it ended");
+    };
+    assert_eq!(
+        ended.stop_confirmed_at.as_deref(),
+        Some("2026-11-10T10:16:06Z")
+    );
+    let Err(Failure::Refused(refusal)) = connection.stop_run("builder", AGENT, BUILD) else {
+        panic!("another agent's run is refused with the service's words");
+    };
+    assert_eq!(refusal.code, "not_found");
+    let requests = server.join().unwrap();
+    assert!(requests.iter().all(|request| !request.starts_with("POST ")
+        || request.starts_with(&format!(
+            "POST /api/agents/builder/runs/{BUILD}/stop?expected_registration_id={AGENT} HTTP/1.1\r\n"
+        ))));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.starts_with("POST "))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn an_unconfirmed_stop_and_a_withdrawn_queued_run_read_apart() {
+    let unconfirmed: Run = serde_json::from_value(fixture("run-stop-unconfirmed")).unwrap();
+    assert!(unconfirmed.stop_requested_at.is_some() && unconfirmed.stop_confirmed_at.is_none());
+    let withdrawn: Run = serde_json::from_value(fixture("run-stop-withdrawn")).unwrap();
+    let by = withdrawn.stop_requested_by.unwrap();
+    assert_eq!((by.kind, by.name), (RequesterKind::Owner, None));
+    assert!(withdrawn.stop_confirmed_at.is_some());
+    // An unknown kind or a mistyped requester never hides the run.
+    let mut odd = fixture("run-stop-pending");
+    odd["stop_requested_by"] = json!({"kind": "robot"});
+    let odd: Run = serde_json::from_value(odd).unwrap();
+    assert_eq!(odd.stop_requested_by.unwrap().kind, RequesterKind::Unknown);
+    let mut mistyped = fixture("run-stop-pending");
+    mistyped["stop_requested_by"] = json!("builder");
+    let mistyped: Run = serde_json::from_value(mistyped).unwrap();
+    assert_eq!(mistyped.stop_requested_by, None);
+}
+
+#[test]
+fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() {
+    const WORKER: &str = "1234567890abcdef1234567890abcdef";
+    const QUEUED_RUN: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a62";
+
+    let mut ended_lost = fixture("error-run-ended");
+    ended_lost["detail"]["current"]["state"] = json!("lost");
+    let mut wrong_agent = fixture("run-stop-pending");
+    wrong_agent["agent_id"] = json!(WORKER);
+    let mut unknown_state = fixture("run-stop-pending");
+    unknown_state["state"] = json!("paused");
+    let mut missing_request_at = fixture("run-stop-pending");
+    missing_request_at["stop_requested_at"] = json!(null);
+    let mut invalid_request_at = fixture("run-stop-pending");
+    invalid_request_at["stop_requested_at"] = json!("invalid");
+    let mut impossible_leap_request_at = fixture("run-stop-pending");
+    impossible_leap_request_at["stop_requested_at"] = json!("2026-11-10T10:16:60Z");
+    let mut invalid_confirm_at = fixture("run-stop-confirmed");
+    invalid_confirm_at["stop_confirmed_at"] = json!("invalid");
+    let mut ended_still_running = fixture("error-run-ended");
+    ended_still_running["detail"]["current"]["state"] = json!("running");
+
+    let (connection, server) = served(vec![
+        (200, fixture("run-stop-withdrawn")),
+        (409, ended_lost),
+        (200, wrong_agent),
+        (200, unknown_state),
+        (200, fixture("run-stop-unconfirmed")),
+        (200, missing_request_at),
+        (200, invalid_request_at),
+        (200, impossible_leap_request_at),
+        (200, invalid_confirm_at),
+        (409, ended_still_running),
+    ]);
+
+    // A queued run withdrawn with valid RFC 3339 confirmation succeeds.
+    let Stopped::Accepted(withdrawn) = connection.stop_run("worker", WORKER, QUEUED_RUN).unwrap()
+    else {
+        panic!("confirmed withdrawal succeeds");
+    };
+    assert_eq!(withdrawn.state, "cancelled");
+    assert!(withdrawn.stop_confirmed_at.is_some());
+
+    // A lost run is a valid terminal state on 409 run_ended.
+    let Stopped::Ended(lost) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("lost run is a valid terminal state");
+    };
+    assert_eq!(lost.state, "lost");
+
+    // Mismatched registration, unknown state, unconfirmed cancellation,
+    // missing/invalid RFC 3339 timestamps (including impossible leap seconds),
+    // and 409 run_ended carrying an active state all fail closed as
+    // Error::Invalid so retry stays available.
+    for _ in 0..8 {
+        assert_eq!(
+            connection.stop_run("builder", AGENT, BUILD),
+            Err(Failure::Connection(Error::Invalid))
+        );
+    }
+    let _ = server.join().unwrap();
+}
+
+#[test]
+fn roster_and_run_reads_drop_non_rfc3339_stop_timestamps() {
+    let mut bad_active = fixture("run-stop-pending");
+    bad_active["stop_requested_at"] = json!("invalid");
+    let mut bad_leap = fixture("run-stop-pending");
+    bad_leap["stop_requested_at"] = json!("2026-11-10T10:16:60Z");
+    let mut bad_confirmed = fixture("run-stop-confirmed");
+    bad_confirmed["stop_confirmed_at"] = json!("not-a-timestamp");
+
+    let (connection, server) = served(vec![
+        (
+            200,
+            json!({"items": [bad_active.clone(), bad_leap.clone(), bad_confirmed.clone()]}),
+        ),
+        (200, bad_active),
+        (200, bad_leap),
+    ]);
+
+    let listed = connection.runs().unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0].stop_requested_at, None);
+    assert_eq!(listed[1].stop_requested_at, None);
+    assert_eq!(
+        listed[2].stop_requested_at.as_deref(),
+        Some("2026-11-10T10:16:00Z")
+    );
+    assert_eq!(listed[2].stop_confirmed_at, None);
+
+    let single = connection.run(BUILD).unwrap();
+    assert_eq!(single.stop_requested_at, None);
+    let single_leap = connection.run(BUILD).unwrap();
+    assert_eq!(single_leap.stop_requested_at, None);
+    let _ = server.join().unwrap();
+
+    // Leap second 60 is valid only at 23:59 UTC (including equivalent offsets).
+    assert!(valid_rfc3339("2026-12-31T23:59:60Z"));
+    assert!(valid_rfc3339("2027-01-01T01:59:60+02:00"));
+    assert!(valid_rfc3339("2026-12-31T18:59:60-05:00"));
+    assert!(!valid_rfc3339("2026-11-10T10:16:60Z"));
+    assert!(!valid_rfc3339("2026-12-31T23:59:60+01:00"));
 }

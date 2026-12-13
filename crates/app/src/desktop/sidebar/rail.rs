@@ -244,7 +244,8 @@ impl Browser {
 
     /// Connections, for a workspace bound to a profile.
     fn rail_connections(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.connections_workspace()?;
+        self.connections_workspace()
+            .filter(|_| self.shows_connections())?;
         let t = tokens();
         let target = self.creation_target();
         Some(

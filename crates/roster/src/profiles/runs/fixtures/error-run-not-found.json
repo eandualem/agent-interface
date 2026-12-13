@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "not_found",
+    "message": "the agent has no run of this ID"
+  }
+}

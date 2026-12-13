@@ -1088,70 +1088,35 @@ mod view_tests {
     fn leaving_pane_with_unsent_conversation_draft_warns_before_leaving(
         cx: &mut gpui::TestAppContext,
     ) {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/views/fixtures/document-summary.json"
+        ))
+        .expect("document summary fixture");
+        let mut listed = doc.clone();
+        listed.as_object_mut().unwrap().remove("html");
         let mut harness = BoundViewHarness::open_section(
             "conv-leave-warn",
-            Section::Responses,
-            |backbone| {
+            Section::Documents,
+            move |backbone| {
                 backbone.route(
                     "GET",
-                    "/api/responses?limit=50",
+                    "/api/documents?limit=100",
                     FakeReply::ok(json!({
-                        "items": [{
-                            "id": 7,
-                            "author_name": "builder",
-                            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
-                            "agent_name": "builder",
-                            "created_at": "2026-11-10T10:00:00Z",
-                            "conversation_id": "7",
-                            "response": {
-                                "question": "Status?",
-                                "answer": "All green.",
-                                "action": "Proceed."
-                            },
-                            "superseded_by": null
-                        }],
+                        "items": [listed],
                         "has_more": false,
                         "next_before_id": null
                     })),
                 );
+                backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
                 backbone.route(
                     "GET",
-                    "/api/responses/7",
-                    FakeReply::ok(json!({
-                        "id": 7,
-                        "author_name": "builder",
-                        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
-                        "agent_name": "builder",
-                        "created_at": "2026-11-10T10:00:00Z",
-                        "conversation_id": "7",
-                        "response": {
-                            "question": "Status?",
-                            "answer": "All green.",
-                            "action": "Proceed."
-                        },
-                        "superseded_by": null
-                    })),
+                    &format!("/api/documents/{DOC_ID}/revisions?limit=1"),
+                    FakeReply::ok(json!({ "items": [] })),
                 );
                 backbone.route(
                     "GET",
-                    "/api/conversations/response/7?limit=50",
-                    FakeReply::ok(json!({
-                        "kind": "response",
-                        "artifact_id": "7",
-                        "responsible": {
-                            "agent_id": "019a7b201f007a528b136c4d2e9f0a17",
-                            "name": "builder",
-                            "status": "active",
-                            "responsible": true
-                        },
-                        "participants": [],
-                        "total": 0,
-                        "unread": 0,
-                        "read_through": null,
-                        "entries": [],
-                        "older": null,
-                        "newer": null
-                    })),
+                    &format!("/api/conversations/document/{DOC_ID}?limit=50"),
+                    FakeReply::ok(conversation_page(vec![], None, None)),
                 );
             },
             cx,
@@ -1159,17 +1124,17 @@ mod view_tests {
         harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
         harness.draw();
 
-        // Open the response so its Conversation entity is created, then enter a draft.
-        let response_item = harness.read(|pane, _| match &pane.data {
+        // Open the document so its Conversation entity is created, then enter a draft.
+        let document = harness.read(|pane, _| match &pane.data {
             Some(Data::Reports(page)) => page.items[0].clone(),
-            _ => panic!("expected responses"),
+            _ => panic!("expected documents"),
         });
         harness.update(|pane, _, cx| {
-            crate::desktop::views::reports::open_record(pane, response_item, cx);
+            crate::desktop::views::reports::open_record(pane, document, cx);
         });
         harness.draw();
         harness.update(|pane, _, cx| {
-            let conv = pane.conversation.clone().expect("response conversation");
+            let conv = pane.conversation.clone().expect("document conversation");
             conv.update(cx, |c, cx| {
                 c.field
                     .update(cx, |f, cx| f.set_value("Unfinished follow-up", cx));
@@ -1242,4 +1207,320 @@ fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui:
             cx
         ));
     });
+}
+
+#[test]
+fn receive_reports_changes_and_text_invalidation_without_cloning() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let client = stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+    let mut stored = Stored::new(client, Kind::Response);
+
+    // First page always marks changed.
+    let first = stored.receive(page(&[1, 2, 3], Some("c1")));
+    assert!(first.changed);
+    assert!(!first.reset_earlier);
+
+    // Identical poll brings no change.
+    let repeat = stored.receive(page(&[1, 2, 3], Some("c1")));
+    assert!(!repeat.changed);
+    assert!(repeat.text_changed.is_empty());
+
+    // Text update on an existing ID flags changed and invalidates that ID.
+    let mut edited = page(&[1, 2, 3], Some("c1"));
+    if let Body::Message { text, .. } = &mut edited.entries[1].body {
+        *text = "updated body".into();
+    }
+    let edit_res = stored.receive(edited);
+    assert!(edit_res.changed);
+    assert_eq!(edit_res.text_changed, vec![2]);
+
+    // Disjoint page resets earlier entries and signals cache pruning.
+    let shifted = stored.receive(page(&[3, 4], Some("c2")));
+    assert!(shifted.changed);
+    assert_eq!(stored.earlier.len(), 2);
+    let gap = stored.receive(page(&[100, 101], Some("c99")));
+    assert!(gap.changed);
+    assert!(gap.reset_earlier);
+    assert!(stored.earlier.is_empty());
+}
+
+#[gpui::test]
+fn per_message_markdown_cache_reuses_ast_and_invalidates_on_update(cx: &mut gpui::TestAppContext) {
+    let visible = Rc::new(Cell::new(true));
+    let (window, mut visual) =
+        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
+            Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
+        });
+    let long_msg =
+        "line one\nline two\nline three\nline four\nline five\nline six\nline seven\n**bold**";
+    window
+        .update(cx, |conversation, _window, _cx| {
+            // Short / full cache hit returns identical Rc allocation.
+            let a = conversation.blocks(BodyKey::Stored(7), "hello **world**");
+            let b = conversation.blocks(BodyKey::Stored(7), "hello **world**");
+            assert!(Rc::ptr_eq(&a, &b));
+
+            // Folded preview is cached without parsing full text until requested.
+            let f1 = conversation
+                .folded_blocks(BodyKey::Stored(8), long_msg)
+                .expect("long message folds");
+            let f2 = conversation
+                .folded_blocks(BodyKey::Stored(8), long_msg)
+                .expect("folded preview cached");
+            assert!(Rc::ptr_eq(&f1, &f2));
+            assert!(
+                conversation
+                    .parsed_bodies
+                    .borrow()
+                    .get(&BodyKey::Stored(8))
+                    .is_some_and(|entry| entry.full.is_none())
+            );
+
+            // Invalidation drops the cached entry so updated text re-parses.
+            conversation.invalidate_stored_bodies(&[7]);
+            let c = conversation.blocks(BodyKey::Stored(7), "hello *changed*");
+            assert!(!Rc::ptr_eq(&a, &c));
+        })
+        .unwrap();
+    crate::desktop::views::test_backbone::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let visible = Rc::new(Cell::new(true));
+    let (window, mut visual) =
+        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
+            Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+        });
+    window
+        .update(cx, |_root, window, cx| {
+            let mut cache = RetainedConversations::new(2);
+            let make = |window: &mut Window, cx: &mut App| {
+                cx.new(|cx| {
+                    Conversation::delivered_by_owner(
+                        "about this sheet",
+                        visible.clone(),
+                        window,
+                        cx,
+                    )
+                })
+            };
+            let c1 = make(window, cx);
+            let c2 = make(window, cx);
+            let c3 = make(window, cx);
+            let c4 = make(window, cx);
+
+            // Insert c1, c2; touch c1 so c2 becomes LRU.
+            cache.insert("k1".into(), c1.clone(), None, |e| *e == c1, cx);
+            cache.insert("k2".into(), c2.clone(), None, |e| *e == c2, cx);
+            assert!(cache.get("k1", |_| false, cx).is_some());
+
+            // Inserting c3 evicts c2 (oldest untouched), keeping c1 and c3.
+            cache.insert("k3".into(), c3.clone(), None, |e| *e == c3, cx);
+            assert_eq!(cache.len(), 2);
+            assert!(cache.get("k2", |_| false, cx).is_none());
+            assert!(cache.get("k1", |_| false, cx).is_some());
+            assert!(cache.get("k3", |_| false, cx).is_some());
+
+            // Give c1 an unsent draft; inserting c4 must NOT evict c1 (evicts c3 instead).
+            c1.update(cx, |c, cx| {
+                c.field.update(cx, |f, cx| f.set_value("unsent draft", cx));
+            });
+            // Touch c3 so c1 is older by LRU clock, proving draft protection overrides age.
+            assert!(cache.get("k3", |_| false, cx).is_some());
+            cache.insert("k4".into(), c4.clone(), None, |e| *e == c4, cx);
+            assert_eq!(cache.len(), 2);
+            assert!(
+                cache.get("k1", |_| false, cx).is_some(),
+                "unfinished draft must never be evicted"
+            );
+            assert!(
+                cache.get("k3", |_| false, cx).is_none(),
+                "oldest disposable entry should be evicted"
+            );
+            assert!(cache.get("k4", |_| false, cx).is_some());
+
+            // Protects unconfirmed stored-message redelivery (request ID must survive eviction pressure)
+            // and pane-local sent messages (non-reconstructible feedback/Sheets history).
+            let c5 = make(window, cx);
+            let (_dir, connection) =
+                crate::roster::content::tests::provider_joined("evict-redeliv");
+            let origin = connection.identity().clone();
+            let client =
+                stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+            c4.update(cx, |c, _| {
+                let mut stored = Stored::new(client, Kind::Response);
+                stored.redelivery.insert(
+                    42,
+                    Redelivery::Unconfirmed {
+                        request: "req-42".into(),
+                        since: std::time::Instant::now(),
+                        refusal: None,
+                    },
+                );
+                c.stored = Some(stored);
+            });
+            c5.update(cx, |c, _| {
+                c.messages.push(Message {
+                    request_id: "sent-1".into(),
+                    via: Some(Via::Owner),
+                    recipient: None,
+                    text: "sent sheet feedback".into(),
+                    anchor: None,
+                    stored_anchor: None,
+                    images: Vec::new(),
+                    at: 1.0,
+                    delivery: Delivery::Sent,
+                });
+            });
+            cache.insert("k5".into(), c5.clone(), None, |e| *e == c5, cx);
+            // All three (c1 draft, c4 unconfirmed redelivery, c5 pane-local sent) stay protected.
+            assert_eq!(cache.len(), 3);
+            assert!(cache.get("k1", |_| false, cx).is_some());
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert!(cache.get("k5", |_| false, cx).is_some());
+
+            // Once c1's draft is cleared, revisiting another key via cache hit trims excess back to cap.
+            c1.update(cx, |c, cx| {
+                c.field.update(cx, |f, cx| f.clear(cx));
+            });
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert_eq!(cache.len(), 2);
+            assert!(
+                cache.get("k1", |_| false, cx).is_none(),
+                "disposable overflow entry should be trimmed on cache hit"
+            );
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert!(cache.get("k5", |_| false, cx).is_some());
+        })
+        .unwrap();
+    crate::desktop::views::test_backbone::close_window(&mut visual, window);
+}
+
+/// Reproducible microbenchmark for PR 3 conversation hot paths (run with
+/// `cargo test -p agent-interface-app --release perf_pr3_conversation_hot_paths -- --ignored --nocapture`).
+#[gpui::test]
+#[ignore]
+fn perf_pr3_conversation_hot_paths(cx: &mut gpui::TestAppContext) {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let visible = Rc::new(Cell::new(true));
+    let (window, mut visual) =
+        crate::desktop::views::test_backbone::open_window(cx, |window, cx| {
+            Conversation::delivered_by_owner("about this document", visible.clone(), window, cx)
+        });
+
+    // 1. Per-message markdown AST cache vs global string-hash lookup on 200 x ~4 KB messages.
+    let base_para = "Here is a **realistic** agent reply with `inline_code`, a [link](https://example.com/docs/perf), and a bullet list:\n- item one with *emphasis*\n- item two with ~~strike~~\n\n";
+    let messages: Vec<(u64, String)> = (0..200u64)
+        .map(|i| {
+            let mut s = format!("### Message #{i}\n\n");
+            for _ in 0..24 {
+                s.push_str(base_para);
+            }
+            (i + 1, s)
+        })
+        .collect();
+    let renders = 50usize;
+
+    // Warm global cache so baseline measures the best-case global string-hash lookup (no eviction).
+    for (_, text) in &messages {
+        black_box(super::super::markdown::authored(text));
+    }
+    let t0 = Instant::now();
+    for _ in 0..renders {
+        for (_, text) in &messages {
+            black_box(super::super::markdown::authored(text));
+        }
+    }
+    let baseline_md = t0.elapsed();
+
+    let cached_md = window
+        .update(cx, |conversation, _window, _cx| {
+            for (id, text) in &messages {
+                black_box(conversation.blocks(BodyKey::Stored(*id), text));
+            }
+            let t1 = Instant::now();
+            for _ in 0..renders {
+                for (id, text) in &messages {
+                    black_box(conversation.blocks(BodyKey::Stored(*id), text));
+                }
+            }
+            t1.elapsed()
+        })
+        .unwrap();
+
+    // 2. Unchanged 5s poll: zero-clone Stored::receive vs prior double-clone drawn() pattern on 500 messages.
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let client = stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+    let mut stored = Stored::new(client, Kind::Response);
+    let make_entries = |range: std::ops::Range<u64>| -> Vec<stored::Entry> {
+        range
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "kind": "message",
+                    "created_at": "2026-10-27T14:00:00Z",
+                    "author": {"type": "owner"},
+                    "text": format!("Message #{id}: {}", base_para.repeat(4)),
+                }))
+                .unwrap()
+            })
+            .collect()
+    };
+    let mut newest_page = page(&[], Some("c1"));
+    newest_page.entries = make_entries(451..501);
+    stored.earlier = make_entries(1..451);
+    stored.receive(newest_page.clone());
+
+    let polls = 50usize;
+    let poll_pages: Vec<stored::Conversation> = (0..polls).map(|_| newest_page.clone()).collect();
+    let t2 = Instant::now();
+    for _ in 0..polls {
+        // Prior drawn() before + after: two full clones of page + earlier + redelivery.
+        let before = (
+            stored.supported,
+            stored.page.clone(),
+            stored.earlier.clone(),
+            stored.divider,
+            stored.redelivery.clone(),
+        );
+        let after = (
+            stored.supported,
+            stored.page.clone(),
+            stored.earlier.clone(),
+            stored.divider,
+            stored.redelivery.clone(),
+        );
+        black_box(before == after);
+    }
+    let baseline_poll = t2.elapsed();
+
+    let t3 = Instant::now();
+    for poll_page in poll_pages {
+        let outcome = stored.receive(poll_page);
+        debug_assert!(!outcome.changed);
+        black_box(outcome);
+    }
+    let zero_clone_poll = t3.elapsed();
+
+    eprintln!(
+        "PR3_BENCH markdown_200x4KB_x50: global_hash={:.2}ms per_msg_cache={:.2}ms speedup={:.1}x",
+        baseline_md.as_secs_f64() * 1000.0,
+        cached_md.as_secs_f64() * 1000.0,
+        baseline_md.as_secs_f64() / cached_md.as_secs_f64().max(1e-9),
+    );
+    eprintln!(
+        "PR3_BENCH poll_500msgs_x50: drawn_double_clone={:.2}ms zero_clone_receive={:.2}ms speedup={:.1}x",
+        baseline_poll.as_secs_f64() * 1000.0,
+        zero_clone_poll.as_secs_f64() * 1000.0,
+        baseline_poll.as_secs_f64() / zero_clone_poll.as_secs_f64().max(1e-9),
+    );
+
+    crate::desktop::views::test_backbone::close_window(&mut visual, window);
 }

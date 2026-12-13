@@ -1,0 +1,28 @@
+{
+  "id": "019a8880000070008000000000000001",
+  "state": "pending",
+  "user_code": "ABCD-EFGH",
+  "verification_uri": "https://github.com/login/device",
+  "expires_at": "2026-11-17T06:15:00Z",
+  "interval_seconds": 5,
+  "requested_scopes": [
+    "repo",
+    "read:org",
+    "workflow",
+    "read:project"
+  ],
+  "affected_agents": [
+    {
+      "name": "builder",
+      "registration_id": "019a8880000070008000000000000010",
+      "before": {
+        "mode": null,
+        "source": "default"
+      },
+      "after": {
+        "mode": "personal",
+        "source": "default"
+      }
+    }
+  ]
+}

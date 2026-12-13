@@ -1,0 +1,106 @@
+{
+  "agent": "builder",
+  "registration_id": "019a8880000070008000000000000010",
+  "mode": "bot",
+  "source": "default",
+  "login": "example-helper[bot]",
+  "checked_at": "2026-11-17T06:20:00Z",
+  "repositories": [
+    {
+      "repo": "example-org/project",
+      "local_access": "write",
+      "covered": "covered",
+      "installation_id": 1234,
+      "installation_account": "example-org",
+      "permissions": [
+        { "name": "metadata", "granted_level": "read", "why": "Identify repositories." },
+        { "name": "contents", "granted_level": "write", "why": "Read, clone and push code." },
+        { "name": "issues", "granted_level": "write", "why": "Open, comment on and update issues." },
+        { "name": "pull_requests", "granted_level": "write", "why": "Open, review and update pull requests." },
+        { "name": "checks", "granted_level": "read", "why": "Read check results." },
+        { "name": "statuses", "granted_level": "read", "why": "Read commit statuses." }
+      ],
+      "actions": {
+        "read_code": "granted",
+        "write_issues": "granted",
+        "write_pull_requests": "granted",
+        "push": "granted",
+        "run_actions": "denied",
+        "edit_workflows": "denied"
+      },
+      "verification": "authenticated_read",
+      "denied_by": {
+        "run_actions": "app_permission",
+        "edit_workflows": "app_permission"
+      }
+    },
+    {
+      "repo": "example-org/private",
+      "local_access": "none",
+      "covered": "uncovered",
+      "actions": {
+        "read_code": "denied",
+        "write_issues": "denied",
+        "write_pull_requests": "denied",
+        "push": "denied",
+        "run_actions": "denied",
+        "edit_workflows": "denied"
+      },
+      "verification": "no_local_grant",
+      "uncovered_reason": "no_local_grant",
+      "denied_by": {
+        "read_code": "local_grant",
+        "write_issues": "local_grant",
+        "write_pull_requests": "local_grant",
+        "push": "local_grant",
+        "run_actions": "local_grant",
+        "edit_workflows": "local_grant"
+      }
+    },
+    {
+      "repo": "example-org/archive",
+      "local_access": "read",
+      "covered": "uncovered",
+      "actions": {
+        "read_code": "denied",
+        "write_issues": "denied",
+        "write_pull_requests": "denied",
+        "push": "denied",
+        "run_actions": "denied",
+        "edit_workflows": "denied"
+      },
+      "verification": "unavailable",
+      "uncovered_reason": "installation_missing",
+      "problem": {
+        "code": "installation_missing",
+        "message": "The App has no installation covering this repository."
+      },
+      "denied_by": {
+        "read_code": "installation",
+        "write_issues": "local_grant",
+        "write_pull_requests": "local_grant",
+        "push": "local_grant",
+        "run_actions": "local_grant",
+        "edit_workflows": "local_grant"
+      }
+    },
+    {
+      "repo": "example-org/tools",
+      "local_access": "write",
+      "covered": "unknown",
+      "actions": {
+        "read_code": "unknown",
+        "write_issues": "unknown",
+        "write_pull_requests": "unknown",
+        "push": "unknown",
+        "run_actions": "unknown",
+        "edit_workflows": "unknown"
+      },
+      "verification": "failed",
+      "problem": {
+        "code": "verification_failed",
+        "message": "GitHub did not answer in time. Try verifying this repository again."
+      }
+    }
+  ]
+}

@@ -339,6 +339,14 @@ pub(super) struct LiveTerminal {
     /// Whether the browser shows this terminal. A hidden one keeps its
     /// connection but does not follow its session's window list.
     shown: bool,
+    /// Whether the host window is hidden, minimized, or occluded. Pauses
+    /// screen copies, UI wakes, and window-list polling without releasing
+    /// tmux size contribution (avoiding `ignore-size` reflows on Cmd-Tab).
+    window_hidden: bool,
+    /// Last `(view_id, design_tokens_ptr, font_size_bits)` applied to `view`.
+    applied_appearance: Option<(gpui::EntityId, usize, u32)>,
+    /// Last `(view_id, quiet_end)` applied to `view`.
+    applied_quiet_end: Option<(gpui::EntityId, bool)>,
     /// Refresh ticks between attempts to reach a lost attachment, and those
     /// left before the next one.
     retry: Retry,
@@ -611,15 +619,50 @@ impl LiveTerminal {
                 .is_some_and(|view| view.read(cx).needs_hide())
     }
 
+    /// Whether this terminal is both in the active layout and in a visible window.
+    fn is_actively_shown(&self) -> bool {
+        self.shown && !self.window_hidden
+    }
+
+    /// Pause or resume this terminal when the host window is hidden, minimized,
+    /// or occluded, without releasing tmux size contribution (`ignore-size`).
+    pub fn set_window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.window_hidden == hidden {
+            return;
+        }
+        self.window_hidden = hidden;
+        if hidden {
+            self.windows_task = None;
+            if self.shown
+                && let Some(view) = &self.view
+            {
+                view.update(cx, |view, _| view.pause_for_window_hide());
+            }
+        } else if self.shown {
+            self.retry = Retry::default();
+            if let Some(view) = &self.view {
+                view.update(cx, |view, cx| view.show(cx));
+            }
+            self.sync_maintenance(cx);
+        }
+    }
+
+    /// Whether the host window is currently marked hidden for this terminal.
+    pub fn is_window_hidden(&self) -> bool {
+        self.window_hidden
+    }
+
     /// The browser shows this terminal again: follow the window list, and
     /// try a lost attachment at the next refresh.
     pub fn show(&mut self, cx: &mut Context<Self>) {
         self.shown = true;
         self.retry = Retry::default();
-        if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.show(cx));
+        if !self.window_hidden {
+            if let Some(view) = &self.view {
+                view.update(cx, |view, cx| view.show(cx));
+            }
+            self.sync_maintenance(cx);
         }
-        self.sync_maintenance(cx);
     }
 
     /// Whether this leaf's terminal has keyboard focus.
@@ -715,6 +758,9 @@ impl LiveTerminal {
             launching: false,
             launch_result: None,
             shown: true,
+            window_hidden: false,
+            applied_appearance: None,
+            applied_quiet_end: None,
             retry: Retry::default(),
             hold_size: false,
             windows_stale: false,
@@ -728,7 +774,7 @@ impl LiveTerminal {
 
     fn maintenance(&self) -> MaintenanceTasks {
         maintenance_tasks(
-            self.shown,
+            self.is_actively_shown(),
             self.target.remote().is_some(),
             self.target.leaf.attachment.is_some(),
             self.error.as_deref(),
@@ -832,7 +878,7 @@ impl LiveTerminal {
                         terminal.reconnect_task = None;
                         return false;
                     }
-                    if !terminal.connecting && terminal.retry.due(terminal.shown) {
+                    if !terminal.connecting && terminal.retry.due(terminal.is_actively_shown()) {
                         // Retry only the saved attachment. This never
                         // starts an agent, server or replacement shell.
                         terminal.start(cx);
@@ -992,6 +1038,8 @@ impl LiveTerminal {
                         }
                         if !terminal.shown {
                             view.update(cx, |view, cx| view.hide(cx));
+                        } else if terminal.window_hidden {
+                            view.update(cx, |view, _| view.pause_for_window_hide());
                         }
                         // Keep the backoff across a stream that opens and drops
                         // at once; reset it after one that stayed up.
@@ -1154,6 +1202,8 @@ impl LiveTerminal {
                         });
                         if !terminal.shown {
                             view.update(cx, |view, cx| view.hide(cx));
+                        } else if terminal.window_hidden {
+                            view.update(cx, |view, _| view.pause_for_window_hide());
                         }
                         terminal.default_size = Some(ready.default_size);
                         if terminal.protect_size {
@@ -1260,16 +1310,69 @@ impl LiveTerminal {
             self.start_window(Some(window), None, false, cx);
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn bench_attached(view: Entity<TerminalView>) -> Self {
+        Self {
+            target: Target {
+                leaf: Leaf::new("/work".into(), false),
+                directory: Some(PathBuf::from("/work")),
+                connection: None,
+                source: Ok(PathBuf::from("/tmp/bench")),
+            },
+            refresh_on_reopen: false,
+            remote_retry: false,
+            remote_restarting: false,
+            launched: false,
+            access: None,
+            view: Some(view),
+            error: None,
+            connecting: false,
+            windows: Vec::new(),
+            selected_window: None,
+            socket: None,
+            task: None,
+            closed: None,
+            environment: None,
+            restoring: false,
+            agent: None,
+            restarts: Restarts::default(),
+            error_is_end: false,
+            roster: None,
+            switching: false,
+            protect_size: false,
+            default_size: None,
+            launching: false,
+            launch_result: None,
+            shown: true,
+            window_hidden: false,
+            applied_appearance: None,
+            applied_quiet_end: None,
+            retry: Retry::default(),
+            hold_size: false,
+            windows_stale: false,
+            windows_task: None,
+            reconnect_task: None,
+        }
+    }
 }
 
 impl Render for LiveTerminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Settings changes apply to terminals that are already connected.
-        let current = appearance();
-        if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.set_appearance(&current, cx));
-        }
         let (t, c) = (design::tokens(), design::colors());
+        // Settings changes apply to terminals that are already connected.
+        if let Some(view) = &self.view {
+            let appearance_key = (
+                view.entity_id(),
+                std::ptr::from_ref(t) as usize,
+                super::settings::font_size().to_bits(),
+            );
+            if self.applied_appearance != Some(appearance_key) {
+                let current = appearance();
+                view.update(cx, |view, cx| view.set_appearance(&current, cx));
+                self.applied_appearance = Some(appearance_key);
+            }
+        }
         let line = |text: String, color: gpui::Rgba| {
             ui::text(
                 div()
@@ -1302,7 +1405,11 @@ impl Render for LiveTerminal {
             self.target.is_sign_in(),
         );
         if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.quiet_end(drawn.quiet_end, cx));
+            let quiet_key = (view.entity_id(), drawn.quiet_end);
+            if self.applied_quiet_end != Some(quiet_key) {
+                view.update(cx, |view, cx| view.quiet_end(drawn.quiet_end, cx));
+                self.applied_quiet_end = Some(quiet_key);
+            }
         }
         div()
             .size_full()

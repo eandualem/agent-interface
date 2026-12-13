@@ -1,6 +1,6 @@
-//! Team-wide libraries: every skill and every policy an agent can receive,
-//! and what each tag brings. Nothing here names an agent in its results; it
-//! says how a thing is delivered and how many agents that reaches.
+//! Team-wide libraries: every skill and every policy an agent can receive.
+//! Nothing here names an agent in its results; it says how a thing is
+//! delivered and how many agents that reaches.
 //!
 //! Backbone serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
@@ -24,8 +24,8 @@ use crate::valid_agent;
 pub const PREVIEW_LIMIT: usize = 32;
 
 /// How long one refresh keeps starting per-agent reads, so a library stops
-/// soon after its pane is gone and never holds its worker for minutes.
-pub const BUDGET: Duration = Duration::from_secs(10);
+/// soon after its view is closed and never holds its worker for minutes.
+const BUDGET: Duration = Duration::from_secs(10);
 
 /// The agents a refresh reads, in order, until the budget is spent or the
 /// read is no longer wanted.
@@ -414,7 +414,7 @@ pub enum Category {
 impl Category {
     /// The section of a policy that names `scopes`, none of them twice; a
     /// policy that names none is given to no one and has none.
-    pub fn of(scopes: &[Scope]) -> Option<Self> {
+    fn of(scopes: &[Scope]) -> Option<Self> {
         let any = |test: fn(&Scope) -> bool| scopes.iter().any(test);
         let every = |test: fn(&Scope) -> bool| scopes.iter().all(test);
         Some(if scopes.is_empty() {
@@ -718,14 +718,13 @@ struct Amendment {
 
 /// Why the amendments could not be listed: Backbone did not answer with
 /// them.
-pub const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
+const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
 /// Why: more than this view holds.
-pub const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
+const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
 /// Why: a list this version cannot read.
-pub const AMENDMENTS_UNREADABLE: &str =
-    "Agent Backbone listed amendments this version cannot read.";
+const AMENDMENTS_UNREADABLE: &str = "Agent Backbone listed amendments this version cannot read.";
 /// Why an opened amendment shows no text.
-pub const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
+const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
 
 /// The longest amendment name whose text is asked for; the service's
 /// names are at most 41 characters.
@@ -813,138 +812,6 @@ pub fn amendment_text(
         .filter(|read| read.name == name)
         .and_then(|read| read.text)
         .ok_or(AMENDMENT_UNREAD)
-}
-
-/// What each tag brings, from the agents, the store and the policies'
-/// scopes.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TagLibrary {
-    /// The configured agents.
-    pub agents: Vec<Member>,
-    /// The shared store.
-    pub store: Skills,
-    /// The policies given to every agent, by name.
-    pub global: Vec<String>,
-    /// Each tag's policies, by name.
-    pub tag_policy: BTreeMap<String, Vec<String>>,
-}
-
-/// One tag and what it brings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TagCard {
-    /// The tag; `all` is every agent.
-    pub tag: String,
-    /// How many agents carry it.
-    pub carriers: usize,
-    /// Store skills tagged with it.
-    pub skills: Vec<String>,
-    /// Policies it brings, in order.
-    pub policies: Vec<String>,
-}
-
-impl TagLibrary {
-    pub(super) fn read(api: &Api<'_>) -> Result<Self, &'static str> {
-        let agents = agents(api)?;
-        let store = Skills::decode(&api.get("/api/skills")?)?;
-        // Whom a policy is given to is on the policy: `all` is every agent,
-        // and a word that is no other scope is a tag.
-        #[derive(Deserialize)]
-        struct Listed {
-            name: String,
-            #[serde(default)]
-            scopes: Vec<String>,
-        }
-        let mut global = Vec::new();
-        let mut tag_policy: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let policies = items::<Listed>(&document(&api.get("/api/policies")?)?)?;
-        // A policy's name is kept once per scope that gives it.
-        if !super::bounded_groups(policies.iter().map(|policy| {
-            (
-                policy.scopes.len().max(1),
-                policy.name.len() + policy.scopes.iter().map(String::len).max().unwrap_or(0),
-            )
-        })) {
-            return Err(super::POLICY_LIMIT);
-        }
-        for policy in policies {
-            for scope in &policy.scopes {
-                let given = match Scope::of(scope) {
-                    Scope::All => &mut global,
-                    Scope::Tag(tag) => tag_policy.entry(tag).or_default(),
-                    _ => continue,
-                };
-                if !given.contains(&policy.name) {
-                    given.push(policy.name.clone());
-                }
-            }
-        }
-        Ok(Self {
-            agents,
-            store,
-            global,
-            tag_policy,
-        })
-    }
-
-    /// One card per tag: `all` first, then every other tag seen on an agent,
-    /// a skill or a policy, alphabetically.
-    pub fn cards(&self) -> Vec<TagCard> {
-        let by_tag = self.store.by_tag();
-        let carriers = tag_carriers(&self.agents);
-        let skills = |tag: &str| -> Vec<String> {
-            by_tag
-                .get(tag)
-                .into_iter()
-                .flatten()
-                .map(|skill| skill.name.clone())
-                .collect()
-        };
-        let mut cards = vec![TagCard {
-            tag: "all".into(),
-            carriers: self.agents.len(),
-            skills: skills("all"),
-            policies: std::iter::once("base".to_owned())
-                .chain(self.global.iter().cloned())
-                .collect(),
-        }];
-        let mut names: Vec<&str> = self
-            .agents
-            .iter()
-            .flat_map(|agent| &agent.tags)
-            .chain(self.store.items.iter().flat_map(|skill| &skill.tags))
-            .map(String::as_str)
-            .chain(self.tag_policy.keys().map(String::as_str))
-            .filter(|tag| *tag != "all" && !tag.starts_with("agent:"))
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        for tag in names {
-            cards.push(TagCard {
-                tag: tag.to_owned(),
-                carriers: carriers.get(tag).copied().unwrap_or(0),
-                skills: skills(tag),
-                policies: self.tag_policy.get(tag).cloned().unwrap_or_default(),
-            });
-        }
-        cards
-    }
-
-    /// Store skills given directly to agents by name, with how many agents.
-    pub fn direct(&self) -> Vec<(String, usize)> {
-        self.store
-            .items
-            .iter()
-            .map(|skill| {
-                let count = skill
-                    .tags
-                    .iter()
-                    .filter(|tag| tag.starts_with("agent:"))
-                    .count();
-                (skill.name.clone(), count)
-            })
-            .filter(|(_, count)| *count > 0)
-            .collect()
-    }
 }
 
 /// Count each agent once per tag for library grouping.

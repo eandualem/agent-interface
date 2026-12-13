@@ -8,8 +8,6 @@ use crate::profiles::{Connection, Identity};
 pub enum Data {
     /// Team observation from the originating connection.
     Team(super::Team),
-    /// Tag library from the originating connection.
-    Tags(Box<super::TagLibrary>),
     /// Policy library from the originating connection.
     Policies(Box<super::PolicyLibrary>),
     /// Skill catalog from the originating connection.
@@ -65,7 +63,6 @@ pub fn read_knowing(
     let observation = match request {
         Request::Members => Some(super::bound::Request::Members),
         Request::Team => Some(super::bound::Request::Team),
-        Request::Tags => Some(super::bound::Request::Tags),
         Request::Policies => Some(super::bound::Request::Policies),
         Request::Skills => Some(super::bound::Request::Skills),
         Request::Usage(range) => Some(super::bound::Request::Usage(*range)),
@@ -79,7 +76,6 @@ pub fn read_knowing(
             request: request.clone(),
             result: read.result.and_then(|data| match data {
                 super::Data::Team(team) => Ok(Data::Team(team)),
-                super::Data::Tags(tags) => Ok(Data::Tags(tags)),
                 super::Data::Policies(policies) => Ok(Data::Policies(policies)),
                 super::Data::Skills(skills) => Ok(Data::Skills(skills)),
                 super::Data::Usage(usage) => Ok(Data::Usage(usage)),
@@ -92,7 +88,6 @@ pub fn read_knowing(
     let result = match request {
         Request::Members
         | Request::Team
-        | Request::Tags
         | Request::Policies
         | Request::Skills
         | Request::Usage(_)

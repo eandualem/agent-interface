@@ -27,7 +27,7 @@ pub enum Origin {
 
 impl Origin {
     /// The share it was kept from, when it was.
-    pub fn share(&self) -> Option<(&Generation, &str)> {
+    pub(crate) fn share(&self) -> Option<(&Generation, &str)> {
         match self {
             Self::Share {
                 connection,

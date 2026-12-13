@@ -217,7 +217,7 @@ WSL directly. After installing a tool yourself inside WSL, choose **Check again*
 under the tools so setup finds it; it is there while Claude Code or Codex
 shows as not installed, and when setup could not read the profile's tools.
 
-After setup, add a tab with Ctrl+Shift+T, choose **Open terminal**, and run
+After setup, add a tab with Ctrl+Shift+T, choose **terminal**, and run
 `pwd`. Quit and reopen the app to check that the saved workspace and terminal
 reconnect. The terminals run inside that Ubuntu distribution. If no window
 appears, check

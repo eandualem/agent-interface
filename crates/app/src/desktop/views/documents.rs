@@ -711,16 +711,91 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     };
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
-        unlisted
-            .into_iter()
-            .map(|known| {
-                let read = content::newest_document(&connection, &known);
-                (known.document_id, read)
-            })
-            .collect::<Vec<_>>()
+        let is_refusal = |error: &content::Error| {
+            matches!(
+                error,
+                content::Error::Connection(
+                    agent_interface_roster::profiles::Error::BindingRequired
+                        | agent_interface_roster::profiles::Error::BindingMismatch,
+                )
+            )
+        };
+        if unlisted.len() <= 1 {
+            let mut refusal = None;
+            let results = unlisted
+                .into_iter()
+                .map(|known| {
+                    let read = content::newest_document(&connection, &known);
+                    if let Err(error) = &read
+                        && is_refusal(error)
+                    {
+                        refusal = Some(*error);
+                    }
+                    (known.document_id, read)
+                })
+                .collect::<Vec<_>>();
+            return (refusal, results);
+        }
+        // Bound parallel pin checks to 4 workers so pinned documents resolve
+        // in parallel without flooding the Backbone socket. Any worker seeing
+        // a binding refusal records it immediately and stops further reads.
+        let refusal = std::sync::Mutex::new(None::<content::Error>);
+        let workers = unlisted.len().min(4);
+        let chunk_size = unlisted.len().div_ceil(workers);
+        let results = std::thread::scope(|scope| {
+            let chunks: Vec<_> = unlisted.chunks(chunk_size).collect();
+            let handles: Vec<_> = chunks
+                .iter()
+                .copied()
+                .map(|chunk| {
+                    let conn = &connection;
+                    let refusal = &refusal;
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for known in chunk {
+                            if refusal.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                                break;
+                            }
+                            let read = content::newest_document(conn, known);
+                            if let Err(error) = &read
+                                && is_refusal(error)
+                            {
+                                let mut slot = refusal.lock().unwrap_or_else(|e| e.into_inner());
+                                if slot.is_none() {
+                                    *slot = Some(*error);
+                                }
+                                out.push((known.document_id.clone(), read));
+                                break;
+                            }
+                            out.push((known.document_id.clone(), read));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(unlisted.len());
+            for (chunk, handle) in chunks.into_iter().zip(handles) {
+                match handle.join() {
+                    Ok(part) => all.extend(part),
+                    Err(_) => {
+                        for known in chunk {
+                            all.push((
+                                known.document_id.clone(),
+                                Err(content::Error::Content(
+                                    agent_interface_roster::views::UNAVAILABLE,
+                                )),
+                            ));
+                        }
+                    }
+                }
+            }
+            all
+        });
+        let refusal = *refusal.lock().unwrap_or_else(|e| e.into_inner());
+        (refusal, results)
     });
     cx.spawn(async move |pane, cx| {
-        let reads = reads.await;
+        let (refusal, reads) = reads.await;
         let _ = pane.update(cx, |pane, cx| {
             // A check a list read has since replaced is dropped.
             if pane.reports.pin_check != Some(check) {
@@ -735,6 +810,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 check,
                 can_recheck,
             );
+            // A binding refusal anywhere in the batch invalidates the check:
+            // surface it immediately without forgetting pins or replaying.
+            if let Some(refusal) = refusal {
+                pane.error = Some(super::source::message(refusal));
+                if pane.visible.get() {
+                    cx.notify();
+                }
+                return;
+            }
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {
@@ -772,6 +856,7 @@ fn show_pins(pane: &mut ViewPane, shown: Vec<DocumentMetadata>, cx: &mut Context
 }
 
 pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
+    pane.reports.waiting.drop_links();
     let item = item(metadata);
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
@@ -1673,15 +1758,17 @@ mod tests {
             let doc = fixture_doc_41();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let rev_id = doc["id"].as_u64().unwrap();
-            let mut harness = BoundViewHarness::open(
+            let view = agent_interface_core::View {
+                kind: agent_interface_core::ViewKind::Reports,
+                agent: None,
+                section: None,
+                registration_id: None,
+                feed: Some(Section::Documents),
+            };
+            let mut harness = BoundViewHarness::open_configured(
                 "doc-open-link",
-                agent_interface_core::View::of(agent_interface_core::ViewKind::Reports),
+                view,
                 move |backbone| {
-                    backbone.route(
-                        "GET",
-                        "/api/decisions",
-                        FakeReply::ok(json!({ "items": [], "older": null })),
-                    );
                     backbone.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
@@ -1701,32 +1788,29 @@ mod tests {
                         FakeReply::ok(doc),
                     );
                 },
+                |pane, window, cx| {
+                    pane.occlude_web(true, cx);
+                    pane.open_on(
+                        Opening::Link(Link {
+                            title: "How the queue works".into(),
+                            target: Target::Document {
+                                document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
+                            },
+                            state: Default::default(),
+                        }),
+                        window,
+                        cx,
+                    );
+                },
                 cx,
             );
-            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Decisions(_))));
-
-            let since = harness.backbone.requests().len();
-            harness.update(|pane, window, cx| {
-                pane.occlude_web(true, cx);
-                pane.open_on(
-                    Opening::Link(Link {
-                        title: "How the queue works".into(),
-                        target: Target::Document {
-                            document_id: "019a7b2c5d107c3e9a412f6b8c0d1e23".into(),
-                        },
-                        state: Default::default(),
-                    }),
-                    window,
-                    cx,
-                );
-            });
             harness.drive_until_request(
-                since,
+                0,
                 "GET",
                 "/api/documents/019a7b2c5d107c3e9a412f6b8c0d1e23/revisions?limit=1",
             );
             harness.wait_until(|pane, _| {
-                if let Some(failure) = pane.reports.waiting.link_failure(pane.shown) {
+                if let Some(failure) = pane.reports.waiting.link_failure() {
                     panic!(
                         "link failed unexpectedly: {failure:?} (error={:?})",
                         pane.error
@@ -1734,12 +1818,20 @@ mod tests {
                 }
                 pane.reports.open.is_some()
             });
-            harness.drive_until_request(since, "GET", "/api/documents/41");
+            harness.drive_until_request(0, "GET", "/api/documents/41");
             harness.wait_until(|pane, _| {
                 pane.documents.loaded.as_ref().is_some_and(|m| m.id == 41)
                     && pane.documents.page().is_some()
             });
             harness.draw();
+            let requests = harness.backbone.requests();
+            assert!(
+                !requests.iter().any(|req| {
+                    req.path.starts_with("/api/decisions")
+                        || req.path.starts_with("/api/documents?")
+                }),
+                "a newly linked Documents pane must read neither decisions nor the documents list: {requests:?}"
+            );
 
             harness.finish();
         }

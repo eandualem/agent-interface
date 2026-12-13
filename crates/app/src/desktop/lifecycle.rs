@@ -1106,6 +1106,9 @@ impl Browser {
             attaching.view.read(cx).set_active(!self.window_hidden);
         }
         if self.window_hidden {
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(true, cx));
+            }
             for (view, _) in self.views.values() {
                 // Paused, keeping its native page for when it shows again.
                 view.read(cx).set_visible(false, false, cx);
@@ -1115,6 +1118,9 @@ impl Browser {
             }
             self.pause_quick(cx);
         } else {
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(false, cx));
+            }
             cx.notify();
         }
     }
@@ -1181,22 +1187,26 @@ impl Browser {
         }
     }
 
+    /// The tmux server of the shown workspace's own shells when it is a
+    /// profile's: its profile's server.
+    pub(super) fn profile_shells(&self) -> Option<std::path::PathBuf> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            workspace_profiles::Route::Bound(connection) => {
+                Some(connection.tmux_socket().to_owned())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
+        let profile_shells = self.profile_shells();
         let Some(layout) = &self.layout else {
             return;
         };
-        // A profile workspace's shells run on its profile's tmux server.
-        let profile_shells = layout.model().workspace().and_then(|space| {
-            match self.workspace_profiles.route(space) {
-                workspace_profiles::Route::Bound(connection) => {
-                    Some(connection.tmux_socket().to_owned())
-                }
-                _ => None,
-            }
-        });
         let previous = layout
             .model()
             .workspace()

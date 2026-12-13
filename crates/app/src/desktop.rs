@@ -71,6 +71,8 @@ mod launch;
 mod lifecycle;
 mod menu_actions;
 mod pane_open;
+#[cfg(test)]
+mod perf_pr2;
 mod render;
 #[cfg(test)]
 mod scenarios;
@@ -120,8 +122,8 @@ actions!(
 enum Beside {
     View(View),
     Session(Attachment),
-    /// The workspace pane, opening on this once its view appears.
-    Opening(views::Opening),
+    /// A Documents or Sheets pane opening on this link once its view appears.
+    Link(agent_interface_roster::views::decisions::Link),
 }
 
 struct EditingName {
@@ -433,8 +435,6 @@ struct ReconcileCache {
     retire_key: Option<(Option<u64>, u64)>,
     /// `(structure_rev, profiles_rev)` last reconciled with a `LeafIndex`.
     structure_key: Option<(u64, u64)>,
-    /// `(selection_rev, drag_visitor)` last checked for dropping hidden `Access` views.
-    selection_key: Option<(u64, Option<String>)>,
     /// `(structure_rev, profiles_rev, roster_sig)` last used for hidden terminals.
     hidden_terms_key: Option<(u64, u64, u64)>,
     /// `(structure_rev, profiles_rev, library_generation)` last used to refresh
@@ -594,6 +594,16 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
+    /// Whether the status row is its own editor.
+    row_editing: bool,
+    /// A press on a status row group's divider.
+    row_grip: Option<status::GripPress>,
+    /// The status row group unfolded last, which keeps its room longest.
+    row_peek: Option<quick::Group>,
+    /// The status row's groups folded only for want of room, as last drawn.
+    squeezed: Vec<quick::Group>,
+    /// How wide the status row was last drawn.
+    row_width: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -623,6 +633,11 @@ struct Browser {
     tabs_scroll: gpui::ScrollHandle,
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
+    /// Virtualized list state for `#agents` when the tree exceeds the visible
+    /// viewport cap (> 9 rows); preserves scroll position across status updates.
+    agents_list: Option<gpui::ListState>,
+    agents_list_virtual: bool,
+    agents_list_stage_mask: Vec<bool>,
     /// The tab or workspace a drag is over, and whether it lands after it.
     reorder_target: Option<(String, bool)>,
     /// A drop made while a save ran, applied when that save finishes.
@@ -685,6 +700,8 @@ struct Browser {
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
+    /// Cached shaped text widths for `status_bar()` folding decisions.
+    status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
     /// The quick views the status row opens over the panes.

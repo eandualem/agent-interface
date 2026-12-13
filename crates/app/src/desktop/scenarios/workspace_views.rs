@@ -3,16 +3,13 @@
 //!
 //! Contract fixtures referenced in this file:
 //! - `crates/roster/src/views/fixtures/document-summary.json`
-//! - `crates/roster/src/views/fixtures/agent-plans.json`
-//! - `crates/roster/src/views/fixtures/agent-plan.json`
 //! - `crates/roster/tests/fixtures/sheets-api.json`
-//! - `crates/roster/tests/fixtures/interactions/{summary,history,detail,state-spans}.json`
 //! - `crates/roster/src/profiles/peers/fixtures/{peer-overview,peer-reviews,peer-history,peer-shares,peer-share-keep-as}.json`
 //! - `crates/roster/tests/fixtures/swarms-integration.json`
 //!
-//! Note: inline payloads for `GET /api/responses?` and `GET /api/documents/{id}/revisions?limit=1`
-//! match `crates/roster/src/views/{reports,documents}.rs` directly because no upstream JSON
-//! fixture exists for those two list envelopes.
+//! Note: the inline payload for `GET /api/documents/{id}/revisions?limit=1`
+//! matches `crates/roster/src/views/documents.rs` directly because no upstream
+//! JSON fixture exists for that list envelope.
 
 use std::sync::{
     Arc,
@@ -37,19 +34,7 @@ use crate::desktop::views::Section;
 
 const DOCUMENT_SUMMARY_FIXTURE: &str =
     include_str!("../../../../roster/src/views/fixtures/document-summary.json");
-const AGENT_PLANS_FIXTURE: &str =
-    include_str!("../../../../roster/src/views/fixtures/agent-plans.json");
-const AGENT_PLAN_FIXTURE: &str =
-    include_str!("../../../../roster/src/views/fixtures/agent-plan.json");
 const SHEETS_API_FIXTURE: &str = include_str!("../../../../roster/tests/fixtures/sheets-api.json");
-const INTERACTIONS_SUMMARY_FIXTURE: &str =
-    include_str!("../../../../roster/tests/fixtures/interactions/summary.json");
-const INTERACTIONS_HISTORY_FIXTURE: &str =
-    include_str!("../../../../roster/tests/fixtures/interactions/history.json");
-const INTERACTIONS_DETAIL_FIXTURE: &str =
-    include_str!("../../../../roster/tests/fixtures/interactions/detail.json");
-const INTERACTIONS_SPANS_FIXTURE: &str =
-    include_str!("../../../../roster/tests/fixtures/interactions/state-spans.json");
 const PEER_OVERVIEW_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/peers/fixtures/peer-overview.json");
 const PEER_REVIEWS_FIXTURE: &str =
@@ -63,22 +48,15 @@ const PEER_SHARE_KEEP_AS_FIXTURE: &str =
 const SWARMS_INTEGRATION_FIXTURE: &str =
     include_str!("../../../../roster/tests/fixtures/swarms-integration.json");
 
-const BUILDER_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
-const DIRECTION_ID: &str = "019b0d4e000001017a108b203c40d5e6";
-const WORK_ID: &str = "019b0d4e000001027a108b203c40d5e6";
 const SHEET_ID: &str = "674071ef70e145c9ba59e9d4a9fae63a";
 const SECOND_TAB_ID: &str = "ae6e262b083c5562b8a279943bb70ec6";
-const INTERACTION_AGENT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const INTERACTION_DETAIL_ID: &str = "11111111111111111111111111111111";
-
 const PEER_ID: &str = "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
 const PEER_GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
 const KEPT_INCOMING_SHARE_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4d0e";
 
 /// Scenario 18:
-/// In bound `Browser`, open Responses (open unread record), Documents (open revision),
-/// Plans (zoom into work item), Sheets (open workbook + second tab), and Interactions
-/// (select agent + open detail); switch tabs and workspaces and return confirming each
+/// In bound `Browser`, open Documents (open revision) and Sheets (open workbook +
+/// second tab) in panes; switch tabs and workspaces and return confirming each
 /// view retains its open place, then leave back to empty-pane chooser.
 #[gpui::test]
 fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestAppContext) {
@@ -87,35 +65,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
     let backbone = FakeBackbone::start_with_tmux("views-place", Some(tmux_socket.clone()));
     route_default_backbone(&backbone);
 
-    // 1. Responses fixture routes (list + individual response detail).
-    let response_101 = json!({
-        "id": 101,
-        "author_name": "builder",
-        "author_id": BUILDER_ID,
-        "agent_name": "builder",
-        "created_at": "2026-12-05T15:00:00Z",
-        "conversation_id": "101",
-        "response": {
-            "question": "Is the release artifact ready?",
-            "answer": "Signed build passed verification.",
-            "action": "Ready to ship"
-        },
-        "superseded_by": null,
-        "blocks": [],
-        "part_of": null
-    });
-    backbone.route_prefix(
-        "GET",
-        "/api/responses?",
-        FakeReply::ok(json!({
-            "items": [response_101],
-            "has_more": false,
-            "next_before_id": null
-        })),
-    );
-    backbone.route("GET", "/api/responses/101", FakeReply::ok(&response_101));
-
-    // 2. Documents fixture routes.
+    // Documents fixture routes.
     let doc_detail: Value =
         serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
     let doc_list_item = json!({
@@ -145,19 +95,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
     );
 
-    // 3. Plans fixture routes.
-    backbone.route(
-        "GET",
-        "/api/agent-plans",
-        FakeReply::raw(200, AGENT_PLANS_FIXTURE),
-    );
-    backbone.route_prefix(
-        "GET",
-        &format!("/api/agent-plans/{BUILDER_ID}"),
-        FakeReply::raw(200, AGENT_PLAN_FIXTURE),
-    );
-
-    // 4. Sheets fixture routes (workbook + both tabs, matching requested `order=view`).
+    // Sheets fixture routes (workbook + both tabs, matching requested `order=view`).
     let sheets_fixture: Value =
         serde_json::from_str(SHEETS_API_FIXTURE).expect("sheets api fixture");
     let mut first_range = sheets_fixture["range"].clone();
@@ -195,28 +133,6 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         "GET",
         &format!("/api/sheets/{SHEET_ID}/tabs/{SECOND_TAB_ID}/range?"),
         FakeReply::ok(&second_range),
-    );
-
-    // 5. Interactions fixture routes.
-    backbone.route_prefix(
-        "GET",
-        "/api/interactions/summary?",
-        FakeReply::raw(200, INTERACTIONS_SUMMARY_FIXTURE),
-    );
-    backbone.route_prefix(
-        "GET",
-        "/api/interactions?",
-        FakeReply::raw(200, INTERACTIONS_HISTORY_FIXTURE),
-    );
-    backbone.route_prefix(
-        "GET",
-        "/api/interactions/state-spans?",
-        FakeReply::raw(200, INTERACTIONS_SPANS_FIXTURE),
-    );
-    backbone.route(
-        "GET",
-        &format!("/api/interactions/{INTERACTION_DETAIL_ID}"),
-        FakeReply::raw(200, INTERACTIONS_DETAIL_FIXTURE),
     );
 
     let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
@@ -310,55 +226,20 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
             .expect("tab and pane id");
         window
             .update(vcx, |browser, window, cx| {
-                assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+                let view = View {
+                    feed: Some(section),
+                    ..View::of(ViewKind::Reports)
+                };
+                assert!(browser.open_view(&pane_id, view, window, cx));
             })
             .expect("open Workspace view");
         wait_for_save(window, vcx);
-        let vp = window
-            .read_with(vcx, |browser, _| browser.views[pane_id.as_str()].0.clone())
-            .expect("ViewPane entity");
-        vp.update_in(vcx, |pane, window, cx| {
-            pane.open_section(section, window, cx);
-        });
         vcx.refresh().expect("draw section");
         (tab_id, pane_id)
     };
 
-    // --- Tab 1: Responses (open unread record 101) ---
-    let (resp_tab, resp_pane) = open_section_tab(true, "Responses", Section::Responses, &mut vcx);
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser
-            .views
-            .get(&resp_pane)
-            .is_some_and(|(vp, _)| vp.read(cx).shown_reports_count() == 1)
-    });
-    let resp_vp = window
-        .read_with(&vcx, |b, _| b.views[&resp_pane].0.clone())
-        .unwrap();
-    let resp_entity_id = resp_vp.entity_id();
-    let resp_cursor = backbone.request_cursor();
-    resp_vp.update(&mut vcx, |pane, cx| {
-        assert!(pane.open_first_report_for_test(cx));
-    });
-    wait_for_request(
-        &backbone,
-        &mut vcx,
-        resp_cursor,
-        "GET",
-        "/api/responses/101",
-    );
-    vcx.refresh().expect("draw opened response");
-    assert_eq!(
-        resp_vp.read_with(&vcx, |p, _| p.open_report_id()),
-        Some(101)
-    );
-    assert_eq!(
-        resp_vp.read_with(&vcx, |p, _| p.open_response_answer()),
-        Some("Signed build passed verification.".to_owned())
-    );
-
-    // --- Tab 2: Documents (open revision 41 and wait for served HTML body) ---
-    let (doc_tab, doc_pane) = open_section_tab(false, "Documents", Section::Documents, &mut vcx);
+    // --- Tab 1: Documents (open revision 41 and wait for served HTML body) ---
+    let (doc_tab, doc_pane) = open_section_tab(true, "Documents", Section::Documents, &mut vcx);
     wait_until(&mut vcx, window, |browser, cx| {
         browser
             .views
@@ -379,31 +260,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
                 .is_some_and(|html| html.contains("How the queue works"))
     });
 
-    // --- Tab 3: Plans (zoom into work item) ---
-    let (plan_tab, plan_pane) = open_section_tab(false, "Plans", Section::Plans, &mut vcx);
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser
-            .views
-            .get(&plan_pane)
-            .is_some_and(|(vp, _)| vp.read(cx).plans_ready(cx))
-    });
-    let plan_vp = window
-        .read_with(&vcx, |b, _| b.views[&plan_pane].0.clone())
-        .unwrap();
-    let plan_entity_id = plan_vp.entity_id();
-    plan_vp.update(&mut vcx, |pane, cx| {
-        pane.zoom_plan_work_for_test(BUILDER_ID, DIRECTION_ID, WORK_ID, cx);
-    });
-    wait_until(&mut vcx, window, |_, cx| {
-        plan_vp.read(cx).focused_plan_place(cx)
-            == Some((
-                BUILDER_ID.to_owned(),
-                Some(DIRECTION_ID.to_owned()),
-                Some(WORK_ID.to_owned()),
-            ))
-    });
-
-    // --- Tab 4: Sheets (open workbook, then switch tabs on the open workbook) ---
+    // --- Tab 2: Sheets (open workbook, then switch tabs on the open workbook) ---
     let (sheet_tab, sheet_pane) = open_section_tab(false, "Sheets", Section::Sheets, &mut vcx);
     wait_until(&mut vcx, window, |browser, cx| {
         browser
@@ -433,41 +290,8 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
             == Some((SHEET_ID.to_owned(), SECOND_TAB_ID.to_owned()))
     });
 
-    // --- Tab 5: Interactions (select agent + open detail and wait for loaded body) ---
-    let (inter_tab, inter_pane) =
-        open_section_tab(false, "Interactions", Section::Interactions, &mut vcx);
-    wait_until(&mut vcx, window, |browser, cx| {
-        browser
-            .views
-            .get(&inter_pane)
-            .is_some_and(|(vp, _)| vp.read(cx).interactions_ready(cx))
-    });
-    let inter_vp = window
-        .read_with(&vcx, |b, _| b.views[&inter_pane].0.clone())
-        .unwrap();
-    let inter_entity_id = inter_vp.entity_id();
-    inter_vp.update(&mut vcx, |pane, cx| {
-        pane.open_interaction_agent_for_test(INTERACTION_AGENT_ID, cx);
-    });
-    wait_until(&mut vcx, window, |_, cx| {
-        inter_vp.read(cx).interactions_has_history(cx)
-    });
-    inter_vp.update(&mut vcx, |pane, cx| {
-        pane.open_interaction_detail_for_test(INTERACTION_DETAIL_ID, cx);
-    });
-    wait_until(&mut vcx, window, |_, cx| {
-        let p = inter_vp.read(cx);
-        p.open_interaction_place(cx)
-            == (
-                Some(INTERACTION_AGENT_ID.to_owned()),
-                Some(INTERACTION_DETAIL_ID.to_owned()),
-            )
-            && p.open_interaction_detail_body(cx).as_deref()
-                == Some("Illustrative fixture: inspect the test change.")
-    });
-
     // --- Switch across workspace ("Notes") and back via real Browser shortcuts,
-    //     then cycle through all 5 tabs via real NextTab shortcut ---
+    //     then cycle through both tabs via real NextTab shortcut ---
     let focus_nav = |vcx: &mut gpui::VisualTestContext| {
         window
             .update(vcx, |browser, window, cx| {
@@ -533,34 +357,8 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
     // Re-lookup every live ViewPane from `browser.views` after returning to each
     // tab, confirming the exact EntityId was retained (not recreated) AND its open
     // place + loaded reader content stayed intact.
-    step_to_tab(&resp_tab, &mut vcx);
-    let live_resp_vp = window
-        .read_with(&vcx, |browser, cx| {
-            let (vp, _) = browser
-                .views
-                .get(&resp_pane)
-                .expect("Responses ViewPane retained in browser.views");
-            assert_eq!(
-                vp.entity_id(),
-                resp_entity_id,
-                "Responses ViewPane must be retained, not recreated"
-            );
-            let p = vp.read(cx);
-            assert_eq!(
-                p.open_report_id(),
-                Some(101),
-                "Responses must retain its open record across workspace/tab switches"
-            );
-            assert_eq!(
-                p.open_response_answer().as_deref(),
-                Some("Signed build passed verification.")
-            );
-            vp.clone()
-        })
-        .expect("check retained Responses ViewPane");
-
     step_to_tab(&doc_tab, &mut vcx);
-    window
+    let live_doc_vp = window
         .read_with(&vcx, |browser, cx| {
             let (vp, _) = browser
                 .views
@@ -582,32 +380,9 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
                     .is_some_and(|html| html.contains("How the queue works")),
                 "Documents must retain its served HTML body across workspace/tab switches"
             );
+            vp.clone()
         })
         .expect("check retained Documents ViewPane");
-
-    step_to_tab(&plan_tab, &mut vcx);
-    window
-        .read_with(&vcx, |browser, cx| {
-            let (vp, _) = browser
-                .views
-                .get(&plan_pane)
-                .expect("Plans ViewPane retained in browser.views");
-            assert_eq!(
-                vp.entity_id(),
-                plan_entity_id,
-                "Plans ViewPane must be retained, not recreated"
-            );
-            assert_eq!(
-                vp.read(cx).focused_plan_place(cx),
-                Some((
-                    BUILDER_ID.to_owned(),
-                    Some(DIRECTION_ID.to_owned()),
-                    Some(WORK_ID.to_owned()),
-                )),
-                "Plans must retain zoomed work item across workspace/tab switches"
-            );
-        })
-        .expect("check retained Plans ViewPane");
 
     step_to_tab(&sheet_tab, &mut vcx);
     window
@@ -629,35 +404,6 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         })
         .expect("check retained Sheets ViewPane");
 
-    step_to_tab(&inter_tab, &mut vcx);
-    window
-        .read_with(&vcx, |browser, cx| {
-            let (vp, _) = browser
-                .views
-                .get(&inter_pane)
-                .expect("Interactions ViewPane retained in browser.views");
-            assert_eq!(
-                vp.entity_id(),
-                inter_entity_id,
-                "Interactions ViewPane must be retained, not recreated"
-            );
-            let p = vp.read(cx);
-            assert_eq!(
-                p.open_interaction_place(cx),
-                (
-                    Some(INTERACTION_AGENT_ID.to_owned()),
-                    Some(INTERACTION_DETAIL_ID.to_owned()),
-                ),
-                "Interactions must retain selected agent and detail across workspace/tab switches"
-            );
-            assert_eq!(
-                p.open_interaction_detail_body(cx).as_deref(),
-                Some("Illustrative fixture: inspect the test change."),
-                "Interactions must retain loaded detail body without error"
-            );
-        })
-        .expect("check retained Interactions ViewPane");
-
     // --- Each Workspace pane saves the feed it shows, so it reopens there ---
     let saved_feed = |vcx: &mut gpui::VisualTestContext| {
         wait_for_save(window, vcx);
@@ -666,20 +412,20 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
             .iter()
             .flat_map(|space| &space.tabs)
             .flat_map(|tab| tab.tree.leaves())
-            .find(|leaf| leaf.id == resp_pane)
+            .find(|leaf| leaf.id == doc_pane)
             .and_then(|leaf| leaf.view.clone())
             .expect("saved Workspace pane")
             .feed
     };
-    assert_eq!(saved_feed(&mut vcx), Some(Section::Responses));
-    step_to_tab(&resp_tab, &mut vcx);
-    live_resp_vp.update_in(&mut vcx, |pane, window, cx| {
-        pane.open_section(Section::Plans, window, cx)
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Documents));
+    step_to_tab(&doc_tab, &mut vcx);
+    live_doc_vp.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_section(Section::Sheets, window, cx)
     });
-    assert_eq!(saved_feed(&mut vcx), Some(Section::Plans));
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Sheets));
 
     // --- Leave back to the empty-pane chooser ---
-    live_resp_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));
+    live_doc_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));
     wait_for_save(window, &mut vcx);
     window
         .read_with(&vcx, |browser, _| {
@@ -692,7 +438,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
                 .expect("pane exists");
             assert!(leaf.empty, "leaving view must return pane to empty chooser");
             assert!(leaf.view.is_none());
-            assert!(!browser.views.contains_key(&resp_pane));
+            assert!(!browser.views.contains_key(&doc_pane));
         })
         .expect("verify pane returned to chooser");
 
@@ -710,7 +456,7 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
     window
         .read_with(&vcx, |browser, cx| {
             assert_eq!(
-                browser.new_panes[&resp_pane].0.read(cx).query_for_test(),
+                browser.new_panes[&doc_pane].0.read(cx).query_for_test(),
                 "que"
             );
         })
@@ -1800,5 +1546,211 @@ fn no_chat_under_a_quick_view_counts_as_read_but_one_in_it_does(cx: &mut TestApp
             .expect("close the quick view");
         assert!(!covered(&behind, &mut vcx));
     }
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profiles(
+    cx: &mut TestAppContext,
+) {
+    use crate::desktop::quick::Quick;
+
+    let backbone = FakeBackbone::start("quick-draft-retain");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+
+    // Add an unbound workspace beside the bound one.
+    let bound_ws_id = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspace()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            proposed.add_workspace("Scratch".into());
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("add Scratch workspace");
+    wait_for_save(window, &mut vcx);
+    let scratch_ws_id = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.name == "Scratch")
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+
+    // Open Interactions (with an unsent conversation draft) and Usage (without drafts).
+    let interactions_pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.open_quick(Quick::Interactions, window, cx);
+            let pane = browser.quick.shown().expect("Interactions shown");
+            assert!(pane.update(cx, |pane, cx| {
+                pane.open_interaction_draft_for_test("msg-1", "unsent reply", window, cx)
+            }));
+            pane
+        })
+        .expect("open quick views and enter draft");
+    vcx.refresh().expect("draw Interactions with draft");
+
+    // Switch to the unbound Scratch workspace: quick views close and stop reading,
+    // Usage is dropped, while Interactions stays parked hidden for its bound connection.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch");
+    vcx.refresh().expect("draw Scratch");
+    window
+        .read_with(&vcx, |browser, cx| {
+            assert!(browser.quick.open().is_none());
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert!(!browser.quick.keeps(Quick::Usage));
+            assert_eq!(browser.quick.parked_count(), 1);
+            assert!(!interactions_pane.read(cx).visibility().get());
+        })
+        .expect("verify parked state on Scratch");
+
+    // Switch back to the bound workspace: Interactions restores with its exact draft,
+    // whereas Usage (no unfinished conversations) was not retained.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&bound_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch back to bound workspace");
+    vcx.refresh().expect("draw bound workspace");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            assert!(!browser.quick.keeps(Quick::Usage));
+            browser.open_quick(Quick::Interactions, window, cx);
+            let restored = browser.quick.shown().expect("Interactions restored");
+            assert_eq!(restored, interactions_pane);
+            assert_eq!(
+                restored.read(cx).interaction_draft_for_test(cx).as_deref(),
+                Some("unsent reply")
+            );
+        })
+        .expect("verify restored draft");
+
+    // If the parked view's unfinished work clears while parked (e.g. an in-flight
+    // send finishes without a redraw), returning to the workspace prunes it
+    // instead of restoring an empty view.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch for cleared-draft check");
+    vcx.refresh().expect("park Interactions on Scratch");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            assert_eq!(browser.quick.parked_count(), 1);
+            interactions_pane.update(cx, |pane, cx| {
+                assert!(pane.open_interaction_draft_for_test("msg-1", "", window, cx));
+            });
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&bound_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("clear draft while parked and switch back");
+    vcx.refresh().expect("draw bound workspace after clear");
+    window
+        .read_with(&vcx, |browser, _| {
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert_eq!(browser.quick.parked_count(), 0);
+        })
+        .expect("cleared parked view was not restored");
+
+    // Re-enter a draft and confirm expiring the bound workspace's connection
+    // also discards the parked view.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Interactions, window, cx);
+            let pane = browser.quick.shown().expect("Interactions reopened");
+            assert!(pane.update(cx, |pane, cx| {
+                pane.open_interaction_draft_for_test("msg-1", "unsent reply 2", window, cx)
+            }));
+        })
+        .expect("re-enter draft");
+    let conn_key = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .quick_connection()
+                .expect("bound connection")
+                .connection_key()
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch again");
+    vcx.refresh().expect("draw Scratch again");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.workspace_profiles.expire_connection(&conn_key);
+            cx.notify();
+        })
+        .expect("expire connection");
+    vcx.refresh().expect("prune parked views");
+    window
+        .read_with(&vcx, |browser, _| {
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert_eq!(browser.quick.parked_count(), 0);
+        })
+        .expect("verify pruned");
     close_browser(window, &mut vcx);
 }

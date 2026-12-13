@@ -1,0 +1,11 @@
+{
+  "detail": {
+    "code": "forbidden",
+    "message": "Open Agent Interface on the profile home machine to set up GitHub.",
+    "reason": "home_only",
+    "home_machine": {
+      "id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "name": "laptop"
+    }
+  }
+}

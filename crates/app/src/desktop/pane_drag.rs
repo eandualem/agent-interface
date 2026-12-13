@@ -426,10 +426,6 @@ impl Browser {
 
     /// The panes the content area draws: the selected tab's, and a pane
     /// carried into it from another tab.
-    pub(super) fn drag_visitor(&self) -> Option<&str> {
-        self.pane_drag.as_ref().and_then(Drag::visitor)
-    }
-
     pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_core::Leaf> {
         // A draft's panes stand in place of the selected tab's.
         let mut leaves: Vec<_> = self

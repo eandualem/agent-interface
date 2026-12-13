@@ -158,6 +158,7 @@ impl Browser {
             focus,
             focus_changed,
             accessibility_active: window.is_a11y_active(),
+            display_scale: window.scale_factor(),
             terminals: &self.terminals,
             views: &self.views,
             new_panes: &self.new_panes,

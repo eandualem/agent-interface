@@ -59,8 +59,22 @@ impl Browser {
                 .as_ref()
                 .is_some_and(|layout| layout.model().pane().is_some())
         });
+        // A split starts where the pane beside it is, as its creation does:
+        // where it was saved until its shell says where it is now.
+        let beside = split
+            .and_then(|_| self.layout.as_ref()?.model().pane())
+            .cloned();
+        let cwd = beside
+            .as_ref()
+            .and_then(|leaf| leaf.cwd.clone())
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or(cwd);
+        let leaf = Leaf::new(cwd, true);
+        if let Some(beside) = beside.filter(|leaf| leaf.runs_terminal()) {
+            self.follow_beside(beside, leaf.id.clone(), cx);
+        }
         self.draft = Some(Draft {
-            leaf: Leaf::new(cwd, true),
+            leaf,
             split,
             target: target.clone(),
         });
@@ -80,6 +94,70 @@ impl Browser {
             window.focus(focus, cx);
         }
         cx.notify();
+    }
+
+    /// Read where the shell of `beside` is now, off the UI thread, and show
+    /// it on draft `pane`'s terminal row while that draft is open.
+    fn follow_beside(&self, beside: Leaf, pane: String, cx: &mut Context<Self>) {
+        let (profile_shells, directory) = (self.profile_shells(), self.directory.clone());
+        let bound = profile_shells.is_some();
+        let read = cx.background_executor().spawn(async move {
+            super::layout_edit::live_directory(
+                &beside,
+                profile_shells.as_deref(),
+                directory.as_deref(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(cwd) = read.await.filter(|cwd| !cwd.is_empty()) else {
+                return;
+            };
+            let _ = this.update(cx, |browser, cx| {
+                let Some(draft) = browser.draft.as_mut().filter(|draft| draft.leaf.id == pane)
+                else {
+                    return;
+                };
+                draft.leaf.cwd = Some(cwd.clone());
+                // A bound shell in "/" starts in the profile's home: no
+                // folder is shown for it, nor the one read before.
+                if bound && cwd == "/" {
+                    if let Some((chooser, _)) = browser.new_panes.get(&pane) {
+                        chooser.update(cx, |chooser, cx| {
+                            chooser.ask_folder(cwd);
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
+                browser.fill_folder(&pane, cwd, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Show `cwd` with its branch on pane `pane`'s terminal row, read off
+    /// the UI thread: a folder on a slow disk must not hold the window.
+    pub(super) fn fill_folder(&self, pane: &str, cwd: String, cx: &mut Context<Self>) {
+        let Some((chooser, _)) = self.new_panes.get(pane) else {
+            return;
+        };
+        chooser.update(cx, |chooser, cx| {
+            chooser.ask_folder(cwd.clone());
+            cx.notify();
+        });
+        let chooser = chooser.downgrade();
+        let line = cx.background_executor().spawn({
+            let cwd = cwd.clone();
+            async move { super::new_pane::folder_line(&cwd, std::env::home_dir().as_deref()) }
+        });
+        cx.spawn(async move |_, cx| {
+            let line = line.await;
+            let _ = chooser.update(cx, |chooser, cx| {
+                chooser.set_folder(&cwd, line);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Drop the draft; the first tab's stays while its workspace has none.
@@ -188,9 +266,6 @@ impl Browser {
         match event {
             NewPaneEvent::Dismiss => {
                 self.drop_draft(cx);
-            }
-            NewPaneEvent::Settings => {
-                window.dispatch_action(Box::new(super::OpenSettings), cx);
             }
             // Another save first: the draft waits for a choice after it.
             // Once chosen, or once its save has moved the selection, it

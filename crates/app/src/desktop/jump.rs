@@ -338,8 +338,11 @@ impl Browser {
             Target::Connections(target) => {
                 self.open_connections(Some(&target), None, false, window, cx);
             }
+            // Access is the status row's quick view.
             Target::Access(target) => {
-                self.open_access(&target, window, cx);
+                if self.creation_is_current(&target) {
+                    self.open_quick(super::quick::Quick::Access, window, cx);
+                }
             }
             Target::NewWorkspace => self.begin_workspace(window, cx),
             Target::Settings => cx.defer(super::settings_window::show),

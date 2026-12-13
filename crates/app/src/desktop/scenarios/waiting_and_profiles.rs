@@ -14,10 +14,9 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     profiles::presence::PresenceState, views::decisions::Target as DecisionTarget,
 };
@@ -32,9 +31,9 @@ use super::{
 use crate::desktop::{
     agent_status::AgentState,
     join_requests,
+    quick::Quick,
     settings_window::SettingsWindow,
     tests::{FakeBackbone, FakeReply, write_test_script},
-    views::Section,
     workspace_profiles::Route,
 };
 
@@ -72,7 +71,7 @@ fn submit_shortcut_text() -> &'static str {
 /// Scenario 13:
 /// `FakeBackbone` serves pending machine join requests (from `join-requests.json`
 /// fixture) -> Browser marks bound workspace slot as needing attention ->
-/// Waiting on You (open on `Section::Waiting`) renders join-request cards via
+/// the Waiting on You quick view renders join-request cards via
 /// `join_requests::card_summary` (shared with `join_requests::card()`) showing
 /// machine name, expiry, and SHA256 fingerprint -> Approve and Deny send matching
 /// POSTs with distinct `X-Backbone-Request-ID` headers, remove cards atomically,
@@ -171,25 +170,11 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     });
 
     // Open Waiting on You in Browser so cards render with machine name, expiry, and SHA256 fingerprint.
-    let pane_id = window
-        .read_with(&vcx, |browser, _| {
-            browser
-                .layout
-                .as_ref()
-                .unwrap()
-                .model()
-                .pane()
-                .unwrap()
-                .id
-                .clone()
-        })
-        .expect("pane id");
     window
         .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+            browser.open_quick(Quick::Decisions, window, cx);
         })
         .expect("open Waiting on You");
-    wait_for_save(window, &mut vcx);
     vcx.refresh()
         .expect("draw Waiting on You with join requests");
 
@@ -271,9 +256,9 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
 }
 
 /// Scenario 14:
-/// Open Waiting on You in Browser, pick an option on a decision, follow the
-/// linked Document source loaded from `decisions.json`, return to Waiting on You
-/// confirming the unsent draft stayed intact, then submit via simulated
+/// Open the Waiting on You quick view, pick an option on a decision, follow the
+/// linked Document source loaded from `decisions.json` into the empty pane,
+/// reopen Waiting on You confirming the unsent draft stayed intact, then submit via simulated
 /// Cmd-Enter/Ctrl-Enter so the closed decision leaves the queue.
 #[gpui::test]
 fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
@@ -366,21 +351,22 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         .expect("pane id");
     window
         .update(&mut vcx, |browser, window, cx| {
-            assert!(browser.open_view(&pane_id, View::of(ViewKind::Reports), window, cx));
+            browser.open_quick(Quick::Decisions, window, cx);
         })
         .expect("open Waiting on You");
-    wait_for_save(window, &mut vcx);
 
     wait_until(&mut vcx, window, |browser, cx| {
-        browser.views.get(&pane_id).is_some_and(|(vp, _)| {
+        browser.quick.shown().is_some_and(|vp| {
             vp.read(cx)
                 .waiting_decision_ids()
                 .is_some_and(|ids| ids.iter().any(|id| id == DECISION_BUILDS))
         })
     });
     let view_pane = window
-        .read_with(&vcx, |browser, _| browser.views[&pane_id].0.clone())
-        .expect("Waiting on You ViewPane");
+        .read_with(&vcx, |browser, _| {
+            browser.quick.shown().expect("quick view")
+        })
+        .expect("Waiting on You quick view");
 
     // Pick an option on the first decision.
     view_pane.update(&mut vcx, |pane, cx| {
@@ -417,30 +403,39 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", &rev_path);
     wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", "/api/documents/41");
 
-    // Verify the linked Document opened and served its body in Documents.
-    wait_until(&mut vcx, window, |_, cx| {
-        let p = view_pane.read(cx);
-        p.open_document_id() == Some(41) && p.open_document_served_html().is_some()
+    // The linked Document opens in the empty pane, and the quick view closes.
+    wait_for_save(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.quick.open().is_none()
+            && browser.views.get(&pane_id).is_some_and(|(vp, _)| {
+                let p = vp.read(cx);
+                p.open_document_id() == Some(41) && p.open_document_served_html().is_some()
+            })
     });
+    let doc_pane = window
+        .read_with(&vcx, |browser, _| browser.views[&pane_id].0.clone())
+        .expect("Documents pane");
     assert_eq!(
-        view_pane.read_with(&vcx, |p, _| p.open_document_title()),
+        doc_pane.read_with(&vcx, |p, _| p.open_document_title()),
         Some("How the queue works".to_owned())
     );
 
     // Return to Waiting on You and confirm the unsent draft stayed intact.
-    view_pane.update_in(&mut vcx, |pane, window, cx| {
-        pane.open_section(Section::Waiting, window, cx);
-    });
-    wait_until(&mut vcx, window, |_, cx| {
-        view_pane
-            .read(cx)
-            .waiting_decision_ids()
-            .is_some_and(|ids| ids.iter().any(|id| id == DECISION_BUILDS))
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+        })
+        .expect("reopen Waiting on You");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser
+            .quick
+            .shown()
+            .is_some_and(|vp| vp == view_pane && vp.read(cx).waiting_decision_ids().is_some())
     });
     assert_eq!(
         view_pane.read_with(&vcx, |p, _| p.waiting_pick_option(DECISION_BUILDS)),
         Some(OPTION_RESUME.to_owned()),
-        "unsent decision draft must survive navigating to linked Document and back"
+        "unsent decision draft must survive opening the linked Document and coming back"
     );
 
     // Submit via real simulated shortcut (Cmd-Enter / Ctrl-Enter) through Browser's key router.
@@ -1121,6 +1116,184 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
             );
         })
         .expect("check Workspace B presence");
+
+    two.close();
+}
+
+/// Switching to a workspace on another profile parks Waiting on You while it
+/// holds unsent answers or an unconfirmed submission, restoring both the draft
+/// and the original submission `X-Backbone-Request-ID` when returning. Once the
+/// retry succeeds and no unsent work remains, leaving again drops the view.
+#[gpui::test]
+fn switching_profiles_retains_decisions_answers_and_unconfirmed_retry(cx: &mut TestAppContext) {
+    let open_decisions: Value =
+        serde_json::from_str(DECISIONS_FIXTURE).expect("parse decisions.json");
+    let actions: Value =
+        serde_json::from_str(DECISION_ACTIONS_FIXTURE).expect("parse decision-actions.json");
+    let accepted = actions["submit"]["response"]["results"][0].clone();
+    let mut after_submit = open_decisions.clone();
+    after_submit["items"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|item| item["decision_id"] != DECISION_BUILDS);
+    let answered = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let mut two = TwoProfileBrowser::start_without_tmux(
+        "dec-park-a",
+        "dec-park-b",
+        |a| {
+            let open_decisions = open_decisions.clone();
+            let after_submit = after_submit.clone();
+            let answered_get = Arc::clone(&answered);
+            a.route_fn("GET", "/api/decisions", move |_| {
+                if answered_get.load(Ordering::Acquire) {
+                    FakeReply::ok(after_submit.clone())
+                } else {
+                    FakeReply::ok(open_decisions.clone())
+                }
+            });
+            let answered_post = Arc::clone(&answered);
+            let attempts_post = Arc::clone(&attempts);
+            let accepted = accepted.clone();
+            a.route_fn("POST", "/api/decisions/answers", move |_| {
+                if attempts_post.fetch_add(1, Ordering::AcqRel) == 0 {
+                    FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } }))
+                } else {
+                    answered_post.store(true, Ordering::Release);
+                    FakeReply::ok(json!({ "results": [accepted.clone()] }))
+                }
+            });
+        },
+        |_b| {},
+        cx,
+    );
+    let ws_a = two.workspace_a.clone();
+    let ws_b = two.workspace_b.clone();
+
+    // Open Waiting on You on Profile A and pick an answer.
+    let decisions_pane = two
+        .window
+        .update(&mut two.vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+            browser.quick.shown().expect("Waiting on You shown")
+        })
+        .expect("open Waiting on You");
+    wait_until(&mut two.vcx, two.window, |_, cx| {
+        decisions_pane
+            .read(cx)
+            .waiting_decision_ids()
+            .is_some_and(|ids| ids.iter().any(|id| id == DECISION_BUILDS))
+    });
+    two.window
+        .update(&mut two.vcx, |_, _, cx| {
+            decisions_pane.update(cx, |pane, cx| {
+                pane.pick_decision_option_for_test(DECISION_BUILDS, 2, OPTION_RESUME, cx);
+            });
+        })
+        .expect("pick decision option");
+    two.vcx.refresh().expect("draw picked option");
+
+    // Switch to Profile B: Waiting on You closes and parks hidden with the unsent answer.
+    two.select_workspace(&ws_b);
+    two.window
+        .read_with(&two.vcx, |browser, cx| {
+            assert!(browser.quick.open().is_none());
+            assert!(!browser.quick.keeps(Quick::Decisions));
+            assert_eq!(browser.quick.parked_count(), 1);
+            assert!(!decisions_pane.read(cx).visibility().get());
+        })
+        .expect("verify parked with unsent answer");
+
+    // Return to Profile A: Waiting on You restores the exact pane and picked option.
+    two.select_workspace(&ws_a);
+    two.window
+        .update(&mut two.vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+            let restored = browser.quick.shown().expect("Waiting on You restored");
+            assert_eq!(restored, decisions_pane);
+            assert_eq!(
+                restored.read(cx).waiting_pick_option(DECISION_BUILDS),
+                Some(OPTION_RESUME.to_owned())
+            );
+            if let Some(focus) = browser.navigation.clone() {
+                window.focus(&focus, cx);
+            }
+        })
+        .expect("reopen restored Waiting on You");
+    two.vcx.refresh().expect("draw focused Waiting on You");
+
+    // First submission returns 500 -> becomes an unconfirmed retry batch.
+    let first_cursor = two.backbone_a.request_cursor();
+    two.vcx.simulate_keystrokes(submit_shortcut_text());
+    let first_post = wait_for_request(
+        &two.backbone_a,
+        &mut two.vcx,
+        first_cursor,
+        "POST",
+        "/api/decisions/answers",
+    );
+    let first_request_id = first_post
+        .header("x-backbone-request-id")
+        .expect("X-Backbone-Request-ID header on first try")
+        .to_owned();
+    wait_until(&mut two.vcx, two.window, |_, cx| {
+        let p = decisions_pane.read(cx);
+        !p.waiting_is_sending() && p.waiting_has_unconfirmed()
+    });
+
+    // Switch to Profile B and back: the unconfirmed retry batch must survive intact.
+    two.select_workspace(&ws_b);
+    two.window
+        .read_with(&two.vcx, |browser, _| {
+            assert_eq!(browser.quick.parked_count(), 1);
+        })
+        .expect("verify parked with unconfirmed retry");
+    two.select_workspace(&ws_a);
+    two.window
+        .update(&mut two.vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+            let restored = browser.quick.shown().expect("Waiting on You restored");
+            assert_eq!(restored, decisions_pane);
+            assert!(restored.read(cx).waiting_has_unconfirmed());
+            if let Some(focus) = browser.navigation.clone() {
+                window.focus(&focus, cx);
+            }
+        })
+        .expect("reopen Waiting on You for retry");
+    two.vcx.refresh().expect("draw unconfirmed Waiting on You");
+
+    // Retry submission sends the exact same X-Backbone-Request-ID and payload.
+    let retry_cursor = two.backbone_a.request_cursor();
+    two.vcx.simulate_keystrokes(submit_shortcut_text());
+    let retry_post = wait_for_request(
+        &two.backbone_a,
+        &mut two.vcx,
+        retry_cursor,
+        "POST",
+        "/api/decisions/answers",
+    );
+    assert_eq!(
+        retry_post.header("x-backbone-request-id"),
+        Some(first_request_id.as_str()),
+        "retrying after switching profiles must keep the original request ID"
+    );
+    assert_eq!(retry_post.json(), first_post.json());
+    wait_until(&mut two.vcx, two.window, |_, cx| {
+        let p = decisions_pane.read(cx);
+        !p.waiting_is_sending()
+            && !p.waiting_has_unconfirmed()
+            && p.waiting_sent_summary().is_some()
+    });
+
+    // Once settled with no remaining unsent work, switching profiles drops Waiting on You.
+    two.select_workspace(&ws_b);
+    two.window
+        .read_with(&two.vcx, |browser, _| {
+            assert_eq!(browser.quick.parked_count(), 0);
+            assert!(!browser.quick.keeps(Quick::Decisions));
+        })
+        .expect("settled Waiting on You is not parked");
 
     two.close();
 }

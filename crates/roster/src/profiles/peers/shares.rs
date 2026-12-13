@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 
 /// What a keep says when Agent Backbone had no room for another Document or
 /// Sheet and gave no reason of its own.
-pub const NO_ROOM: &str =
+pub(crate) const NO_ROOM: &str =
     "Agent Backbone has no room for another document or sheet. Make room, then keep it again.";
 
 /// What a keep as a Sheet says when the agent named is not registered here.
-pub const NO_AGENT: &str = "That agent is not registered on this profile any more.";
+pub(crate) const NO_AGENT: &str = "That agent is not registered on this profile any more.";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

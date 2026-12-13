@@ -70,7 +70,6 @@ impl Source {
             .result
             .map(|data| match data {
                 content::Data::Team(team) => views::Data::Team(team),
-                content::Data::Tags(tags) => views::Data::Tags(tags),
                 content::Data::Policies(policies) => views::Data::Policies(policies),
                 content::Data::Skills(skills) => views::Data::Skills(skills),
                 content::Data::Usage(usage) => views::Data::Usage(usage),

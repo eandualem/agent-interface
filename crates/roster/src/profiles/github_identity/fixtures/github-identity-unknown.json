@@ -1,0 +1,14 @@
+{
+  "default_mode": "bot",
+  "default_choice": "auto",
+  "personal_token_stored": true,
+  "app_ready": false,
+  "app_state": "unknown",
+  "bot_login": "example-helper[bot]",
+  "problem": {
+    "code": "verification_failed",
+    "message": "GitHub could not confirm the App status. Try again."
+  },
+  "can_change_default": true,
+  "set_default": "PUT /api/github/identity"
+}

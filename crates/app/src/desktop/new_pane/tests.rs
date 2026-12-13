@@ -3,48 +3,25 @@
 use super::*;
 
 #[test]
-fn same_name_replacement_cannot_inherit_displayed_agent_selection() {
-    let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
-    let origin = Origin::Bound(connection);
-    let mut member = Member {
-        name: "worker".into(),
-        registration_id: Some("1234567890abcdef1234567890abcdef".into()),
-        ..Member::default()
-    };
-    let original = origin.agent_view(&member).unwrap();
-    let key = row_key(&Row::Pick(original.clone()));
-    member.registration_id = Some("abcdef1234567890abcdef1234567890".into());
-    let replacement = origin.agent_view(&member).unwrap();
-    assert!(
-        numbered_row(
-            std::slice::from_ref(&key),
-            1,
-            vec![Row::Pick(replacement.clone())]
-        )
-        .is_none()
-    );
-    let mut selected = Some(key);
-    let mut disarmed = false;
-    reconcile_selection(
-        &[Row::Pick(replacement)],
-        &mut selected,
-        &mut disarmed,
-        false,
-        |_| true,
-    );
-    assert!(selected.is_none() && disarmed);
-    member.registration_id = None;
-    assert!(origin.agent_view(&member).is_none());
-    member.registration_id = Some("invalid".into());
-    assert!(origin.agent_view(&member).is_none());
-    // A registration a profile accepts still opens no agent view without one.
-    member.registration_id = Some("abcdef1234567890abcdef1234567890".into());
-    assert!(origin.agent_view(&member).is_some());
-    assert!(
-        Origin::Standalone { socket: None }
-            .agent_view(&member)
-            .is_none()
-    );
+fn terminal_row_names_the_folder_under_home_and_its_branch() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("ws/app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let shown = |dir: &std::path::Path| folder_line(dir.to_str().unwrap(), Some(home.path()));
+    assert_eq!(shown(&repo.join("src")), "~/ws/app/src · main");
+    assert_eq!(shown(home.path()), "~");
+    // A detached head names no branch.
+    std::fs::write(repo.join(".git/HEAD"), "0123abcd\n").unwrap();
+    assert_eq!(shown(&repo), "~/ws/app");
+    // A submodule's `.git` names its git folder relative to itself.
+    let module = repo.join("vendor/lib");
+    std::fs::create_dir_all(repo.join(".git/modules/lib")).unwrap();
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join(".git"), "gitdir: ../../.git/modules/lib\n").unwrap();
+    std::fs::write(repo.join(".git/modules/lib/HEAD"), "ref: refs/heads/dev\n").unwrap();
+    assert_eq!(shown(&module), "~/ws/app/vendor/lib · dev");
 }
 
 #[test]
@@ -138,7 +115,7 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
         members_working: true,
         ..Default::default()
     };
-    let (shown, note) = first_agents(
+    let shown = first_agents(
         vec![
             agent_row("idle-1", AgentState::Idle, Default::default()),
             agent_row("waiter", AgentState::NeedsYou, Default::default()),
@@ -165,10 +142,6 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
     assert_eq!(
         shown_names,
         vec!["waiter", "worker", "idle-lifted", "idle-recent", "idle-1"]
-    );
-    assert_eq!(
-        note,
-        "1 needs you · 1 working · 5 others · type a name for the rest"
     );
 
     // Filtered agent_rows keeps matching descendants and opens only their ancestor path.
@@ -220,7 +193,7 @@ fn first_agents_prioritizes_urgent_lifted_and_recent_agents_and_opens_matching_a
     assert_eq!(folding(None, "", "right"), Some(true));
     assert_eq!(folding(None, "", "left"), Some(false));
     assert_eq!(folding(None, "q", "right"), None);
-    assert_eq!(folding(Some(Scope::More), "", "left"), None);
+    assert_eq!(folding(Some(Scope::Documents), "", "left"), None);
 }
 
 #[test]

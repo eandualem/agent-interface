@@ -2,7 +2,6 @@
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
-use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     Swarm, sheets,
     views::{
@@ -26,10 +25,6 @@ use super::NewPane;
 /// A group the prompt searches inside, named by the chip in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
-    /// The configuration and monitoring views.
-    More,
-    /// Choosing the agent for an agent view.
-    Agent,
     /// The profile's documents, newest first.
     Documents,
     /// The profile's sheets, newest first.
@@ -39,8 +34,6 @@ pub(super) enum Scope {
 impl Scope {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::More => MORE,
-            Self::Agent => "Agent",
             Self::Documents => "Documents",
             Self::Sheets => "Sheets",
         }
@@ -48,8 +41,6 @@ impl Scope {
 
     pub(super) fn placeholder(self) -> &'static str {
         match self {
-            Self::More => "Filter these views by name",
-            Self::Agent => "Filter agents by name",
             Self::Documents => "Filter documents by name or author",
             Self::Sheets => "Filter sheets by name or author",
         }
@@ -57,21 +48,19 @@ impl Scope {
 
     /// For a shelf of documents or sheets: the heading over its items, the
     /// word that finds them all, and the workspace view listing them in full.
-    pub(super) fn shelf(self) -> Option<(&'static str, &'static str, Section)> {
+    pub(super) fn shelf(self) -> (&'static str, &'static str, Section) {
         match self {
-            Self::Documents => Some(("DOCUMENTS", "documents", Section::Documents)),
-            Self::Sheets => Some(("SHEETS", "sheets", Section::Sheets)),
-            Self::More | Self::Agent => None,
+            Self::Documents => ("DOCUMENTS", "documents", Section::Documents),
+            Self::Sheets => ("SHEETS", "sheets", Section::Sheets),
         }
     }
 }
 
-/// The row that opens a terminal, and the one holding the other views.
+/// The row that opens a terminal.
 pub(super) const TERMINAL: &str = "Open terminal";
+/// The terminal's name in the listing.
+pub(super) const TERMINAL_NAME: &str = "terminal";
 pub(super) const TERMINAL_DESCRIPTION: &str = "a shell in this tab's folder";
-pub(super) const MORE: &str = "Configure & monitor";
-pub(super) const MORE_DESCRIPTION: &str =
-    "Policies, Skills, Tags, Access, Settings, Interactions, Activity, Usage, Team, Agent";
 
 /// How many rows a group shows under a search of everything, and how many
 /// agents that neither need you nor work the first screen lists.
@@ -80,7 +69,8 @@ pub(super) const QUIET_AGENTS: usize = 3;
 /// How many documents or sheets a search inside their shelf lists; the
 /// last row opens the whole table.
 pub(super) const SHELF_ROWS: usize = 50;
-/// How often the documents and sheets are read again while the chooser shows.
+/// How often the documents, sheets and agents' directions are read again
+/// while the chooser shows.
 pub(super) const SHELF_EVERY: Duration = Duration::from_secs(15);
 
 /// A document or sheet, as the list finds and shows it.
@@ -198,7 +188,7 @@ pub(super) fn found_items(items: &[Rc<Item>], query: &str) -> Vec<(u8, Row)> {
         .iter()
         .filter_map(|item| {
             // The shelf's name is in lower case already.
-            let (_, group, _) = item.shelf.shelf()?;
+            let (_, group, _) = item.shelf.shelf();
             Some((
                 lowered_score(&item.title_lower, &[group, &item.author_lower], query)?,
                 Row::Item(item.clone()),
@@ -213,9 +203,7 @@ pub(super) fn found_items(items: &[Rc<Item>], query: &str) -> Vec<(u8, Row)> {
 /// with text, the row that searches everything for it, and last the row
 /// that opens the whole table.
 pub(super) fn shelf_rows(shelf: Scope, items: &[Rc<Item>], query: &str, reading: bool) -> Vec<Row> {
-    let Some((heading, ..)) = shelf.shelf() else {
-        return Vec::new();
-    };
+    let (heading, ..) = shelf.shelf();
     let found = if query.is_empty() {
         items
             .iter()
@@ -336,9 +324,8 @@ pub(super) fn capped(found: usize) -> String {
 /// that needs you or works, in the tree's order, then [`QUIET_AGENTS`] of
 /// the others: first those the tree lifts for what runs under them, then
 /// those gone to last, as `recent` names them, the one gone to last first,
-/// then the rest in the tree's order. A note counts them all.
-pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (Vec<Row>, String) {
-    let (mut needs, mut working) = (0, 0);
+/// then the rest in the tree's order.
+pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Vec<Row> {
     let mut shown = Vec::new();
     // The others, each by whether nothing under it lifts it, then by how
     // long ago it was gone to.
@@ -357,8 +344,7 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             _ => None,
         };
         match agent {
-            Some((_, state, _)) if state.needs_you() => needs += 1,
-            Some((_, state, _)) if state.working() => working += 1,
+            Some((_, state, _)) if state.needs_you() || state.working() => {}
             _ => {
                 let lifted = agent.is_some_and(|(.., counts)| {
                     counts.members_need_you || counts.members_working || counts.reviews > 0
@@ -372,7 +358,6 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
         }
         shown.extend(rows);
     }
-    let others = quiet.len();
     quiet.sort_by_key(|(order, _)| *order);
     shown.extend(
         quiet
@@ -380,173 +365,23 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (V
             .take(QUIET_AGENTS)
             .flat_map(|(_, rows)| rows),
     );
-    let mut note = Vec::new();
-    match needs {
-        0 => {}
-        1 => note.push("1 needs you".to_owned()),
-        count => note.push(format!("{count} need you")),
-    }
-    if working > 0 {
-        note.push(format!("{working} working"));
-    }
-    match others {
-        0 => {}
-        1 => note.push("1 other".to_owned()),
-        count => note.push(format!("{count} others")),
-    }
-    if others > QUIET_AGENTS {
-        note.push("type a name for the rest".to_owned());
-    }
-    (shown, note.join(" · "))
+    shown
 }
 
-/// What a configuration or monitoring entry opens.
-#[derive(Clone, Copy)]
-pub(super) enum Opens {
-    View(ViewKind),
-    /// A section of the workspace pane that is not one of its tabs.
-    Section(Section),
-    /// Settings.
-    Settings,
-}
-
-/// One entry of the configuration and monitoring list, in the design's order.
-pub(super) struct ViewChoice {
-    pub(super) glyph: &'static str,
-    pub(super) label: &'static str,
-    pub(super) description: &'static str,
-    pub(super) opens: Opens,
-    /// Listed under Monitoring rather than Configuration.
-    pub(super) monitoring: bool,
-}
-
-impl ViewChoice {
-    pub(super) fn group(&self) -> &'static str {
-        if self.monitoring {
-            "Monitoring"
-        } else {
-            "Configuration"
-        }
-    }
-
-    /// Whether choosing it asks which agent first.
-    pub(super) fn asks(&self) -> bool {
-        matches!(self.opens, Opens::View(ViewKind::Agent))
-    }
-}
-
-/// The heading over each group of [`VIEWS`].
-pub(super) const CONFIGURATION: (&str, &str) = ("CONFIGURATION", "how your agents are set up");
-pub(super) const MONITORING: (&str, &str) = ("MONITORING", "what happened, and what it cost");
-
-pub(super) const VIEWS: [ViewChoice; 10] = [
-    ViewChoice {
-        glyph: "≡",
-        label: "Policies",
-        description: "The base brief and every policy by whom it is given to, each readable in full",
-        opens: Opens::View(ViewKind::Policies),
-        monitoring: false,
-    },
-    ViewChoice {
-        glyph: "◆",
-        label: "Skills",
-        description: "Every skill by layer: store, repositories, user-level, and its tags",
-        opens: Opens::View(ViewKind::Skills),
-        monitoring: false,
-    },
-    ViewChoice {
-        glyph: "#",
-        label: "Tags",
-        description: "What each tag gives the agents that carry it",
-        opens: Opens::View(ViewKind::Tags),
-        monitoring: false,
-    },
-    ViewChoice {
-        glyph: "⚷",
-        label: "Access",
-        description: "Sandboxing, what each agent may reach, and browsers",
-        opens: Opens::View(ViewKind::Access),
-        monitoring: false,
-    },
-    ViewChoice {
-        glyph: "◐",
-        label: "Settings",
-        description: "Themes, keys and profiles",
-        opens: Opens::Settings,
-        monitoring: false,
-    },
-    ViewChoice {
-        glyph: "⇄",
-        label: "Interactions",
-        description: "Recorded messages between agents and you, with delivery history",
-        opens: Opens::Section(Section::Interactions),
-        monitoring: true,
-    },
-    ViewChoice {
-        glyph: "∿",
-        label: "Activity",
-        description: "State timeline, deliveries, held and expired messages",
-        opens: Opens::View(ViewKind::Activity),
-        monitoring: true,
-    },
-    ViewChoice {
-        glyph: "Σ",
-        label: "Usage",
-        description: "Tokens by agent, CLI session and model",
-        opens: Opens::View(ViewKind::Usage),
-        monitoring: true,
-    },
-    ViewChoice {
-        glyph: "⌥",
-        label: "Team",
-        description: "Agents by repository, tag or swarm",
-        opens: Opens::View(ViewKind::Team),
-        monitoring: true,
-    },
-    ViewChoice {
-        glyph: "▣",
-        label: "Agent",
-        description: "One agent: overview and connections",
-        opens: Opens::View(ViewKind::Agent),
-        monitoring: true,
-    },
-];
-
-/// One workspace view, in the order of the bar every view shares.
+/// A view a pane opens: the documents or the sheets.
 pub(super) struct SectionChoice {
-    pub(super) glyph: &'static str,
     pub(super) label: &'static str,
     pub(super) description: &'static str,
     pub(super) section: Section,
 }
 
-pub(super) const SECTIONS: [SectionChoice; 5] = [
+pub(super) const SECTIONS: [SectionChoice; 2] = [
     SectionChoice {
-        glyph: "!",
-        label: "Waiting on You",
-        description: "Decisions waiting for your answer",
-        section: Section::Waiting,
-    },
-    SectionChoice {
-        glyph: "↳",
-        label: "Responses",
-        description: "Answers to questions you asked an agent",
-        section: Section::Responses,
-    },
-    SectionChoice {
-        glyph: "⇢",
-        label: "Plans",
-        description: "Where each agent is heading, what it is on now, and what follows",
-        section: Section::Plans,
-    },
-    SectionChoice {
-        glyph: "¶",
         label: "Documents",
         description: "Authored documents with their revisions and a conversation beside each",
         section: Section::Documents,
     },
     SectionChoice {
-        glyph: "▦",
         label: "Sheets",
         description: "Tables agents keep up to date, with a conversation about the cells",
         section: Section::Sheets,
@@ -557,8 +392,6 @@ pub(super) enum Row {
     Heading(&'static str, String),
     /// A terminal in this pane.
     Terminal,
-    /// The row holding the configuration and monitoring views.
-    More,
     /// Inside a group: search everything for the text instead.
     Everything,
     /// A line of the agents tree; whether it can be chosen, as a review
@@ -569,9 +402,7 @@ pub(super) enum Row {
     /// A connection or request, or with none, all of them.
     Connection(Option<Selection>),
     Session(String),
-    View(usize),
     Section(usize),
-    Pick(View),
     /// A document or sheet, which opens in its section.
     Item(Rc<Item>),
     /// Inside a shelf: the workspace view with all of it.
@@ -621,13 +452,10 @@ pub(super) fn grouped(mut groups: Vec<Group>) -> Vec<Row> {
     rows
 }
 
-/// The views that answer the prompt, best first: the workspace views, the
-/// row holding the others, and the others.
+/// The views that answer the prompt, best first.
 pub(super) fn found_views(query: &str) -> Vec<(u8, Row)> {
     let mut found: Vec<(u8, Row)> = (0..SECTIONS.len())
         .map(Row::Section)
-        .chain([Row::More])
-        .chain((0..VIEWS.len()).map(Row::View))
         .filter_map(|row| Some((fixed_score(&row, query)?, row)))
         .collect();
     found.sort_by_key(|(score, _)| *score);
@@ -635,13 +463,10 @@ pub(super) fn found_views(query: &str) -> Vec<(u8, Row)> {
 }
 
 /// How well a row no read changes answers the prompt, as the search of
-/// everything ranks it: the terminal, a view or the row holding the
-/// others. None for any other row.
+/// everything ranks it: the terminal or a view. None for any other row.
 pub(super) fn fixed_score(row: &Row, query: &str) -> Option<u8> {
     match row {
         Row::Terminal => score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query),
-        Row::More => score(MORE, &["more"], query),
-        Row::View(index) => score(VIEWS[*index].label, &[VIEWS[*index].group()], query),
         Row::Section(index) => score(SECTIONS[*index].label, &["workspace"], query),
         _ => None,
     }
@@ -882,23 +707,6 @@ pub(super) fn numbered_row(presented: &[String], number: usize, choices: Vec<Row
     choices.into_iter().find(|row| row_key(row) == *key)
 }
 
-/// [`reconcile_selection_keyed`] on the first screen, where every read
-/// still out both waits and keeps.
-#[cfg(test)]
-pub(super) fn reconcile_selection(
-    rows: &[Row],
-    selected: &mut Option<String>,
-    disarmed: &mut bool,
-    reading: bool,
-    own: impl Fn(&Row) -> bool,
-) {
-    let pending = Pending {
-        wait: reading,
-        keep: reading,
-    };
-    reconcile_in(rows, (None, ""), selected, disarmed, pending, own);
-}
-
 /// [`reconcile_selection_keyed`] in `scope` with the prompt holding `query`.
 #[cfg(test)]
 pub(super) fn reconcile_in(
@@ -1005,9 +813,8 @@ pub(super) struct Unread {
 }
 
 /// Whether the list is still being read: under a search of everything,
-/// until every read has landed once; choosing an agent, until its team
-/// has; inside a shelf, until it has. The first screen opens on a row no
-/// read changes.
+/// until every read has landed once; inside a shelf, until it has. The
+/// first screen opens on a row no read changes.
 pub(super) fn reading(scope: Option<Scope>, searching: bool, unread: Unread) -> bool {
     match scope {
         None => {
@@ -1018,8 +825,6 @@ pub(super) fn reading(scope: Option<Scope>, searching: bool, unread: Unread) -> 
                     || unread.documents
                     || unread.sheets)
         }
-        Some(Scope::Agent) => unread.team,
-        Some(Scope::More) => false,
         Some(Scope::Documents) => unread.documents,
         Some(Scope::Sheets) => unread.sheets,
     }
@@ -1096,7 +901,6 @@ pub(super) fn row_key(row: &Row) -> String {
         // tmux names hold no colon, so no session takes any of these.
         Row::Heading(label, _) => format!("heading:{label}"),
         Row::Terminal => "terminal:open".to_owned(),
-        Row::More => "views:more".to_owned(),
         Row::Everything => "search:everything".to_owned(),
         Row::Tree(row, _, machine) => tree_key(row, machine),
         Row::Connection(None) => "connections:all".to_owned(),
@@ -1105,12 +909,6 @@ pub(super) fn row_key(row: &Row) -> String {
         }
         Row::Connection(Some(Selection::Request(request))) => format!("request:{request}"),
         Row::Session(name) => name.clone(),
-        Row::Pick(view) => format!(
-            "agent:{}:{}",
-            view.agent.as_deref().unwrap_or_default(),
-            view.registration_id.as_deref().unwrap_or_default()
-        ),
-        Row::View(index) => format!("view:{}", VIEWS[*index].label),
         Row::Section(index) => format!("view:{}", SECTIONS[*index].label),
         Row::Item(item) if item.shelf == Scope::Sheets => format!("sheet:{}", item.id),
         Row::Item(item) => format!("document:{}", item.id),
@@ -1150,4 +948,62 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
         }
     }
+}
+
+/// Each registered agent's direction now, by agent name: its first active
+/// direction, else its first open one. A former agent's plan names no one
+/// here, even when its name is reused.
+pub(super) fn directions_now(
+    fleet: &agent_interface_roster::views::agent_plans::Fleet,
+) -> std::collections::HashMap<String, String> {
+    use agent_interface_roster::views::agent_plans::NodeState;
+    fleet
+        .plans
+        .iter()
+        .filter_map(|plan| {
+            let name = plan.agent_name.clone()?;
+            let now = plan
+                .directions
+                .iter()
+                .find(|direction| direction.state == NodeState::Active)
+                .or_else(|| plan.directions.first())?;
+            Some((name, now.title.clone()))
+        })
+        .collect()
+}
+
+/// A folder as the terminal's row shows it: under the home folder with
+/// `~`, and with the branch checked out there when it is in a repository.
+pub(in super::super) fn folder_line(folder: &str, home: Option<&std::path::Path>) -> String {
+    let path = std::path::Path::new(folder);
+    let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.to_owned(),
+    };
+    match branch(path) {
+        Some(branch) => format!("{shown} · {branch}"),
+        None => shown,
+    }
+}
+
+/// The branch checked out in the repository holding `folder`, read from
+/// its `HEAD`; none when detached or not in one.
+fn branch(folder: &std::path::Path) -> Option<String> {
+    let git = folder
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.exists())?;
+    // A linked worktree's `.git` is a file naming its own git folder.
+    let dir = if git.is_file() {
+        let named = std::fs::read_to_string(&git).ok()?;
+        // Relative, as a submodule's is, it starts from the file's folder.
+        git.parent()?.join(named.strip_prefix("gitdir:")?.trim())
+    } else {
+        git
+    };
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::to_owned)
 }

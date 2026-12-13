@@ -1,0 +1,12 @@
+{
+  "id": "019a8880000070008000000000000020",
+  "source": "existing",
+  "app_owner": "example-owner",
+  "bot_login": "example-tools[bot]",
+  "slug": "example-tools",
+  "app_url": "https://github.com/apps/example-tools",
+  "state": "pending_admin",
+  "target_account": "example-org",
+  "installation_account": "example-org",
+  "approval_url": "https://github.com/organizations/example-org/settings/installations"
+}

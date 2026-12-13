@@ -9,7 +9,7 @@ use agent_interface_core::{AgentSection, View};
 use agent_interface_roster::{
     library_snapshots::{self, Kind},
     profiles::{
-        Connection, Error as ProfileError,
+        Connection, Error as ProfileError, access,
         runtime_context::{self, Target},
     },
     views::{Agent, Part, content},
@@ -17,6 +17,7 @@ use agent_interface_roster::{
 use gpui::{Context, Task, Window, div, prelude::*, px};
 use std::{
     cell::Cell,
+    collections::HashSet,
     rc::Rc,
     sync::{
         Arc,
@@ -119,13 +120,35 @@ enum Removal {
 }
 
 impl Card {
-    /// Escape while a removal waits to be confirmed keeps the agent; returns
-    /// whether it did.
+    /// Escape while a removal or a run's stop waits to be confirmed keeps
+    /// the agent or the run; returns whether it did.
     pub(super) fn keep_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.removal != Removal::Confirming {
+        if let agent::RunStop::Confirming(run) = &self.run_stop {
+            // A confirm whose row is gone, or not drawn, keeps nothing.
+            let shown = self.section == AgentSection::Overview
+                && self.removal != Removal::Done
+                && self.error.is_none()
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|agent| agent.background.is_some())
+                && self
+                    .agents
+                    .runs_of(&self.registration)
+                    .active()
+                    .iter()
+                    .any(|each| each.run_id == *run && each.stop_requested_at.is_none());
+            self.run_stop = agent::RunStop::None;
+            if shown {
+                cx.notify();
+                return true;
+            }
+        }
+        if self.removal == Removal::Confirming {
+            self.removal = Removal::None;
+        } else {
             return false;
         }
-        self.removal = Removal::None;
         cx.notify();
         true
     }
@@ -176,6 +199,11 @@ pub(super) struct Card {
     removal_error: Option<&'static str>,
     action_in_flight: bool,
     action_notice: Option<String>,
+    /// A background run the person is asking to stop.
+    run_stop: agent::RunStop,
+    /// Runs asked to stop from this card, which offer no Stop again while
+    /// the roster has yet to show it.
+    stops_sent: HashSet<String>,
     reader: Option<Reader>,
     snapshot: Option<Agent>,
     section: AgentSection,
@@ -271,6 +299,8 @@ impl Card {
             removal_error: None,
             action_in_flight: false,
             action_notice: None,
+            run_stop: agent::RunStop::None,
+            stops_sent: HashSet::new(),
             reader: Some(Reader {
                 connection,
                 name: name.clone(),
@@ -359,6 +389,71 @@ impl Card {
         cx.emit(RunView(session));
     }
 
+    /// Asking a run to stop takes a confirm; the stop is sent under the
+    /// card's registration, and what came of it shows as a notice.
+    fn stop_step(&mut self, step: agent::StopStep, cx: &mut Context<Self>) {
+        let run_id = match step {
+            agent::StopStep::Ask(run_id) => {
+                if !matches!(self.run_stop, agent::RunStop::Asking(_)) {
+                    self.run_stop = agent::RunStop::Confirming(run_id);
+                }
+                cx.notify();
+                return;
+            }
+            agent::StopStep::Keep => {
+                self.run_stop = agent::RunStop::None;
+                cx.notify();
+                return;
+            }
+            agent::StopStep::Confirm(run_id) => run_id,
+        };
+        if self.run_stop != agent::RunStop::Confirming(run_id.clone()) {
+            return;
+        }
+        self.run_stop = agent::RunStop::Asking(run_id.clone());
+        let run_id_sent = run_id.clone();
+        let connection = self.connection.clone();
+        let name = self.name.clone();
+        let registration = self.registration.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.stop_run(&name, &registration, &run_id) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |card, cx| {
+                card.run_stop = agent::RunStop::None;
+                card.action_notice = Some(match result {
+                    Ok(stopped) => {
+                        // Earlier ones the roster no longer shows unasked go.
+                        let runs = card.agents.runs_of(&card.registration);
+                        let unasked = |id: &String| {
+                            runs.active()
+                                .iter()
+                                .any(|run| run.run_id == *id && run.stop_requested_at.is_none())
+                        };
+                        card.stops_sent.retain(unasked);
+                        card.stops_sent.insert(run_id_sent);
+                        agent::stop_notice(&stopped)
+                    }
+                    Err(access::Failure::Refused(refusal)) => refusal.message,
+                    Err(access::Failure::Connection(
+                        agent_interface_roster::profiles::Error::Invalid,
+                    )) => {
+                        "Agent Backbone's reply couldn't be read, so whether the run stopped couldn't be confirmed."
+                            .into()
+                    }
+                    Err(_) => "Couldn't reach the profile's service.".into(),
+                });
+                card.refresh(cx);
+                if card.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Runs only after the person confirmed it. A closed pane still finishes the
     /// removal it asked for; only the result goes unseen.
     fn remove(&mut self, cx: &mut Context<Self>) {
@@ -429,6 +524,9 @@ impl Card {
     fn set_section(&mut self, section: AgentSection, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
+            if matches!(self.run_stop, agent::RunStop::Confirming(_)) {
+                self.run_stop = agent::RunStop::None;
+            }
             self.invalidate();
             self.refresh(cx);
             cx.notify();
@@ -655,7 +753,12 @@ impl Card {
                 &runs,
                 machine_label,
                 cx,
-                here.then_some(Self::open_view),
+                agent::RunActions {
+                    open_view: here.then_some(Self::open_view),
+                    stop: Self::stop_step,
+                    stopping: &self.run_stop,
+                    sent: &self.stops_sent,
+                },
             ));
         } else {
             body = body

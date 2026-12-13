@@ -25,6 +25,8 @@ pub struct Layout {
     pub selected: String,
     /// Whether the optional roster is shown.
     pub show_agents: bool,
+    /// Whether the panel shows the profile's connections.
+    pub show_connections: bool,
 }
 
 /// A named group of tabs; it may be empty.
@@ -76,7 +78,7 @@ pub struct Tab {
 
 impl Tab {
     /// Leaves containing this workspace's profile connections view.
-    pub fn connections_panes(&self) -> impl Iterator<Item = &Leaf> {
+    pub(crate) fn connections_panes(&self) -> impl Iterator<Item = &Leaf> {
         self.tree.leaves().into_iter().filter(|leaf| {
             leaf.view
                 .as_ref()
@@ -147,8 +149,8 @@ pub struct View {
     pub section: Option<AgentSection>,
     /// Durable registration captured for a profile-bound agent view.
     pub registration_id: Option<String>,
-    /// The feed a Workspace view was left on; none for every other kind, and
-    /// none means Waiting on You.
+    /// The feed a Documents/Sheets pane was left on (`Documents` or `Sheets`);
+    /// none for every other kind (and for quick views).
     pub feed: Option<Feed>,
 }
 
@@ -185,10 +187,21 @@ impl View {
 
     /// Whether two panes hold the same view, or both none, whichever feed
     /// each shows.
-    pub fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
+    pub(crate) fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => a.is_same(b),
             (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
+    /// Whether a pane may show it: an agent's card, Connections, or the
+    /// documents or sheets. Every other view is a quick view of the status
+    /// row alone.
+    pub fn opens_in_pane(&self) -> bool {
+        match self.kind {
+            ViewKind::Agent | ViewKind::Connections => true,
+            ViewKind::Reports => self.feed.is_some_and(Feed::opens_in_pane),
+            _ => false,
         }
     }
 
@@ -210,7 +223,8 @@ impl View {
     }
 }
 
-/// The views a pane can show.
+/// The Backbone views the app renders: Agent, Connections and Reports
+/// (Documents/Sheets) open in panes; the rest open only as status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
     /// Agents by folder, tag, swarm or machine, with their states.
@@ -225,10 +239,8 @@ pub enum ViewKind {
     Agent,
     /// The layers a brief is built from, team-wide.
     Policies,
-    /// What each tag gives the agents that carry it.
-    Tags,
-    /// The Workspace pane: Waiting on You, Responses, Plans, Documents,
-    /// Sheets and Interactions.
+    /// Waiting on You, Responses, Plans and Interactions as quick views;
+    /// Documents and Sheets as a pane too.
     Reports,
     /// Conversations with other Backbone profiles.
     Connections,
@@ -238,10 +250,9 @@ pub enum ViewKind {
 
 impl ViewKind {
     /// Every kind, for reading a saved name.
-    pub const ALL: [Self; 10] = [
+    const ALL: [Self; 9] = [
         Self::Skills,
         Self::Policies,
-        Self::Tags,
         Self::Team,
         Self::Usage,
         Self::Activity,
@@ -260,7 +271,6 @@ impl ViewKind {
             Self::Skills => "skills",
             Self::Agent => "agent",
             Self::Policies => "policies",
-            Self::Tags => "tags",
             Self::Reports => "reports",
             Self::Connections => "connections",
             Self::Access => "access",
@@ -273,8 +283,8 @@ impl ViewKind {
     }
 }
 
-/// The feeds of the Workspace view: its bar's five in order, then
-/// Interactions, which the bar does not list.
+/// The feeds of the Reports view family: Documents and Sheets open in panes;
+/// Waiting, Responses, Plans and Interactions open only as status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
     /// Decisions waiting for the person's answer.
@@ -293,7 +303,7 @@ pub enum Feed {
 
 impl Feed {
     /// Every feed, in order.
-    pub const ALL: [Self; 6] = [
+    const ALL: [Self; 6] = [
         Self::Waiting,
         Self::Responses,
         Self::Plans,
@@ -317,6 +327,11 @@ impl Feed {
     /// The feed with this saved name.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|feed| feed.as_str() == name)
+    }
+
+    /// Whether a pane may show it: documents and sheets alone.
+    pub fn opens_in_pane(self) -> bool {
+        matches!(self, Self::Documents | Self::Sheets)
     }
 }
 

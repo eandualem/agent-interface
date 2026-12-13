@@ -299,7 +299,10 @@ impl Screen {
         Some((text, cell))
     }
 
-    /// Monotonic generation counter for `row`, incremented whenever that row is rebuilt.
+    /// Process-unique non-zero generation counter for `row` when produced by
+    /// [`crate::Terminal::read_screen`], changing whenever that row is rebuilt.
+    /// Returns `0` for out-of-bounds rows or screens built without caching
+    /// (for example via [`Screen::clear`] and [`Screen::push`]).
     pub fn row_generation(&self, row: u16) -> u64 {
         self.row_data
             .get(usize::from(row))

@@ -59,16 +59,7 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.header(
-                "shield",
-                "Access",
-                |profile| {
-                    format!(
-                        "the browsers you signed in to for {profile}, and which agents may use each"
-                    )
-                },
-                cx,
-            ))
+            .child(self.header("Access", cx))
             .children(self.notice_band(cx))
             .child(
                 div()

@@ -556,10 +556,11 @@ Subsequent settings saves include the accepted terms as usual.
   the profile's home) and runs `git config --global` there. This is best
   effort: a failure is logged, the profile still works, and the person can set
   them later inside the profile.
-- Access to repositories is not set up. A profile that keeps its own accounts
-  has its own home, so the GitHub CLI sign-in and SSH keys of the person's own
-  account are not visible to its agents. Running `gh auth login` and `gh auth setup-git` in a
-  shell in that profile is the supported way today.
+- Repository access is not set up during first-run onboarding itself. A profile
+  that keeps its own accounts has its own home, so the person's own SSH keys or
+  terminal `gh` login are not visible to its agents; set up the profile's GitHub
+  App and sign in from **Access › GitHub** (below), or run `gh auth login` in a
+  profile shell if needed.
 - First run's setup makes the person's first profile (named on its first
   screen, Personal unless they change it), or keeps the one this computer
   already has, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
@@ -739,9 +740,8 @@ for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
 agents list puts the agents the workspace's live roster shows running first,
-so none of them is folded away. Jump opens it in the
-workspace's Access pane, a visible empty pane, or a new tab; unlike Connections
-it never splits beside a pane. Each Unix request owns a short-lived runtime and
+so none of them is folded away. Jump opens it as the status row's Access quick
+view; it never opens in a pane. Each Unix request owns a short-lived runtime and
 connection so timeouts cancel all associated work; long-lived SSE streams use
 cooperative cancellation (`StreamCancel`) instead of periodic idle polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
@@ -753,7 +753,7 @@ retained across hide/reveal while its metadata-only history check resumes
 polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
-reads nothing until it shows. A Reports pane's source also pauses while Sheets,
+reads nothing until it shows. A Reports view's source also pauses while Sheets,
 Plans or Interactions draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
@@ -832,8 +832,8 @@ read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
 read followed, so the runs stop showing when the roster does. The next good read
 shows the list again and still finds the runs that ended meanwhile. The
-runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar,
-the status bar and the agent card read.
+runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
+and the agent card read.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1035,15 +1035,13 @@ one, leaves the catalog listed with the base brief shown once one can be; the
 base and setup texts kept stay within the view's limits. A source without a
 file is keyed by its name if it is a policy, as the catalog keys it, and by
 its name in braces otherwise, so a policy named `base` never stands for the base
-brief nor one named like an amendment for that amendment. Tags holds a
-policy's name once per tag that gives it, within the same limits. A base or setup
+brief nor one named like an amendment for that amendment. A base or setup
 brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
 placeholder (policies follow a frame without one), and the reader draws the
 frame's own words with that place marked instead of the placeholder. An agent's own
 Policies section groups its sources by `kind` and by the widest scope that
 gives each, with the sizes the service reports; a source of a kind this version
-does not know is listed apart with its scope words as written. Tags reads the same scopes for
-what `all` and each tag bring. Policy metadata shares immutable
+does not know is listed apart with its scope words as written. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
@@ -1054,24 +1052,35 @@ states Backbone observed. It reads from six hours before the hour, so a state
 that began within those six hours is drawn from the hour's start; an older
 one is not known. It follows the `before_id` cursor for up to four pages of
 500, says so when that limit leaves the oldest observations unread, and stops
-when the pane closes. Deliveries are ticks and
+when the view closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
-Quick views (`quick.rs`) are Decisions, Responses, Notes, Access, Usage,
-Activity and Team, opened from the status row as one panel lifted over the panes. Which of
-them the row shows, in what order, and whether it shows the presence, the
-Agents switch and Saved is `[status_row]` in `settings.toml` (`order`, then
-`off`); a view the file does not name shows after those it does, so a new
+Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
+Interactions, Usage, Team, Access, Skills and Policies, opened from the status
+row as one panel lifted over the panes; apart from Notes, these views open
+nowhere else (`Layout::show_view` refuses them in a pane). Which of
+them the row shows, in what order, which groups are folded, and whether it shows
+the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
+a view the file does not name shows after those it does, so a new
 view appears without a migration. Each but Notes (below) is an
-ordinary `ViewPane` bound to the shown workspace's profile with `quick` set,
-which trims its header and footers; it is never saved in the layout. Opened
-views are kept per profile connection, so reopening one keeps its place, and
-are dropped when the shown workspace's profile changes; Access is dropped
-whenever it is hidden, so its browser stream ends. The panel is not modal:
+ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
+it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
+When the shown workspace's profile changes, views without unfinished work are
+dropped, while non-Access views holding unfinished user work (unsent Decisions
+answers or unconfirmed retry batches, unsent conversation drafts, unconfirmed
+sends/redeliveries, or pane-local messages) are parked hidden in
+`QuickViews::parked` keyed by their `ConnectionKey` so returning to that
+workspace restores them cleanly; parked entries are pruned once their unfinished
+work clears or their connection is no longer bound to any workspace. Access is
+dropped whenever it is hidden, so its browser stream ends. The panel is not modal:
 its layer takes no presses, so the panes and sidebar beside it stay usable,
 and it stays open across workspace and tab changes until its own close, its
-status-row item or Escape closes it, or the profile changes. Its pop-out
-opens the same view in a pane. It has the keys (`QuickViews::keyed`) when it
+status-row item or Escape closes it, or the profile changes. Switched off in
+Settings, it closes if it was in the row when it opened (`QuickViews::listed`);
+one a link or decision opened while switched off stays. A link chosen in it
+opens an answer in Responses and a plan node in Plans, each a quick view, and
+a document or sheet in a pane (the selected one when empty, else a new one
+beside it); Decide always opens Decisions. It has the keys (`QuickViews::keyed`) when it
 opens or is pressed, and lets them go, staying open, to a press beside it
 (a window capture listener outside the panel's drawn bounds and the status
 row), to a control under or beside it that takes them, or to a command,
@@ -1196,18 +1205,23 @@ A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change. A
 saved section the Agent view no longer has (`permissions`) opens on the
-Overview, and a saved pane of the retired local Artifacts view opens as an
-empty pane offering the chooser. A Workspace pane records the feed it shows
-(`view_feed`: `responses`, `plans`, `documents`, `sheets` or `interactions`;
-absent for Waiting on You) and reopens on it. A window saves each switch made
+Overview. A saved pane of the retired local Artifacts or Tags view, or of a
+view that no longer opens in a pane (`View::opens_in_pane` allows only an
+Agent card, Connections, and a Workspace view on `documents` or `sheets`; Team,
+Usage, Activity, Skills, Policies, Access and the other Workspace feeds are
+quick views of the status row alone), opens as an empty pane offering the
+chooser, with no schema version change. A Workspace pane records the feed it
+shows (`view_feed`: `documents` or `sheets`) and reopens on it; `set_feeds`
+writes no other feed. A window saves each switch made
 in it, and only those, so a switch in another window is kept. A switch stays
 unsaved until a save holding it lands: one made while another save runs, or
 whose save met another window's edit, is saved after the next save lands, and
 Discard drops it. Neither a saved feed nor a
 feed refreshed from another window moves the keyboard. Pane
-identity ignores the feed, so a pending save never rebuilds the pane. A feed
-this version does not know, or a feed on another kind of view, opens on
-Waiting on You rather than failing; earlier versions ignore the key.
+identity ignores the feed, so a pending save never rebuilds the pane. A
+Workspace pane saved with a feed this version does not know, or none, opens as
+an empty pane rather than failing; a feed on another kind of view is ignored,
+and earlier versions ignore the key.
 
 Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
@@ -1247,8 +1261,8 @@ naming `report` or `plan`); such a link, like any link in a message that
 opens nothing, shows as a plain label rather than a control, its relation read
 as "From a progress report". A record target of kind
 `report` whose own kind is `response` still opens that answer. Waiting on You
-is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
-it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
+is a section of the Reports view, not a feed (`ReportQuery::Waiting`): the
+Decisions quick view opens on it, and it reads the Decisions routes while shown, pausing (`set_active(false)`)
 like the other record feeds while Plans, Sheets or Interactions is shown over
 it and reading at once when you return to it. Pagination follows each feed's cursor; Refresh starts
 at the newest page. An optional agent filter is sent to the feed and retained
@@ -1301,10 +1315,10 @@ reader, whatever page or search holds it. `part_of` is shown by its
 title, and opens that plan node in Plans. The open
 response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
-it was opened. A pane narrower than the list and the reader's minimum shows
-one at a time. A Response opened by a link from Waiting on You still opens
-in the record reader, with its conversation, and draws its blocks the same
-way.
+it was opened. A view narrower than the list and the reader's minimum shows
+one at a time. A Response opened by a link from Waiting on You opens in the
+Responses quick view's record reader, with its conversation, and draws its
+blocks the same way.
 
 Every reader places one native conversation (`views/conversation.rs`) beside
 the authored content: a card lifted over the reader's right side with a
@@ -1404,7 +1418,7 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
+Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
 live-status ownership). Usage range changes and Activity refreshes share the
 bound content worker, including generation checks, hidden-pane cancellation and
@@ -1422,7 +1436,7 @@ repository/runtime-local previews show unavailable; they do not fall back to loc
 SKILL.md files.
 
 The general read-only adapter in `roster::views::bound` captures the same
-verified connection for Team, Usage, Activity, Skills, Policies and Tags. Its
+verified connection for Team, Usage, Activity, Skills and Policies. Its
 closed request set excludes Agent inspection and local runtime or skill-file
 reads. Optional history or per-agent enrichment cannot hide a connection
 refusal; cancellation discards the complete observation. Native navigation and
@@ -1778,9 +1792,10 @@ view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
 The view is hidden while native overlays or pane dragging need that space. A
-view pane lives while its pane is saved in the layout, except Access, whose
-browser stream would stay open: when another tab or workspace hides it, its
-web view is hidden and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
+saved view pane lives while its pane is in the layout (quick views live in
+`QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
+when another tab or workspace hides a saved view pane, its web view is hidden
+and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
 document. Closing the document or its pane releases the web view, so
 reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.
@@ -2483,8 +2498,8 @@ connection through pagination, range reads, exports and feedback. Prepared
 feedback retains that client for exact retries; another profile cannot submit
 them. Binding refusals preserve drafts.
 
-`desktop::views::sheets` supplies a read-only native GPUI grid beside Documents and
-Responses in the workspace views. Agents manage workbook creation, cell and structural
+`desktop::views::sheets` supplies a read-only native GPUI grid beside Documents
+in the workspace pane bar. Agents manage workbook creation, cell and structural
 edits, saved views and imports through Backbone. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
@@ -2568,8 +2583,9 @@ then older pages of them (up to 20, kept as if **Older finished directions**
 had read them); a node found nowhere, past those pages, or behind a read that
 failed is said above the plan. A search stops once focus moves or another
 starts, and is made once more when a refresh moved the pages it read. A
-document or response link chosen in Plans opens only while Plans are still
-where it was chosen. A direction open from older pages stays in focus when a
+document, sheet, or response link chosen in Plans opens beside the quick view
+(`ViewEvent::OpenLinkBeside`) rather than replacing Plans in place. A direction
+open from older pages stays in focus when a
 newly finished direction moves the pages, until they are read again. The item
 the keyboard is on, or a link opened, is scrolled into sight, and a finished
 or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
@@ -2578,8 +2594,9 @@ not redraw.
 ### Interactions
 
 `roster::interactions::Client` retains a verified profile connection for all
-list, history and detail pages. Bound interaction snapshots retain that client
-for later detail reads. Every bound request names the profile. Binding refusal
+list, history and detail pages. Bound interaction snapshots retain that client's
+profile identity, while detail reads use the source's bound client. Every bound
+request names the profile. Binding refusal
 from optional state-history enrichment invalidates the whole snapshot, while a
 failed state-history read remains an optional error. Native profile panes
 consume these clients through their retained connection.
@@ -3083,9 +3100,9 @@ across the client's connections until it hears one.
 
 Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief (and setup brief when present) remain provider-owned read-only previews; amendments are listed from `GET /api/amendments` and fetched on demand from `GET /api/amendments/{name}`. None of those carry artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
-### Bound native Team and Tags
+### Bound native Team
 
-`roster::views::content` owns Team and Tags reads, and `desktop::views` owns their native panes. Bound Team and Tags panes use the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Tag membership drill-down stays within the pane. Bound Team rows can open registration-pinned Agent cards; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+`roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
 ### Pro
 
@@ -3337,11 +3354,15 @@ shows a fixed sentence. GitHub needs no sign-in there. Its row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Backbone's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
-`GITHUB_TOKEN` is stored (never its value) and whether the GitHub App is ready. The
+`GITHUB_TOKEN` is stored (never its value), whether the GitHub App is ready, and,
+from services that report them, the App-wide `app_state` (`none`, `connected`,
+`refused`, `uninstalled`, `suspended`, `unknown`), its verified `bot_login` and a
+`problem` `{code, message}` shown in the app's words for known codes, else Backbone's. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
 whole read; anyone else sees it without the choice. While shown, the row follows
-`github.identity.changed` on its own stream worker (`kinds=github.identity.changed,resync`)
-and reads again on a profile-wide frame or a reopened stream; each change it sees or
+`github.identity.changed` and `github.bot_setup.changed` on its own stream worker
+(`kinds=github.identity.changed,github.bot_setup.changed,resync`) and reads again on a
+profile-wide frame, a setup change or a reopened stream; each change it sees or
 makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
 `rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
@@ -3351,7 +3372,27 @@ read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear
 answering with the new `github`; the Access pane's three-second read shows changes made
 elsewhere. Agent Backbone's GitHub identity fixtures were vendored
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
-profile default (`GET /api/github/identity`) from them. Below the rows, Open shell opens a profile shell
+profile default (`GET /api/github/identity`) from them. `roster::profiles::github_setup`
+holds the client for setting up the profile's GitHub App and the owner's device-flow
+sign-in, on the home's own service and the owner's `secret.manage` alone: read, start
+and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
+/api/github/bot-setup/{id}`), confirm its installation under the preview revision shown
+(`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
+fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
+and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
+Refusals keep Backbone's `reason` and what to do next (`home_machine`, `current`,
+`existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
+doesn't take. Pages it may open are offered only as Backbone's own on loopback with a port
+or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
+Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
+Access's GitHub tab (`views/access/github.rs`, one home for setting the App up and
+signing in; the Settings row keeps its one-line state and points there): while the tab is shown the pane's three-second poll
+reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
+is followed without a stream. Changes go one at a time, and a read that started before
+a change's reply is dropped rather than shown over it. A start opens Backbone's page
+itself; `credential_exists` turns into a replace confirmation naming the existing App
+or token, `attempt_conflict` and `preview_changed` adopt the attempt Backbone sent back,
+and `home_only` hides every action and names the home machine. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
@@ -3458,13 +3499,11 @@ after that registration check; choosing a skill or policy row emits
 `bound_agent::Opened` to open it in the reader (matching store skills against
 the skill catalog for provider snapshots). Name-only terminal navigation is unavailable.
 
-The new-pane Agent chooser carries the same observed registration as Team
-navigation. Bound choices omit unregistered or malformed targets. Row keys include
-registration identity, so a refreshed same-name replacement disarms selection and
-cannot inherit a previously rendered number key or click target. The chooser
-exposes only the supported bound agent card; it never builds a
-name-only bound Agent view. Its prompt searches in the app, over what the
-chooser already holds: the fixed list of views, the Team read, the session
+The new-pane chooser opens no Agent card, and no view the status row alone
+opens: its rows are the terminal, agents and their runs, browsers and swarms,
+connections, sessions, and the Documents and Sheets shelves. Its prompt
+searches in the app, over what the
+chooser already holds: the Documents and Sheets rows, the Team read, the session
 list, the connections the sidebar reads, and the documents and sheets lists.
 Typing sends no request. A bound chooser reads the documents list through a
 view `Source` of its own (the Documents view's read, up to five pages) and

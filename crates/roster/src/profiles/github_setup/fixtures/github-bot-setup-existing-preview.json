@@ -1,0 +1,80 @@
+{
+  "id": "019a8880000070008000000000000020",
+  "source": "existing",
+  "app_owner": "example-owner",
+  "bot_login": "example-tools[bot]",
+  "slug": "example-tools",
+  "app_url": "https://github.com/apps/example-tools",
+  "state": "choosing_installation",
+  "target_account": "example-org",
+  "coverage": "all_eligible_installations",
+  "installations": [
+    {
+      "id": 101,
+      "ref": "019a8880000070008000000000000040",
+      "account": "example-org",
+      "account_type": "organization",
+      "repository_selection": "selected",
+      "repository_count": 1,
+      "repositories": [
+        "example-org/project"
+      ],
+      "truncated": false,
+      "suspended": false,
+      "selected": false,
+      "permissions": [
+        { "name": "metadata", "granted_level": "read", "why": "Identify repositories." },
+        { "name": "contents", "granted_level": "read", "why": "Read and clone code." },
+        { "name": "issues", "granted_level": "write", "why": "Read and manage issues." }
+      ]
+    },
+    {
+      "id": 202,
+      "ref": "019a8880000070008000000000000050",
+      "account": "other-org",
+      "account_type": "organization",
+      "repository_selection": "all",
+      "truncated": true,
+      "suspended": true,
+      "selected": false,
+      "permissions": [
+        { "name": "metadata", "granted_level": "read", "why": "Identify repositories." },
+        { "name": "contents", "granted_level": "write", "why": "Clone and push code." }
+      ]
+    }
+  ],
+  "repository_checks": [
+    {
+      "repo": "example-org/project",
+      "covered": "covered",
+      "installation_id": 101,
+      "installation_account": "example-org",
+      "verification": "authenticated_read"
+    }
+  ],
+  "preview": {
+    "revision": 3,
+    "affected_agents": [
+      {
+        "name": "builder",
+        "registration_id": "019a8880000070008000000000000010",
+        "before": {
+          "mode": "bot",
+          "source": "override",
+          "login": "previous-helper[bot]"
+        },
+        "after": {
+          "mode": "bot",
+          "source": "override",
+          "login": "example-tools[bot]"
+        },
+        "uncovered_repositories": [
+          "example-org/archive"
+        ],
+        "unknown_repositories": [
+          "example-org/tools"
+        ]
+      }
+    ]
+  }
+}

@@ -180,15 +180,8 @@ fn go_to(
 fn waiting(
     decision: Option<String>,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
-    move |pane, _, window, cx| {
-        let state = &mut pane.reports.waiting;
-        match &decision {
-            Some(id) => state.point_at(id),
-            None if state.history => state.show_history(false),
-            None => {}
-        }
-        pane.open_section(super::Section::Waiting, window, cx);
-    }
+    // Plans stays on what it shows: Decisions is a quick view of its own.
+    move |_, _, _, cx| cx.emit(super::ViewEvent::Decide(decision.clone()))
 }
 
 /// Change what is unfolded.
@@ -202,9 +195,9 @@ fn unfold(
     }
 }
 
-/// The second row: back, the path, and the zoom.
-pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
-    let (t, c) = (tokens(), colors());
+/// The zoom: Fleet, Direction, Work and Steps, going in from what is in
+/// focus.
+fn zoom(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
     let level = tree.focus.map_or(0, Focus::level);
     let plan = tree.focus.and_then(|focus| tree.plan_of(&focus.author));
     // The zoom goes in from what is in focus, else from the agent last in
@@ -272,150 +265,133 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
         }
         zoom = zoom.child(segment);
     }
-    // The way out stays outside the path, which hides what does not fit.
-    let mut back = None;
-    let mut path = div()
+    zoom
+}
+
+/// The path to what is in focus, each part going back to its level; none at
+/// the fleet.
+fn path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Div> {
+    let (t, c) = (tokens(), colors());
+    let plan = tree.focus.and_then(|focus| tree.plan_of(&focus.author));
+    let mut path = path_line();
+    let (Some(focus), Some(plan)) = (tree.focus, plan) else {
+        return None;
+    };
+    let mut crumbs: Vec<(String, Option<Focus>)> = vec![
+        ("All agents".into(), None),
+        (
+            plan.name().to_owned(),
+            Some(Focus {
+                author: focus.author.clone(),
+                ..Focus::default()
+            }),
+        ),
+    ];
+    if let Some(direction) = focus
+        .direction
+        .as_ref()
+        .and_then(|id| plan_words::find(plan, id))
+    {
+        crumbs.push((
+            direction.0.title.clone(),
+            Some(Focus {
+                work: None,
+                ..focus.clone()
+            }),
+        ));
+    }
+    if let Some(work) = focus
+        .work
+        .as_ref()
+        .and_then(|id| plan_words::find(plan, id))
+    {
+        crumbs.push((work.0.title.clone(), Some(focus.clone())));
+    }
+    let last = crumbs.len() - 1;
+    for (at, (label, to)) in crumbs.into_iter().enumerate() {
+        if at > 0 {
+            path = path.child(ui::icon("chevron-right", t.size.icon - 2.0, c.faint));
+        }
+        let crumb = ui::text(
+            div()
+                .id(SharedString::from(format!("plans-crumb-{at}")))
+                .min_w_0()
+                .overflow_hidden()
+                .px(px(t.space.s6))
+                .py(px(t.space.s4))
+                .rounded(px(t.radius.icon_button))
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(if at == last { c.text } else { c.muted })
+                .when(at == last, |el| {
+                    el.font_weight(t.text.row_selected.weight())
+                }),
+            &t.text.status,
+        )
+        .child(label);
+        path = path.child(if at == last {
+            crumb
+        } else {
+            crumb
+                .cursor_pointer()
+                .hover(|el| el.bg(colors().selected).text_color(colors().text))
+                .on_click(cx.listener(go(to)))
+        });
+    }
+    Some(path)
+}
+
+/// The line the path is drawn on, hiding what does not fit.
+fn path_line() -> Div {
+    div()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(t.space.s2));
-    if let (Some(focus), Some(plan)) = (tree.focus, plan) {
-        let out = match level {
-            3 => Some(Focus {
-                work: None,
-                ..focus.clone()
-            }),
-            2 => Some(Focus {
-                author: focus.author.clone(),
-                ..Focus::default()
-            }),
-            _ => None,
-        };
-        back = Some(ui::icon_button("plans-out", "chevron-left").on_click(cx.listener(go(out))));
-        let mut crumbs: Vec<(String, Option<Focus>)> = vec![
-            ("All agents".into(), None),
-            (
-                plan.name().to_owned(),
-                Some(Focus {
-                    author: focus.author.clone(),
-                    ..Focus::default()
-                }),
-            ),
-        ];
-        if let Some(direction) = focus
-            .direction
-            .as_ref()
-            .and_then(|id| plan_words::find(plan, id))
-        {
-            crumbs.push((
-                direction.0.title.clone(),
-                Some(Focus {
-                    work: None,
-                    ..focus.clone()
-                }),
-            ));
+        .gap(px(tokens().space.s2))
+}
+
+/// Reads the plans again.
+fn refresh(cx: &mut Context<ViewPane>) -> Stateful<Div> {
+    ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(|pane, _, _, cx| {
+        if let Some(plans) = &pane.plans {
+            plans.update(cx, |plans, cx| plans.refresh(cx));
         }
-        if let Some(work) = focus
-            .work
-            .as_ref()
-            .and_then(|id| plan_words::find(plan, id))
-        {
-            crumbs.push((work.0.title.clone(), Some(focus.clone())));
-        }
-        let last = crumbs.len() - 1;
-        for (at, (label, to)) in crumbs.into_iter().enumerate() {
-            if at > 0 {
-                path = path.child(ui::icon("chevron-right", t.size.icon - 2.0, c.faint));
-            }
-            let crumb = ui::text(
-                div()
-                    .id(SharedString::from(format!("plans-crumb-{at}")))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .px(px(t.space.s6))
-                    .py(px(t.space.s4))
-                    .rounded(px(t.radius.icon_button))
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(if at == last { c.text } else { c.muted })
-                    .when(at == last, |el| {
-                        el.font_weight(t.text.row_selected.weight())
-                    }),
-                &t.text.status,
-            )
-            .child(label);
-            path = path.child(if at == last {
-                crumb
-            } else {
-                crumb
-                    .cursor_pointer()
-                    .hover(|el| el.bg(colors().selected).text_color(colors().text))
-                    .on_click(cx.listener(go(to)))
-            });
-        }
-    } else {
-        path = path.child(
-            ui::text(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .px(px(t.space.s6))
-                    .text_color(c.text)
-                    .font_weight(t.text.row_selected.weight()),
-                &t.text.status,
-            )
-            .child("All agents"),
-        );
-    }
-    // The path and the zoom share the content's column.
-    ui::view_toolbar()
-        .border_color(ui::rule())
-        .h_auto()
-        .min_h(px(t.size.view_toolbar + t.space.s4))
-        .py(px(t.space.s4))
-        .px(px(t.space.s24))
-        .justify_center()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(ui::column_inner()))
-                .flex()
-                // In a narrow pane the zoom drops under the path.
-                .flex_wrap()
-                .items_center()
-                .gap(px(t.space.s8))
-                .child(
-                    // The way out and the path stay on one line together.
-                    div()
-                        .flex_1()
-                        .flex_basis(px(t.size.plan_title))
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .children(back)
-                        .child(path),
-                )
-                .child(zoom)
-                .child(
-                    ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(
-                        |pane, _, _, cx| {
-                            if let Some(plans) = &pane.plans {
-                                plans.update(cx, |plans, cx| plans.refresh(cx));
-                            }
-                        },
-                    )),
-                ),
-        )
+    }))
+}
+
+/// The end of a quick view's header: the zoom and refresh.
+pub(super) fn quick_controls(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(tokens().space.s8))
+        .child(zoom(tree, cx))
+        .child(refresh(cx))
+}
+
+/// The path under a quick view's header, once an agent is open.
+pub(super) fn quick_path(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Div> {
+    let t = tokens();
+    let path = path(tree, cx)?;
+    Some(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.view_toolbar))
+            .pl(px(t.space.s10))
+            .pr(px(t.space.s16))
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
+            .child(path),
+    )
 }
 
 /// The marks and what they say, and that a plan holds no dates.
-pub(super) fn legend() -> Div {
+pub(super) fn legend_row() -> Div {
     let (t, c) = (tokens(), colors());
     let entry = |step, label: &'static str| {
         div()
@@ -425,18 +401,14 @@ pub(super) fn legend() -> Div {
             .child(ui::step_dot_still(step))
             .child(label)
     };
-    // In the views' column, as the bar and the plans above it.
-    let row = ui::text(
+    ui::text(
         div()
             .w_full()
-            .max_w(px(t.size.list_width))
             .flex()
             .flex_wrap()
             .items_center()
             .gap_x(px(t.space.s14))
             .gap_y(px(t.space.s6))
-            .px(px(t.space.s24))
-            .py(px(t.space.s10))
             .text_color(c.muted),
         &t.text.meta,
     )
@@ -451,14 +423,7 @@ pub(super) fn legend() -> Div {
     .child(div().flex_1())
     .child(
         "In order, not on a calendar. An agent knows its direction, not how long each part takes.",
-    );
-    div()
-        .flex()
-        .flex_shrink_0()
-        .justify_center()
-        .border_t(px(t.size.hairline))
-        .border_color(ui::rule())
-        .child(row)
+    )
 }
 
 /// A strip with one segment per work item, coloured by its state.
@@ -756,110 +721,289 @@ fn card(id: impl Into<SharedString>) -> Stateful<Div> {
         .bg(c.panel)
 }
 
-/// The fleet: every agent's current direction side by side, then who waits
-/// on whom.
-pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
+/// Who waits on whom across the fleet, and what waits on you.
+pub(super) fn between(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Stateful<Div>> {
     let (t, c) = (tokens(), colors());
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s14))
-        .child(
+    let (ties, on_you) = plan_words::ties(tree.fleet, &tree.at_work);
+    if ties.is_empty() && on_you == 0 {
+        return None;
+    }
+    let mut between = card("plans-between")
+        .px(px(t.space.s14))
+        .py(px(t.space.s12))
+        .gap(px(t.space.s6))
+        .child(ui::reader_label("BETWEEN AGENTS"));
+    for (at, tie) in ties.into_iter().enumerate() {
+        let side = |id: String, text: String| {
+            ui::text(
+                hit(tree, id, None)
+                    .flex_1()
+                    .flex_basis(px(t.size.plan_title))
+                    .min_w_0()
+                    .px(px(t.space.s6))
+                    .py(px(t.space.s4))
+                    .text_color(c.text),
+                &t.text.row,
+            )
+            .child(text)
+        };
+        between = between.child(
             div()
                 .flex()
+                // In a narrow pane each side takes a line of its own.
                 .flex_wrap()
-                .items_baseline()
-                .gap_x(px(t.space.s12))
-                .gap_y(px(t.space.s4))
-                .child(ui::text(div().text_color(c.text), &t.text.page_title).child("Everyone's plan, side by side"))
+                .items_center()
+                .gap_x(px(t.space.s8))
+                .gap_y(px(t.space.s2))
+                .py(px(t.space.s6))
+                .border_t(px(t.size.hairline))
+                .border_color(ui::rule())
                 .child(
-                    ui::text(div().text_color(c.muted), &t.text.row).child(
-                        "Each agent's direction, what it is on now and what follows. Pick anything to focus in.",
-                    ),
-                ),
+                    side(format!("plans-tie-from-{at}"), tie.from)
+                        .on_click(cx.listener(go(Some(Focus::of(tie.from_place))))),
+                )
+                .child(
+                    ui::text(div().flex_shrink_0().text_color(c.info), &t.text.status)
+                        .child("waits on"),
+                )
+                .child(
+                    side(format!("plans-tie-to-{at}"), tie.to)
+                        .on_click(cx.listener(go_to(tie.to_node.0.clone(), tie.to_node.1.clone()))),
+                )
+                .children(tie.status.map(|status| {
+                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
+                        .child(status)
+                })),
         );
-    let mut cards = div().flex().flex_wrap().items_start().gap(px(t.space.s12));
-    for plan in &tree.fleet.plans {
-        cards = cards.child(agent_card(tree, plan, cx));
     }
-    column = column.child(cards);
-    let (ties, on_you) = plan_words::ties(tree.fleet, &tree.at_work);
-    if !ties.is_empty() || on_you > 0 {
-        let mut between = card("plans-between")
-            .px(px(t.space.s14))
-            .py(px(t.space.s12))
-            .gap(px(t.space.s6))
-            .child(ui::reader_label("BETWEEN AGENTS"));
-        for (at, tie) in ties.into_iter().enumerate() {
-            let side = |id: String, text: String| {
-                ui::text(
-                    hit(tree, id, None)
-                        .flex_1()
-                        .flex_basis(px(t.size.plan_title))
-                        .min_w_0()
-                        .px(px(t.space.s6))
-                        .py(px(t.space.s4))
-                        .text_color(c.text),
-                    &t.text.row,
-                )
-                .child(text)
-            };
-            between =
-                between.child(
-                    div()
-                        .flex()
-                        // In a narrow pane each side takes a line of its own.
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(t.space.s8))
-                        .gap_y(px(t.space.s2))
-                        .py(px(t.space.s6))
-                        .border_t(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .child(
-                            side(format!("plans-tie-from-{at}"), tie.from)
-                                .on_click(cx.listener(go(Some(Focus::of(tie.from_place))))),
-                        )
-                        .child(
-                            ui::text(div().flex_shrink_0().text_color(c.info), &t.text.status)
-                                .child("waits on"),
-                        )
-                        .child(side(format!("plans-tie-to-{at}"), tie.to).on_click(
-                            cx.listener(go_to(tie.to_node.0.clone(), tie.to_node.1.clone())),
-                        ))
-                        .children(tie.status.map(|status| {
-                            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
-                                .child(status)
-                        })),
-                );
-        }
-        if on_you > 0 {
-            between = between.child(
-                ui::text(
-                    div()
-                        .id("plans-on-you")
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .px(px(t.space.s6))
-                        .pt(px(t.space.s8))
-                        .border_t(px(t.size.hairline))
-                        .border_color(ui::rule())
-                        .text_color(c.attention_text)
-                        .cursor_pointer(),
-                    &t.text.row,
-                )
-                .child(ui::step_dot(ui::Step::Waits))
-                .child(format!(
-                    "{on_you} plan {} waiting on a decision from you. Answer them in Waiting on You.",
-                    if on_you == 1 { "item is" } else { "items are" }
-                ))
-                .on_click(cx.listener(waiting(None))),
-            );
-        }
-        column = column.child(between);
+    if on_you > 0 {
+        between = between.child(
+            ui::text(
+                div()
+                    .id("plans-on-you")
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .px(px(t.space.s6))
+                    .pt(px(t.space.s8))
+                    .border_t(px(t.size.hairline))
+                    .border_color(ui::rule())
+                    .text_color(c.attention_text)
+                    .cursor_pointer(),
+                &t.text.row,
+            )
+            .child(ui::step_dot(ui::Step::Waits))
+            .child(format!(
+                "{on_you} plan {} waiting on a decision from you. Answer them in Waiting on You.",
+                if on_you == 1 { "item is" } else { "items are" }
+            ))
+            .on_click(cx.listener(waiting(None))),
+        );
+    }
+    Some(between)
+}
+
+/// The fleet in a quick view: each agent one compact row, the agent in focus
+/// opened in its place as a card, then who waits on whom.
+pub(super) fn quick_fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
+    let t = tokens();
+    let mut column = div().flex().flex_col();
+    for plan in &tree.fleet.plans {
+        column = match tree.focus.filter(|focus| focus.author == plan.author_id) {
+            Some(focus) => {
+                let plan = tree.plan_of(&plan.author_id).unwrap_or(plan);
+                column.child(open_agent(tree, plan, focus, cx))
+            }
+            None => column.child(agent_row(tree, plan, cx)),
+        };
+    }
+    if tree.focus.is_none() {
+        column = column.children(between(tree, cx).map(|between| between.mt(px(t.space.s16))));
     }
     column
+}
+
+/// The status of an agent's current direction, in the accent while it works.
+fn agent_status(tree: &Tree<'_>, plan: &Plan) -> Option<(String, gpui::Rgba)> {
+    let working = tree.working(&plan.author_id);
+    let direction = plan_words::current_direction(plan)?;
+    Some((
+        plan_words::direction_state(direction, working),
+        if working {
+            colors().accent_text
+        } else {
+            colors().muted
+        },
+    ))
+}
+
+/// One agent in a quick view's fleet: its name, current direction and state,
+/// the strip, and what it is on now.
+pub(super) fn agent_row(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let author = plan.author_id.clone();
+    let working = tree.working(&author);
+    let direction = plan_words::current_direction(plan);
+    let to = Focus {
+        author: author.clone(),
+        direction: direction.map(|d| d.node_id.clone()),
+        work: None,
+    };
+    let status = agent_status(tree, plan);
+    let tone = status.as_ref().map_or(c.muted, |(_, tone)| *tone);
+    // Under the name, past the tile.
+    let indent = t.size.chip + t.space.s10;
+    let line = ui::text(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .whitespace_nowrap(),
+        &t.text.row,
+    )
+    .child(ui::agent_tile(plan.name(), t.size.chip))
+    // Squeezed, the title gives way first, then the name and the state.
+    .child(
+        div()
+            .flex_basis(px(t.size.plan_title))
+            .flex_shrink(2.)
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight())
+            .child(plan.name().to_owned()),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(if direction.is_some() {
+                c.text_2
+            } else {
+                c.muted
+            })
+            .child(direction.map_or_else(|| "No open direction.".to_owned(), |d| d.title.clone())),
+    )
+    .children(status.map(|(status, tone)| {
+        ui::text(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(tone),
+            &t.text.status,
+        )
+        .child(status)
+    }));
+    let ahead = direction.map(plan_words::Ahead::of);
+    let now = ahead.as_ref().and_then(|ahead| {
+        let on = ahead.now.iter().chain(&ahead.waiting).collect::<Vec<_>>();
+        match on.split_first() {
+            Some((first, [])) => Some((plan_words::on_now(working), first.title.clone())),
+            Some((first, rest)) => Some((
+                plan_words::on_now(working),
+                format!("{} · and {} more at once", first.title, rest.len()),
+            )),
+            None => ahead.next.map(|next| ("Next", next.title.clone())),
+        }
+    });
+    hit(
+        tree,
+        SharedString::from(format!("plans-row-{author}")),
+        Some(&author),
+    )
+    .flex()
+    .flex_col()
+    .gap(px(t.space.s8))
+    .px(px(t.space.s4))
+    .py(px(t.space.s12))
+    .rounded(px(0.))
+    .border_b(px(t.size.hairline))
+    .border_color(ui::rule())
+    .on_click(cx.listener(go(Some(to))))
+    .child(line)
+    .children(
+        direction
+            .and_then(strip)
+            .map(|strip| strip.pt_0().pl(px(indent))),
+    )
+    .children(now.map(|(word, now)| {
+        ui::text(
+            div()
+                .flex()
+                .gap(px(t.space.s8))
+                .pl(px(indent))
+                .whitespace_nowrap(),
+            &t.text.status,
+        )
+        .child(div().flex_shrink_0().text_color(tone).child(word))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(c.muted)
+                .child(now),
+        )
+    }))
+}
+
+/// The agent in focus in a quick view's fleet, opened in its place: its
+/// name and state, which close it, then its plan at the focus.
+fn open_agent(
+    tree: &Tree<'_>,
+    plan: &Plan,
+    focus: &Focus,
+    cx: &mut Context<ViewPane>,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let author = &plan.author_id;
+    card(SharedString::from(format!("plans-open-{author}")))
+        .relative()
+        .my(px(t.space.s10))
+        .child(tree.sight.mark_opened())
+        .child(
+            hit(
+                tree,
+                SharedString::from(format!("plans-close-{author}")),
+                None,
+            )
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .px(px(t.space.s12))
+            .pt(px(t.space.s12))
+            .pb(px(t.space.s6))
+            .whitespace_nowrap()
+            .on_click(cx.listener(go(None)))
+            .child(ui::agent_tile(plan.name(), t.size.chip))
+            .child(
+                ui::text(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(c.text)
+                        .font_weight(t.text.row_selected.weight()),
+                    &t.text.row,
+                )
+                .child(plan.name().to_owned()),
+            )
+            .children(agent_status(tree, plan).map(|(status, tone)| {
+                ui::text(div().flex_shrink_0().text_color(tone), &t.text.status).child(status)
+            }))
+            .child(ui::icon("chevron-up", t.size.icon - 2.0, c.muted)),
+        )
+        .child(
+            div()
+                .px(px(t.space.s14))
+                .pb(px(t.space.s14))
+                .child(agent(tree, plan, focus, cx)),
+        )
 }
 
 /// The agents that have published no plan, said in one quiet line under the
@@ -873,180 +1017,6 @@ pub(super) fn without_plan(agents: &[&str]) -> Option<Div> {
         many => format!("{} agents have not published a plan yet.", many.len()),
     };
     Some(ui::text(div().px(px(t.space.s8)).text_color(c.muted), &t.text.status).child(line))
-}
-
-/// One agent in the fleet: its current direction, what it is on now, what
-/// comes next, what it waits on, and the direction after.
-fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let author = plan.author_id.clone();
-    let working = tree.working(&author);
-    let agent = Focus {
-        author: author.clone(),
-        ..Focus::default()
-    };
-    let mut card = card(SharedString::from(format!("plans-agent-{author}")))
-        .p(px(t.space.s6))
-        .gap(px(t.space.s2))
-        .flex_1()
-        // As wide as it can be, from its own width down to the pane's.
-        .flex_basis(px(t.size.plan_card))
-        .min_w_0()
-        .child(
-            hit(
-                tree,
-                SharedString::from(format!("plans-focus-{author}")),
-                Some(&author),
-            )
-            .flex()
-            .items_center()
-            .gap(px(t.space.s8))
-            .p(px(t.space.s8))
-            .child(ui::agent_tile(plan.name(), t.size.chip))
-            .child(
-                ui::text(div().min_w_0().text_color(c.text), &t.text.card_title)
-                    .child(plan.name().to_owned()),
-            )
-            .child(div().flex_1())
-            .child(
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
-                    .child("Focus in"),
-            )
-            .child(ui::icon("chevron-right", t.size.icon - 2.0, c.muted))
-            .on_click(cx.listener(go(Some(agent.clone())))),
-        );
-    let Some(direction) = plan_words::current_direction(plan) else {
-        return card
-            .child(
-                ui::text(div().p(px(t.space.s8)).text_color(c.muted), &t.text.status)
-                    .child("No open direction."),
-            )
-            .children(look_back_line(plan, cx));
-    };
-    let focus_direction = Focus {
-        author: author.clone(),
-        direction: Some(direction.node_id.clone()),
-        work: None,
-    };
-    card = card.child(
-        hit(
-            tree,
-            SharedString::from(format!("plans-dir-{}", direction.node_id)),
-            None,
-        )
-        .flex()
-        .flex_col()
-        .gap(px(t.space.s4))
-        .p(px(t.space.s8))
-        .on_click(cx.listener(go(Some(focus_direction))))
-        .child(ui::reader_label("DIRECTION NOW"))
-        .child(
-            ui::text(div().text_color(c.text), &t.text.group_title).child(direction.title.clone()),
-        )
-        .when(!direction.summary.is_empty(), |el| {
-            el.child(
-                ui::text(div().text_color(c.text_2), &t.text.row).child(direction.summary.clone()),
-            )
-        })
-        .children(strip(direction))
-        .child(
-            ui::text(div().text_color(c.muted), &t.text.status)
-                .child(plan_words::direction_state(direction, working)),
-        ),
-    );
-    let ahead = plan_words::Ahead::of(direction);
-    for work in ahead.now.iter().chain(&ahead.waiting) {
-        card = card.child(work_link(
-            tree,
-            &author,
-            direction,
-            work,
-            plan_words::current_step(work).map(|step| (step, c.muted)),
-            false,
-            cx,
-        ));
-    }
-    if let Some(next) = ahead.next {
-        let above = !ahead.now.is_empty() || !ahead.waiting.is_empty();
-        card = card.child(work_link(
-            tree,
-            &author,
-            direction,
-            next,
-            above.then(|| ("Next, the moment something above is done".into(), c.muted)),
-            // Said beside it when nothing above says what it waits for.
-            !above,
-            cx,
-        ));
-    }
-    // What the direction and its work wait on, at most three.
-    let mut all = plan_words::tags(tree.fleet, direction, &tree.at_work);
-    for work in direction.below() {
-        all.extend(plan_words::tags(tree.fleet, work, &tree.at_work));
-    }
-    if let Some(tags) = tags(&all, &format!("plans-card-{author}"), 3, cx) {
-        card = card.child(
-            div()
-                .px(px(t.space.s8))
-                .pt(px(t.space.s2))
-                .pb(px(t.space.s8))
-                .child(tags),
-        );
-    }
-    let at = plan
-        .directions
-        .iter()
-        .position(|d| d.node_id == direction.node_id)
-        .unwrap_or_default();
-    let later = &plan.directions[at + 1..];
-    if let Some(after) = later.first() {
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s4))
-                .p(px(t.space.s8))
-                .border_t(px(t.size.hairline))
-                .border_color(ui::rule())
-                .child(ui::reader_label("AFTER THIS DIRECTION"))
-                .child(item_line(
-                    plan_words::mark(after, working),
-                    after.title.clone(),
-                    false,
-                    (later.len() > 1)
-                        .then(|| (format!("and {} more after that", later.len() - 1), c.muted)),
-                    None,
-                )),
-        );
-    }
-    card.children(look_back_line(plan, cx))
-}
-
-/// The line under an agent's card that opens its finished directions.
-fn look_back_line(plan: &Plan, cx: &mut Context<ViewPane>) -> Option<Stateful<Div>> {
-    if plan.closed.count == 0 {
-        return None;
-    }
-    let author = plan.author_id.clone();
-    Some(
-        more_line(
-            SharedString::from(format!("plans-earlier-{author}")),
-            "history",
-            match plan.closed.count {
-                1 => "1 finished direction, open to look back".to_owned(),
-                n => format!("{n} finished directions, open to look back"),
-            },
-        )
-        .on_click({
-            let author = author.clone();
-            cx.listener(move |pane, _, _, cx| {
-                if let Some(plans) = &pane.plans {
-                    let author = author.clone();
-                    plans.update(cx, |plans, cx| plans.look_back(author, cx));
-                }
-            })
-        }),
-    )
 }
 
 /// A work item that opens into its steps: its mark, title, a line under it
@@ -1094,34 +1064,11 @@ fn work_link(
 
 /// One agent's plan, at the focus: its directions, one opened into its
 /// work, one work item into its steps.
-pub(super) fn agent(
-    tree: &Tree<'_>,
-    plan: &Plan,
-    focus: &Focus,
-    cx: &mut Context<ViewPane>,
-) -> Div {
-    let (t, c) = (tokens(), colors());
+fn agent(tree: &Tree<'_>, plan: &Plan, focus: &Focus, cx: &mut Context<ViewPane>) -> Div {
+    let t = tokens();
     let level = focus.level();
-    let lede = match level {
-        1 => "Where this agent is heading, in the order it means to take it.",
-        2 => "One direction opened into its work, in order.",
-        _ => "One piece of work opened into its steps.",
-    };
-    let mut column = div().flex().flex_col().gap(px(t.space.s6)).child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(t.space.s10))
-            .gap_y(px(t.space.s6))
-            .pb(px(t.space.s6))
-            .child(ui::agent_tile(plan.name(), t.size.chip))
-            .child(
-                ui::text(div().text_color(c.text), &t.text.page_title)
-                    .child(plan.name().to_owned()),
-            )
-            .child(ui::text(div().text_color(c.muted), &t.text.row).child(lede)),
-    );
+    // The agent's card says its name.
+    let mut column = div().flex().flex_col().gap(px(t.space.s6));
     if level == 1
         && let Some(why) = why(
             "WHERE THIS IS GOING, AND WHY",
@@ -1144,9 +1091,10 @@ pub(super) fn agent(
             .direction
             .as_ref()
             .is_some_and(|id| plan.closed.items.iter().any(|d| &d.node_id == id));
+    let mut look_back = None;
     if plan.closed.count > 0 {
         let count = plan.closed.count;
-        column = column.child(
+        look_back = Some(
             div().flex().child(
                 more_line(
                     "plans-look-back",
@@ -1178,7 +1126,19 @@ pub(super) fn agent(
             ),
         );
     }
-    for direction in &plan.directions {
+    // Looking back ends the agent's card.
+    let focused = focus
+        .direction
+        .as_ref()
+        .and_then(|id| plan.directions.iter().position(|d| &d.node_id == id));
+    for (at, direction) in plan.directions.iter().enumerate() {
+        if focused.is_some_and(|focused| at == focused + 1) {
+            column = column.child(
+                ui::reader_label("AFTER THIS DIRECTION")
+                    .px(px(t.space.s16))
+                    .pt(px(t.space.s10)),
+            );
+        }
         column = column.child(direction_view(tree, plan, focus, direction, cx));
     }
     if earlier {
@@ -1197,7 +1157,7 @@ pub(super) fn agent(
             ));
         }
     }
-    column
+    column.children(look_back)
 }
 
 /// A direction at the focus: a full card at the plan's level, opened into
@@ -1218,10 +1178,6 @@ fn direction_view(
         author: plan.author_id.clone(),
         direction: Some(id.clone()),
         work: None,
-    };
-    let out = Focus {
-        author: plan.author_id.clone(),
-        ..Focus::default()
     };
     let state = || {
         ui::text(
@@ -1282,7 +1238,8 @@ fn direction_view(
                         )
                         .child(direction.title.clone()),
                     )
-                    .child(state()),
+                    // The agent's card says it in its head.
+                    .when(!marked, |el| el.child(state())),
             )
             .when(!direction.summary.is_empty(), |el| {
                 el.child(
@@ -1391,23 +1348,27 @@ fn direction_view(
         head = head.child(links(id, &direction.links, cx).pt(px(t.space.s4)));
     }
     head = head.children(references(tree, id, &direction.references, cx));
-    let card = card(SharedString::from(format!("plans-card-dir-{id}")))
-        .border_color(ui::rule_strong())
-        .my(px(t.space.s4))
+    // It is the agent's card that holds it.
+    let now = plan_words::current_direction(plan).is_some_and(|d| &d.node_id == id);
+    let card = div()
+        .id(SharedString::from(format!("plans-card-dir-{id}")))
+        .flex()
+        .flex_col()
         .child(
             div()
                 .flex()
-                .items_start()
-                .gap(px(t.space.s10))
-                .px(px(t.space.s14))
-                .pt(px(t.space.s14))
-                .pb(px(t.space.s10))
-                .child(mark())
-                .child(head)
-                .child(
-                    ui::icon_button(SharedString::from(format!("plans-head-{id}")), "chevron-up")
-                        .on_click(cx.listener(go(Some(out)))),
-                ),
+                .flex_col()
+                .gap(px(t.space.s6))
+                // Over the work's group labels.
+                .px(px(t.space.s16))
+                .pt(px(t.space.s6))
+                .pb(px(t.space.s4))
+                .child(ui::reader_label(if now {
+                    "DIRECTION NOW"
+                } else {
+                    "DIRECTION"
+                }))
+                .child(head),
         );
     let note = |text: &'static str| {
         ui::text(

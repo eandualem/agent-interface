@@ -1,0 +1,14 @@
+{
+  "default_mode": "bot",
+  "default_choice": "auto",
+  "personal_token_stored": true,
+  "app_ready": false,
+  "app_state": "uninstalled",
+  "bot_login": "example-helper[bot]",
+  "problem": {
+    "code": "app_uninstalled",
+    "message": "The App was uninstalled. Install it again to restore access."
+  },
+  "can_change_default": true,
+  "set_default": "PUT /api/github/identity"
+}

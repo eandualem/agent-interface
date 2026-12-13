@@ -2472,3 +2472,403 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
         .unwrap();
     h.finish();
 }
+
+use agent_interface_roster::profiles::github_setup::{SignInState, Source};
+
+const GITHUB_IDENTITY_FIXTURE: &str = include_str!(
+    "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-none.json"
+);
+
+/// One of Backbone's GitHub setup fixtures.
+macro_rules! github_fixture {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../../../roster/src/profiles/github_setup/fixtures/",
+            $name
+        ))
+    };
+}
+
+impl AccessHarness {
+    /// Open Access on its GitHub tab, with `setup` as the App's setup reply.
+    fn open_github(cx: &mut gpui::TestAppContext, label: &str, setup: FakeReply) -> Self {
+        let mut h = Self::open(cx, label, r#"{"items":[]}"#);
+        h.backbone.route(
+            "GET",
+            "/api/github/identity",
+            FakeReply::raw(200, GITHUB_IDENTITY_FIXTURE),
+        );
+        h.backbone.route("GET", "/api/github/bot-setup", setup);
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.show(Shown::GitHub, window, cx)
+            })
+            .unwrap();
+        h.wait_github(|github| github.read.is_some());
+        h
+    }
+
+    /// Wait until the GitHub view settles into `ready`, then draw it.
+    fn wait_github(&mut self, mut ready: impl FnMut(&github::GitHub) -> bool) {
+        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, cx| {
+            let github = pane.github.read(cx);
+            !github.sending && ready(github)
+        });
+        draw_window(&mut self.visual);
+    }
+
+    fn github<R>(
+        &mut self,
+        f: impl FnOnce(&mut github::GitHub, &mut Context<github::GitHub>) -> R,
+    ) -> R {
+        self.window
+            .update(&mut self.visual, |pane, _, cx| pane.github.update(cx, f))
+            .unwrap()
+    }
+}
+
+#[gpui::test]
+fn confirming_an_installation_sends_the_preview_seen_and_adopts_a_moved_one(
+    cx: &mut gpui::TestAppContext,
+) {
+    let id = "019a8880000070008000000000000002";
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-confirm",
+        FakeReply::raw(
+            200,
+            github_fixture!("github-bot-setup-choosing-installation.json"),
+        ),
+    );
+    let path = format!("/api/github/bot-setup/{id}/installation");
+    h.backbone.enqueue(
+        "PUT",
+        &path,
+        FakeReply::raw(
+            409,
+            github_fixture!("github-bot-setup-preview-changed.json"),
+        ),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.github(|github, cx| github.confirm(id.into(), "install-1".into(), 1, cx));
+    let req = drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "PUT",
+        &path,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(
+        req.json(),
+        json!({"ref": "install-1", "preview_revision": 1})
+    );
+    // The moved preview is shown until the next read, with a warning to
+    // look again.
+    h.wait_github(|github| github.note.is_some());
+    h.github(|github, _| {
+        let (note, warning) = github.note.clone().unwrap();
+        assert!(warning && note.contains("moved"), "{note}");
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn replacing_the_configured_app_asks_first_then_sends_replace(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-replace", FakeReply::raw(404, ""));
+    // The App the refusal names is the one configured.
+    h.backbone.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(
+            200,
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+            )
+            .replace("example-helper[bot]", "previous-helper[bot]"),
+        ),
+    );
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/bot-setup",
+        FakeReply::raw(
+            409,
+            github_fixture!("github-bot-setup-credential-exists.json"),
+        ),
+    );
+    h.github(|github, cx| github.start(Source::Create, false, cx));
+    h.wait_github(|github| github.replacing.is_some());
+    h.github(|github, _| {
+        let existing = github.replacing.as_ref().unwrap().existing.clone().unwrap();
+        assert_eq!(existing.bot_login.as_deref(), Some("previous-helper[bot]"));
+    });
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/bot-setup",
+        FakeReply::raw(200, github_fixture!("github-bot-setup-registering.json")),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.github(|github, cx| github.start(Source::Create, true, cx));
+    let req = drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/github/bot-setup",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json()["replace"], json!(true));
+    assert_eq!(req.json()["source"], json!("create"));
+    h.wait_github(|github| github.replacing.is_none());
+    h.finish();
+}
+
+#[gpui::test]
+fn a_member_machine_is_sent_to_the_home(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-home-only",
+        FakeReply::raw(403, github_fixture!("github-bot-setup-home-only.json")),
+    );
+    h.github(|github, _| {
+        let read = github.read.as_ref().unwrap();
+        let blocked = read.blocked.as_ref().expect("home_only blocks setup");
+        assert_eq!(blocked.reason.as_deref(), Some("home_only"));
+        assert!(read.setup.is_none());
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn signing_in_shows_the_code_then_follows_it_to_connected(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-sign-in", FakeReply::raw(404, ""));
+    // A token is stored, so signing in asks before replacing it.
+    h.backbone.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(
+            200,
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+            ),
+        ),
+    );
+    // A stored token is replaced only once the person says so.
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(409, github_fixture!("github-signin-credential-exists.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.replacing_token.is_some());
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.backbone.route(
+        "GET",
+        path,
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.github(|github, cx| github.sign_in(true, cx));
+    let req = drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/github/sign-in",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json()["replace"], json!(true));
+    h.wait_github(|github| github.sign_in.is_some());
+    h.github(|github, _| {
+        let sign_in = github.sign_in.as_ref().unwrap();
+        assert_eq!(sign_in.state, SignInState::Pending);
+        assert_eq!(sign_in.user_code.as_deref(), Some("ABCD-EFGH"));
+        assert!(github.replacing_token.is_none());
+    });
+    // The pane's next read follows the pending sign-in.
+    h.backbone.route(
+        "GET",
+        path,
+        FakeReply::raw(200, github_fixture!("github-signin-connected.json")),
+    );
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "GET",
+        path,
+        TEST_TIMEOUT,
+    );
+    h.wait_github(|github| {
+        github
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.state == SignInState::Connected)
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn a_sign_in_that_did_not_finish_stays_until_the_tab_is_left(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-sign-in-expired", FakeReply::raw(404, ""));
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    // Backbone has already seen the code expire when the view follows it.
+    h.backbone.route(
+        "GET",
+        "/api/github/sign-in/019a8880000070008000000000000001",
+        FakeReply::raw(200, github_fixture!("github-signin-expired.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some());
+    // No token is stored, yet the reads after it keep saying why it ended.
+    for _ in 0..2 {
+        let cursor = h.backbone.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+            .unwrap();
+        drive_until_request(
+            &h.backbone,
+            &mut h.visual,
+            cursor,
+            "GET",
+            "/api/github/bot-setup",
+            TEST_TIMEOUT,
+        );
+        h.wait_github(|github| !github.reading());
+        h.github(|github, _| {
+            let sign_in = github.sign_in.as_ref().expect("its outcome stays");
+            assert_eq!(sign_in.state, SignInState::Expired);
+        });
+    }
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx)
+        })
+        .unwrap();
+    h.github(|github, _| assert!(github.sign_in.is_none()));
+    h.finish();
+}
+
+#[gpui::test]
+fn malformed_preview_and_mismatched_sign_in_poll_fail_closed(cx: &mut gpui::TestAppContext) {
+    // A malformed affected_agents list withholds the confirmation preview.
+    let mut bad_preview: serde_json::Value = serde_json::from_str(github_fixture!(
+        "github-bot-setup-choosing-installation.json"
+    ))
+    .unwrap();
+    bad_preview["preview"]["affected_agents"] = json!({});
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-fail-closed",
+        FakeReply::raw(200, bad_preview.to_string()),
+    );
+    h.github(|github, _| {
+        let setup = github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .expect("setup stays readable");
+        assert_eq!(
+            setup.state,
+            agent_interface_roster::profiles::github_setup::SetupState::ChoosingInstallation
+        );
+        assert!(setup.preview.is_none());
+    });
+
+    // Polling a pending sign-in that returns another attempt's ID clears the
+    // pending state and surfaces an error so the owner can sign in again.
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    h.backbone.route(
+        "GET",
+        path,
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some());
+
+    let mut wrong_attempt: serde_json::Value =
+        serde_json::from_str(github_fixture!("github-signin-pending.json")).unwrap();
+    wrong_attempt["id"] = json!("019a8880000070008000000000000099");
+    h.backbone
+        .route("GET", path, FakeReply::raw(200, wrong_attempt.to_string()));
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "GET",
+        path,
+        TEST_TIMEOUT,
+    );
+    h.wait_github(|github| !github.reading() && github.sign_in.is_none());
+    h.github(|github, _| {
+        assert!(github.sign_in.is_none());
+        assert!(github.sign_in_note.is_some());
+    });
+
+    // An unknown sign-in state never claims nothing was saved, even when a
+    // problem such as `expired` is attached.
+    for fixture_text in [
+        github_fixture!("github-signin-pending.json"),
+        github_fixture!("github-signin-expired.json"),
+    ] {
+        let mut unknown_state: serde_json::Value = serde_json::from_str(fixture_text).unwrap();
+        unknown_state["state"] = json!("awaiting_org_approval");
+        let unknown: agent_interface_roster::profiles::github_setup::SignIn =
+            serde_json::from_value(unknown_state).unwrap();
+        assert_eq!(unknown.state, SignInState::Unknown);
+        let words = github::sign_in_outcome_words(&unknown);
+        assert!(!words.contains("Nothing was saved"), "{words}");
+        assert!(words.contains("stored"), "{words}");
+    }
+    h.finish();
+
+    // A valid preview alongside an incomplete installation inventory withholds
+    // confirmation instead of offering Confirm on partial or corrupt entries.
+    let mut bad_installs: serde_json::Value = serde_json::from_str(github_fixture!(
+        "github-bot-setup-choosing-installation.json"
+    ))
+    .unwrap();
+    let valid_install = bad_installs["installations"][0].clone();
+    bad_installs["installations"] = json!([valid_install, { "ref": "install-2", "account": "" }]);
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-bad-installs",
+        FakeReply::raw(200, bad_installs.to_string()),
+    );
+    h.github(|github, _| {
+        let setup = github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .expect("setup stays readable");
+        assert_eq!(
+            setup.state,
+            agent_interface_roster::profiles::github_setup::SetupState::ChoosingInstallation
+        );
+        assert!(setup.preview.is_some());
+        assert!(setup.installations.is_none());
+    });
+    h.finish();
+}

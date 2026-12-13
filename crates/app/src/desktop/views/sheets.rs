@@ -1,7 +1,9 @@
 //! Native read-only spreadsheets with contextual feedback. Agents own edits;
 //! immutable displayed revisions and feedback retries remain pinned in this pane.
 
-use super::conversation::{Conversation, ConversationEvent};
+use super::conversation::{
+    Conversation, ConversationEvent, RETAINED_CONVERSATION_CAP, RetainedConversations,
+};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -110,6 +112,7 @@ impl Source {
 impl gpui::EventEmitter<super::Leave> for Sheets {}
 
 pub(super) struct Sheets {
+    window: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
     rows_scroll: UniformListScrollHandle,
     columns_scroll: ScrollHandle,
@@ -128,8 +131,8 @@ pub(super) struct Sheets {
     /// The open workbook's conversation.
     conversation: Entity<Conversation>,
     /// Each workbook's conversation, by workbook identity, so a thread never
-    /// moves to another workbook or recipient.
-    conversations: std::collections::HashMap<String, Entity<Conversation>>,
+    /// moves to another workbook or recipient (LRU-capped to bound memory).
+    conversations: RetainedConversations,
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
@@ -251,6 +254,7 @@ impl Sheets {
         });
         let share = cx.new(|_| super::share_menu::ShareMenu::new(source.0.clone()));
         let mut state = Self {
+            window: window.window_handle(),
             focus: cx.focus_handle(),
             rows_scroll: UniformListScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
@@ -266,7 +270,7 @@ impl Sheets {
             dragging: false,
             copied: (0, false),
             conversation,
-            conversations: std::collections::HashMap::new(),
+            conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
             export_open: false,
             share,
@@ -420,6 +424,7 @@ impl Sheets {
         } else if self.history.is_some() {
             if !self.busy {
                 self.history = None;
+                self.sync_conversation(cx);
             }
         } else {
             self.back(cx);
@@ -504,6 +509,7 @@ impl Sheets {
                         s.linked = None;
                     }
                 }
+                s.sync_conversation(cx);
                 if s.shown && s.visible.get() {
                     cx.notify();
                 }
@@ -618,7 +624,10 @@ impl Sheets {
                 }
                 match result {
                     Ok(record) => s.open_record(record, None, 0, 0, cx),
-                    Err(e) => s.fail(e.message(), cx),
+                    Err(e) => {
+                        s.sync_conversation(cx);
+                        s.fail(e.message(), cx);
+                    }
                 }
             });
         })
@@ -772,36 +781,44 @@ impl Sheets {
                 pages,
             })
         });
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |s, cx| {
-                s.busy = false;
-                if s.follow_link(cx) {
-                    return;
-                }
-                match result {
-                    Ok(open) => {
-                        // A draft must never acquire a different revision or page context.
-                        if !s.conversation.read(cx).draft(cx).is_empty() {
-                            s.fail(
-                                "The displayed revision was kept to preserve your feedback draft.",
-                                cx,
-                            );
-                            return;
-                        }
-                        s.open = Some(open);
-                        s.selection = None;
-                        s.rows_scroll = UniformListScrollHandle::new();
-                        s.columns_scroll = ScrollHandle::new();
-                        s.history = None;
-                        s.history_cursors.clear();
-                        s.history_cursor = None;
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    s.busy = false;
+                    if s.follow_link(cx) {
+                        return;
                     }
-                    Err(e) => s.error = Some(e.message().into()),
-                }
-                if s.shown && s.visible.get() {
-                    cx.notify();
-                }
+                    match result {
+                        Ok(open) => {
+                            // A draft must never acquire a different revision or page context.
+                            if !s.conversation.read(cx).draft(cx).is_empty() {
+                                s.sync_conversation(cx);
+                                s.fail(
+                                    "The displayed revision was kept to preserve your feedback draft.",
+                                    cx,
+                                );
+                                return;
+                            }
+                            s.open = Some(open);
+                            s.selection = None;
+                            s.rows_scroll = UniformListScrollHandle::new();
+                            s.columns_scroll = ScrollHandle::new();
+                            s.history = None;
+                            s.history_cursors.clear();
+                            s.history_cursor = None;
+                            s.attach_conversation(window, cx);
+                        }
+                        Err(e) => {
+                            s.error = Some(e.message().into());
+                            s.sync_conversation(cx);
+                        }
+                    }
+                    if s.shown && s.visible.get() {
+                        cx.notify();
+                    }
+                });
             });
         })
         .detach();
@@ -837,7 +854,10 @@ impl Sheets {
                 }
                 match result {
                     Ok(record) => s.read_grid(record, Some(tab), row, col, cx),
-                    Err(e) => s.fail(e.message(), cx),
+                    Err(e) => {
+                        s.sync_conversation(cx);
+                        s.fail(e.message(), cx);
+                    }
                 }
             });
         })
@@ -861,6 +881,7 @@ impl Sheets {
             return false;
         };
         self.selection = Some(selection);
+        self.sync_conversation(cx);
         cx.notify();
         true
     }
@@ -878,6 +899,7 @@ impl Sheets {
             line_selection(self.selection, column, index, extend, rows, columns)
         {
             self.selection = Some(selection);
+            self.sync_conversation(cx);
             cx.notify();
         }
     }
@@ -964,6 +986,7 @@ impl Sheets {
                 if s.follow_link(cx) {
                     return;
                 }
+                s.sync_conversation(cx);
                 // Kept while not shown; showing it draws it.
                 if s.shown && s.visible.get() {
                     cx.notify();
@@ -1101,10 +1124,20 @@ impl Render for Sheets {
 }
 
 impl Sheets {
-    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Attach or create the open workbook's conversation outside `render()`,
+    /// resting the previously active workbook's conversation and enforcing the
+    /// retained-conversation LRU cap.
+    fn attach_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             let sheet = seen_keys(&open.record, self.source.identity())[1].clone();
-            if !self.conversations.contains_key(&sheet) {
+            let pending = self.message.as_ref().map(|(c, _)| c.clone());
+            let shown = if let Some(existing) = self.conversations.get(
+                &sheet,
+                |entity| pending.as_ref().is_some_and(|pending| entity == pending),
+                cx,
+            ) {
+                existing
+            } else {
                 let conversation = cx.new(|cx| {
                     Conversation::delivered_by_owner(
                         "about this sheet",
@@ -1113,22 +1146,33 @@ impl Sheets {
                         cx,
                     )
                 });
-                self._inputs.push(Self::watch(&conversation, cx));
-                self.conversations.insert(sheet.clone(), conversation);
-            }
-            let shown = self.conversations[&sheet].clone();
+                let sub = Self::watch(&conversation, cx);
+                let keep_new = conversation.clone();
+                self.conversations.insert(
+                    sheet,
+                    conversation.clone(),
+                    Some(sub),
+                    |entity| {
+                        *entity == keep_new
+                            || pending.as_ref().is_some_and(|pending| entity == pending)
+                    },
+                    cx,
+                );
+                conversation
+            };
             if shown != self.conversation {
                 // The workbook left keeps its thread, but not its clock.
                 std::mem::replace(&mut self.conversation, shown)
                     .update(cx, |conversation, _| conversation.rest());
             }
-            // Its revision history covers the thread.
-            if self.history.is_some() {
-                self.conversation
-                    .update(cx, |conversation, _| conversation.rest());
-            }
-        } else {
-            // The shelf shows no thread.
+        }
+        self.sync_conversation(cx);
+    }
+
+    /// Keep the active conversation's clock, recipient, anchor, and read-only
+    /// hold in sync with sheet state transitions (never called from `render()`).
+    pub(super) fn sync_conversation(&mut self, cx: &mut Context<Self>) {
+        if self.open.is_none() || self.history.is_some() {
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
         }
@@ -1141,6 +1185,9 @@ impl Sheets {
         self.conversation.update(cx, |conversation, cx| {
             conversation.set_context(agent, anchor, frozen, cx)
         });
+    }
+
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         div()
             .size_full()

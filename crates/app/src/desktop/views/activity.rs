@@ -414,14 +414,7 @@ pub(super) fn body(
         (Records::All, "All"),
         (Records::Deliveries, "Deliveries"),
         (Records::GitHub, "GitHub"),
-        (
-            Records::Held,
-            if pane.quick {
-                "Held"
-            } else {
-                "Held or expired"
-            },
-        ),
+        (Records::Held, "Held"),
     ];
     let live = div()
         .flex()
@@ -433,57 +426,36 @@ pub(super) fn body(
         } else {
             "stale"
         });
-    // A quick view has the filters in its header, and says only when what
-    // it shows is stale.
-    let (header, filters) = if pane.quick {
-        let mut segments = ui::segments();
-        for (choice, label) in choices {
-            segments = segments.child(
-                ui::segment(
-                    SharedString::from(format!("activity-{label}")),
-                    label,
-                    choice == pane.records,
-                )
-                .on_click(choose(choice, cx)),
-            );
-        }
-        let header = ui::quick_header("Activity")
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child("states and deliveries, as Agent Backbone saw them"),
+    // The filters sit in the header, which says only when what it shows is
+    // stale.
+    let mut segments = ui::segments();
+    for (choice, label) in choices {
+        segments = segments.child(
+            ui::segment(
+                SharedString::from(format!("activity-{label}")),
+                label,
+                choice == pane.records,
             )
-            .when(pane.error.is_some(), |el| el.child(live))
-            .child(segments);
-        (header, None)
-    } else {
-        let header = super::view_header(pane, "activity", "Activity", cx)
-            .child("states and deliveries, all agents")
-            .child(div().flex_1())
-            .child(live);
-        let mut filters = ui::view_toolbar().gap(px(t.space.s6));
-        for (choice, label) in choices {
-            filters = filters.child(
-                ui::chip(
-                    SharedString::from(format!("activity-{label}")),
-                    label,
-                    choice == pane.records,
-                )
-                .on_click(choose(choice, cx)),
-            );
-        }
-        (header, Some(filters))
-    };
-    // The timeline and filters scroll with the feed, so a short pane keeps
-    // room for the records.
+            .on_click(choose(choice, cx)),
+        );
+    }
+    let header = ui::quick_header("Activity")
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child("states and deliveries, as Agent Backbone saw them"),
+        )
+        .when(pane.error.is_some(), |el| el.child(live))
+        .child(segments);
+    // The timeline scrolls with the feed, so a short view keeps room for
+    // the records.
     let mut rows = list("activity-rows")
         .px(px(0.0))
         .py(px(0.0))
-        .child(timeline(pane, activity, width, cx))
-        .children(filters);
+        .child(timeline(pane, activity, width, cx));
     for entry in activity.entries.iter().filter(|entry| match pane.records {
         Records::All => true,
         Records::Deliveries => !entry.inbound,
@@ -571,6 +543,5 @@ pub(super) fn body(
         .flex_col()
         .child(header)
         .child(rows)
-        .children((!pane.quick).then(|| ui::view_footer(&[], "recent records, newest first")))
         .into_any_element()
 }

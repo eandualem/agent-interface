@@ -26,6 +26,7 @@ pub(super) struct Cards<'a> {
     pub focus: &'a str,
     pub focus_changed: bool,
     pub accessibility_active: bool,
+    pub display_scale: f32,
     pub terminals: &'a HashMap<String, Entity<LiveTerminal>>,
     pub views: &'a HashMap<String, (Entity<ViewPane>, super::navigation_origin::ViewEvents)>,
     pub new_panes: &'a HashMap<String, (Entity<NewPane>, gpui::Subscription)>,
@@ -43,15 +44,12 @@ pub(super) struct Cards<'a> {
 }
 
 /// A cell's colour by its character; `None` is the theme's text colour.
-type CellColour = fn(char) -> Option<u32>;
+pub(super) type CellColour = fn(char) -> Option<u32>;
 
-/// The pixel mark a CLI shows in its own terminal, in its own colours, one
-/// string per row and one character per cell (a space is empty). A mark its
-/// terminal draws in the foreground colour takes the theme's text colour, so
-/// it reads on light themes too.
-fn cli_mark(runtime: &str) -> Option<gpui::Div> {
-    let (rows, colour): (&[&str], CellColour) = match runtime {
-        "claude" => (
+/// Immutable pixel rows and colour mapping for a supported CLI runtime mark.
+pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], CellColour)> {
+    match runtime {
+        "claude" => Some((
             &[
                 " ####### ",
                 " # ### # ",
@@ -60,8 +58,8 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 " # # # # ",
             ],
             |_| Some(0xd97757),
-        ),
-        "antigravity" => (
+        )),
+        "antigravity" => Some((
             &[
                 "    or    ",
                 "   yorr   ",
@@ -82,15 +80,15 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 't' => Some(0x4fb59b),
                 _ => Some(0x5b8def),
             },
-        ),
-        "opencode" => (
+        )),
+        "opencode" => Some((
             &[
                 "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
                 "##    ##", "########", "########",
             ],
             |_| None,
-        ),
-        "codex" => (
+        )),
+        "codex" => Some((
             &[
                 "#         ",
                 " #        ",
@@ -99,20 +97,67 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 "#   ######",
             ],
             |_| None,
-        ),
-        _ => return None,
+        )),
+        _ => None,
+    }
+}
+
+/// The pixel mark a CLI shows in its own terminal, in its own colours, one
+/// string per row and one character per cell (a space is empty). A mark its
+/// terminal draws in the foreground colour takes the theme's text colour, so
+/// it reads on light themes too. Drawn in a single canvas with device-pixel-
+/// snapped cell dimensions and horizontal run coalescing so each visible pane
+/// header adds 1 layout node instead of 45–100 nested divs.
+pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
+    let (rows, colour) = cli_mark_spec(runtime)?;
+    let scale = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale
+    } else {
+        1.0
     };
-    let cell = px(tokens().size.icon / 10.0);
-    Some(div().flex().flex_col().children(rows.iter().map(|row| {
-        div().flex().children(row.chars().map(|ch| {
-            let pixel = div().size(cell);
-            if ch == ' ' {
-                pixel
-            } else {
-                pixel.bg(colour(ch).map_or(colors().text, gpui::rgb))
-            }
-        }))
-    })))
+    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
+    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
+    let raw = (tokens().size.icon / 10.0) * scale;
+    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
+    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let fallback = colors().text;
+    Some(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if !bounds.intersects(&window.content_mask().bounds) {
+                    return;
+                }
+                for (row_idx, row) in rows.iter().enumerate() {
+                    let bytes = row.as_bytes();
+                    let mut col = 0;
+                    while col < bytes.len() {
+                        let ch = bytes[col] as char;
+                        if ch == ' ' {
+                            col += 1;
+                            continue;
+                        }
+                        let start = col;
+                        col += 1;
+                        while col < bytes.len() && bytes[col] as char == ch {
+                            col += 1;
+                        }
+                        let fill_color = colour(ch).map_or(fallback, gpui::rgb);
+                        let rect = Bounds::new(
+                            point(
+                                bounds.origin.x + cell * (start as f32),
+                                bounds.origin.y + cell * (row_idx as f32),
+                            ),
+                            gpui::size(cell * ((col - start) as f32), cell),
+                        );
+                        window.paint_quad(gpui::fill(rect, fill_color));
+                    }
+                }
+            },
+        )
+        .w(cell * (cols as f32))
+        .h(cell * (rows.len() as f32)),
+    )
 }
 
 /// A CLI by the name people know it by; one this list lacks, as reported.
@@ -226,10 +271,11 @@ impl Browser {
                     .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
         {
             c.attention
-        } else if draft {
-            ui::rule_strong()
         } else if focused {
             c.focus
+        } else if draft || leaf.empty {
+            // A new pane, saved or not, keeps its dashed edge.
+            ui::rule_strong()
         } else {
             // Unfocused, a pane stands on the window with no outline.
             gpui::transparent_black().into()
@@ -253,7 +299,7 @@ impl Browser {
         {
             chooser.view.clone().into_any_element()
         } else if let Some((view, _)) = cards.views.get(&leaf.id) {
-            if cards.focus_changed || view.read(cx).paints_webview() {
+            if cards.focus_changed || cards.accessibility_active || view.read(cx).paints_webview() {
                 view.clone().into_any_element()
             } else {
                 view.clone()
@@ -289,8 +335,8 @@ impl Browser {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(!draft, |el| el.bg(c.surface))
-            .when(draft, |el| el.border_dashed())
+            .bg(c.surface)
+            .when(draft || leaf.empty, |el| el.border_dashed())
             .rounded(px(t.radius.pane))
             .border(px(t.size.hairline))
             .border_color(border)
@@ -644,9 +690,12 @@ impl Browser {
                 }
             }
             None => {
+                // A new pane says only what it is.
+                let new = leaf.empty || cards.draft.is_some_and(|(pane, _)| pane == leaf.id);
                 let cwd = leaf
                     .cwd
                     .as_deref()
+                    .filter(|_| !new)
                     .map(|path| {
                         static HOME: std::sync::OnceLock<Option<String>> =
                             std::sync::OnceLock::new();
@@ -694,14 +743,17 @@ impl Browser {
         let shield = mode_shield(mode);
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
-        let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
-            let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
-            div()
-                .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
-                .flex_shrink_0()
-                .child(mark)
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
-        });
+        let mark = runs_on
+            .as_deref()
+            .and_then(|runtime| cli_mark(runtime, cards.display_scale))
+            .map(|mark| {
+                let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
+                div()
+                    .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
+                    .flex_shrink_0()
+                    .child(mark)
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
+            });
         let runs_on = runs_on
             .filter(|_| mark.is_none())
             .map(|runtime| runtime_name(&runtime).to_owned());

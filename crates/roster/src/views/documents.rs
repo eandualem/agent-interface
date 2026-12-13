@@ -11,7 +11,7 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Backbone may take up to 90 s to carry a large one from the home.
-pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
+pub(crate) const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
 /// How long reading a page of the list waits.
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
@@ -191,7 +191,10 @@ fn read_page(
 }
 
 fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<DocumentMetadata>,
@@ -328,7 +331,10 @@ pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<Newest>,
 }
 
 fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<Newest>,
@@ -937,5 +943,8 @@ mod tests {
         assert!(requests[4].starts_with(&format!(
             "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
         )));
+        // Non-object positional arrays must be rejected rather than decoded as empty pages.
+        assert_eq!(decode_newest(b"[[]]"), Err(UNREADABLE));
+        assert_eq!(decode_list(b"[[], false, null]", None), Err(UNREADABLE));
     }
 }

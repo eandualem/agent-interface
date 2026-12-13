@@ -2,7 +2,6 @@
 
 use std::{io, path::PathBuf, time::Duration};
 
-use agent_interface_core::View;
 use agent_interface_roster::{
     profiles::{self, Connection, runs},
     views::{Member, ReportQuery, Request},
@@ -36,14 +35,6 @@ impl Origin {
     pub fn remote_profile(&self, member: &Member) -> Option<String> {
         let identity = self.connection()?.identity();
         member.machine.as_ref()?.remote_profile(identity)
-    }
-
-    /// Bind navigation to the registration in the displayed profile list.
-    pub fn agent_view(&self, member: &Member) -> Option<View> {
-        self.connection()?;
-        let mut view = View::agent(member.name.clone(), None);
-        view.registration_id = Some(member.registration_id.clone()?);
-        view.is_valid().then_some(view)
     }
 
     pub fn team(&self, wake: impl Fn() + Send + 'static) -> io::Result<Option<Source>> {

@@ -1,5 +1,5 @@
-//! Backbone's Response reads, and the record sections a pane shows; these
-//! never publish or acknowledge.
+//! Backbone's Response reads and the record feeds shown by quick views and
+//! Documents panes; these never publish or acknowledge.
 
 use std::collections::BTreeMap;
 
@@ -8,10 +8,9 @@ use serde::Deserialize;
 use super::{
     Api, UNREADABLE,
     decisions::{Block, Link},
-    document,
 };
 
-/// A record section of a pane, and the page of its feed it reads.
+/// A record feed, and the page of it to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReportQuery {
     /// Waiting on You, which reads the Decisions routes: it is no feed here,
@@ -23,7 +22,7 @@ pub enum ReportQuery {
     Documents(Option<u64>, Option<String>),
 }
 
-/// A pane opens on what waits on its owner.
+/// Default query before a feed is selected.
 impl Default for ReportQuery {
     fn default() -> Self {
         Self::Waiting
@@ -135,7 +134,7 @@ pub struct ReportPage {
 }
 
 #[derive(Deserialize)]
-struct Record<T> {
+struct RawResponseRecord {
     id: u64,
     author_name: String,
     #[serde(default)]
@@ -144,8 +143,13 @@ struct Record<T> {
     created_at: String,
     #[serde(default, deserialize_with = "conversation_id")]
     conversation_id: Option<String>,
-    #[serde(flatten)]
-    content: T,
+    #[serde(deserialize_with = "response_object")]
+    response: ResponseText,
+    superseded_by: Option<u64>,
+    #[serde(default)]
+    blocks: Vec<Block>,
+    #[serde(default)]
+    part_of: Option<Link>,
 }
 
 /// A chain root as the provider writes it, a number or a string.
@@ -166,20 +170,20 @@ fn conversation_id<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Deserialize)]
-struct Response {
-    response: ResponseText,
-    superseded_by: Option<u64>,
-    #[serde(default)]
-    blocks: Vec<Block>,
-    #[serde(default)]
-    part_of: Option<Link>,
-}
-
-#[derive(Deserialize)]
 struct ResponseText {
     question: String,
     answer: String,
     action: String,
+}
+
+fn response_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ResponseText, D::Error> {
+    let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
+    if !super::is_json_object(raw.get().as_bytes()) {
+        return Err(serde::de::Error::custom("expected response object"));
+    }
+    serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)
 }
 
 pub(super) fn read(
@@ -226,27 +230,37 @@ pub(super) fn read_knowing(
     agent: Option<&str>,
     known: Option<&ReportPage>,
 ) -> Result<ReportPage, &'static str> {
-    // A read a later page cut short is read whole again.
+    // A read a later page cut short is read whole again. Compare both ID and
+    // publication timestamp so restarted numbering within a profile never
+    // reuses an obsolete cached feed.
     if let (ReportQuery::Responses(None), Some(known)) = (query, known)
         && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
-        && newest_response(api, query, agent)? == known.items.first().map(|item| item.id)
+        && newest_response(api, query, agent)?
+            == known
+                .items
+                .first()
+                .map(|item| (item.id, item.created_at.clone()))
     {
         return Ok(known.clone());
     }
     read(api, query, agent)
 }
 
-/// The newest answer's ID, read alone.
+/// The newest answer's `(id, created_at)`, read alone.
 fn newest_response(
     api: &Api<'_>,
     query: &ReportQuery,
     agent: Option<&str>,
-) -> Result<Option<u64>, &'static str> {
+) -> Result<Option<(u64, String)>, &'static str> {
     let path = query
         .path(agent)
         .replacen(&format!("limit={RESPONSE_PAGE}"), "limit=1", 1);
     let page = decode(&api.get(&path)?)?;
-    Ok(page.items.first().map(|item| item.id))
+    Ok(page
+        .items
+        .into_iter()
+        .next()
+        .map(|item| (item.id, item.created_at)))
 }
 
 /// Up to [`RESPONSE_PAGES`] pages of responses from `query`'s, as one page
@@ -361,8 +375,8 @@ fn begin(api: &Api<'_>, items: &mut [ReportItem]) {
     }
 }
 
-fn response_item(record: Record<Response>) -> ReportItem {
-    let text = record.content.response;
+fn response_item(record: RawResponseRecord) -> ReportItem {
+    let text = record.response;
     // A first answer is its own chain's beginning, as is an answer the
     // service names no chain for.
     let began = record
@@ -381,17 +395,20 @@ fn response_item(record: Record<Response>) -> ReportItem {
             question: text.question,
             answer: text.answer,
             action: text.action,
-            superseded_by: record.content.superseded_by,
-            blocks: record.content.blocks,
-            part_of: record.content.part_of,
+            superseded_by: record.superseded_by,
+            blocks: record.blocks,
+            part_of: record.part_of,
             began,
         },
     }
 }
 
 fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
-    document(body)?;
-    let record = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
+    let record: RawResponseRecord = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     Ok(ReportPage {
         items: vec![response_item(record)],
         next: None,
@@ -408,7 +425,7 @@ fn decode(body: &[u8]) -> Result<ReportPage, &'static str> {
         .get("has_more")
         .and_then(|value| serde_json::from_str(value.get()).ok())
         .ok_or(UNREADABLE)?;
-    let items: Vec<ReportItem> = super::items::<Record<Response>>(&doc)?
+    let items: Vec<ReportItem> = super::items::<RawResponseRecord>(&doc)?
         .into_iter()
         .map(response_item)
         .collect();
@@ -518,5 +535,17 @@ mod tests {
 
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/responses?limit=1 HTTP/1.1\r\n"));
+        // Non-object envelopes and nested positional arrays must be rejected or skipped.
+        assert_eq!(decode_response(b"[]"), Err(UNREADABLE));
+        let positional_page = decode(
+            br#"{"items":[[7,"w",null,"w","2026-10-24T09:00:00Z",7,["q","a","act"],null,[],null]],"has_more":false}"#,
+        )
+        .unwrap();
+        assert!(positional_page.items.is_empty());
+        let positional_nested = decode(
+            br#"{"items":[{"id":7,"author_name":"w","agent_name":"w","created_at":"2026-10-24T09:00:00Z","response":["q","a","act"],"superseded_by":null}],"has_more":false}"#,
+        )
+        .unwrap();
+        assert!(positional_nested.items.is_empty());
     }
 }

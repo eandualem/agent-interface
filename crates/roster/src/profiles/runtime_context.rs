@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{Connection, Identity};
+use super::Connection;
 use crate::{RESPONSE_LIMIT, views::Agent};
 
 /// Bounded failures without provider diagnostics or replacement-agent data.
@@ -88,11 +88,6 @@ pub fn inspect(
 }
 
 impl Target {
-    /// Full authenticated origin of this target.
-    pub fn identity(&self) -> &Identity {
-        self.connection.identity()
-    }
-
     /// The exact durable registration acquired with the agent card.
     pub fn registration_id(&self) -> &str {
         &self.registration

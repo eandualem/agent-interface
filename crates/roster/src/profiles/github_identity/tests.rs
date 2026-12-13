@@ -40,6 +40,9 @@ fn the_default_reads_as_each_fixture_has_it() {
             default_choice: Choice::Auto,
             personal_token_stored: true,
             app_ready: true,
+            app_state: None,
+            bot_login: None,
+            problem: None,
             can_change_default: true,
         })
     );
@@ -52,6 +55,9 @@ fn the_default_reads_as_each_fixture_has_it() {
             default_choice: Choice::Personal,
             personal_token_stored: false,
             app_ready: false,
+            app_state: None,
+            bot_login: None,
+            problem: None,
             can_change_default: true,
         })
     );
@@ -63,6 +69,9 @@ fn the_default_reads_as_each_fixture_has_it() {
             default_choice: Choice::Auto,
             personal_token_stored: false,
             app_ready: false,
+            app_state: None,
+            bot_login: None,
+            problem: None,
             can_change_default: false,
         })
     );
@@ -83,5 +92,48 @@ fn the_default_reads_as_each_fixture_has_it() {
     assert_eq!(
         (read.default_mode, read.default_choice),
         (Some(Mode::Unknown), Choice::Unknown)
+    );
+}
+
+#[test]
+fn the_apps_state_reads_beside_whether_it_is_ready() {
+    let read = |text: &str| serde_json::from_str::<Identity>(text).unwrap();
+    let connected = read(include_str!("fixtures/github-identity-connected.json"));
+    assert_eq!(connected.app_state, Some(AppState::Connected));
+    assert_eq!(connected.bot_login.as_deref(), Some("example-helper[bot]"));
+    for (text, state, code) in [
+        (
+            include_str!("fixtures/github-identity-suspended.json"),
+            AppState::Suspended,
+            "app_suspended",
+        ),
+        (
+            include_str!("fixtures/github-identity-uninstalled.json"),
+            AppState::Uninstalled,
+            "app_uninstalled",
+        ),
+        (
+            include_str!("fixtures/github-identity-unknown.json"),
+            AppState::Unknown,
+            "verification_failed",
+        ),
+    ] {
+        let identity = read(text);
+        assert!(!identity.app_ready);
+        assert_eq!(identity.app_state, Some(state));
+        assert_eq!(identity.problem.unwrap().code, code);
+    }
+    // Older replies leave it out.
+    assert_eq!(read(fixture("github-identity")).app_state, None);
+    let setup: Json = serde_json::from_str(include_str!(
+        "../github_setup/fixtures/stream-github-bot-setup-changed.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        change(
+            setup["event"].as_str().unwrap().as_bytes(),
+            setup["data"].to_string().as_bytes()
+        ),
+        Some(Changed::Setup)
     );
 }

@@ -15,7 +15,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error, Profile,
         access::Failure,
-        github_identity::{Changed, Choice, Identity, Mode},
+        github_identity::{AppState, Changed, Choice, Identity, Mode},
+        github_setup::Problem,
     },
 };
 use futures::StreamExt;
@@ -35,7 +36,7 @@ const BOT: &str = "Agents act as the profile's GitHub App, its bot. GitHub narro
 const AUTO: &str =
     "Automatic: the bot when the GitHub App is set up, else you when your token is stored.";
 /// With neither credential.
-const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row under Secrets below, or set up the profile's GitHub App.";
+const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row under Secrets below, or set up the profile's GitHub App in Access → GitHub.";
 const UNREACHABLE: &str =
     "The profile can't be reached, so who agents act as on GitHub can't be shown.";
 /// A service from before agents could act as the owner's account.
@@ -225,7 +226,7 @@ impl Stream {
             while let Some(change) = changes.next().await {
                 let applied = this.update(cx, |section, cx| match change {
                     Changed::Agent(_) => cx.emit(IdentityChanged),
-                    Changed::Read | Changed::Profile => section.reread(cx),
+                    Changed::Read | Changed::Profile | Changed::Setup => section.reread(cx),
                 });
                 if applied.is_err() {
                     break;
@@ -321,17 +322,16 @@ fn said(identity: &Identity) -> Vec<(String, bool)> {
             } else {
                 "not stored"
             },
-            if identity.app_ready {
-                "ready"
-            } else {
-                "not set up"
-            },
+            app_words(identity),
         ),
         false,
     ));
+    if let Some(problem) = identity.problem.as_ref().and_then(problem_words) {
+        lines.push((problem, true));
+    }
     lines.push((
         if identity.can_change_default {
-            "To set one agent apart, open it in Access."
+            "The GitHub App is set up and checked in Access → GitHub. To set one agent apart, open it in Access."
         } else {
             "Only the profile's owner changes this."
         }
@@ -339,6 +339,55 @@ fn said(identity: &Identity) -> Vec<(String, bool)> {
         false,
     ));
     lines
+}
+
+/// What GitHub last said of the App; a service from before it said so
+/// tells only whether the App is ready.
+pub(in crate::desktop) fn app_words(identity: &Identity) -> String {
+    let state = match identity.app_state {
+        None if identity.app_ready => "ready",
+        None | Some(AppState::None) => "not set up",
+        Some(AppState::Connected) => "connected",
+        Some(AppState::Refused) => "refused by GitHub",
+        Some(AppState::Uninstalled) => "uninstalled on GitHub",
+        Some(AppState::Suspended) => "suspended by GitHub",
+        Some(AppState::Unknown) => "state unknown",
+    };
+    match identity
+        .bot_login
+        .as_deref()
+        .filter(|login| !login.is_empty())
+    {
+        Some(login) if identity.app_state.is_some_and(|s| s != AppState::None) => {
+            format!("{state}, as {login}")
+        }
+        _ => state.to_owned(),
+    }
+}
+
+/// The app's words for a problem with GitHub setup, or Backbone's own for a
+/// code the app doesn't know.
+pub(in crate::desktop) fn problem_words(problem: &Problem) -> Option<String> {
+    let words = match problem.code.as_str() {
+        "restart_expired" => "The home restarted. Start registration again.",
+        "browser_expired" => "The browser step expired. Start again.",
+        "manifest_rejected" => "GitHub declined registration. Review the request.",
+        "installation_unverified" => "We couldn't confirm installation yet.",
+        "check_failed" => "The installation lookup failed. Try again.",
+        "installation_missing" => "No installation covers this repository.",
+        "installation_suspended" => "GitHub suspended this installation.",
+        "app_suspended" => "GitHub suspended this App.",
+        "app_uninstalled" => "The App was uninstalled.",
+        "access_denied" => "GitHub denied access.",
+        "activation_failed" => "The home could not activate this App.",
+        "verification_failed" => "Verification could not finish. Try again.",
+        "expired" => "The code ran out before it was entered. Nothing was saved.",
+        "credential_changed" => {
+            "Who agents act as changed while you signed in. Nothing was saved: start again."
+        }
+        _ => return Some(problem.message.trim().to_owned()).filter(|m| !m.is_empty()),
+    };
+    Some(words.to_owned())
 }
 
 impl Render for Section {
@@ -427,5 +476,61 @@ impl Render for Section {
             .px(px(t.space.s14))
             .child(head)
             .child(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(text: &str) -> Identity {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn the_row_says_what_github_last_said_of_the_app() {
+        let fixtures = [
+            (
+                include_str!(
+                    "../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+                ),
+                "Your token: stored. GitHub App: connected, as example-helper[bot].",
+                None,
+            ),
+            (
+                include_str!(
+                    "../../../../roster/src/profiles/github_identity/fixtures/github-identity-suspended.json"
+                ),
+                "Your token: stored. GitHub App: suspended by GitHub, as example-helper[bot].",
+                Some("GitHub suspended this App."),
+            ),
+            // A service from before the App's state was reported.
+            (
+                include_str!(
+                    "../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+                ),
+                "Your token: stored. GitHub App: ready.",
+                None,
+            ),
+        ];
+        for (text, status, problem) in fixtures {
+            let lines = said(&identity(text));
+            assert!(lines.contains(&(status.to_owned(), false)), "{lines:?}");
+            // The problem is the last warning, after the bot's refusal.
+            let warning = lines.iter().rev().find(|(_, warn)| *warn);
+            match problem {
+                Some(problem) => assert_eq!(warning, Some(&(problem.to_owned(), true))),
+                None => assert_eq!(warning, None),
+            }
+        }
+        // A code the app doesn't know shows Backbone's own message.
+        let unknown = Problem {
+            code: "rate_limited".into(),
+            message: "GitHub is rate limiting. Try later.".into(),
+        };
+        assert_eq!(
+            problem_words(&unknown).as_deref(),
+            Some("GitHub is rate limiting. Try later.")
+        );
     }
 }

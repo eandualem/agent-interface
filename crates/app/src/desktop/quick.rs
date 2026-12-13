@@ -1,13 +1,14 @@
-//! Quick views: Decisions, Responses, Notes, Access, Usage, Activity and Team,
-//! opened from the status row and lifted over the panes, closed as easily. Each
-//! but Notes is the view a pane shows, kept while the workspace's profile
-//! stays, so it opens again where it was left; pop out moves it into a pane.
+//! Quick views: Decisions, Responses, Notes, Plans, Activity, Interactions,
+//! Usage, Team, Access, Skills and Policies, opened from the status row and
+//! lifted over the panes, closed as easily. Each other than Notes is kept while
+//! the workspace's profile stays, so it opens again where it was left (Access
+//! is read afresh on each open so its browser stream stays closed while hidden).
 //! Notes is the window's notes pad, kept on this computer, so it opens with
 //! or without a profile.
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
-use agent_interface_core::{Attachment, View, ViewKind};
+use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     profiles::{Connection, ConnectionKey, Identity},
     views::{
@@ -40,22 +41,59 @@ pub(super) enum Quick {
     Decisions,
     Responses,
     Notes,
-    Access,
-    Usage,
+    Plans,
     Activity,
+    Interactions,
+    Usage,
     Team,
+    Access,
+    Skills,
+    Policies,
+}
+
+/// A group of quick views in the status row, folded at its divider.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Group {
+    ForYou,
+    Fleet,
+    Setup,
+}
+
+impl Group {
+    pub(super) const ALL: [Self; 3] = [Self::ForYou, Self::Fleet, Self::Setup];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::ForYou => "For you",
+            Self::Fleet => "Fleet",
+            Self::Setup => "Setup",
+        }
+    }
+
+    /// Its name in the settings file.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::ForYou => "for_you",
+            Self::Fleet => "fleet",
+            Self::Setup => "setup",
+        }
+    }
 }
 
 impl Quick {
     /// In the status row's first order.
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Decisions,
         Self::Responses,
         Self::Notes,
-        Self::Access,
-        Self::Usage,
+        Self::Plans,
         Self::Activity,
+        Self::Interactions,
+        Self::Usage,
         Self::Team,
+        Self::Access,
+        Self::Skills,
+        Self::Policies,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -63,10 +101,14 @@ impl Quick {
             Self::Decisions => "Decisions",
             Self::Responses => "Responses",
             Self::Notes => "Notes",
-            Self::Access => "Access",
-            Self::Usage => "Usage",
+            Self::Plans => "Plans",
             Self::Activity => "Activity",
+            Self::Interactions => "Interactions",
+            Self::Usage => "Usage",
             Self::Team => "Team",
+            Self::Access => "Access",
+            Self::Skills => "Skills",
+            Self::Policies => "Policies",
         }
     }
 
@@ -76,10 +118,14 @@ impl Quick {
             Self::Decisions => "decisions",
             Self::Responses => "responses",
             Self::Notes => "notes",
-            Self::Access => "access",
-            Self::Usage => "usage",
+            Self::Plans => "plans",
             Self::Activity => "activity",
+            Self::Interactions => "interactions",
+            Self::Usage => "usage",
             Self::Team => "team",
+            Self::Access => "access",
+            Self::Skills => "skills",
+            Self::Policies => "policies",
         }
     }
 
@@ -89,31 +135,52 @@ impl Quick {
             Self::Decisions => "What agents are waiting on you for",
             Self::Responses => "Answers to what you asked, and follow-ups",
             Self::Notes => "Notes kept on this computer, to drop on an agent",
-            Self::Access => "What each agent and browser may reach",
-            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Plans => "Each agent's direction, what it is on now and what follows",
             Self::Activity => "When agents worked and what was delivered",
+            Self::Interactions => "Messages with each agent and how they were delivered",
+            Self::Usage => "Tokens and cost by agent, model and CLI",
             Self::Team => "Start and stop agents",
+            Self::Access => "What each agent and browser may reach",
+            Self::Skills => "Every skill an agent can load, by where it lives",
+            Self::Policies => "Which policies reach whom, and what each says",
         }
     }
 
-    /// The Workspace section it shows, for the two that show one.
+    /// The row's group it sits in.
+    pub(super) fn group(self) -> Group {
+        match self {
+            Self::Decisions | Self::Responses | Self::Notes => Group::ForYou,
+            Self::Plans | Self::Activity | Self::Interactions | Self::Usage | Self::Team => {
+                Group::Fleet
+            }
+            Self::Access | Self::Skills | Self::Policies => Group::Setup,
+        }
+    }
+
+    /// The Workspace section it shows, for those that show one.
     fn section(self) -> Option<views::Section> {
         match self {
             Self::Decisions => Some(views::Section::Waiting),
             Self::Responses => Some(views::Section::Responses),
+            Self::Plans => Some(views::Section::Plans),
+            Self::Interactions => Some(views::Section::Interactions),
             _ => None,
         }
     }
 
-    /// The view it shows, as a pane would; Notes is no pane's.
+    /// The view backing this quick view; Notes is its own scratchpad.
     fn view(self) -> Option<View> {
         Some(View::of(match self {
-            Self::Decisions | Self::Responses => ViewKind::Reports,
+            Self::Decisions | Self::Responses | Self::Plans | Self::Interactions => {
+                ViewKind::Reports
+            }
             Self::Notes => return None,
             Self::Access => ViewKind::Access,
             Self::Usage => ViewKind::Usage,
             Self::Activity => ViewKind::Activity,
             Self::Team => ViewKind::Team,
+            Self::Skills => ViewKind::Skills,
+            Self::Policies => ViewKind::Policies,
         }))
     }
 }
@@ -125,11 +192,22 @@ pub(super) struct QuickViews {
     owner: Option<ConnectionKey>,
     /// Each view opened since, kept while hidden, with its events.
     kept: HashMap<Quick, (Entity<views::ViewPane>, Subscription)>,
+    /// Quick views from another still-bound profile connection parked while
+    /// hidden because they hold unfinished user work (unsent decision answers
+    /// or unconfirmed submissions, unsent conversation drafts, unconfirmed
+    /// sends, or pane-local messages). Keyed by their original connection so
+    /// returning to that workspace restores them cleanly without crossing
+    /// profile boundaries.
+    parked: HashMap<(ConnectionKey, Quick), (Entity<views::ViewPane>, Subscription)>,
     /// The one shown now.
     open: Option<Quick>,
     /// Whether the shown one has the keys: it takes them when it opens or
     /// is pressed, and lets them go to a press beside it, staying open.
     keyed: bool,
+    /// Whether the shown one was in the status row when it opened, so
+    /// switching it off there closes it; one a link opened while switched
+    /// off stays open.
+    listed: bool,
     /// What the status row counts, for the shown workspace's profile.
     counts: Option<Counts>,
     /// The lifted panel's, so a field typed into in it is told apart from
@@ -314,6 +392,13 @@ impl Counts {
     }
 }
 
+/// Whether the status row shows `kind`.
+fn in_row(kind: Quick) -> bool {
+    super::settings::status_row()
+        .shown()
+        .any(|shown| shown == kind)
+}
+
 impl QuickViews {
     pub(super) fn open(&self) -> Option<Quick> {
         self.open
@@ -366,6 +451,11 @@ impl QuickViews {
     pub(super) fn keeps(&self, kind: Quick) -> bool {
         self.kept.contains_key(&kind)
     }
+
+    #[cfg(test)]
+    pub(super) fn parked_count(&self) -> usize {
+        self.parked.len()
+    }
 }
 
 impl Browser {
@@ -407,7 +497,15 @@ impl Browser {
         self.forget_quick_views_of_other_profiles(Some(connection.connection_key()), cx);
         self.hide_quick(cx);
         let pane = match self.quick.kept.get(&kind) {
-            Some((pane, _)) => pane.clone(),
+            Some((pane, _)) => {
+                if kind == Quick::Responses {
+                    pane.update(cx, |pane, cx| {
+                        pane.enter_responses(cx);
+                        cx.notify();
+                    });
+                }
+                pane.clone()
+            }
             None => {
                 let pane = self.new_quick_view(kind, view, connection, window, cx);
                 let events =
@@ -419,6 +517,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(kind);
+        self.quick.listed = in_row(kind);
         self.quick.keyed = true;
         let (appeared, _) = pane.read(cx).set_visible(!self.window_hidden, false, cx);
         if appeared {
@@ -450,6 +549,7 @@ impl Browser {
             }
         };
         self.quick.open = Some(Quick::Notes);
+        self.quick.listed = in_row(Quick::Notes);
         self.quick.keyed = true;
         let focus = pad.read(cx).body_focus(cx);
         window.focus(&focus, cx);
@@ -574,24 +674,52 @@ impl Browser {
     }
 
     /// Let go of the kept views unless they read through `owner`, as when
-    /// the shown workspace's profile changes.
+    /// the shown workspace's profile changes. Views holding unfinished user
+    /// work (unsent decision answers/retries or conversation drafts/sends) for
+    /// a connection that is still bound to another workspace are parked hidden
+    /// until that workspace is revisited.
     fn forget_quick_views_of_other_profiles(
         &mut self,
         owner: Option<ConnectionKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.quick.owner == owner {
-            return;
+        if self.quick.owner != owner {
+            // The notes are this computer's, not a profile's.
+            if self.quick.open != Some(Quick::Notes) {
+                self.close_quick(cx);
+            }
+            let previous = self.quick.owner.take();
+            for (kind, (pane, subscription)) in self.quick.kept.drain() {
+                pane.read(cx).set_visible(false, true, cx);
+                pane.update(cx, |pane, cx| pane.release_images(cx));
+                if kind != Quick::Access
+                    && let Some(prev) = &previous
+                    && self.workspace_profiles.has_connection(prev)
+                    && pane.read(cx).has_unfinished_work(cx)
+                {
+                    self.quick
+                        .parked
+                        .insert((prev.clone(), kind), (pane, subscription));
+                }
+            }
+            self.quick.owner = owner;
         }
-        // The notes are this computer's, not a profile's.
-        if self.quick.open != Some(Quick::Notes) {
-            self.close_quick(cx);
+        self.quick.parked.retain(|(key, _), (pane, _)| {
+            self.workspace_profiles.has_connection(key) && pane.read(cx).has_unfinished_work(cx)
+        });
+        if let Some(current) = &self.quick.owner {
+            let restore: Vec<Quick> = self
+                .quick
+                .parked
+                .keys()
+                .filter_map(|(key, kind)| (key == current).then_some(*kind))
+                .collect();
+            for kind in restore {
+                if let Some(entry) = self.quick.parked.remove(&(current.clone(), kind)) {
+                    self.quick.kept.insert(kind, entry);
+                }
+            }
         }
-        for (pane, _) in self.quick.kept.values() {
-            pane.read(cx).set_visible(false, true, cx);
-        }
-        self.quick.kept.clear();
-        self.quick.owner = owner;
     }
 
     /// Read the counts for `connection`'s profile while the window shows,
@@ -687,23 +815,7 @@ impl Browser {
             views::ViewEvent::OpenBeside(view) => {
                 beside(self, Beside::View(view.clone()), window, cx)
             }
-            views::ViewEvent::OpenLinkBeside(link) => beside(
-                self,
-                Beside::Opening(views::Opening::Link(link.clone())),
-                window,
-                cx,
-            ),
-            views::ViewEvent::RunView(session) => {
-                let Some(connection) = self.quick_connection() else {
-                    return;
-                };
-                let attachment = Attachment {
-                    remote_profile: None,
-                    session: session.clone(),
-                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
-                };
-                beside(self, Beside::Session(attachment), window, cx)
-            }
+            views::ViewEvent::OpenLinkBeside(link) => self.open_link_from_quick(link, window, cx),
             views::ViewEvent::WatchBrowser(watch) => {
                 let Some(connection) = self.quick_connection() else {
                     return;
@@ -713,11 +825,8 @@ impl Browser {
                 self.focus_before_overlay = None;
                 self.watch_browser(&profile, watch, window, cx)
             }
-            views::ViewEvent::Connect => {
-                self.close_quick(cx);
-                self.focus_before_overlay = None;
-                self.connect_from_view(window, cx);
-            }
+            // Emitted only by pane views (Agent card, Documents/Sheets).
+            views::ViewEvent::RunView(_) | views::ViewEvent::Connect => {}
             // A field let go of the keys: they go back to the view.
             views::ViewEvent::Focus => {
                 if let Some(focus) = &self.navigation {
@@ -726,6 +835,42 @@ impl Browser {
             }
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
+            views::ViewEvent::Decide(decision) => {
+                self.open_quick(Quick::Decisions, window, cx);
+                if self.quick.open == Some(Quick::Decisions)
+                    && let Some(pane) = self.quick.shown()
+                {
+                    pane.update(cx, |pane, cx| {
+                        pane.show_waiting(decision.as_deref(), window, cx)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Follow a link a quick view chose: an answer in Responses and a plan
+    /// in Plans, each a quick view; a document or sheet in a pane.
+    fn open_link_from_quick(
+        &mut self,
+        link: &agent_interface_roster::views::decisions::Link,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use agent_interface_roster::views::decisions::Target;
+        let home = match link.target {
+            Target::Response { .. } => Quick::Responses,
+            Target::PlanNode { .. } => Quick::Plans,
+            _ => {
+                self.close_quick(cx);
+                return self.open_from_quick(Beside::Link(link.clone()), window, cx);
+            }
+        };
+        self.open_quick(home, window, cx);
+        if self.quick.open == Some(home)
+            && let Some(pane) = self.quick.shown()
+        {
+            let opening = views::Opening::Link(link.clone());
+            pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
         }
     }
 
@@ -748,8 +893,8 @@ impl Browser {
             && leaf.view.is_none()
             && !self.browser_panes.contains_key(&leaf.id);
         match (content, empty) {
-            (Beside::Opening(opening), true) => {
-                self.open_workspace_on(&leaf.id, opening, window, cx)
+            (Beside::Link(link), true) => {
+                self.open_workspace_on(&leaf.id, views::Opening::Link(link), window, cx)
             }
             (Beside::View(view), true) => {
                 self.open_view(&leaf.id, view, window, cx);
@@ -775,25 +920,9 @@ impl Browser {
         let event = match content {
             Beside::View(view) => NewPaneEvent::OpenView(view),
             Beside::Session(attachment) => NewPaneEvent::Attach(attachment.session),
-            Beside::Opening(views::Opening::Section(section)) => NewPaneEvent::OpenSection(section),
-            Beside::Opening(views::Opening::Link(link)) => NewPaneEvent::OpenLink(link),
+            Beside::Link(link) => NewPaneEvent::OpenLink(link),
         };
         self.choose_in_draft(&event, None, owner, window, cx);
-    }
-
-    /// Move the quick view shown into a pane: the selected one when it is
-    /// empty, or a new one beside it.
-    fn pop_out_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = self.quick.open else {
-            return;
-        };
-        self.close_quick(cx);
-        let content = match (kind.section(), kind.view()) {
-            (Some(section), _) => Beside::Opening(views::Opening::Section(section)),
-            (None, Some(view)) => Beside::View(view),
-            (None, None) => return,
-        };
-        self.open_from_quick(content, window, cx);
     }
 
     /// Follow the shown workspace: its profile's counts, and its quick views
@@ -802,12 +931,9 @@ impl Browser {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
         let owner = connection.map(|c| c.connection_key());
-        // A view switched off in Settings leaves the row, so it closes.
-        let switched_off = self.quick.open().is_some_and(|open| {
-            !super::settings::status_row()
-                .shown()
-                .any(|kind| kind == open)
-        });
+        // A view switched off in Settings leaves the row, so it closes; one
+        // a link or decision opened while switched off stays.
+        let switched_off = self.quick.listed && self.quick.open.is_some_and(|open| !in_row(open));
         let notes = self.quick.open == Some(Quick::Notes);
         if (!notes && (owner.is_none() || self.profile_content_unavailable())) || switched_off {
             self.close_quick(cx);
@@ -841,16 +967,6 @@ impl Browser {
             return Some(self.lifted_layer(panel, cx));
         }
         let pane = self.quick.shown()?;
-        // Access says which profile it shows, which may load after it opens.
-        let profile = self.layout.as_ref().and_then(|layout| {
-            let space = layout.model().workspace()?;
-            self.workspace_profiles
-                .profile_name(space)
-                .map(str::to_owned)
-        });
-        pane.update(cx, |pane, cx| {
-            pane.place_connections(profile.as_deref(), window, cx)
-        });
         let shown = !self.window_hidden;
         let (appeared, _) = pane.read(cx).set_visible(shown, false, cx);
         if appeared {
@@ -859,10 +975,6 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
-        let can_pop_out = self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.model().pane().is_some());
         let actions = div()
             .absolute()
             .top_0()
@@ -871,25 +983,24 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(t.space.s4))
-            .when(can_pop_out, |el| {
-                el.child(
-                    ui::icon_button("quick-pop-out", "arrow-up-right")
-                        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Open in a pane")).into())
-                        .on_click(
-                            cx.listener(|browser, _, window, cx| browser.pop_out_quick(window, cx)),
-                        ),
-                )
-            })
             .child(
                 ui::icon_button("quick-close", "chevron-down")
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
+        // GPUI's cached prepaint does not reconstruct AccessKit nodes; bypass
+        // caching when accessibility is active or the view paints a native webview.
+        let content = if window.is_a11y_active() || pane.read(cx).paints_webview() {
+            pane.into_any_element()
+        } else {
+            pane.cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element()
+        };
         let panel = self.lifted_panel(
             &focus,
             size(px(t.size.quick_width), px(t.size.quick_height)),
             false,
-            pane.into_any_element(),
+            content,
             vec![actions.into_any_element()],
             cx,
         );
@@ -1259,6 +1370,25 @@ impl Browser {
     ) {
         let over = over && !self.hidden_by_panel(at);
         self.note_under(NoteUnder::Agent(name.to_owned()), over, cx);
+    }
+
+    /// The agent currently highlighted as the note-drop recipient, if any.
+    pub(super) fn note_over_agent(&self) -> Option<&str> {
+        match &self.quick.note_drag {
+            Some(Some(NoteUnder::Agent(name))) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Clear any highlighted agent drop target (e.g., when a virtualized agent
+    /// row scrolls out of the rendered viewport during a drag).
+    pub(super) fn clear_note_agent(&mut self, cx: &mut Context<Self>) {
+        if let Some(under) = &mut self.quick.note_drag
+            && matches!(under, Some(NoteUnder::Agent(_)))
+        {
+            *under = None;
+            cx.notify();
+        }
     }
 
     fn hidden_by_panel(&self, at: Point<Pixels>) -> bool {

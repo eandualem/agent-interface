@@ -257,12 +257,13 @@ impl Browser {
         let shown = match content {
             Beside::View(view) => proposed.show_view(&tab, &added, view),
             Beside::Session(attachment) => proposed.attach(Some(attachment)),
-            Beside::Opening(opening) => {
+            Beside::Link(link) => {
                 let (Some(workspace), Some(owner)) =
                     (proposed.workspace().map(|space| space.id.clone()), owner)
                 else {
                     return;
                 };
+                let opening = views::Opening::Link(link);
                 let view = workspace_view(&opening);
                 owed = Some(Owed {
                     workspace,
@@ -918,13 +919,18 @@ pub(super) fn setup_agent_layout(
     added.then_some((base, proposed))
 }
 
-/// The workspace view a pane opening on `opening` saves: on the feed a
-/// section names, so it reopens there.
+/// The workspace view a pane opening on `opening` saves: on the documents
+/// or the sheets, as the section or the link names, so it reopens there.
 fn workspace_view(opening: &views::Opening) -> View {
+    use agent_interface_roster::views::decisions::Target;
     let mut view = View::of(agent_interface_core::ViewKind::Reports);
-    if let views::Opening::Section(section) = opening {
-        view.feed = Some(*section).filter(|feed| *feed != views::Section::Waiting);
-    }
+    view.feed = Some(match opening {
+        views::Opening::Section(section) => *section,
+        views::Opening::Link(link) => match link.target {
+            Target::Sheet { .. } => views::Section::Sheets,
+            _ => views::Section::Documents,
+        },
+    });
     view
 }
 
@@ -1021,7 +1027,7 @@ mod tests {
         let started = harness
             .window
             .update(&mut vcx, |browser, window, cx| {
-                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+                browser.open_view(&pane_id, View::of(ViewKind::Connections), window, cx)
             })
             .unwrap();
         assert!(started);
@@ -1031,7 +1037,7 @@ mod tests {
         let leaf = saved.pane().unwrap();
         assert_eq!(leaf.id, pane_id);
         assert!(!leaf.empty);
-        assert_eq!(leaf.view, Some(View::of(ViewKind::Policies)));
+        assert_eq!(leaf.view, Some(View::of(ViewKind::Connections)));
         harness.close(&mut vcx);
     }
 
@@ -1057,7 +1063,7 @@ mod tests {
         let started = harness
             .window
             .update(&mut vcx, |browser, window, cx| {
-                browser.open_view(&pane_id, View::of(ViewKind::Policies), window, cx)
+                browser.open_view(&pane_id, View::of(ViewKind::Connections), window, cx)
             })
             .unwrap();
         assert!(!started);
@@ -1097,7 +1103,7 @@ mod tests {
         let refused = harness
             .window
             .update(&mut vcx, |browser, window, cx| {
-                browser.open_view(&unfocused_pane, View::of(ViewKind::Policies), window, cx)
+                browser.open_view(&unfocused_pane, View::of(ViewKind::Connections), window, cx)
             })
             .unwrap();
         assert!(!refused);
@@ -1122,7 +1128,7 @@ mod tests {
                     .unwrap()
                     .model_mut()
                     .set_focus_mode(false);
-                browser.open_view(&unfocused_pane, View::of(ViewKind::Policies), window, cx)
+                browser.open_view(&unfocused_pane, View::of(ViewKind::Connections), window, cx)
             })
             .unwrap();
         assert!(accepted);
@@ -1136,7 +1142,7 @@ mod tests {
             .into_iter()
             .find(|leaf| leaf.id == unfocused_pane)
             .unwrap();
-        assert_eq!(target.view, Some(View::of(ViewKind::Policies)));
+        assert_eq!(target.view, Some(View::of(ViewKind::Connections)));
         harness.close(&mut vcx);
     }
 }

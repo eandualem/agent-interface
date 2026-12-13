@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
-pub const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 1;
 
 /// An agent's role below the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -419,7 +419,7 @@ impl Capability {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, remote = "Self")]
 pub struct AgentAccess {
-    /// The record's schema; see [`SCHEMA_VERSION`].
+    /// The record's schema; see `SCHEMA_VERSION`.
     #[serde(alias = "access_schema_version", deserialize_with = "or_default")]
     pub schema_version: u32,
     /// The agent's name.

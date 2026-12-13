@@ -15,6 +15,46 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
+/// Where the skills a quick Skills view lists live: one of its three
+/// sections at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Shelf {
+    #[default]
+    Shared,
+    Repository,
+    User,
+}
+
+impl Shelf {
+    const ALL: [Self; 3] = [Self::Shared, Self::Repository, Self::User];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared",
+            Self::Repository => "Repository",
+            Self::User => "User-level",
+        }
+    }
+
+    /// Its section among [`sections`].
+    fn index(self) -> usize {
+        match self {
+            Self::Shared => 0,
+            Self::Repository => 1,
+            Self::User => 2,
+        }
+    }
+
+    /// What one of its skills is, as the open skill says.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Shared => "shared skill",
+            Self::Repository => "repository skill",
+            Self::User => "user-level skill",
+        }
+    }
+}
+
 /// One skill on a card.
 enum Row<'a> {
     Store(&'a Skill),
@@ -199,7 +239,12 @@ fn also(tags: &[String], group: &str) -> String {
 
 /// What the list can open, in its order, for previous and next.
 pub(super) fn targets(pane: &ViewPane, library: &SkillLibrary) -> Vec<Target> {
-    let sections = sections(pane, library);
+    let mut sections = sections(pane, library);
+    // Side by side, a quick view lists one shelf at a time.
+    if pane.split_shown() {
+        let shelf = pane.shelf.index();
+        sections = sections.into_iter().skip(shelf).take(1).collect();
+    }
     let mut seen: HashSet<&str> = HashSet::new();
     let mut targets = Vec::new();
     for section in &sections {
@@ -213,9 +258,27 @@ pub(super) fn targets(pane: &ViewPane, library: &SkillLibrary) -> Vec<Target> {
     targets
 }
 
+/// The shelf listing the skill at `path`: `pane`'s own when it is there,
+/// else the first that does; none when no shelf lists it.
+pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> Option<Shelf> {
+    let sections = sections(pane, library);
+    let lists = |shelf: Shelf| {
+        sections.get(shelf.index()).is_some_and(|section| {
+            section
+                .groups
+                .iter()
+                .flat_map(|group| &group.rows)
+                .any(|row| row.path() == path)
+        })
+    };
+    std::iter::once(pane.shelf)
+        .chain(Shelf::ALL)
+        .find(|shelf| lists(*shelf))
+}
+
 /// A store skill's delivery as pills: `all`, its tags, and how many agents it
 /// names directly.
-pub(super) fn delivery(tags: &[String]) -> Div {
+fn delivery(tags: &[String]) -> Div {
     let t = tokens();
     let direct = tags.iter().filter(|tag| tag.starts_with("agent:")).count();
     let mut pills = div().flex().flex_wrap().gap(px(t.space.s4));
@@ -234,15 +297,258 @@ pub(super) fn body(
     library: &SkillLibrary,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    if pane.split_shown() {
+        return quick(pane, library, cx);
+    }
     if let Some(open) = &pane.open {
         return detail(pane, library, open, cx);
     }
     index(pane, library, cx)
 }
 
+/// A quick view wide enough for both: one shelf's skills by tag, and the
+/// chosen skill beside them.
+fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let mut shelves = ui::segments();
+    for shelf in Shelf::ALL {
+        shelves = shelves.child(
+            ui::segment(
+                SharedString::from(format!("skills-shelf-{}", shelf.label())),
+                shelf.label(),
+                pane.shelf == shelf,
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| pane.choose_shelf(shelf, cx))),
+        );
+    }
+    let header = ui::quick_header("Skills")
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child("every skill an agent can load, by where it lives"),
+        )
+        .child(div().flex_1())
+        .child(shelves)
+        .children(super::additions::button(pane, Kind::Skill, cx));
+    let open = pane.open.as_ref().and_then(|open| match &open.target {
+        Target::Skill(path) => Some(path.as_str()),
+        Target::Policy(_) => None,
+    });
+    let candidates: std::sync::Arc<[String]> = library
+        .agents
+        .iter()
+        .map(|agent| agent.name.clone())
+        .collect::<Vec<_>>()
+        .into();
+    let mut rows = div();
+    let mut shown = 0;
+    let mut first = None;
+    let section = sections(pane, library).into_iter().nth(pane.shelf.index());
+    for (at, group) in section
+        .into_iter()
+        .flat_map(|section| section.groups)
+        .enumerate()
+    {
+        let label = ui::tag(group.label.clone(), group.tone.unwrap_or(Tone::Plain));
+        rows = rows.child(super::reader::list_heading(label, group.note));
+        for (index, row) in group.rows.iter().enumerate() {
+            shown += 1;
+            let (name, failed) = match row {
+                Row::Store(skill) => (&skill.name, skill.error.is_some()),
+                Row::Local(skill) => (&skill.name, skill.error.is_some()),
+            };
+            let target = Target::Skill(row.path().to_owned());
+            first.get_or_insert_with(|| target.clone());
+            let captured = (
+                match row {
+                    Row::Store(skill) => Some((*skill).clone()),
+                    Row::Local(_) => None,
+                },
+                candidates.clone(),
+            );
+            rows = rows.child(
+                super::reader::list_row(
+                    SharedString::from(format!("skill-{at}-{index}")),
+                    name.clone(),
+                    open == Some(row.path()),
+                    failed,
+                )
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.open_with_skill(target.clone(), Some(captured.clone()), cx)
+                })),
+            );
+        }
+    }
+    if shown == 0 {
+        rows = rows.child(
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .py(px(t.space.s14))
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child(if pane.query.trim().is_empty() {
+                "None found."
+            } else {
+                "No skill matches this search."
+            }),
+        );
+    }
+    // The first skill is open until another is chosen.
+    if pane.open.is_none()
+        && let Some(first) = first
+    {
+        cx.spawn(async move |pane, cx| {
+            let _ = pane.update(cx, |pane, cx| {
+                if pane.open.is_none() {
+                    pane.open(first, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    let top = div().children(
+        pane.search
+            .as_ref()
+            .map(|field| super::reader::search(field, "Find a skill", cx)),
+    );
+    let list = super::reader::list_column("skill-rows", top, rows);
+    let side = match pane.open.as_ref() {
+        Some(open) => side(pane, library, open, cx),
+        None => div().flex_1().into_any_element(),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
+        .child(super::reader::split(list, t.size.notes_list, side))
+        .into_any_element()
+}
+
+/// The skill open beside the list: where it lives, its place, who gets it,
+/// its summary and its SKILL.md.
+fn side(
+    pane: &ViewPane,
+    library: &SkillLibrary,
+    open: &Open,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let Target::Skill(folder) = &open.target else {
+        return div().into_any_element();
+    };
+    let (store, local) = found(library, open, folder);
+    let targets = targets(pane, library);
+    let place = match targets.iter().position(|target| *target == open.target) {
+        Some(at) => format!("{} · {} of {}", pane.shelf.kind(), at + 1, targets.len()),
+        None => format!("{} · not in this list", pane.shelf.kind()),
+    };
+    let (name, description, error) = match (store, local) {
+        (Some(skill), _) => (&skill.name, &skill.description, skill.error.as_deref()),
+        (None, Some((skill, _))) => (&skill.name, &skill.description, skill.error.as_deref()),
+        (None, None) => (folder, &String::new(), None),
+    };
+    let carriers = agent_interface_roster::views::tag_carriers(&library.agents);
+    let given = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
+    let given = match (store, local) {
+        (Some(skill), _) => {
+            let direct = skill
+                .tags
+                .iter()
+                .filter(|tag| tag.starts_with("agent:"))
+                .count();
+            // Tags first, with how many agents carry each; a role or other
+            // scoped word after them, quiet.
+            let (scoped, tags): (Vec<&String>, Vec<&String>) = skill
+                .tags
+                .iter()
+                .filter(|tag| !tag.starts_with("agent:"))
+                .partition(|tag| tag.contains(':'));
+            given
+                .child("linked to agents tagged")
+                .children(tags.into_iter().map(|tag| {
+                    if tag == "all" {
+                        ui::tag("all · every agent", Tone::Plain)
+                    } else {
+                        let count = carriers.get(tag.as_str()).copied().unwrap_or(0);
+                        ui::tag(format!("{tag} · {}", agents(count)), Tone::Tag)
+                    }
+                }))
+                .children(
+                    scoped
+                        .into_iter()
+                        .map(|tag| ui::tag(tag.clone(), Tone::Quiet)),
+                )
+                .when(direct > 0, |el| {
+                    el.child(ui::tag(format!("{direct} by name"), Tone::Quiet))
+                })
+                .child(reaches(skill, library.agents.len()))
+        }
+        (None, Some((_, place))) if library.repositories.contains(place) => given
+            .child("loaded by every agent working in")
+            .child(ui::tag(place.label.clone(), Tone::Plain)),
+        (None, Some((_, place))) => given
+            .child("loaded by every agent on")
+            .child(ui::tag(place.label.clone(), Tone::Plain)),
+        (None, None) => given,
+    };
+    let card = (!description.is_empty() || error.is_some()).then(|| {
+        ui::info_card()
+            .children(
+                (!description.is_empty())
+                    .then(|| div().text_color(c.text_2).child(line(description))),
+            )
+            .children(error.map(|error| div().text_color(c.attention_text).child(line(error))))
+    });
+    super::reader::side(
+        pane,
+        super::reader::Side {
+            name: name.clone(),
+            place,
+            steps: false,
+            given,
+            card,
+            text: text(open),
+            frame: None,
+            foot: None,
+        },
+        cx,
+    )
+}
+
+/// The open skill as the library lists it: from the store, or from a
+/// repository or a CLI's folder with that place.
+fn found<'a>(
+    library: &'a SkillLibrary,
+    open: &'a Open,
+    folder: &str,
+) -> (Option<&'a Skill>, Option<(&'a LocalSkill, &'a Place)>) {
+    let store = match &open.bound {
+        Some(bound) => bound.skill(),
+        None => library
+            .store
+            .items
+            .iter()
+            .find(|skill| skill.path == folder),
+    };
+    let local = [&library.repositories, &library.user]
+        .into_iter()
+        .flatten()
+        .find_map(|place| {
+            let skill = place.skills.iter().find(|skill| skill.path == folder)?;
+            Some((skill, place))
+        });
+    (store, local)
+}
+
 fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = super::header("diamond", "Skills", cx)
+    let header = ui::quick_header("Skills")
         .child("every skill an agent can load, by where it lives")
         .children(super::additions::button(pane, Kind::Skill, cx));
     let search = div()
@@ -336,14 +642,10 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .size_full()
         .flex()
         .flex_col()
-        .child(ui::grouped_header(header))
+        .child(header)
         .child(search)
         .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
         .child(ui::grouped_page("skill-rows", column))
-        .child(ui::grouped_strip(ui::view_footer(
-            &[("click", "read the skill")],
-            "a repository skill wins over a store skill of the same name",
-        )))
         .into_any_element()
 }
 
@@ -358,24 +660,10 @@ fn detail(
     let Target::Skill(folder) = &open.target else {
         return div().into_any_element();
     };
-    let header = super::header("diamond", "Skills", cx).child("reading SKILL.md");
+    let header = ui::quick_header("Skills").child("reading SKILL.md");
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
-    let store = match &open.bound {
-        Some(bound) => bound.skill(),
-        None => library
-            .store
-            .items
-            .iter()
-            .find(|skill| &skill.path == folder),
-    };
-    let local = [&library.repositories, &library.user]
-        .into_iter()
-        .flatten()
-        .find_map(|place| {
-            let skill = place.skills.iter().find(|skill| &skill.path == folder)?;
-            Some((skill, place))
-        });
+    let (store, local) = found(library, open, folder);
     let (name, description) = match (store, local) {
         (Some(skill), _) => (skill.name.clone(), skill.description.clone()),
         (None, Some((skill, _))) => (skill.name.clone(), skill.description.clone()),
@@ -538,6 +826,94 @@ mod tests {
             }),
             Some(content.to_owned())
         );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn narrow_skills_steps_across_all_shelves_and_syncs_shelf(cx: &mut gpui::TestAppContext) {
+        let repo_path = "/tmp/example-repo/.agents/skills/repo-only";
+        let mut harness = BoundViewHarness::open(
+            "skills-narrow-shelves",
+            View::of(ViewKind::Skills),
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({
+                        "items": [{ "name": "builder", "runtime": "codex", "repo": "example-repo" }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(json!({
+                        "total": 1,
+                        "items": [{
+                            "name": "shared-one",
+                            "description": "Shared skill.",
+                            "tags": ["all"],
+                            "error": null,
+                            "reaches": ["builder"]
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": ["all"],
+                        "skills": [],
+                        "repository": [{
+                            "name": "repo-only",
+                            "description": "Repo skill.",
+                            "path": repo_path,
+                            "error": null
+                        }],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(480.0), px(600.0)));
+        harness.draw();
+        harness.draw();
+        harness.update(|pane, _, _| {
+            pane.shelf = Shelf::Shared;
+        });
+        assert!(!harness.read(|pane, _| pane.split_shown()));
+
+        let all_targets = harness.read(|pane, _| {
+            let Some(Data::Skills(library)) = &pane.data else {
+                panic!("expected skills library");
+            };
+            targets(pane, library)
+        });
+        assert_eq!(
+            all_targets,
+            vec![
+                Target::Skill("shared-one".into()),
+                Target::Skill(repo_path.into()),
+            ]
+        );
+
+        // Opening the repository skill with Shared selected updates shelf and
+        // lets `[` step back to the Shared skill in narrow mode.
+        harness.update(|pane, _, cx| pane.open(Target::Skill(repo_path.into()), cx));
+        assert_eq!(harness.read(|pane, _| pane.shelf), Shelf::Repository);
+        let prev = gpui::Keystroke::parse("[").unwrap();
+        let stepped = harness.update(|pane, window, cx| pane.key(&prev, window, cx));
+        assert!(stepped);
+        assert_eq!(
+            harness.read(|pane, _| pane.open.as_ref().map(|o| o.target.clone())),
+            Some(Target::Skill("shared-one".into()))
+        );
+        assert_eq!(harness.read(|pane, _| pane.shelf), Shelf::Shared);
         harness.finish();
     }
 }

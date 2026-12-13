@@ -1,4 +1,4 @@
-//! Read-only data for the Backbone views a pane can show.
+//! Read-only data for the Backbone views (pane views and status-row quick views).
 //!
 //! Each [`Request`] is a few GETs of fixed paths of the profile's API, on its
 //! verified connection, as the roster's reads are. Decoding keeps only the
@@ -23,18 +23,18 @@ mod documents;
 mod library;
 mod reports;
 
+pub(crate) use documents::DOCUMENT_WAIT;
 #[cfg(test)]
 pub(crate) use documents::decode_for_bench;
 pub use documents::{
-    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DOCUMENT_WAIT, DocumentHead, DocumentMetadata,
-    DocumentRevision,
+    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DocumentHead, DocumentMetadata, DocumentRevision,
 };
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    AMENDMENT_UNREAD, Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory,
-    PolicyLibrary, Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
+    Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory, PolicyLibrary,
+    Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -83,8 +83,6 @@ pub enum Request {
     Skills,
     /// The policy catalog by scope, with the base brief from the agents' briefs.
     Policies,
-    /// What each tag brings.
-    Tags,
     /// The open decisions, or a page of the answered ones.
     Decisions(decisions::DecisionQuery),
 }
@@ -166,8 +164,6 @@ pub enum Data {
     Skills(Box<SkillLibrary>),
     /// See [`PolicyLibrary`].
     Policies(Box<PolicyLibrary>),
-    /// See [`TagLibrary`].
-    Tags(Box<TagLibrary>),
     /// See [`Agent`].
     Agent(Box<Agent>),
     /// See [`decisions::DecisionPage`].
@@ -284,7 +280,6 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
             let agents = library::agents(api)?;
             Ok(Data::Policies(Box::new(PolicyLibrary::read(api, &agents)?)))
         }
-        bound::Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
     }
 }
 
@@ -514,31 +509,104 @@ pub struct Usage {
 
 impl Usage {
     fn decode(body: &[u8]) -> Result<Self, &'static str> {
+        if body.len() > VIEW_LIMIT || !is_json_object(body) || !within_depth(body) {
+            return Err(UNREADABLE);
+        }
         #[derive(Deserialize, Default)]
         #[serde(default)]
-        struct Totals {
-            #[serde(flatten)]
-            tokens: Tokens,
+        struct RawTotals {
+            input_tokens: u64,
+            cache_read_tokens: u64,
+            cache_write_tokens: u64,
+            output_tokens: u64,
+            total_tokens: u64,
             coverage: String,
             estimated_usd: Option<String>,
         }
-        let document = document(body)?;
-        let field = |name: &str| document.get(name).map(|raw| raw.get());
-        let totals: Totals = field("totals")
-            .and_then(|raw| serde_json::from_str(raw).ok())
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct RawSession {
+            id: String,
+            agent_name: String,
+            runtime: String,
+            parent_id: Option<String>,
+            models: Vec<String>,
+            coverage: String,
+            current: bool,
+            first_seen: String,
+            estimated_usd: Option<String>,
+            input_tokens: u64,
+            cache_read_tokens: u64,
+            cache_write_tokens: u64,
+            output_tokens: u64,
+            total_tokens: u64,
+        }
+        impl From<RawSession> for Session {
+            fn from(raw: RawSession) -> Self {
+                Self {
+                    id: raw.id,
+                    agent: raw.agent_name,
+                    runtime: raw.runtime,
+                    parent: raw.parent_id,
+                    models: raw.models,
+                    coverage: raw.coverage,
+                    current: raw.current,
+                    first_seen: raw.first_seen,
+                    estimated_usd: raw.estimated_usd,
+                    tokens: Tokens {
+                        input: raw.input_tokens,
+                        cache_read: raw.cache_read_tokens,
+                        cache_write: raw.cache_write_tokens,
+                        output: raw.output_tokens,
+                        total: raw.total_tokens,
+                    },
+                }
+            }
+        }
+        #[derive(Deserialize)]
+        struct RawUsage<'a> {
+            #[serde(borrow, default)]
+            totals: Option<&'a RawValue>,
+            #[serde(borrow)]
+            items: &'a RawValue,
+            #[serde(borrow, default)]
+            unavailable: Option<&'a RawValue>,
+            #[serde(borrow, default)]
+            has_more: Option<&'a RawValue>,
+        }
+        let raw: RawUsage<'_> = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+        let totals: RawTotals = raw
+            .totals
+            .filter(|value| is_json_object(value.get().as_bytes()))
+            .and_then(|value| serde_json::from_str(value.get()).ok())
+            .unwrap_or_default();
+        let sessions: Vec<Session> = stream_lenient_objects::<RawSession>(raw.items.get())
+            .ok_or(UNREADABLE)?
+            .into_iter()
+            .map(Session::from)
+            .collect();
+        let unmeasured = raw
+            .unavailable
+            .and_then(|value| stream_lenient_objects::<Unmeasured>(value.get()))
             .unwrap_or_default();
         Ok(Self {
-            totals: totals.tokens,
+            totals: Tokens {
+                input: totals.input_tokens,
+                cache_read: totals.cache_read_tokens,
+                cache_write: totals.cache_write_tokens,
+                output: totals.output_tokens,
+                total: totals.total_tokens,
+            },
             coverage: totals.coverage,
             estimated_usd: totals.estimated_usd,
-            sessions: items(&document)?,
-            unmeasured: list(&document, "unavailable"),
-            more: field("has_more") == Some("true"),
+            sessions,
+            unmeasured,
+            more: raw.has_more.is_some_and(|value| value.get() == "true"),
         })
     }
 
     /// Only `agent`'s sessions, with totals, cost and coverage over them.
-    pub fn of(self, agent: &str) -> Self {
+    fn of(self, agent: &str) -> Self {
         let sessions: Vec<Session> = self
             .sessions
             .into_iter()
@@ -613,7 +681,7 @@ pub struct Activity {
 pub enum History {
     /// It could not be read this time.
     Failed(&'static str),
-    /// Observations, oldest first, read from up to [`HISTORY_LOOKBACK`]
+    /// Observations, oldest first, read from up to `HISTORY_LOOKBACK`
     /// before the hour so a state that began then is drawn from the hour's
     /// start. `complete` is false when the page limit stopped the read
     /// before its oldest observation, so earlier states may be missing.
@@ -688,7 +756,7 @@ const HISTORY_PAGES: usize = 4;
 
 /// How far before the hour history is read, so a state that began earlier
 /// is drawn from the hour's start.
-pub const HISTORY_LOOKBACK: u64 = 6 * 3_600;
+const HISTORY_LOOKBACK: u64 = 6 * 3_600;
 
 /// State changes observed since `since`, oldest first, following Backbone's
 /// cursor and stopping when the read is no longer wanted.
@@ -1081,7 +1149,7 @@ pub struct Source {
 
 /// What a base or setup brief holds once to mark where the agent's policies
 /// go. A brief without it has them after its own words.
-pub const POLICY_PLACE: &str = "{shared_policy}";
+const POLICY_PLACE: &str = "{shared_policy}";
 
 impl Source {
     /// What keys a source without a file: a policy's name, as the catalog
@@ -1280,6 +1348,12 @@ pub(crate) fn encode(value: &str) -> String {
     encoded
 }
 
+/// Reject non-object JSON envelopes (such as positional arrays) in O(1) before
+/// typed deserialization so derived structs cannot accidentally decode `[...]`.
+pub(super) fn is_json_object(body: &[u8]) -> bool {
+    body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
+}
+
 fn document(body: &[u8]) -> Result<Document<'_>, &'static str> {
     document_up_to(body, VIEW_LIMIT)
 }
@@ -1292,16 +1366,46 @@ fn document_up_to(body: &[u8], limit: usize) -> Result<Document<'_>, &'static st
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
 }
 
-// The required `items` array, skipping entries that do not decode.
+// The required `items` array, skipping entries that are not JSON objects or do not decode.
 fn items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'static str> {
-    let items: Vec<&RawValue> = document
-        .get("items")
-        .and_then(|raw| serde_json::from_str(raw.get()).ok())
-        .ok_or(UNREADABLE)?;
-    Ok(items
-        .into_iter()
-        .filter_map(|item| serde_json::from_str(item.get()).ok())
-        .collect())
+    let raw = document.get("items").ok_or(UNREADABLE)?;
+    stream_lenient_objects(raw.get()).ok_or(UNREADABLE)
+}
+
+/// Stream a JSON array of object entries directly into `Vec<T>`, skipping
+/// non-object or undecodable entries without allocating an intermediate
+/// `Vec<&RawValue>` and without allowing positional JSON arrays to fabricate
+/// default structs.
+fn stream_lenient_objects<T: DeserializeOwned>(raw: &str) -> Option<Vec<T>> {
+    struct LenientObjects<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for LenientObjects<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON array")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut sequence: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(elem) = sequence.next_element::<&RawValue>()? {
+                if is_json_object(elem.get().as_bytes())
+                    && let Ok(item) = serde_json::from_str(elem.get())
+                {
+                    out.push(item);
+                }
+            }
+            Ok(out)
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
+    serde::Deserializer::deserialize_seq(
+        &mut deserializer,
+        LenientObjects(std::marker::PhantomData),
+    )
+    .ok()
 }
 
 /// [`items`], refusing a list of more than 4096 rows as it is read, before
@@ -1634,5 +1738,11 @@ pub(crate) mod tests {
         assert_eq!(filtered.unmeasured.len(), 1);
         assert_eq!(filtered.unmeasured[0].agent, "alpha");
         assert!(filtered.more);
+        // Non-object envelopes and nested positional arrays must be rejected or skipped.
+        assert_eq!(Usage::decode(b"[null, [], [], false]"), Err(UNREADABLE));
+        let nested = Usage::decode(br#"{"totals":[1,2,3,4,5,"measured",null],"items":[[]],"unavailable":[[]],"has_more":false}"#).unwrap();
+        assert!(nested.sessions.is_empty());
+        assert!(nested.unmeasured.is_empty());
+        assert_eq!(nested.totals, Tokens::default());
     }
 }

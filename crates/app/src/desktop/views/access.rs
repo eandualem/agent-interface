@@ -29,6 +29,7 @@ use std::{
 mod agents;
 mod browsers;
 mod bulk;
+mod github;
 mod model;
 mod scope;
 #[cfg(test)]
@@ -46,6 +47,8 @@ type Read = (Result<Overview, Error>, Option<Browsers>, Option<Detail>);
 enum Shown {
     Agents,
     Browsers,
+    /// The profile's GitHub App and the owner's GitHub sign-in.
+    GitHub,
 }
 
 /// Which small menu is open.
@@ -197,8 +200,6 @@ struct AddDraft {
 
 pub(super) struct Pane {
     connection: Connection,
-    /// Shown as a quick view: its header has no way to the new-pane chooser.
-    pub(super) quick: bool,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
     agents: crate::desktop::agent_status::LiveAgents,
@@ -232,8 +233,6 @@ pub(super) struct Pane {
     all_main: bool,
     /// The chosen agent's row opened in place, if any.
     fold: Option<agents::Fold>,
-    /// This profile's name, for the header.
-    profile_name: Option<String>,
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
@@ -276,6 +275,8 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
+    /// The GitHub view, read while it is shown.
+    github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 4],
@@ -537,6 +538,7 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
+        let github = cx.new(|_| github::GitHub::new(connection.clone()));
         let mut pane = Self {
             connection,
             visible,
@@ -557,8 +559,6 @@ impl Pane {
             width: Default::default(),
             all_main: false,
             fold: None,
-            profile_name: None,
-            quick: false,
             menu: None,
             adding: None,
             add_field,
@@ -584,6 +584,7 @@ impl Pane {
             reading_newest: false,
             name_field,
             opens_field,
+            github,
             _poll: None,
             _stream: stream,
             _fields: [changed, added, named, opened],
@@ -637,26 +638,22 @@ impl Pane {
         if !self.visible.get() {
             return;
         }
+        // Shown again after being hidden: what was read before is read again.
+        self.github.update(cx, |github, _| github.stale());
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
     }
 
-    /// Tell the pane its profile's name, which can arrive after it was made.
-    /// Says whether it changed.
-    pub(super) fn place(&mut self, name: Option<&str>) -> bool {
-        let name = name.map(str::to_owned);
-        let changed = self.profile_name != name;
-        self.profile_name = name;
-        changed
-    }
-
-    /// Read the agents and browsers, unless the pane is hidden. A
+    /// Read the agents and browsers, unless the view is hidden. A
     /// read asked for while one is under way follows it, so a change's
     /// result is never left behind an older read.
     fn read(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
+        }
+        if self.shown == Shown::GitHub {
+            self.github.update(cx, |github, cx| github.read(cx));
         }
         if self.reading {
             self.again = true;
@@ -1803,6 +1800,11 @@ impl Pane {
     /// the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         self.save_add_draft(cx);
+        // Entering or leaving the GitHub tab ends its visit: what a read made
+        // meanwhile in the background found is not shown on return.
+        if (self.shown == Shown::GitHub) != (shown == Shown::GitHub) {
+            self.github.update(cx, |github, _| github.leave());
+        }
         self.shown = shown;
         self.menu = None;
         self.adding = None;
@@ -1858,18 +1860,12 @@ impl Pane {
             match self.shown {
                 Shown::Agents => return false,
                 Shown::Browsers if self.browsing.new.is_some() => self.escape_new(window, cx),
-                Shown::Browsers => self.show(Shown::Agents, window, cx),
+                Shown::Browsers | Shown::GitHub => self.show(Shown::Agents, window, cx),
             }
             cx.notify();
             return true;
         }
         false
-    }
-
-    /// "live from Agent Backbone · read 10:31", once something was read.
-    fn live_note(&self) -> Option<Div> {
-        let at = self.read_at.as_deref()?;
-        Some(ui::live_read_note(at).flex_shrink_0())
     }
 
     /// The last change's notice, with the button that dismisses it: a served
@@ -2241,7 +2237,6 @@ fn band(message: String) -> Div {
 }
 
 impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
-impl gpui::EventEmitter<super::Leave> for Pane {}
 impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
@@ -2330,23 +2325,12 @@ impl Render for Pane {
         let now = chrono::Local::now().fixed_offset();
         self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
         let body = match (&self.model, self.shown) {
-            // Nothing read yet: the header still offers a way out.
+            // Nothing read yet: the header alone.
             (None, _) => div()
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(if self.quick {
-                    ui::quick_header("Access")
-                } else {
-                    ui::view_header_led(
-                        Some(
-                            ui::icon_button("access-leave", "layout-grid")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
-                        ),
-                        "shield",
-                        "Access",
-                    )
-                })
+                .child(ui::quick_header("Access"))
                 .child(match &self.error {
                     Some(error) => ui::empty_state(
                         ui::empty_tile("shield", c.selected, c.muted),
@@ -2357,6 +2341,14 @@ impl Render for Pane {
                 }),
             (Some(_), Shown::Agents) => self.agents_view(cx),
             (Some(_), Shown::Browsers) => self.browsers_view(cx),
+            (Some(_), Shown::GitHub) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.header("Access", cx))
+                .children(self.notice_band(cx))
+                .child(self.github.clone()),
         };
         div()
             .size_full()
