@@ -828,4 +828,92 @@ mod tests {
         );
         harness.finish();
     }
+
+    #[gpui::test]
+    fn narrow_skills_steps_across_all_shelves_and_syncs_shelf(cx: &mut gpui::TestAppContext) {
+        let repo_path = "/tmp/example-repo/.agents/skills/repo-only";
+        let mut harness = BoundViewHarness::open(
+            "skills-narrow-shelves",
+            View::of(ViewKind::Skills),
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(json!({
+                        "items": [{ "name": "builder", "runtime": "codex", "repo": "example-repo" }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/skills",
+                    FakeReply::ok(json!({
+                        "total": 1,
+                        "items": [{
+                            "name": "shared-one",
+                            "description": "Shared skill.",
+                            "tags": ["all"],
+                            "error": null,
+                            "reaches": ["builder"]
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/skills/preview/builder",
+                    FakeReply::ok(json!({
+                        "tags": ["all"],
+                        "skills": [],
+                        "repository": [{
+                            "name": "repo-only",
+                            "description": "Repo skill.",
+                            "path": repo_path,
+                            "error": null
+                        }],
+                        "user_directories": [],
+                        "user": [],
+                        "notices": []
+                    })),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(480.0), px(600.0)));
+        harness.draw();
+        harness.draw();
+        harness.update(|pane, _, _| {
+            pane.shelf = Shelf::Shared;
+        });
+        assert!(!harness.read(|pane, _| pane.split_shown()));
+
+        let all_targets = harness.read(|pane, _| {
+            let Some(Data::Skills(library)) = &pane.data else {
+                panic!("expected skills library");
+            };
+            targets(pane, library)
+        });
+        assert_eq!(
+            all_targets,
+            vec![
+                Target::Skill("shared-one".into()),
+                Target::Skill(repo_path.into()),
+            ]
+        );
+
+        // Opening the repository skill with Shared selected updates shelf and
+        // lets `[` step back to the Shared skill in narrow mode.
+        harness.update(|pane, _, cx| pane.open(Target::Skill(repo_path.into()), cx));
+        assert_eq!(harness.read(|pane, _| pane.shelf), Shelf::Repository);
+        let prev = gpui::Keystroke::parse("[").unwrap();
+        let stepped = harness.update(|pane, window, cx| pane.key(&prev, window, cx));
+        assert!(stepped);
+        assert_eq!(
+            harness.read(|pane, _| pane.open.as_ref().map(|o| o.target.clone())),
+            Some(Target::Skill("shared-one".into()))
+        );
+        assert_eq!(harness.read(|pane, _| pane.shelf), Shelf::Shared);
+        harness.finish();
+    }
 }

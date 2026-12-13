@@ -1260,11 +1260,11 @@ impl ViewPane {
                             cx.notify();
                         }
                         // Escape in Find agent closes the agent list, and in
-                        // a skill or policy search leaves it: either gives
-                        // the keys back to the pane.
-                        NameEvent::Cancel
-                            if kind != ViewKind::Reports || pane.reports.dismiss_agents() =>
-                        {
+                        // any of these fields leaves it: keys go back to the pane.
+                        NameEvent::Cancel => {
+                            if kind == ViewKind::Reports {
+                                pane.reports.dismiss_agents();
+                            }
                             cx.emit(ViewEvent::Focus);
                             cx.notify();
                         }
@@ -2183,6 +2183,9 @@ impl ViewPane {
                             for category in &mut library.categories {
                                 category.sources.retain(kept);
                             }
+                            library
+                                .categories
+                                .retain(|category| !category.sources.is_empty());
                             library.unassigned.retain(kept);
                             library.amendments.retain(kept);
                         }
@@ -3103,5 +3106,36 @@ mod tests {
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
         assert_ne!(reports_request(&reports), Request::Document(7));
+    }
+
+    #[gpui::test]
+    fn escape_in_reports_agent_search_always_returns_focus(cx: &mut gpui::TestAppContext) {
+        let mut harness = test_backbone::BoundViewHarness::open(
+            "reports-search-escape",
+            View::of(ViewKind::Reports),
+            |_| {},
+            cx,
+        );
+        let focus_events = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counted = focus_events.clone();
+        let _sub = harness.update(|_, _, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event: &ViewEvent, _| {
+                if matches!(event, ViewEvent::Focus) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+        });
+        harness.update(|pane, _, cx| {
+            pane.reports.dismiss_agents();
+            let search = pane.search.clone().expect("reports agent search field");
+            search.update(cx, |_, cx| cx.emit(NameEvent::Cancel));
+        });
+        harness.visual.run_until_parked();
+        assert_eq!(
+            focus_events.get(),
+            1,
+            "Escape in Reports agent search must return focus even when dropdown is closed"
+        );
+        harness.finish();
     }
 }

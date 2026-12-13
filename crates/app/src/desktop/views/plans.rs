@@ -599,16 +599,18 @@ impl Plans {
         if entered {
             self.frame.details = None;
         }
-        // Each place in the plans starts at its top; the agent opened in its
-        // place among the others comes to the top.
-        self.frame.sight.to_top();
-        if let Some(list) = self.frame.fleet_list.borrow().as_ref() {
-            list.scroll_to(ListOffset::default());
-        }
+        // Opening an agent brings its card to the top without first resetting
+        // scroll; closing back to a keyed agent keeps that agent in sight.
         if self.frame.focus.is_some() {
             self.frame.sight.request_opened();
         } else if self.frame.key.is_some() {
+            self.frame.sight.request();
             self.frame.fleet_reveal.set(true);
+        } else {
+            self.frame.sight.to_top();
+            if let Some(list) = self.frame.fleet_list.borrow().as_ref() {
+                list.scroll_to(ListOffset::default());
+            }
         }
         // A finished direction entered is read again: the copy kept from an
         // earlier visit may be older than its page.
@@ -2003,5 +2005,237 @@ mod tests {
             .unwrap();
 
         h.finish();
+    }
+
+    fn fleet_plans_json(count: usize) -> Value {
+        let plans: Vec<Value> = (0..count)
+            .map(|i| {
+                let id = format!("019a7b201f007a528b136c4d2e9f{:04x}", i + 1);
+                let step = json!({
+                    "node_id": format!("019b0d4e000003017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Verify step {i:02}")
+                });
+                let work = json!({
+                    "node_id": format!("019b0d4e000002017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Deliver milestone {i:02}"),
+                    "steps": [step]
+                });
+                let direction = json!({
+                    "node_id": format!("019b0d4e000001017a108b203c40{:04x}", i + 1),
+                    "state": "active",
+                    "title": format!("Direction for agent {i:02}"),
+                    "summary": format!("Summary for agent {i:02}"),
+                    "work": [work]
+                });
+                json!({
+                    "author_id": id,
+                    "author_name": format!("agent-{i:02}"),
+                    "agent_name": format!("agent-{i:02}"),
+                    "revision_id": format!("019b0d4e000009017a108b203c40{:04x}", i + 1),
+                    "why": [format!("Long-term mission for agent {i:02}.")],
+                    "updated_at": "2026-11-10T10:00:00Z",
+                    "directions": [direction],
+                    "closed": { "items": [], "older": null }
+                })
+            })
+            .collect();
+        json!({ "plans": plans })
+    }
+
+    #[gpui::test]
+    fn opening_lower_agent_in_long_fleet_scrolls_card_into_view(cx: &mut gpui::TestAppContext) {
+        for (label, count, target_ix) in [
+            ("plans-scroll-inline", 14usize, 12usize),
+            ("plans-scroll-virtual", 22usize, 19usize),
+        ] {
+            let target_id = format!("019a7b201f007a528b136c4d2e9f{:04x}", target_ix + 1);
+            let fleet_payload = fleet_plans_json(count);
+            let target_plan = fleet_payload["plans"][target_ix].clone();
+            let target_path = format!("/api/agent-plans/{target_id}?limit=20");
+            let mut h = PlansHarness::open(cx, label, move |backbone| {
+                backbone.route("GET", "/api/agent-plans", FakeReply::ok(fleet_payload));
+                backbone.route("GET", &target_path, FakeReply::ok(target_plan));
+            });
+            h.visual.simulate_resize(gpui::size(px(900.0), px(480.0)));
+            draw_window(&mut h.visual);
+            assert_eq!(
+                h.window
+                    .read_with(&h.visual, |pane, cx| {
+                        pane.plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet
+                            .plans
+                            .len()
+                    })
+                    .unwrap(),
+                count
+            );
+
+            // Start from a scrolled-down fleet (as when the user scrolls down
+            // to click a lower agent) so we verify focus() does not snap back
+            // to 0 before Reveal positions the opened card.
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                h.window
+                    .update(&mut h.visual, |pane, _, cx| {
+                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
+                        let start_y = (-handle.max_offset().y).min(px(-200.));
+                        handle.set_offset(gpui::point(px(0.), start_y));
+                    })
+                    .unwrap();
+                draw_window(&mut h.visual);
+            } else {
+                h.window
+                    .update(&mut h.visual, |pane, _, cx| {
+                        if let Some(list) = pane
+                            .plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet_list
+                            .borrow()
+                            .as_ref()
+                        {
+                            list.scroll_to(ListOffset {
+                                item_ix: target_ix,
+                                offset_in_item: px(0.),
+                            });
+                        }
+                    })
+                    .unwrap();
+                draw_window(&mut h.visual);
+            }
+
+            let cursor = h.backbone.request_cursor();
+            let target_for_focus = target_id.clone();
+            let (offset_right_after_focus, virtual_top_after_focus) = h
+                .window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| {
+                        plans.focus(
+                            Some(Focus {
+                                author: target_for_focus,
+                                ..Focus::default()
+                            }),
+                            cx,
+                        );
+                    });
+                    let plans = plans.read(cx);
+                    let inline_y = plans.frame.sight.handle().offset().y;
+                    let virtual_top = plans
+                        .frame
+                        .fleet_list
+                        .borrow()
+                        .as_ref()
+                        .map(|list| list.logical_scroll_top().item_ix);
+                    (inline_y, virtual_top)
+                })
+                .unwrap();
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                assert!(
+                    offset_right_after_focus < px(-100.),
+                    "{label}: opening a lower agent must not reset scroll to top, got {offset_right_after_focus:?}"
+                );
+            } else {
+                assert!(
+                    virtual_top_after_focus.is_some_and(|ix| ix > 0),
+                    "{label}: opening a lower agent must not reset virtualized list scroll to top, got {virtual_top_after_focus:?}"
+                );
+            }
+            drive_until_request(
+                &h.backbone,
+                &mut h.visual,
+                cursor,
+                "GET",
+                &format!("/api/agent-plans/{target_id}?limit=20"),
+                TEST_TIMEOUT,
+            );
+            // Draw so Reveal::marker positions the opened card in the viewport.
+            for _ in 0..3 {
+                draw_window(&mut h.visual);
+            }
+
+            let (offset_y, max_y) = h
+                .window
+                .read_with(&h.visual, |pane, cx| {
+                    let handle = pane
+                        .plans
+                        .as_ref()
+                        .expect("plans entity")
+                        .read(cx)
+                        .frame
+                        .sight
+                        .handle();
+                    (handle.offset().y, handle.max_offset().y)
+                })
+                .unwrap();
+            assert!(
+                max_y > px(200.),
+                "{label}: expected overflowing fleet scroll range, got max_y={max_y:?}"
+            );
+            assert!(
+                offset_y <= -max_y + px(260.),
+                "{label}: expected opened lower card near bottom of scroll range, got offset_y={offset_y:?} max_y={max_y:?}"
+            );
+
+            // Closing the opened card back to the fleet keeps the agent in view
+            // in both inline (<=16) and virtualized (>16) layouts.
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let plans = pane.plans.clone().expect("plans entity");
+                    plans.update(cx, |plans, cx| plans.focus(None, cx));
+                })
+                .unwrap();
+            for _ in 0..3 {
+                draw_window(&mut h.visual);
+            }
+            if count <= VIRTUALIZE_FLEET_ABOVE {
+                let (closed_y, closed_max_y) = h
+                    .window
+                    .read_with(&h.visual, |pane, cx| {
+                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
+                        (handle.offset().y, handle.max_offset().y)
+                    })
+                    .unwrap();
+                assert!(
+                    closed_max_y > px(100.) && closed_y <= -closed_max_y + px(200.),
+                    "{label}: expected closing inline card to keep target_ix={target_ix} in viewport, got closed_y={closed_y:?} closed_max_y={closed_max_y:?}"
+                );
+            } else {
+                let (bounds, viewport, above, below) = h
+                    .window
+                    .read_with(&h.visual, |pane, cx| {
+                        let list = pane
+                            .plans
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .frame
+                            .fleet_list
+                            .borrow()
+                            .clone()
+                            .expect("virtualized fleet list");
+                        (
+                            list.bounds_for_item(target_ix),
+                            list.viewport_bounds(),
+                            list.item_is_above_viewport(target_ix),
+                            list.item_is_below_viewport(target_ix),
+                        )
+                    })
+                    .unwrap();
+                let bounds = bounds.expect("target item bounds after close");
+                assert!(
+                    bounds.intersects(&viewport) && above == Some(false) && below == Some(false),
+                    "{label}: expected target_ix={target_ix} inside viewport {viewport:?}, got bounds={bounds:?} above={above:?} below={below:?}"
+                );
+            }
+            h.finish();
+        }
     }
 }
