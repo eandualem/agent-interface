@@ -802,6 +802,9 @@ impl ViewPane {
         {
             card.read(cx).invalidate();
         }
+        if let Some(interactions) = &self.interactions {
+            interactions.read(cx).set_pane_visible(visible);
+        }
         let appeared = show_source(
             &self.visible,
             self.source.as_ref(),

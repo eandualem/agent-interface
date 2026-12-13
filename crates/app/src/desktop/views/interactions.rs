@@ -18,7 +18,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -36,6 +36,29 @@ enum Direction {
     Both,
     Sent,
     Received,
+}
+
+enum Pending {
+    New {
+        snapshot: Snapshot,
+        window: TimeWindow,
+        count: usize,
+        at: std::time::Instant,
+    },
+    Reload {
+        snapshot: Snapshot,
+        window: TimeWindow,
+        at: std::time::Instant,
+    },
+}
+
+impl Pending {
+    fn summary_key(&self) -> (bool, usize) {
+        match self {
+            Self::New { count, .. } => (false, *count),
+            Self::Reload { .. } => (true, 0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -169,17 +192,32 @@ pub(super) struct Interactions {
     expanded_rev: u64,
     ledger_cache: RefCell<Option<LedgerCache>>,
     error: Option<Error>,
-    pending: Option<(Snapshot, TimeWindow, usize, std::time::Instant)>,
-    reading: bool,
-    /// Owning generation of an active Stage 2 continuation read, if any.
-    continuing: Option<u64>,
+    /// Whether any Interactions read (refresh, continuation, or detail) has
+    /// hit a profile binding refusal and has not yet been verified by a newer
+    /// accepted read.
+    binding_refused: bool,
+    pending: Option<Pending>,
+    /// Owning `(generation, cancel_epoch)` of an active refresh worker, if any.
+    reading: Option<(u64, u64)>,
+    /// Owning `(generation, cancel_epoch)` of an active Stage 2 continuation
+    /// worker, if any.
+    continuing: Option<(u64, u64)>,
     /// Whether the currently displayed snapshot is only page 1 of a multi-page
     /// progressive load whose later history or state pages have not yet landed.
     incomplete_pages: bool,
+    /// Whether the currently displayed snapshot is a truncated page 1 whose
+    /// continuation cursor expired (`Error::Unreadable`) and needs an explicit
+    /// full reload rather than new-message counting against the partial page.
+    expired_snapshot: bool,
     generation: u64,
-    /// Shared mirror of `generation` so background continuation workers stop
-    /// between page requests as soon as the user navigates away.
+    /// Shared mirror of `generation` so background workers stop between page
+    /// requests as soon as the user navigates away.
     live_generation: Arc<AtomicU64>,
+    /// Shared mirror of actual pane visibility (`ViewPane::set_visible`).
+    pane_visible: Arc<AtomicBool>,
+    /// Monotonic epoch bumped whenever the pane hides so every in-flight
+    /// worker stops immediately and cannot apply stale completions.
+    cancel_epoch: Arc<AtomicU64>,
     window: TimeWindow,
     agent: Option<String>,
     card: Option<String>,
@@ -351,6 +389,7 @@ impl Interactions {
                     .await;
             }
         });
+        let pane_visible = Arc::new(AtomicBool::new(visible.get()));
         Self {
             agents,
             source,
@@ -362,12 +401,16 @@ impl Interactions {
             expanded_rev: 0,
             ledger_cache: RefCell::new(None),
             error: None,
+            binding_refused: false,
             pending: None,
-            reading: false,
+            reading: None,
             continuing: None,
             incomplete_pages: false,
+            expired_snapshot: false,
             generation: 0,
             live_generation: Arc::new(AtomicU64::new(0)),
+            pane_visible,
+            cancel_epoch: Arc::new(AtomicU64::new(0)),
             window: period,
             agent: None,
             card: None,
@@ -427,6 +470,16 @@ impl Interactions {
                 .is_some_and(|conversation| conversation.read(cx).covers_window())
     }
 
+    /// Propagate actual pane visibility from [`super::ViewPane::set_visible`]
+    /// so hiding a quick view or window cancels every active refresh and
+    /// pagination worker immediately.
+    pub(super) fn set_pane_visible(&self, visible: bool) {
+        let was_visible = self.pane_visible.swap(visible, Ordering::AcqRel);
+        if !visible && was_visible {
+            self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         let leaving = !shown && self.shown;
@@ -438,9 +491,10 @@ impl Interactions {
             self.peer_menu = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
-            // Stop any background continuation while hidden; showing resumes it.
-            if self.is_continuing() {
+            // Stop any active refresh or continuation while hidden; showing resumes it.
+            if self.is_reading() || self.is_continuing() {
                 self.bump_generation();
+                self.reading = None;
                 self.continuing = None;
             }
         }
@@ -448,8 +502,11 @@ impl Interactions {
             conversation.update(cx, |c, cx| c.set_active(shown, cx));
         }
         if returning {
-            self.refresh(cx);
-            self.pay_detail(cx);
+            self.auto_select_split(cx);
+            if self.visible.get() {
+                self.refresh(cx);
+                self.pay_detail(cx);
+            }
         }
     }
 
@@ -499,14 +556,37 @@ impl Interactions {
     fn bump_generation(&mut self) {
         self.generation += 1;
         self.live_generation
-            .store(self.generation, Ordering::Relaxed);
+            .store(self.generation, Ordering::Release);
+    }
+
+    fn record_binding_refusal(&mut self) {
+        self.binding_refused = true;
+        self.pending = None;
+        self.bump_generation();
+        self.reading = None;
+        self.continuing = None;
+        self.detail_generation += 1;
+        self.detail_dirty = None;
+        self.detail_owed = None;
+    }
+
+    fn clear_binding_refusal(&mut self) {
+        self.binding_refused = false;
+        if self.error.is_some_and(is_binding_refusal) {
+            self.error = None;
+        }
+        if self.detail_error.is_some_and(is_binding_refusal) {
+            self.detail_error = None;
+        }
     }
 
     fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
         self.bump_generation();
         self.link_generation += 1;
+        self.reading = None;
         self.continuing = None;
         self.incomplete_pages = false;
+        self.expired_snapshot = false;
         if let Some(snapshot) = self.snapshot.take() {
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.roster = Some(snapshot.summary);
@@ -519,12 +599,16 @@ impl Interactions {
         cx.notify();
     }
 
+    fn is_reading(&self) -> bool {
+        self.reading == Some((self.generation, self.cancel_epoch.load(Ordering::Acquire)))
+    }
+
     pub(super) fn is_continuing(&self) -> bool {
-        self.continuing == Some(self.generation)
+        self.continuing == Some((self.generation, self.cancel_epoch.load(Ordering::Acquire)))
     }
 
     pub(super) fn is_loading_more(&self) -> bool {
-        self.is_continuing() || self.incomplete_pages
+        self.is_continuing() || self.incomplete_pages || self.expired_snapshot
     }
 
     fn reconcile_selected(&mut self, fresh: &Snapshot, cx: &mut Context<Self>) {
@@ -552,6 +636,7 @@ impl Interactions {
     fn auto_select_split(&mut self, cx: &mut Context<Self>) {
         if self.shown
             && self.visible.get()
+            && !self.binding_refused
             && self.error.is_none()
             && self.snapshot.is_some()
             && self.split()
@@ -566,6 +651,7 @@ impl Interactions {
 
     /// Read again now that its pane shows, with the open conversation.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        self.auto_select_split(cx);
         self.refresh(cx);
         self.pay_detail(cx);
         if let Some(conversation) = &self.conversation {
@@ -574,7 +660,7 @@ impl Interactions {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading || self.is_continuing() {
+        if !self.shown || !self.visible.get() || self.is_reading() || self.is_continuing() {
             return;
         }
         // When an earlier progressive load deferred or failed to finish its
@@ -587,9 +673,12 @@ impl Interactions {
             self.spawn_continue(self.generation, self.window, seed, cx);
             return;
         }
-        self.reading = true;
         let generation = self.generation;
+        let epoch = self.cancel_epoch.load(Ordering::Acquire);
+        self.reading = Some((generation, epoch));
+        let pane_visible = Arc::clone(&self.pane_visible);
         let live_generation = Arc::clone(&self.live_generation);
+        let cancel_epoch = Arc::clone(&self.cancel_epoch);
         let agent = self.agent.clone();
         let requested = if self.snapshot.is_some() {
             self.window.at(now() as f64)
@@ -617,7 +706,11 @@ impl Interactions {
         });
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
-            let live = || live_generation.load(Ordering::Relaxed) == generation;
+            let live = || {
+                pane_visible.load(Ordering::Acquire)
+                    && live_generation.load(Ordering::Acquire) == generation
+                    && cancel_epoch.load(Ordering::Acquire) == epoch
+            };
             let read_first =
                 |period: TimeWindow, reuse: Option<(&api::Summary, std::time::Instant)>| {
                     source.read_first_page_while(
@@ -709,12 +802,16 @@ impl Interactions {
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
-                this.reading = false;
-                let before_pending = this.pending.as_ref().map(|(_, _, count, _)| *count);
+                if this.reading == Some((generation, epoch)) {
+                    this.reading = None;
+                }
+                let before_pending = this.pending.as_ref().map(Pending::summary_key);
                 let before_error = this.error;
                 let before_window = this.window;
-                if generation != this.generation {
-                    if this.shown && this.visible.get() {
+                if generation != this.generation
+                    || epoch != this.cancel_epoch.load(Ordering::Acquire)
+                {
+                    if this.shown && this.visible.get() && !this.binding_refused {
                         this.refresh(cx);
                     }
                     return;
@@ -732,6 +829,7 @@ impl Interactions {
                             return;
                         }
                         accepted_ok = true;
+                        this.clear_binding_refusal();
                         if fresh.state_error.is_some() {
                             fresh.states = this
                                 .snapshot
@@ -739,36 +837,48 @@ impl Interactions {
                                 .and_then(|previous| previous.states.clone());
                         }
                         let summary_at = fresh.summary_fetched_at();
-                        let count = this.new_count(&fresh);
-                        if this.snapshot.is_some() && count > 0 {
-                            this.pending = Some((fresh, requested, count, summary_at));
+                        if this.snapshot.is_some() && this.expired_snapshot {
+                            this.pending = Some(Pending::Reload {
+                                snapshot: fresh,
+                                window: requested,
+                                at: summary_at,
+                            });
                         } else {
-                            this.reconcile_selected(&fresh, cx);
-                            if has_more {
-                                continue_from = Some((fresh.clone(), requested));
-                            }
-                            let old = this.snapshot.replace(fresh);
-                            this.snapshot_at = Some((requested, summary_at));
-                            this.incomplete_pages = has_more;
-                            this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
-                            snapshot_changed =
-                                !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref());
-                            if this.selected.is_none() {
-                                this.window = requested;
+                            let count = this.new_count(&fresh);
+                            if this.snapshot.is_some() && count > 0 {
+                                this.pending = Some(Pending::New {
+                                    snapshot: fresh,
+                                    window: requested,
+                                    count,
+                                    at: summary_at,
+                                });
+                            } else {
+                                this.reconcile_selected(&fresh, cx);
+                                if has_more {
+                                    continue_from = Some((fresh.clone(), requested));
+                                }
+                                let old = this.snapshot.replace(fresh);
+                                this.snapshot_at = Some((requested, summary_at));
+                                this.incomplete_pages = has_more;
+                                this.expired_snapshot = false;
+                                this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
+                                snapshot_changed =
+                                    !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref());
+                                if this.selected.is_none() {
+                                    this.window = requested;
+                                }
                             }
                         }
                         this.error = None;
                     }
                     Err(error) => {
                         if is_binding_refusal(error) {
-                            // Never allow stale pending activity to clear or
-                            // bypass a subsequent profile binding refusal.
-                            this.pending = None;
+                            this.record_binding_refusal();
                         }
                         this.error = Some(error);
                     }
                 }
-                let after_pending = this.pending.as_ref().map(|(_, _, count, _)| *count);
+                let after_pending = this.pending.as_ref().map(Pending::summary_key);
                 let changed = snapshot_changed
                     || (after_pending, this.error, this.window)
                         != (before_pending, before_error, before_window);
@@ -802,33 +912,46 @@ impl Interactions {
         seed: Snapshot,
         cx: &mut Context<Self>,
     ) {
-        self.continuing = Some(generation);
+        let epoch = self.cancel_epoch.load(Ordering::Acquire);
+        self.continuing = Some((generation, epoch));
         let source = self.source.clone();
         let agent = self.agent.clone();
+        let pane_visible = Arc::clone(&self.pane_visible);
         let live_generation = Arc::clone(&self.live_generation);
+        let cancel_epoch = Arc::clone(&self.cancel_epoch);
         let worker = cx.background_executor().spawn(async move {
             source.continue_snapshot_while(
                 &stamp(period.start),
                 &stamp(period.end),
                 agent.as_deref(),
                 seed,
-                &|| live_generation.load(Ordering::Relaxed) == generation,
+                &|| {
+                    pane_visible.load(Ordering::Acquire)
+                        && live_generation.load(Ordering::Acquire) == generation
+                        && cancel_epoch.load(Ordering::Acquire) == epoch
+                },
             )
         });
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
-                if generation != this.generation {
-                    return;
-                }
-                if this.continuing == Some(generation) {
+                if this.continuing == Some((generation, epoch)) {
                     this.continuing = None;
+                }
+                if generation != this.generation
+                    || epoch != this.cancel_epoch.load(Ordering::Acquire)
+                {
+                    if this.shown && this.visible.get() && !this.binding_refused {
+                        this.refresh(cx);
+                    }
+                    return;
                 }
                 match result {
                     Ok(mut full) => {
                         if !this.source.accepts(&full) {
                             return;
                         }
+                        this.clear_binding_refusal();
                         if full.state_error.is_some() {
                             full.states = this
                                 .snapshot
@@ -838,11 +961,23 @@ impl Interactions {
                         this.reconcile_selected(&full, cx);
                         let old = this.snapshot.replace(full);
                         this.incomplete_pages = false;
+                        this.expired_snapshot = false;
                         let had_error = this.error.take().is_some();
                         this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
-                        if (!snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref())
-                            || this.reveal
-                            || had_error)
+                        let auto_selected = if this.shown
+                            && this.visible.get()
+                            && this.agent.is_none()
+                            && this.split()
+                        {
+                            this.auto_select_split(cx);
+                            this.agent.is_some()
+                        } else {
+                            false
+                        };
+                        if !auto_selected
+                            && (!snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref())
+                                || this.reveal
+                                || had_error)
                             && this.shown
                             && this.visible.get()
                         {
@@ -851,15 +986,17 @@ impl Interactions {
                     }
                     Err(error) => {
                         if is_binding_refusal(error) {
-                            this.pending = None;
+                            this.record_binding_refusal();
                         }
                         // A rejected cursor (422 -> Unreadable, e.g. after a
                         // Backbone restart regenerated cursor signing keys)
                         // cannot succeed by retrying the same cursor forever:
-                        // mark the retained page truncated and release the lock
-                        // so subsequent polls offer fresh data behind `pending`.
+                        // mark the retained page truncated and expired so
+                        // subsequent polls offer an explicit full reload
+                        // without manufacturing false new-message counts.
                         if error == Error::Unreadable {
                             this.incomplete_pages = false;
+                            this.expired_snapshot = true;
                             if let Some(snapshot) = this.snapshot.as_mut() {
                                 if let Some(history) = snapshot.history.as_mut()
                                     && history.next_cursor.is_some()
@@ -899,19 +1036,34 @@ impl Interactions {
     }
 
     fn accept_new(&mut self, cx: &mut Context<Self>) {
-        if self.error.is_some_and(is_binding_refusal) {
+        if self.binding_refused {
             self.pending = None;
             return;
         }
-        if let Some((snapshot, window, _, at)) = self.pending.take() {
+        if let Some(pending) = self.pending.take() {
+            let (snapshot, window, at) = match pending {
+                Pending::New {
+                    snapshot,
+                    window,
+                    at,
+                    ..
+                }
+                | Pending::Reload {
+                    snapshot,
+                    window,
+                    at,
+                } => (snapshot, window, at),
+            };
             // Invalidate any in-flight poll that captured the previous window
             // and message IDs so it cannot overwrite the accepted snapshot.
             self.bump_generation();
+            self.reading = None;
             self.continuing = None;
             let selected = self.selected.as_ref().map(|item| item.id.clone());
             self.snapshot = Some(snapshot);
             self.snapshot_at = Some((window, at));
             self.incomplete_pages = false;
+            self.expired_snapshot = false;
             self.error = None;
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.window = window;
@@ -1429,8 +1581,17 @@ impl Interactions {
                     return;
                 }
                 match result {
-                    Ok(item) => this.selected = Some(item),
-                    Err(error) => this.detail_error = Some(error),
+                    Ok(item) => {
+                        this.clear_binding_refusal();
+                        this.detail_error = None;
+                        this.selected = Some(item);
+                    }
+                    Err(error) => {
+                        if is_binding_refusal(error) {
+                            this.record_binding_refusal();
+                        }
+                        this.detail_error = Some(error);
+                    }
                 }
                 if this.shown && this.visible.get() {
                     cx.notify();
@@ -1862,7 +2023,7 @@ mod tests {
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
-                !v.reading && (v.snapshot.is_some() || v.error.is_some())
+                !v.is_reading() && (v.snapshot.is_some() || v.error.is_some())
             })
         });
         harness.draw();
@@ -1895,7 +2056,7 @@ mod tests {
         harness.wait_until(|pane, cx| {
             pane.interactions.as_ref().is_some_and(|v| {
                 let v = v.read(cx);
-                !v.reading
+                !v.is_reading()
                     && v.snapshot
                         .as_ref()
                         .and_then(|s| s.history.as_ref())
@@ -2003,7 +2164,7 @@ mod tests {
         assert_eq!(query_span_seconds(&wider_req.path), 86_400.0);
         harness.wait_until(|pane, cx| {
             let v = pane.interactions.as_ref().unwrap().read(cx);
-            !v.reading && v.snapshot.is_some()
+            !v.is_reading() && v.snapshot.is_some()
         });
         harness.draw();
         let wider_start =
@@ -2025,6 +2186,262 @@ mod tests {
             harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).error),
             Some(Error::Forbidden)
         );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn detail_binding_refusal_clears_and_blocks_pending_activity(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-detail-binding-refusal", |_| {}, cx);
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            pane.interactions.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.is_reading()
+                    && v.snapshot
+                        .as_ref()
+                        .and_then(|s| s.history.as_ref())
+                        .is_some()
+            })
+        });
+        // Seed a pending snapshot and make detail return a profile binding mismatch.
+        harness.backbone.route(
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+            FakeReply::raw(409, r#"{"detail":{"code":"binding_mismatch"}}"#),
+        );
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                let snap = v.snapshot.clone().unwrap();
+                v.pending = Some(Pending::New {
+                    snapshot: snap,
+                    window: v.window,
+                    count: 2,
+                    at: std::time::Instant::now(),
+                });
+                v.choose("11111111111111111111111111111111".into(), cx);
+            });
+        });
+        harness.drive_until_request(
+            since,
+            "GET",
+            "/api/interactions/11111111111111111111111111111111",
+        );
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.detail_reading && v.detail_error.is_some()
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                assert!(v.binding_refused);
+                assert!(v.pending.is_none());
+                assert_eq!(
+                    v.detail_error,
+                    Some(Error::Connection(
+                        agent_interface_roster::profiles::Error::BindingMismatch
+                    ))
+                );
+                // Even if pending were present, accept_new must refuse and clear it while refused.
+                let snap = v.snapshot.clone().unwrap();
+                let before_rev = v.snapshot_rev;
+                v.pending = Some(Pending::New {
+                    snapshot: snap,
+                    window: v.window,
+                    count: 1,
+                    at: std::time::Instant::now(),
+                });
+                v.accept_new(cx);
+                assert!(v.pending.is_none());
+                assert_eq!(v.snapshot_rev, before_rev);
+            });
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn expired_cursor_offers_reload_without_fake_new_count_and_preserves_reveal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let summary = summary_fixture();
+        let snapshot_token = summary["snapshot"].as_str().unwrap().to_owned();
+        let mut page1 = history_fixture();
+        page1["snapshot"] = Value::String(snapshot_token.clone());
+        page1["next_cursor"] = Value::String("expired-cursor".into());
+        let mut full_history = history_fixture();
+        full_history["snapshot"] = Value::String(snapshot_token);
+        let mut extra = full_history["items"][0].clone();
+        extra["id"] = Value::String("99999999999999999999999999999999".into());
+        extra["conversation"]["artifact_id"] =
+            Value::String("99999999999999999999999999999999".into());
+        full_history["items"].as_array_mut().unwrap().push(extra);
+
+        let mut harness = open_interactions(
+            "inter-expired-cursor",
+            |backbone| {
+                backbone.route_prefix("GET", "/api/interactions?", FakeReply::ok(page1));
+            },
+            cx,
+        );
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx);
+                v.reveal = true;
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && !v.is_continuing() && v.expired_snapshot
+        });
+        harness.draw();
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(v.expired_snapshot);
+            assert!(v.is_loading_more());
+            assert!(v.reveal, "pending reveal must survive expired-cursor state");
+        });
+
+        harness
+            .backbone
+            .route_prefix("GET", "/api/interactions?", FakeReply::ok(full_history));
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.refresh(cx));
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading() && v.pending.is_some()
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(
+                matches!(v.pending, Some(Pending::Reload { .. })),
+                "expired-cursor recovery must offer Pending::Reload instead of a fake new count"
+            );
+            assert!(v.reveal);
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions
+                .clone()
+                .unwrap()
+                .update(cx, |v, cx| v.accept_new(cx));
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.expired_snapshot);
+            assert!(v.pending.is_none());
+            assert!(
+                v.items()
+                    .iter()
+                    .any(|item| item.id == "99999999999999999999999999999999")
+            );
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn hiding_pane_cancels_active_interactions_and_wake_resumes_incomplete_snapshot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-hide-cancel-wake", |_| {}, cx);
+        let mut full_history = history_fixture();
+        let expected_snapshot = summary_fixture()["snapshot"].as_str().unwrap().to_owned();
+        full_history["snapshot"] = Value::String(expected_snapshot);
+        let mut extra = full_history["items"][0].clone();
+        extra["id"] = Value::String("88888888888888888888888888888888".into());
+        extra["conversation"]["artifact_id"] =
+            Value::String("88888888888888888888888888888888".into());
+        full_history["items"] = serde_json::json!([extra]);
+
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading()
+                && v.snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+        });
+
+        // Simulate an active continuation over a retained page-1 snapshot, then hide the pane.
+        let epoch_before = harness.read(|pane, cx| {
+            pane.interactions
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .cancel_epoch
+                .load(Ordering::Acquire)
+        });
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                if let Some(history) = v.snapshot.as_mut().and_then(|s| s.history.as_mut()) {
+                    history.next_cursor = Some("page-2".into());
+                }
+                v.incomplete_pages = true;
+                v.continuing = Some((v.generation, epoch_before));
+            });
+            let _ = pane.set_visible(false, true, cx);
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(!v.pane_visible.load(Ordering::Acquire));
+            assert_eq!(v.cancel_epoch.load(Ordering::Acquire), epoch_before + 1);
+            assert!(!v.is_continuing());
+            assert!(v.incomplete_pages);
+        });
+
+        // Reopen the pane and wake: it must resume continuation from the retained cursor.
+        harness
+            .backbone
+            .route_prefix("GET", "/api/interactions?", FakeReply::ok(full_history));
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        let req = harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        assert!(req.path.contains("cursor=page-2"), "path: {}", req.path);
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_continuing() && !v.incomplete_pages
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert!(
+                v.items()
+                    .iter()
+                    .any(|item| item.id == "88888888888888888888888888888888")
+            );
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn reopening_wide_interactions_auto_selects_agent_on_wake(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_interactions("inter-wide-wake", |_| {}, cx);
+        let wide = crate::desktop::design::tokens().size.quick_split + 100.0;
+        harness.update(|pane, _, cx| {
+            let _ = pane.set_visible(false, true, cx);
+            pane.interactions.clone().unwrap().update(cx, |v, _| {
+                v.width.set(wide);
+                v.agent = None;
+            });
+            let _ = pane.set_visible(true, false, cx);
+            pane.wake(cx);
+        });
+        harness.read(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            assert_eq!(v.agent.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        });
         harness.finish();
     }
 }

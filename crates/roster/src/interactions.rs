@@ -1028,6 +1028,7 @@ pub struct AttemptPage {
     #[serde(default)]
     schema_version: WireVersion,
     /// Items.
+    #[serde(deserialize_with = "object_items")]
     pub items: Vec<Attempt>,
     /// Next cursor.
     pub next_cursor: Option<String>,
@@ -1045,6 +1046,7 @@ pub struct EventPage {
     #[serde(default)]
     schema_version: WireVersion,
     /// Items.
+    #[serde(deserialize_with = "object_items")]
     pub items: Vec<LifecycleEvent>,
     /// Next cursor.
     pub next_cursor: Option<String>,
@@ -1088,6 +1090,24 @@ where
         return Err(serde::de::Error::custom("expected JSON object"));
     }
     serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)
+}
+
+/// Require every element of a page's `items` array to be a JSON object rather
+/// than a positional array like `[1,"id",...]`.
+fn object_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw_items = Vec::<&serde_json::value::RawValue>::deserialize(deserializer)?;
+    let mut items = Vec::with_capacity(raw_items.len());
+    for raw in raw_items {
+        if !crate::views::is_json_object(raw.get().as_bytes()) {
+            return Err(serde::de::Error::custom("expected JSON object item"));
+        }
+        items.push(serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?);
+    }
+    Ok(items)
 }
 
 /// Interaction from the version-one interaction projection.
@@ -1184,6 +1204,7 @@ pub struct InteractionPage {
     /// Version of the read projection.
     pub schema_version: u32,
     /// Items.
+    #[serde(deserialize_with = "object_items")]
     pub items: Vec<Interaction>,
     /// Next cursor.
     pub next_cursor: Option<String>,
@@ -1267,6 +1288,7 @@ pub struct Summary {
     /// Version of the read projection.
     pub schema_version: u32,
     /// Items.
+    #[serde(deserialize_with = "object_items")]
     pub items: Vec<AgentSummary>,
     /// Snapshot.
     pub snapshot: String,
@@ -1382,6 +1404,7 @@ pub struct StateSpanPage {
     /// Wire version.
     pub schema_version: u32,
     /// Explicit spans, each carrying its stable agent identity.
+    #[serde(deserialize_with = "object_items")]
     pub items: Vec<ObservedStateSpan>,
     /// Sampling coverage.
     pub coverage: StateCoverage,
@@ -1458,6 +1481,41 @@ mod tests {
         bad_history["items"][0]["lifecycle"] = serde_json::json!([1, [], null]);
         assert_eq!(
             parse::<InteractionPage>(bad_history.to_string().as_bytes()),
+            Err(Error::Unreadable)
+        );
+        // Positional history items in an otherwise valid page must also be rejected.
+        let mut positional_history: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../tests/fixtures/interactions/history.json"
+        ))
+        .unwrap();
+        let item = positional_history["items"][0].clone();
+        positional_history["items"] = serde_json::json!([[
+            1,
+            item["id"],
+            item["operation_id"],
+            item["accepted_at"],
+            item["last_event_at"],
+            item["kind"],
+            item["sender"],
+            item["recipient"],
+            item["original_target"],
+            item["preview"],
+            item["body"],
+            item["status"],
+            item["attempt_count"],
+            item["attempts"],
+            item["lifecycle"],
+            item["relations"],
+            item.get("relations_truncated")
+                .cloned()
+                .unwrap_or(serde_json::json!(false)),
+            item["conversation"],
+            item.get("conversation_entry")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        ]]);
+        assert_eq!(
+            parse::<InteractionPage>(positional_history.to_string().as_bytes()),
             Err(Error::Unreadable)
         );
         assert!(quote("unsafe\ncursor").is_err());

@@ -94,13 +94,15 @@ fn actor(actor: &Actor) -> gpui::Div {
     )
 }
 fn new_activity(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
-    let count = view.pending.as_ref().map_or(0, |(_, _, count, _)| *count);
-    ui::interaction_chip(
-        "interactions-new",
-        format!("{count} new since {}", time(view.window.end)),
-        false,
-    )
-    .on_click(cx.listener(|view, _, _, cx| view.accept_new(cx)))
+    let label = match view.pending.as_ref() {
+        Some(super::Pending::New { count, .. }) => {
+            format!("{count} new since {}", time(view.window.end))
+        }
+        Some(super::Pending::Reload { .. }) => "Reload full history".to_owned(),
+        None => String::new(),
+    };
+    ui::interaction_chip("interactions-new", label, false)
+        .on_click(cx.listener(|view, _, _, cx| view.accept_new(cx)))
 }
 
 fn list_frame(list: AnyElement) -> AnyElement {
