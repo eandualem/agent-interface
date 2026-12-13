@@ -2062,6 +2062,9 @@ mod tests {
                 sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
             });
             harness.draw();
+            // Blur before clicking Copy so the test proves the elevated action
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
             harness
                 .visual
                 .simulate_click(copy.center(), Modifiers::none());
@@ -2102,6 +2105,9 @@ mod tests {
                 .visual
                 .debug_bounds("share-open")
                 .expect("Share button in elevated Sheet header");
+            // Blur before clicking Share so the test proves ShareMenu::with_focus
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
             harness
                 .visual
                 .simulate_click(share_btn.center(), Modifiers::none());
