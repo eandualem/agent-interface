@@ -102,6 +102,9 @@ struct Row {
     starting: bool,
     /// Why the last sign-in didn't start.
     refused: Option<String>,
+    /// It didn't start because a sign-in of the same CLI was running, which
+    /// no longer holds once that sign-in's pane ends.
+    refused_running: bool,
     /// A check runs.
     checking: bool,
     /// What the last check came to.
@@ -117,6 +120,7 @@ impl Row {
         self.reads += 1;
         self.stored = None;
         self.replaceable = false;
+        self.confirming = false;
         self.reads
     }
 
@@ -209,11 +213,14 @@ impl Section {
             return;
         };
         let row = &mut self.rows[index];
-        if row.starting {
+        // A switch needs the service's current word that the login may be
+        // replaced.
+        if row.starting || (replace && !row.replaceable) {
             return;
         }
         row.starting = true;
         row.refused = None;
+        row.refused_running = false;
         row.confirming = false;
         let tool = &TOOLS[index];
         let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
@@ -233,7 +240,10 @@ impl Section {
                             failure,
                             Failure::Declined(Declined::LoginExists | Declined::LoginMissing)
                         );
-                        section.rows[index].refused = Some(failed(failure));
+                        let row = &mut section.rows[index];
+                        row.refused_running =
+                            matches!(failure, Failure::Declined(Declined::SignInRunning));
+                        row.refused = Some(failed(failure));
                         if stale {
                             section.read(index, cx);
                         }
@@ -285,15 +295,16 @@ impl Section {
 
     /// A sign-in pane of this profile closed, by its session's name after
     /// `sign-in-`: read that login again, or, while the section opens, once
-    /// it has. A refusal of the same CLI's rows, such as one because this
-    /// sign-in was running, no longer holds.
+    /// it has. That row's refusal no longer holds, nor one of the same
+    /// CLI's other row because a sign-in was running.
     pub(super) fn sign_in_ended(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
-        for (tool, row) in TOOLS.iter().zip(&mut self.rows) {
-            if tool.runtime == TOOLS[index].runtime {
+        for (other, (tool, row)) in TOOLS.iter().zip(&mut self.rows).enumerate() {
+            if other == index || (tool.runtime == TOOLS[index].runtime && row.refused_running) {
                 row.refused = None;
+                row.refused_running = false;
             }
         }
         match &mut self.opening {

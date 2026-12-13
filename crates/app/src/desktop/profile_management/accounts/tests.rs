@@ -85,6 +85,15 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         assert!(!section.rows[0].confirming);
         section.confirm(1, true, cx);
         assert!(section.rows[1].confirming);
+        // A read of the login withdraws the confirmation and, until it
+        // answers, the switch.
+        section.rows[1].start_read();
+        assert!(!section.rows[1].confirming);
+        let cursor = section.rows[1].reads;
+        section.sign_in(1, true, cx);
+        assert!(!section.rows[1].starting);
+        section.rows[1].finish_read(cursor, (("Signed in (login stored)".into(), None), true));
+        section.confirm(1, true, cx);
     });
     let cursor = server.request_cursor();
     section.update(cx, |section, cx| section.sign_in(1, true, cx));
@@ -104,6 +113,12 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         );
     });
 
+    // The profile's own Claude Code sign-in ending leaves that refusal,
+    // which is about the other store.
+    section.update(cx, |section, cx| {
+        section.sign_in_ended("claude", cx);
+        assert!(section.rows[1].refused.is_some());
+    });
     // The sandboxed sign-in pane closing reads that store again, and the
     // refusal no longer holds.
     let cursor = server.request_cursor();
