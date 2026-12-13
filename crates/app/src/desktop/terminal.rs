@@ -163,6 +163,7 @@ struct Ready {
     windows: Vec<SessionWindow>,
     window: u32,
     updates: Option<UnboundedReceiver<()>>,
+    started_in: Option<String>,
 }
 
 impl Drop for Ready {
@@ -210,6 +211,7 @@ fn connect_selected(
         return Err("Remote terminal requires a profile stream".into());
     }
     let bound = target.connection.clone();
+    let own_profile_shell = bound.is_some() && target.leaf.attachment.is_none();
     if let Some(connection) = &bound {
         connection
             .verify()
@@ -279,8 +281,15 @@ fn connect_selected(
         },
     )
     .map_err(|e| e.to_string())?;
+    // Attached, the profile's own shell has changed into the folder the
+    // provider started it in. With more windows, the session's active pane
+    // need not be the one shown.
+    let started_in = (own_profile_shell && connection.windows.len() == 1)
+        .then(|| agent_interface_tmux::discovery::read_session_directory(&socket, &session).ok())
+        .flatten();
     let ready = Ready {
         default_size: connection.default_size,
+        started_in,
         socket,
         panes: Some(Arc::new(panes)),
         window: connection.layout.window,
@@ -314,6 +323,9 @@ pub(super) struct LiveTerminal {
     connecting: bool,
     windows: Vec<SessionWindow>,
     selected_window: Option<SessionWindow>,
+    /// Where a profile's own shell was when it attached: the pane shows it
+    /// while its saved folder is still the "/" the provider chose from.
+    pub started_in: Option<String>,
     socket: Option<PathBuf>,
     task: Option<Task<()>>,
     closed: Option<gpui::Subscription>,
@@ -436,6 +448,10 @@ impl LiveTerminal {
     /// Follow the saved directory, so an automatic shell restart uses it.
     pub fn set_cwd(&mut self, leaf: &Leaf) {
         if self.target.matches_leaf(leaf) {
+            // A save read where the shell is: that outlasts where it started.
+            if self.target.leaf.cwd != leaf.cwd {
+                self.started_in = None;
+            }
             self.target.leaf.cwd = leaf.cwd.clone();
         }
     }
@@ -743,6 +759,7 @@ impl LiveTerminal {
             connecting: false,
             windows: Vec::new(),
             selected_window: selected.clone(),
+            started_in: None,
             socket: None,
             task: None,
             closed: None,
@@ -1177,6 +1194,7 @@ impl LiveTerminal {
                         terminal.restoring = false;
                         terminal.launch_result = None;
                         terminal.socket = Some(ready.socket.clone());
+                        terminal.started_in = ready.started_in.take();
                         terminal.windows = std::mem::take(&mut ready.windows);
                         terminal.selected_window = terminal
                             .windows
@@ -1330,6 +1348,7 @@ impl LiveTerminal {
             connecting: false,
             windows: Vec::new(),
             selected_window: None,
+            started_in: None,
             socket: None,
             task: None,
             closed: None,

@@ -443,4 +443,50 @@ mod tests {
         assert_eq!(leaves[1].cwd.as_deref(), Some("/saved"));
         assert_eq!(window.model().pane(), Some(leaves[1]));
     }
+
+    #[test]
+    fn a_profile_shell_saved_in_the_placeholder_saves_where_it_started_and_splits_there() {
+        let server = agent_interface_test_support::TmuxServer::start().unwrap();
+        let socket = server.socket().unwrap();
+        let started = tempfile::tempdir().unwrap();
+        let started = started.path().canonicalize().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut base = Store::open_or_create(directory.path())
+            .unwrap()
+            .load()
+            .unwrap();
+        let mut local = base.model().clone();
+        local.add_tab(None, "/".into(), false);
+        local.workspaces[0].profile_id = Some("profile-a".into());
+        let previous = local.tab().cloned().unwrap();
+        let id = previous.tree.leaves()[0].id.clone();
+        let session = format!("shell-{id}");
+        server
+            .run(&[
+                "new-session",
+                "-d",
+                "-s",
+                &session,
+                "-c",
+                started.to_str().unwrap(),
+                "cat",
+            ])
+            .unwrap();
+        server
+            .wait_for_pane_path(&format!("={session}:"), &started)
+            .unwrap();
+        let saved = save(
+            Some(directory.path()),
+            &mut base,
+            &mut local,
+            Some(&previous),
+            Some(&socket),
+            Some((Create::Split(Direction::Right), "/".into(), None)),
+        )
+        .unwrap();
+        assert!(!saved.conflict);
+        let leaves = local.tab().unwrap().tree.leaves();
+        assert_eq!(leaves[0].cwd.as_deref(), started.to_str());
+        assert_eq!(leaves[1].cwd.as_deref(), started.to_str());
+    }
 }
