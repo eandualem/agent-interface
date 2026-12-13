@@ -433,9 +433,12 @@ impl Sheets {
         true
     }
 
-    /// Back from a workbook to the shelf, as its Back button goes.
+    /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.export_open = false;
+        self.share.update(cx, |share, cx| {
+            share.dismiss(cx);
+        });
         if self.clean(cx) {
             self.catalog(cx);
         }
@@ -1189,6 +1192,108 @@ impl Sheets {
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        let body = if self.open.is_some() {
+            let column = div()
+                .debug_selector(|| "sheet-column".into())
+                .w_full()
+                .max_w(px(ui::column_inner()))
+                .h_full()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when_some(self.feedback_receipt.clone(), |e, receipt| {
+                    e.child(self.feedback_receipt_controls(&receipt, cx))
+                })
+                .when(self.busy, |e| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().py(px(t.space.s4)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child("Working…"),
+                    )
+                })
+                .when_some(self.error.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .py(px(t.space.s8))
+                                .text_color(c.attention_text),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .when_some(self.notice.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().py(px(t.space.s8)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .child(self.workbook(cx));
+            let centered = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(t.space.s24))
+                .flex()
+                .justify_center()
+                .child(column);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(centered)
+                .when(self.history.is_none(), |el| {
+                    el.child(self.conversation.clone())
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(self.busy, |e| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child("Working…"),
+                    )
+                })
+                .when_some(self.error.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .p(px(t.space.s8))
+                                .text_color(c.attention_text),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .when_some(self.notice.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().p(px(t.space.s8)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .child(self.catalog_body(window, cx))
+                .into_any_element()
+        };
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -1205,36 +1310,7 @@ impl Sheets {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .children(self.toolbar(cx))
-            .when_some(self.feedback_receipt.clone(), |e, receipt| {
-                e.child(self.feedback_receipt_controls(&receipt, cx))
-            })
-            .when(self.busy, |e| {
-                e.child(
-                    ui::text(div().px(px(t.space.s12)).text_color(c.muted), &t.text.meta)
-                        .child("Working…"),
-                )
-            })
-            .when_some(self.error.clone(), |e, message| {
-                e.child(
-                    ui::text(
-                        div().p(px(t.space.s8)).text_color(c.attention_text),
-                        &t.text.meta,
-                    )
-                    .child(message),
-                )
-            })
-            .when_some(self.notice.clone(), |e, message| {
-                e.child(
-                    ui::text(div().p(px(t.space.s8)).text_color(c.muted), &t.text.meta)
-                        .child(message),
-                )
-            })
-            .child(if self.open.is_some() {
-                self.workbook(cx)
-            } else {
-                self.catalog_body(window, cx)
-            })
+            .child(body)
     }
 }
 
@@ -1878,6 +1954,173 @@ mod tests {
             assert_eq!(
                 harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).error.clone()),
                 Some("Retry the feedback whose delivery is unknown before leaving Sheets.".into())
+            );
+
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn opened_sheet_elevates_controls_centers_column_and_sheets_tab_closes_workbook(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-header-cleanup",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(1600.0), px(900.0)));
+            harness.draw();
+
+            let shelf_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("Sheets shelf bar bounds");
+            assert!(
+                shelf_bar.origin.x > px(0.0),
+                "shelf bar should be centered on a 1600px viewport: {shelf_bar:?}"
+            );
+
+            open_first_workbook(&mut harness);
+
+            let open_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("opened sheet bar bounds");
+            let controls = harness
+                .visual
+                .debug_bounds("sheet-header-controls")
+                .expect("elevated sheet header controls");
+            let copy = harness
+                .visual
+                .debug_bounds("sheet-copy")
+                .expect("Copy displayed values action");
+            let export = harness
+                .visual
+                .debug_bounds("sheet-export")
+                .expect("Export action");
+            let column = harness
+                .visual
+                .debug_bounds("sheet-column")
+                .expect("centered opened sheet column");
+            let sheets_tab = harness
+                .visual
+                .debug_bounds("reports-Sheets")
+                .expect("Sheets top-bar tab");
+
+            assert_eq!(
+                open_bar.origin.x, shelf_bar.origin.x,
+                "opened sheet bar should match Sheets list centering"
+            );
+            assert_eq!(
+                open_bar.size.width, shelf_bar.size.width,
+                "opened sheet bar width should match Sheets list width"
+            );
+            assert!(
+                controls.origin.y >= open_bar.origin.y && controls.bottom() <= open_bar.bottom(),
+                "sheet controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
+            );
+            assert!(
+                copy.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
+                "copy and export actions should sit inside the top bar"
+            );
+            let t = tokens();
+            let expected_left = open_bar.origin.x + px(t.space.s24);
+            assert!(
+                (f32::from(column.origin.x) - f32::from(expected_left)).abs() <= 1.0,
+                "opened sheet column left edge should align with the centred column: column={column:?} bar={open_bar:?}"
+            );
+            assert!(
+                (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,
+                "opened sheet column width should match ui::column_inner(): column={column:?}"
+            );
+
+            let since = harness.core.requests().len();
+            harness
+                .visual
+                .simulate_click(sheets_tab.center(), Modifiers::none());
+            harness.drive_until_request(since, "GET", "/api/sheets?limit=50");
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && !s.is_open()
+            });
+            harness.draw();
+
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("sheet-header-controls")
+                    .is_none(),
+                "sheet header controls should disappear after returning to shelf"
+            );
+            harness.finish();
+        }
+
+        #[gpui::test]
+        fn clicking_sheets_tab_respects_unsent_feedback_draft(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-tab-draft-guard",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    let conv = s.conversation.clone();
+                    conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
+                });
+            });
+            harness.draw();
+
+            let sheets_tab = harness
+                .visual
+                .debug_bounds("reports-Sheets")
+                .expect("Sheets top-bar tab");
+            harness
+                .visual
+                .simulate_click(sheets_tab.center(), Modifiers::none());
+            harness.draw();
+
+            let (is_open, error) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.is_open(), s.error.clone())
+            });
+            assert!(
+                is_open,
+                "clicking Sheets must keep workbook open when a feedback draft exists"
+            );
+            assert_eq!(
+                error.as_deref(),
+                Some("Send or clear the feedback draft before changing the workbook or revision.")
             );
 
             harness.finish();

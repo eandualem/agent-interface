@@ -125,7 +125,7 @@ impl Sheets {
                         .min_h_0(),
                     ),
             );
-        let sheet = div()
+        div()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -133,13 +133,7 @@ impl Sheets {
             .flex_col()
             .child(self.selection_bar(open))
             .child(table)
-            .child(self.page_controls(cx));
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(sheet)
-            .child(self.conversation.clone())
+            .child(self.page_controls(cx))
             .into_any_element()
     }
 
@@ -173,7 +167,7 @@ impl Sheets {
                 .items_center()
                 .gap(px(t.space.s10))
                 .h(px(t.size.view_toolbar - t.space.s4))
-                .px(px(t.space.s12))
+                .px_0()
                 .border_b(px(t.size.hairline))
                 .border_color(c.line)
                 .text_color(c.muted),

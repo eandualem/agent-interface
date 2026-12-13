@@ -180,13 +180,26 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
         .overflow_x_scroll()
         .gap(px(t.space.s2))
         .child(
-            ui::choice_pill("reports-Documents", "Documents", documents).on_click(cx.listener(
-                |pane, _, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx),
-            )),
+            ui::choice_pill("reports-Documents", "Documents", documents)
+                .debug_selector(|| "reports-Documents".into())
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.show_records(ReportQuery::Documents(None, None), cx)
+                })),
         )
         .child(
             ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
-                .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
+                .debug_selector(|| "reports-Sheets".into())
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    if pane.shown == Shown::Sheets {
+                        if let Some(sheets) = pane.sheets.clone()
+                            && sheets.read(cx).is_open()
+                        {
+                            sheets.update(cx, |s, cx| s.back(cx));
+                        }
+                    } else {
+                        pane.show_sheets(window, cx);
+                    }
+                })),
         );
     div()
         .flex()
@@ -210,10 +223,10 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
 /// How far the bar reaches across its pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// The views' centred column, over a list or a plan drawn in it.
+    /// The views' centred column, over a list, a plan, or an opened document or sheet.
     Column,
-    /// The pane's two edges, over something opened that fills the pane, such
-    /// as a document or a workbook, whose own toolbar is the second row.
+    /// The pane's two edges, over a reader whose own toolbar is the second row
+    /// (such as a response reader).
     Pane,
 }
 
@@ -258,7 +271,8 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
         .border_b(px(t.size.hairline))
         .border_color(ui::rule())
         .child(ui::text(
-            row.flex()
+            row.debug_selector(|| "reports-bar".into())
+                .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_x(px(t.space.s8))
@@ -274,8 +288,7 @@ fn bar_frame(row: gpui::Div, reach: Reach, quick: bool) -> gpui::Div {
         ))
 }
 
-/// The bar alone, over something opened from a view, such as a record or a
-/// workbook; that thing's own toolbar follows as the second row.
+/// The bar alone, over a reader whose own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
     bar_frame(div().child(bar(pane, None, cx)), reach, pane.quick)
 }
@@ -303,18 +316,20 @@ pub(super) fn section_frame(
         .into_any_element()
 }
 
-/// A workbook opened from Sheets: the Documents/Sheets pane bar spanning
-/// the full pane width above the workbook's own toolbar and grid.
-pub(super) fn plain_frame(
+/// The centred workspace bar with an opened Document's or Sheet's controls
+/// elevated onto its right edge, over `content`.
+pub(super) fn column_bar_frame(
     pane: &ViewPane,
+    controls: gpui::Div,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    let header = div().child(bar(pane, None, cx)).child(controls);
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(top_bar(pane, Reach::Pane, cx))
+        .child(bar_frame(header, Reach::Column, pane.quick))
         .child(
             div()
                 .w_full()

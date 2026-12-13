@@ -2711,8 +2711,8 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
         if let Some(sheets) = sheets {
-            let frame = if sheets.read(cx).is_open() {
-                reports::plain_frame(self, sheets, cx)
+            let frame = if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(cx)) {
+                reports::column_bar_frame(self, controls, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)
             };
