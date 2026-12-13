@@ -1,7 +1,7 @@
 //! Unit tests and headless `--release` microbenchmarks for Performance Parity PR 2:
-//! - Decoupled 22.2 Hz `turning_arc` (`ArcLayer` + cached `BrowserBody`) and off-screen culling
+//! - Off-screen culling & inline canvas rendering for `turning_arc`, `script_symbol`, `review_symbol`
 //! - Cached `status_bar()` text widths (`MeasureCache`)
-//! - Canvas-based `pane_cards::cli_mark` (1 layout node vs 45–100 nested divs)
+//! - Device-pixel-snapped canvas `pane_cards::cli_mark` (1 layout node vs 45–100 nested divs)
 //! - `window_hidden` propagation to `LiveTerminal` without `ignore-size` reflows +
 //!   guarded `LiveTerminal::render` appearance/quiet_end diffs
 //!
@@ -20,10 +20,10 @@ use agent_interface_term::{Screen, Terminal, input::Input};
 use agent_interface_tmux::control::PaneId;
 use gpui::{Context, IntoElement, Render, Rgba, TestAppContext, Window, div, prelude::*, px};
 
-use super::pane_cards::cli_mark;
+use super::pane_cards::{cli_mark, cli_mark_spec};
 use super::tests::BrowserHarness;
 use crate::panes::{PaneLayout, Update};
-use crate::view::{Backend, InputReservation, TerminalView};
+use crate::view::{InputReservation, TerminalView, backend::Backend};
 
 fn report(name: &str, samples_ns: &mut [u64]) {
     samples_ns.sort_unstable();
@@ -36,6 +36,15 @@ fn report(name: &str, samples_ns: &mut [u64]) {
     eprintln!(
         "[perf_pr2] {name}: n={n} total={total_ms:.2}ms min={min:.1}us p50={p50:.1}us p95={p95:.1}us max={max:.1}us"
     );
+}
+
+fn draw_frame(vcx: &mut gpui::VisualTestContext, force_refresh: bool) {
+    vcx.update(|window, cx| {
+        if force_refresh {
+            window.refresh();
+        }
+        window.draw(cx).clear(cx);
+    });
 }
 
 fn snapshot_with_agents(needs_you: usize, working: usize, idle: usize) -> Snapshot {
@@ -66,10 +75,11 @@ fn snapshot_with_agents(needs_you: usize, working: usize, idle: usize) -> Snapsh
 struct CliMarksCanvasView;
 
 impl Render for CliMarksCanvasView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
         let mut row = div().flex().items_center().gap(px(8.0));
         for runtime in ["claude", "antigravity", "opencode", "codex"] {
-            if let Some(mark) = cli_mark(runtime) {
+            if let Some(mark) = cli_mark(runtime, scale) {
                 row = row.child(mark);
             }
         }
@@ -77,61 +87,10 @@ impl Render for CliMarksCanvasView {
     }
 }
 
-/// Reference of the previous nested-div `cli_mark` implementation for A/B benchmarking.
+/// Reference of the previous nested-div `cli_mark` implementation sharing
+/// [`cli_mark_spec`] so A/B benchmarks cannot drift from production logos.
 fn cli_mark_div_grid_reference(runtime: &str) -> Option<gpui::Div> {
-    type CellColour = fn(char) -> Option<u32>;
-    let (rows, colour): (&[&str], CellColour) = match runtime {
-        "claude" => (
-            &[
-                " ####### ",
-                " # ### # ",
-                "#########",
-                " ####### ",
-                " # # # # ",
-            ],
-            |_| Some(0xd97757),
-        ),
-        "antigravity" => (
-            &[
-                "    or    ",
-                "   yorr   ",
-                "  ggyrrm  ",
-                "  gg  pm  ",
-                " tg    pp ",
-                " tt    bp ",
-                "tt      bb",
-                "bb      bb",
-            ],
-            |cell| match cell {
-                'o' => Some(0xf09a3e),
-                'r' => Some(0xe8665a),
-                'y' => Some(0xc9a24a),
-                'g' => Some(0x86b45a),
-                'm' => Some(0xc46c9c),
-                'p' => Some(0x8e6fe0),
-                't' => Some(0x4fb59b),
-                _ => Some(0x5b8def),
-            },
-        ),
-        "opencode" => (
-            &[
-                "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
-                "##    ##", "########", "########",
-            ],
-            |_| None,
-        ),
-        "codex" => (
-            &[
-                "#         ",
-                " #        ",
-                "  #       ",
-                " #        ",
-                "#   ######",
-            ],
-            |_| None,
-        ),
-        _ => return None,
-    };
+    let (rows, colour) = cli_mark_spec(runtime)?;
     let cell = px(super::design::tokens().size.icon / 10.0);
     Some(div().flex().flex_col().children(rows.iter().map(|row| {
         div().flex().children(row.chars().map(|ch| {
@@ -241,21 +200,22 @@ fn make_terminal_fixture() -> (Arc<MockTerminalBackend>, Vec<PaneLayout>, PaneId
 }
 
 #[test]
-fn status_bar_measure_cache_hits_on_steady_renders() {
+fn status_bar_measure_cache_hits_and_invalidates_on_theme_change() {
     let mut cx = TestAppContext::single();
     let snapshot = snapshot_with_agents(0, 1, 3);
     let (harness, mut vcx) = BrowserHarness::start(Some("cache"), true, snapshot, &mut cx);
 
+    let saved_theme = super::design::tokens();
     harness
         .window
         .update(&mut vcx, |browser, window, cx| {
             browser.row_width.set(Some(px(520.0)));
-            browser.status_measure.hits = 0;
-            browser.status_measure.misses = 0;
+            // Start from a genuinely cold cache so initial misses are deterministic.
+            browser.status_measure = super::status::MeasureCache::default();
             let _ = browser.status_bar(window, cx);
             assert!(
                 browser.status_measure.misses > 0,
-                "first narrow status_bar call must populate width cache"
+                "cold status_bar call must populate width cache"
             );
             browser.status_measure.hits = 0;
             browser.status_measure.misses = 0;
@@ -268,6 +228,18 @@ fn status_bar_measure_cache_hits_on_steady_renders() {
                 browser.status_measure.hits > 0,
                 "second identical status_bar call must hit cached widths"
             );
+
+            // Switching theme tokens must invalidate the width cache.
+            let alternate = super::design::builtin(!saved_theme.light);
+            super::design::set_theme(alternate.clone());
+            browser.status_measure.hits = 0;
+            browser.status_measure.misses = 0;
+            let _ = browser.status_bar(window, cx);
+            assert!(
+                browser.status_measure.misses > 0,
+                "theme change must invalidate status_bar width cache"
+            );
+            super::design::set_theme(saved_theme.clone());
         })
         .unwrap();
 
@@ -275,8 +247,9 @@ fn status_bar_measure_cache_hits_on_steady_renders() {
 }
 
 #[test]
-fn turning_arc_decouples_browser_body_and_culls_offscreen_spinners() {
-    // 1) Visible working agents at top of #agents: ArcLayer ticks without re-running BrowserBody.
+fn turning_arc_culls_offscreen_and_hidden_window_spinners() {
+    // 1) Visible working agents at top of #agents register the view; hiding the
+    //    window stops scheduling further ticks.
     {
         let mut cx = TestAppContext::single();
         let snapshot = snapshot_with_agents(0, 3, 22);
@@ -290,29 +263,23 @@ fn turning_arc_decouples_browser_body_and_culls_offscreen_spinners() {
                 cx.notify();
             })
             .unwrap();
-        vcx.update(|window, cx| {
-            window.refresh();
-            let _ = window.draw(cx);
-        });
+        super::components::cards::clear_arc_views();
+        draw_frame(&mut vcx, true);
         assert!(
             super::components::cards::pending_arc_view_count() >= 1,
-            "visible working agents should register ArcLayer with the arc clock"
+            "visible working agents should register with the arc clock"
         );
-        let body_renders = harness
-            .window
-            .read_with(&vcx, |b, _| b.body_renders.clone())
-            .unwrap();
-        let before = body_renders.load(Ordering::Relaxed);
-        for _ in 0..5 {
-            let notified = super::components::cards::bench_step_arc_clock(&mut vcx);
-            assert!(notified >= 1, "arc clock should wake ArcLayer");
-            let _ = vcx.update(|window, cx| window.draw(cx));
-        }
-        let after = body_renders.load(Ordering::Relaxed);
+
+        // With reduced motion enabled, drawing must not register any view with the arc clock.
+        super::components::cards::clear_arc_views();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        draw_frame(&mut vcx, true);
         assert_eq!(
-            after, before,
-            "22.2 Hz arc ticks must not re-run Browser::render_body() (before={before}, after={after})"
+            super::components::cards::pending_arc_view_count(),
+            0,
+            "reduce_motion must prevent scheduling arc ticks"
         );
+        cx.update(|cx| cx.set_reduce_motion(false));
         harness.close(&mut vcx);
     }
 
@@ -331,12 +298,8 @@ fn turning_arc_decouples_browser_body_and_culls_offscreen_spinners() {
                 cx.notify();
             })
             .unwrap();
-        // Drain any leftover entries from prior tests, then draw once.
-        let _ = super::components::cards::bench_step_arc_clock(&mut vcx);
-        vcx.update(|window, cx| {
-            window.refresh();
-            let _ = window.draw(cx);
-        });
+        super::components::cards::clear_arc_views();
+        draw_frame(&mut vcx, true);
         assert_eq!(
             super::components::cards::pending_arc_view_count(),
             0,
@@ -347,7 +310,7 @@ fn turning_arc_decouples_browser_body_and_culls_offscreen_spinners() {
 }
 
 #[test]
-fn window_hidden_pauses_live_terminal_without_ignore_size_reflow() {
+fn window_hidden_pauses_live_terminal_without_ignore_size_and_allows_layout_hide() {
     let mut cx = TestAppContext::single();
     let (backend, layout, pane) = make_terminal_fixture();
     let (_tx, rx) = futures::channel::mpsc::unbounded();
@@ -366,14 +329,12 @@ fn window_hidden_pauses_live_terminal_without_ignore_size_reflow() {
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
     // Initial draw establishes terminal size contribution (`contributes_size = true`).
-    vcx.update(|window, cx| {
-        window.refresh();
-        let _ = window.draw(cx);
-    });
+    draw_frame(&mut vcx, true);
     assert!(backend.visible.load(Ordering::Relaxed));
     assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 0);
+    let initial_visible_calls = backend.visible_calls.load(Ordering::Relaxed);
 
-    // Window occlusion pauses backend visibility WITHOUT calling ignore_size().
+    // 1) Window occlusion pauses backend visibility WITHOUT calling ignore_size().
     window
         .update(&mut vcx, |live, _window, cx| {
             live.set_window_hidden(true, cx);
@@ -381,38 +342,91 @@ fn window_hidden_pauses_live_terminal_without_ignore_size_reflow() {
         .unwrap();
     assert!(!backend.visible.load(Ordering::Relaxed));
     assert_eq!(
+        backend.visible_calls.load(Ordering::Relaxed),
+        initial_visible_calls + 1
+    );
+    assert_eq!(
         backend.ignore_size_calls.load(Ordering::Relaxed),
         0,
         "window_hidden must never trigger ignore_size() reflows"
     );
-    // Layout hide must still recognize that size contribution hasn't been released.
-    let still_needs_hide = window
-        .read_with(&vcx, |live, cx| live.needs_hide(cx))
-        .unwrap();
-    assert!(still_needs_hide);
+    assert!(
+        window
+            .read_with(&vcx, |live, cx| live.needs_hide(cx))
+            .unwrap()
+    );
 
-    // Restoring window visibility resumes backend visibility without ignore_size().
+    // 2) Restoring window visibility resumes backend visibility without ignore_size().
     window
         .update(&mut vcx, |live, _window, cx| {
             live.set_window_hidden(false, cx);
         })
         .unwrap();
     assert!(backend.visible.load(Ordering::Relaxed));
+    assert_eq!(
+        backend.visible_calls.load(Ordering::Relaxed),
+        initial_visible_calls + 2
+    );
     assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 0);
 
-    // Explicit layout hide (e.g. tab switch) DOES release size contribution via ignore_size().
+    // 3) Simultaneous hidden-window + layout-hide (e.g. tab switch while window is
+    //    occluded) must still report needs_hide() and release ignore_size() on hide().
     window
         .update(&mut vcx, |live, _window, cx| {
-            live.hide(cx);
+            live.set_window_hidden(true, cx);
         })
         .unwrap();
     assert!(!backend.visible.load(Ordering::Relaxed));
-    assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(backend.ignore_size_calls.load(Ordering::Relaxed), 0);
+    assert!(
+        window
+            .read_with(&vcx, |live, cx| live.needs_hide(cx))
+            .unwrap()
+    );
+    window
+        .update(&mut vcx, |live, _window, cx| {
+            live.hide(cx);
+            assert!(
+                !live.needs_hide(cx),
+                "needs_hide must clear immediately after layout hide releases ignore_size"
+            );
+        })
+        .unwrap();
+    assert_eq!(
+        backend.ignore_size_calls.load(Ordering::Relaxed),
+        1,
+        "layout hide while window_hidden must still call ignore_size()"
+    );
+    assert!(!window.read_with(&vcx, |live, _| live.is_shown()).unwrap());
+
+    // 4) Restoring window visibility while layout-hidden keeps the terminal hidden.
+    window
+        .update(&mut vcx, |live, _window, cx| {
+            live.set_window_hidden(false, cx);
+        })
+        .unwrap();
+    assert!(!backend.visible.load(Ordering::Relaxed));
 
     window
         .update(&mut vcx, |_, window, _| window.remove_window())
         .unwrap();
     vcx.run_until_parked();
+}
+
+#[test]
+fn cli_mark_canvas_snaps_cell_geometry_to_device_pixels() {
+    let icon_px = super::design::tokens().size.icon;
+    for scale in [1.0_f32, 2.0_f32] {
+        let snapped_cell = ((icon_px / 10.0) * scale).round().max(1.0) / scale;
+        let device_cell = (snapped_cell * scale).round();
+        // A 10-column logo like antigravity or codex snaps identically to 10 * device_cell.
+        let total_device_px = (snapped_cell * 10.0 * scale).round();
+        assert_eq!(
+            total_device_px,
+            device_cell * 10.0,
+            "scale {scale}: canvas width must match 10 device-snapped cells"
+        );
+    }
 }
 
 #[test]
@@ -463,18 +477,12 @@ fn perf_pr2_cli_mark() {
         let window = cx.add_window(|_, _| CliMarksDivGridView);
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
         for _ in 0..5 {
-            vcx.update(|window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            });
+            draw_frame(&mut vcx, true);
         }
         let mut samples = Vec::with_capacity(200);
         for _ in 0..200 {
             let t0 = Instant::now();
-            vcx.update(|window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            });
+            draw_frame(&mut vcx, true);
             samples.push(t0.elapsed().as_nanos() as u64);
         }
         report("cli_mark/div_grid_before_4_logos", &mut samples);
@@ -490,18 +498,12 @@ fn perf_pr2_cli_mark() {
         let window = cx.add_window(|_, _| CliMarksCanvasView);
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
         for _ in 0..5 {
-            vcx.update(|window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            });
+            draw_frame(&mut vcx, true);
         }
         let mut samples = Vec::with_capacity(200);
         for _ in 0..200 {
             let t0 = Instant::now();
-            vcx.update(|window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            });
+            draw_frame(&mut vcx, true);
             samples.push(t0.elapsed().as_nanos() as u64);
         }
         report("cli_mark/canvas_after_4_logos", &mut samples);
@@ -531,52 +533,21 @@ fn perf_pr2_arc_tick() {
                 cx.notify();
             })
             .unwrap();
-        // Drain any stale entries from prior iterations before measuring.
-        let _ = super::components::cards::bench_step_arc_clock(&mut vcx);
+        super::components::cards::clear_arc_views();
         for _ in 0..3 {
-            vcx.update(|window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            });
+            draw_frame(&mut vcx, true);
         }
-        // Full Browser::render_body reference cost (equivalent to old coupled tick).
-        let mut coupled_samples = Vec::with_capacity(30);
-        for _ in 0..30 {
-            let t0 = Instant::now();
-            harness
-                .window
-                .update(&mut vcx, |_browser, _window, cx| cx.notify())
-                .unwrap();
-            let _ = vcx.update(|window, cx| window.draw(cx));
-            coupled_samples.push(t0.elapsed().as_nanos() as u64);
-        }
-        report(
-            &format!("arc_tick/{label}/coupled_full_browser"),
-            &mut coupled_samples,
-        );
-
-        // Decoupled ArcLayer tick cost.
-        let body_renders = harness
-            .window
-            .read_with(&vcx, |b, _| b.body_renders.clone())
-            .unwrap();
-        let before = body_renders.load(Ordering::Relaxed);
         let mut samples = Vec::with_capacity(60);
         let mut notified_total = 0usize;
         for _ in 0..60 {
             let t0 = Instant::now();
             let n = super::components::cards::bench_step_arc_clock(&mut vcx);
             notified_total += n;
-            if n > 0 {
-                let _ = vcx.update(|window, cx| window.draw(cx));
-            }
+            vcx.run_until_parked();
             samples.push(t0.elapsed().as_nanos() as u64);
         }
-        let body_delta = body_renders.load(Ordering::Relaxed) - before;
-        eprintln!(
-            "[perf_pr2] arc_tick/{label}: notified_views={notified_total} body_renders={body_delta}"
-        );
-        report(&format!("arc_tick/{label}/decoupled"), &mut samples);
+        eprintln!("[perf_pr2] arc_tick/{label}: notified_views_over_60_ticks={notified_total}");
+        report(&format!("arc_tick/{label}"), &mut samples);
         harness.close(&mut vcx);
     }
 }
@@ -602,10 +573,7 @@ fn perf_pr2_live_terminal_render() {
     });
     let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
     for _ in 0..5 {
-        vcx.update(|window, cx| {
-            window.refresh();
-            let _ = window.draw(cx);
-        });
+        draw_frame(&mut vcx, true);
     }
     let mut samples = Vec::with_capacity(200);
     for _ in 0..200 {

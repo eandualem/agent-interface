@@ -1354,6 +1354,7 @@ fn work(
     let mut drained_since_publish: usize = 0;
     let mut state = shared.lock();
     let mut hidden = state.hidden;
+    let mut hidden_unpublished = false;
     window.hidden = hidden;
     loop {
         if state.cancelled || state.failure.is_some() {
@@ -1437,6 +1438,27 @@ fn work(
                 break;
             }
             if capture_unavailable && !window.ready() {
+                // If output arrived while hidden and was not published before
+                // a resize+exit prevented recapture, preserve the newest
+                // pre-resize screens as the fallback revealed frame.
+                if hidden_unpublished
+                    && state.update.is_none()
+                    && state.revealed.is_none()
+                    && !changed.is_empty()
+                {
+                    let mut spare = std::mem::take(&mut state.spare);
+                    drop(state);
+                    let fallback = window.copy_screens(changed.iter().copied(), &mut spare);
+                    state = shared.lock();
+                    state.spare.extend(spare);
+                    if let Ok(screens) = fallback {
+                        state.revealed = Some(Update {
+                            layout: published_layout(&window),
+                            screens,
+                        });
+                    }
+                    hidden_unpublished = false;
+                }
                 // The new geometry cannot be verified without another capture.
                 // Preserve the previous display and report transport failure.
                 changed.clear();
@@ -1524,7 +1546,8 @@ fn work(
             state.failure = Some("timed out recovering the pane".into());
             break;
         }
-        if !window.geometry_changed
+        if (!state.hidden || state.closed)
+            && !window.geometry_changed
             && let Some(joining) = joining(&state, &changed)
         {
             // A pane that changed after the waiting update was made, and is
@@ -1554,7 +1577,9 @@ fn work(
         } else if !state.cancelled
             && matches!(state.queue.front(), Some(Event::Output(..)))
             && !state.has_ready_urgent_input()
-            && (state.update.is_some() || drained_since_publish < OUTPUT_DRAIN_BUDGET)
+            && (state.hidden
+                || state.update.is_some()
+                || drained_since_publish < OUTPUT_DRAIN_BUDGET)
         {
             drain_buf.clear();
             let budget = if state.update.is_some() {
@@ -1604,10 +1629,14 @@ fn work(
                 },
             );
             state = next_state;
+            if state.hidden && !changed.is_empty() {
+                hidden_unpublished = true;
+            }
             if fatal {
                 break;
             }
-        } else if (!changed.is_empty() || window.geometry_changed)
+        } else if (!state.hidden || state.closed)
+            && (!changed.is_empty() || window.geometry_changed)
             && state.update.is_none()
             && !state.cancelled
             && window.ready()
@@ -1635,6 +1664,7 @@ fn work(
             }
             window.geometry_changed = false;
             window.drawn_since_layout = false;
+            hidden_unpublished = false;
             drained_since_publish = 0;
             drop(state);
             wake();
@@ -1686,6 +1716,9 @@ fn work(
                         break;
                     }
                 }
+            }
+            if state.hidden && !changed.is_empty() {
+                hidden_unpublished = true;
             }
             if layout_event || missing_retired || (had_recovery && recovering.is_none()) {
                 let protected = recovering.as_ref().map(|(r, _, _, _)| r.pane());
@@ -2749,21 +2782,28 @@ mod tests {
             }
         };
 
-        // Hidden, the pane's newer output waits as an update nobody takes.
+        // Hidden, the pane's newer output is drained into its terminal without
+        // copying screens or waking the UI; read_rows confirms it is current.
         panes.set_visible(false);
         panes
             .send_input(pane, format!("\r{newer}").as_bytes())
             .unwrap();
-        wait("the newer output waits", &|state| {
-            state.update.as_ref().is_some_and(|update| {
-                update
-                    .screens
-                    .iter()
-                    .any(|(id, screen)| *id == pane && row(screen) == newer)
-            })
-        });
-        // Read in order with its output: the pane is current again.
-        panes.read_rows(pane, 0..1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = panes.read_rows(pane, 0..1).unwrap();
+            if row(&current) == newer {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the newer output was not drained"
+            );
+            thread::yield_now();
+        }
+        assert!(
+            panes.shared.lock().update.is_none(),
+            "hidden pane must not publish screen updates or wake the UI"
+        );
 
         // A resize makes it stale. tmux reports the layout change, then the
         // new geometry, and perhaps the old geometry first: once two events

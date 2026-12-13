@@ -701,12 +701,4 @@ struct Browser {
     pro_code: Option<gpui::Entity<name::NameField>>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
-    /// Cached body view so 22.2 Hz spinner ticks in `arc_layer` reuse the
-    /// whole `Browser` subtree instead of re-running `render_body()`.
-    body: Option<gpui::Entity<render::BrowserBody>>,
-    /// Sibling overlay view that paints visible clock-driven marks (`turning_arc`,
-    /// `script_symbol`, `review_symbol`) at 22.2 Hz.
-    arc_layer: Option<gpui::Entity<components::ArcLayer>>,
-    #[cfg(test)]
-    pub(super) body_renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }

@@ -12,62 +12,8 @@ use super::{
     terminal, views, window_controls, workspace_profiles,
 };
 
-/// Cached inner body view of [`Browser`] so 22.2 Hz spinner ticks in
-/// `Browser::arc_layer` reuse the entire workspace tree without re-running
-/// `Browser::render_body()`.
-pub(super) struct BrowserBody(gpui::WeakEntity<Browser>);
-
-impl Render for BrowserBody {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body_id = cx.entity_id();
-        let Some(browser) = self.0.upgrade() else {
-            return div().size_full().into_any_element();
-        };
-        browser.update(cx, |browser, cx| browser.render_body(body_id, window, cx))
-    }
-}
-
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = self
-            .body
-            .get_or_insert_with(|| {
-                let browser = cx.entity();
-                let weak = browser.downgrade();
-                cx.new(|cx| {
-                    cx.observe(&browser, |_, _, cx| cx.notify()).detach();
-                    BrowserBody(weak)
-                })
-            })
-            .clone();
-        let arc_layer = self
-            .arc_layer
-            .get_or_insert_with(|| cx.new(|_| components::ArcLayer))
-            .clone();
-        // GPUI's cached prepaint replays drawing and input, but not AccessKit
-        // nodes or focus; keep BrowserBody uncached when accessibility is active
-        // (ViewPane and Quick still cache independently, and ArcLayer still
-        // decouples their spinners).
-        let body_el = if window.is_a11y_active() {
-            body.into_any_element()
-        } else {
-            body.cached(gpui::StyleRefinement::default().size_full())
-                .into_any_element()
-        };
-        div().relative().size_full().child(body_el).child(arc_layer)
-    }
-}
-
-impl Browser {
-    fn render_body(
-        &mut self,
-        body_id: gpui::EntityId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        #[cfg(test)]
-        self.body_renders
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
@@ -108,7 +54,6 @@ impl Browser {
                     agent_status::window_shown(id, None, cx);
                     views::ImageCover::set(id, false, cx);
                     views::ReadCover::set(id, false, None, None, cx);
-                    components::forget_window_arcs(id);
                 }),
             ));
         }
@@ -1156,24 +1101,6 @@ impl Browser {
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
-        let has_top_overlay = overlay.is_some()
-            || self.onboarding.is_some()
-            || self.settings.is_some()
-            || self.profile_picker.is_some()
-            || covered
-            || arriving_card.is_some();
-        let mut active_boundaries = Vec::with_capacity(2 + self.views.len());
-        active_boundaries.push(body_id);
-        active_boundaries.extend(self.views.values().map(|(view, _)| view.entity_id()));
-        if let Some(shown_quick) = self.quick.shown() {
-            active_boundaries.push(shown_quick.entity_id());
-        }
-        components::configure_window_arcs(
-            window.window_handle().window_id(),
-            !has_top_overlay,
-            self.quick_panel_bounds(),
-            &active_boundaries,
-        );
         let t = design::tokens();
         let body = div()
             .relative()
@@ -1646,9 +1573,7 @@ impl Browser {
             );
         // The window, caption included, so a pane's corners find its colour
         // where they stand.
-        let frame = window_controls::frame(body, "Agent Interface", window, cx)
-            .bg(components::window_fill());
-        components::arc_scope(body_id, 0, frame.into_any_element())
+        window_controls::frame(body, "Agent Interface", window, cx).bg(components::window_fill())
     }
 }
 

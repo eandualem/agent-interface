@@ -26,6 +26,7 @@ pub(super) struct Cards<'a> {
     pub focus: &'a str,
     pub focus_changed: bool,
     pub accessibility_active: bool,
+    pub display_scale: f32,
     pub terminals: &'a HashMap<String, Entity<LiveTerminal>>,
     pub views: &'a HashMap<String, (Entity<ViewPane>, super::navigation_origin::ViewEvents)>,
     pub new_panes: &'a HashMap<String, (Entity<NewPane>, gpui::Subscription)>,
@@ -43,17 +44,12 @@ pub(super) struct Cards<'a> {
 }
 
 /// A cell's colour by its character; `None` is the theme's text colour.
-type CellColour = fn(char) -> Option<u32>;
+pub(super) type CellColour = fn(char) -> Option<u32>;
 
-/// The pixel mark a CLI shows in its own terminal, in its own colours, one
-/// string per row and one character per cell (a space is empty). A mark its
-/// terminal draws in the foreground colour takes the theme's text colour, so
-/// it reads on light themes too. Drawn in a single canvas with horizontal
-/// run coalescing so each visible pane header adds 1 layout node instead of
-/// 45–100 nested divs.
-pub(super) fn cli_mark(runtime: &str) -> Option<gpui::Canvas<()>> {
-    let (rows, colour): (&'static [&'static str], CellColour) = match runtime {
-        "claude" => (
+/// Immutable pixel rows and colour mapping for a supported CLI runtime mark.
+pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], CellColour)> {
+    match runtime {
+        "claude" => Some((
             &[
                 " ####### ",
                 " # ### # ",
@@ -62,8 +58,8 @@ pub(super) fn cli_mark(runtime: &str) -> Option<gpui::Canvas<()>> {
                 " # # # # ",
             ],
             |_| Some(0xd97757),
-        ),
-        "antigravity" => (
+        )),
+        "antigravity" => Some((
             &[
                 "    or    ",
                 "   yorr   ",
@@ -84,15 +80,15 @@ pub(super) fn cli_mark(runtime: &str) -> Option<gpui::Canvas<()>> {
                 't' => Some(0x4fb59b),
                 _ => Some(0x5b8def),
             },
-        ),
-        "opencode" => (
+        )),
+        "opencode" => Some((
             &[
                 "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
                 "##    ##", "########", "########",
             ],
             |_| None,
-        ),
-        "codex" => (
+        )),
+        "codex" => Some((
             &[
                 "#         ",
                 " #        ",
@@ -101,10 +97,21 @@ pub(super) fn cli_mark(runtime: &str) -> Option<gpui::Canvas<()>> {
                 "#   ######",
             ],
             |_| None,
-        ),
-        _ => return None,
-    };
-    let cell = px(tokens().size.icon / 10.0);
+        )),
+        _ => None,
+    }
+}
+
+/// The pixel mark a CLI shows in its own terminal, in its own colours, one
+/// string per row and one character per cell (a space is empty). A mark its
+/// terminal draws in the foreground colour takes the theme's text colour, so
+/// it reads on light themes too. Drawn in a single canvas with device-pixel-
+/// snapped cell dimensions and horizontal run coalescing so each visible pane
+/// header adds 1 layout node instead of 45–100 nested divs.
+pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
+    let (rows, colour) = cli_mark_spec(runtime)?;
+    let scale = display_scale.max(1.0);
+    let cell = px(((tokens().size.icon / 10.0) * scale).round().max(1.0) / scale);
     let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
     let fallback = colors().text;
     Some(
@@ -285,7 +292,7 @@ impl Browser {
         {
             chooser.view.clone().into_any_element()
         } else if let Some((view, _)) = cards.views.get(&leaf.id) {
-            if cards.focus_changed || view.read(cx).paints_webview() {
+            if cards.focus_changed || cards.accessibility_active || view.read(cx).paints_webview() {
                 view.clone().into_any_element()
             } else {
                 view.clone()
@@ -729,14 +736,17 @@ impl Browser {
         let shield = mode_shield(mode);
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
-        let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
-            let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
-            div()
-                .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
-                .flex_shrink_0()
-                .child(mark)
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
-        });
+        let mark = runs_on
+            .as_deref()
+            .and_then(|runtime| cli_mark(runtime, cards.display_scale))
+            .map(|mark| {
+                let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
+                div()
+                    .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
+                    .flex_shrink_0()
+                    .child(mark)
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
+            });
         let runs_on = runs_on
             .filter(|_| mark.is_none())
             .map(|runtime| runtime_name(&runtime).to_owned());
