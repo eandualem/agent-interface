@@ -158,6 +158,9 @@ struct Status {
 struct SignIn {
     profile_id: String,
     runtime: String,
+    /// The store asked for, echoed when the request named one.
+    #[serde(default)]
+    sandboxed: Option<bool>,
     session: String,
     created: bool,
 }
@@ -224,9 +227,11 @@ impl Connection {
         let reply: SignIn = answer(&response)?;
         about(self, &reply.profile_id, &reply.runtime, runtime)?;
         // A pane knows a sign-in, and which CLI and store it was for, by this
-        // name.
+        // name, which must agree with the store the service echoes.
         let store = if sandboxed { "sandboxed-" } else { "" };
-        if reply.session != format!("sign-in-{store}{runtime}") {
+        if reply.sandboxed.unwrap_or(false) != sandboxed
+            || reply.session != format!("sign-in-{store}{runtime}")
+        {
             return Err(Error::Invalid.into());
         }
         Ok(Started {

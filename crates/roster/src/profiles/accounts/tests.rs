@@ -104,16 +104,21 @@ fn a_sandboxed_claude_login_is_read_and_replaced_in_its_own_store() {
     own_status.as_object_mut().unwrap().remove("sandboxed");
     let mut started = fixture("account-sign-in-started");
     started["runtime"] = json!("claude");
+    started["sandboxed"] = json!(true);
     started["session"] = json!("sign-in-sandboxed-claude");
-    // The profile's own session name is not the sandboxed store's.
+    // The profile's own session name is not the sandboxed store's, nor is a
+    // reply that doesn't echo the store.
     let mut own = started.clone();
     own["session"] = json!("sign-in-claude");
+    let mut unechoed = started.clone();
+    unechoed.as_object_mut().unwrap().remove("sandboxed");
     let (connection, server) = served(vec![
         (200, status),
         (200, own_status.clone()),
         (200, own_status),
         (200, started),
         (200, own),
+        (200, unechoed),
     ]);
     assert!(
         connection
@@ -138,10 +143,12 @@ fn a_sandboxed_claude_login_is_read_and_replaced_in_its_own_store() {
             created: true,
         })
     );
-    assert_eq!(
-        connection.start_sign_in("claude", true, false).err(),
-        Some(Failure::Connection(Error::Invalid))
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            connection.start_sign_in("claude", true, false).err(),
+            Some(Failure::Connection(Error::Invalid))
+        );
+    }
     let requests = server.join().unwrap();
     assert!(
         requests[1].starts_with(

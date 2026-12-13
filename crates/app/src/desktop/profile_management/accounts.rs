@@ -285,11 +285,17 @@ impl Section {
 
     /// A sign-in pane of this profile closed, by its session's name after
     /// `sign-in-`: read that login again, or, while the section opens, once
-    /// it has.
+    /// it has. A refusal of the same CLI's rows, such as one because this
+    /// sign-in was running, no longer holds.
     pub(super) fn sign_in_ended(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
+        for (tool, row) in TOOLS.iter().zip(&mut self.rows) {
+            if tool.runtime == TOOLS[index].runtime {
+                row.refused = None;
+            }
+        }
         match &mut self.opening {
             Some(owed) => owed.owe(index),
             None => self.read(index, cx),
@@ -406,7 +412,9 @@ fn failed(failure: Failure) -> String {
         Failure::Declined(Declined::ReplaceNotAllowed) => {
             "This login can't be switched to another account here.".into()
         }
-        Failure::Declined(Declined::LoginExists) => "A login is stored already.".into(),
+        Failure::Declined(Declined::LoginExists) => {
+            "The login folder isn't empty, so the sign-in left it unchanged.".into()
+        }
         Failure::Declined(Declined::LoginMissing) => "There's no login to switch from.".into(),
         Failure::Declined(Declined::SignInRunning) => {
             "A Claude Code sign-in is still running. Choose Sign in on its Claude Code row to \

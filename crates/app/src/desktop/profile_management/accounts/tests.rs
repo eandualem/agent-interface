@@ -104,10 +104,12 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         );
     });
 
-    // The sandboxed sign-in pane closing reads that store again.
+    // The sandboxed sign-in pane closing reads that store again, and the
+    // refusal no longer holds.
     let cursor = server.request_cursor();
     section.update(cx, |section, cx| {
-        section.sign_in_ended("sandboxed-claude", cx)
+        section.sign_in_ended("sandboxed-claude", cx);
+        assert_eq!(section.rows[1].refused, None);
     });
     cx.run_until_parked();
     server.wait_for_request(cursor, "GET", sandboxed);
