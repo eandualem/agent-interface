@@ -130,10 +130,14 @@ impl GitHub {
                             view.sign_in_note = None;
                             view.sign_in = Some(sign_in);
                         }
-                        // Backbone no longer has it: sign in again.
+                        // Backbone no longer has it, or its reply wasn't usable
+                        // for this attempt: clear the pending state so the owner
+                        // can sign in again.
                         Some(Err(
                             failure @ (Failure::Refused(_)
-                            | Failure::Connection(Error::Refused(404 | 410))),
+                            | Failure::Connection(
+                                Error::Refused(404 | 410) | Error::Invalid,
+                            )),
                         )) => {
                             view.sign_in = None;
                             view.sign_in_note = Some(unsent(failure));
@@ -309,6 +313,8 @@ impl GitHub {
                     Some("sign_in_pending") => {
                         if let Some(id) = refusal.sign_in_id.clone() {
                             view.resume_sign_in(id, cx);
+                        } else {
+                            view.sign_in_note = Some(refusal.message);
                         }
                     }
                     Some("home_only") => view.block(*refusal),
@@ -499,10 +505,7 @@ fn clock(at: Option<&str>) -> Option<String> {
 }
 
 /// Who an agent acts as, in a few words.
-fn acting(acting: Option<&Acting>) -> String {
-    let Some(acting) = acting else {
-        return "unknown".into();
-    };
+fn acting(acting: &Acting) -> String {
     let who = match acting.mode {
         None => return "no GitHub credential".into(),
         Some(Mode::Bot) => "the bot",
@@ -988,12 +991,19 @@ impl GitHub {
         }
         if setup.state == SetupState::ChoosingInstallation {
             parts.extend(installations(setup, Some(self.sending), cx));
-            if let Some(preview) = &setup.preview {
-                parts.push(section(
+            match &setup.preview {
+                Some(preview) => parts.push(section(
                     "WHAT CONFIRMING CHANGES",
                     None,
                     affected(&preview.affected_agents),
-                ));
+                )),
+                None => parts.push(section(
+                    "WHAT CONFIRMING CHANGES",
+                    None,
+                    card().child(row(true).child(meta(
+                        "What confirming changes couldn't be read, so confirmation is unavailable.",
+                    ))),
+                )),
             }
         }
         buttons = buttons.child(
@@ -1107,11 +1117,7 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
             if !sign_in.affected_agents.is_empty() {
                 lines = lines.child(row(false).child(meta("Once you sign in:")).children(
                     sign_in.affected_agents.iter().map(|agent| {
-                        meta(format!(
-                            "{} acts as {}",
-                            agent.name,
-                            acting(agent.after.as_ref())
-                        ))
+                        meta(format!("{} acts as {}", agent.name, acting(&agent.after)))
                     }),
                 ));
             }
@@ -1167,21 +1173,41 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
                 );
             }
         }
-        _ => {
-            let words = sign_in
-                .problem
-                .as_ref()
-                .and_then(problem_words)
-                .unwrap_or_else(|| "The sign-in didn't finish. Nothing was saved.".into());
+        SignInState::Unknown
+        | SignInState::Refused
+        | SignInState::Expired
+        | SignInState::Failed => {
             lines = lines.child(
                 row(false)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
-                    .child(div().flex_1().min_w_0().child(words)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(sign_in_outcome_words(sign_in)),
+                    ),
             );
         }
     }
     lines
+}
+
+/// What a non-pending, non-connected sign-in reports. Unknown states never
+/// claim nothing was saved, even when a problem is attached.
+pub(super) fn sign_in_outcome_words(sign_in: &SignIn) -> String {
+    match sign_in.state {
+        SignInState::Unknown => {
+            "The sign-in returned a state this version doesn't know. Check above whether your GitHub token was stored."
+                .into()
+        }
+        SignInState::Refused | SignInState::Expired | SignInState::Failed => sign_in
+            .problem
+            .as_ref()
+            .and_then(problem_words)
+            .unwrap_or_else(|| "The sign-in didn't finish. Nothing was saved.".into()),
+        SignInState::Pending | SignInState::Connected => String::new(),
+    }
 }
 
 /// What a finished attempt that didn't connect says.
@@ -1376,9 +1402,9 @@ fn affected(agents: &[Affected]) -> Div {
                 ui::mono(agent.name.clone()).text_color(c.text),
                 &t.text.status,
             ))
-            .child(meta(acting(agent.before.as_ref())))
+            .child(meta(acting(&agent.before)))
             .child(ui::icon("arrow-right", t.size.icon - 2.0, c.muted))
-            .child(div().text_color(c.text).child(acting(agent.after.as_ref())));
+            .child(div().text_color(c.text).child(acting(&agent.after)));
         if !agent.uncovered_repositories.is_empty() {
             line = line.child(
                 ui::text(div().w_full().text_color(c.attention_text), &t.text.meta).child(format!(

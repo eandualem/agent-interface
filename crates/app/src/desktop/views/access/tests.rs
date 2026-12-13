@@ -2761,3 +2761,86 @@ fn a_sign_in_that_did_not_finish_stays_until_the_tab_is_left(cx: &mut gpui::Test
     h.github(|github, _| assert!(github.sign_in.is_none()));
     h.finish();
 }
+
+#[gpui::test]
+fn malformed_preview_and_mismatched_sign_in_poll_fail_closed(cx: &mut gpui::TestAppContext) {
+    // A malformed affected_agents list withholds the confirmation preview.
+    let mut bad_preview: serde_json::Value = serde_json::from_str(github_fixture!(
+        "github-bot-setup-choosing-installation.json"
+    ))
+    .unwrap();
+    bad_preview["preview"]["affected_agents"] = json!({});
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-fail-closed",
+        FakeReply::raw(200, bad_preview.to_string()),
+    );
+    h.github(|github, _| {
+        let setup = github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .expect("setup stays readable");
+        assert_eq!(
+            setup.state,
+            agent_interface_roster::profiles::github_setup::SetupState::ChoosingInstallation
+        );
+        assert!(setup.preview.is_none());
+    });
+
+    // Polling a pending sign-in that returns another attempt's ID clears the
+    // pending state and surfaces an error so the owner can sign in again.
+    let path = "/api/github/sign-in/019a8880000070008000000000000001";
+    h.backbone.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    h.backbone.route(
+        "GET",
+        path,
+        FakeReply::raw(200, github_fixture!("github-signin-pending.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in.is_some());
+
+    let mut wrong_attempt: serde_json::Value =
+        serde_json::from_str(github_fixture!("github-signin-pending.json")).unwrap();
+    wrong_attempt["id"] = json!("019a8880000070008000000000000099");
+    h.backbone
+        .route("GET", path, FakeReply::raw(200, wrong_attempt.to_string()));
+    let cursor = h.backbone.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &h.backbone,
+        &mut h.visual,
+        cursor,
+        "GET",
+        path,
+        TEST_TIMEOUT,
+    );
+    h.wait_github(|github| !github.reading() && github.sign_in.is_none());
+    h.github(|github, _| {
+        assert!(github.sign_in.is_none());
+        assert!(github.sign_in_note.is_some());
+    });
+
+    // An unknown sign-in state never claims nothing was saved, even when a
+    // problem such as `expired` is attached.
+    for fixture_text in [
+        github_fixture!("github-signin-pending.json"),
+        github_fixture!("github-signin-expired.json"),
+    ] {
+        let mut unknown_state: serde_json::Value = serde_json::from_str(fixture_text).unwrap();
+        unknown_state["state"] = json!("awaiting_org_approval");
+        let unknown: agent_interface_roster::profiles::github_setup::SignIn =
+            serde_json::from_value(unknown_state).unwrap();
+        assert_eq!(unknown.state, SignInState::Unknown);
+        let words = github::sign_in_outcome_words(&unknown);
+        assert!(!words.contains("Nothing was saved"), "{words}");
+        assert!(words.contains("stored"), "{words}");
+    }
+    h.finish();
+}

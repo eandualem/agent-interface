@@ -86,17 +86,20 @@ fn every_attempt_fixture_reads_with_its_state() {
     let preview = choosing.preview.as_ref().unwrap();
     assert_eq!(preview.revision, 1);
     let builder = &preview.affected_agents[0];
-    assert_eq!(builder.before.as_ref().unwrap().mode, Some(Mode::Personal));
-    assert_eq!(
-        builder.after.as_ref().unwrap().login.as_deref(),
-        Some("example-helper[bot]")
-    );
+    assert_eq!(builder.before.mode, Some(Mode::Personal));
+    assert_eq!(builder.after.login.as_deref(), Some("example-helper[bot]"));
     assert_eq!(builder.uncovered_repositories, ["example-org/archive"]);
     assert_eq!(builder.unknown_repositories, ["example-org/tools"]);
     // A long list of gaps is kept whole: a preview missing some would hide a loss.
     let gaps: Vec<String> = (0..40).map(|n| format!("example-org/r{n}")).collect();
-    let many: Affected =
-        serde_json::from_value(serde_json::json!({ "uncovered_repositories": gaps })).unwrap();
+    let many: Affected = serde_json::from_value(serde_json::json!({
+        "name": "builder",
+        "registration_id": "019a8880000070008000000000000010",
+        "before": { "mode": null, "source": "default" },
+        "after": { "mode": "bot", "source": "default" },
+        "uncovered_repositories": gaps
+    }))
+    .unwrap();
     assert_eq!(many.uncovered_repositories, gaps);
     let installation = &choosing.installations[0];
     assert_eq!(installation.reference, "install-1");
@@ -360,10 +363,7 @@ fn sign_in_reads_each_outcome() {
         pending.verification_uri(),
         Some("https://github.com/login/device")
     );
-    assert_eq!(
-        pending.affected_agents[0].before.as_ref().unwrap().mode,
-        None
-    );
+    assert_eq!(pending.affected_agents[0].before.mode, None);
     let connected = connection.github_sign_in(&pending.id).unwrap();
     assert_eq!(connected.account.unwrap().login, "example-user");
     let requests = server.join().unwrap();
@@ -405,4 +405,132 @@ fn sign_in_reads_each_outcome() {
         sso.repository_access[0].action_url(),
         Some("https://github.com/orgs/example-org/sso")
     );
+}
+
+#[test]
+fn malformed_impact_previews_fail_closed_while_empty_lists_decode() {
+    // Legitimate empty affected_agents keeps the preview confirmable.
+    let mut empty = json(fixture!("github-bot-setup-choosing-installation"));
+    empty["preview"]["affected_agents"] = serde_json::json!([]);
+    let decoded: Setup = serde_json::from_value(empty).unwrap();
+    assert_eq!(decoded.preview.as_ref().unwrap().revision, 1);
+    assert!(decoded.preview.as_ref().unwrap().affected_agents.is_empty());
+
+    // Malformed, incomplete, or positional-array affected_agents lists/entries
+    // drop the preview instead of pretending no agent changes.
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!([123]),
+        serde_json::json!([[
+            "builder",
+            "019a8880000070008000000000000010",
+            [null, "default"],
+            ["bot", "default"]
+        ]]),
+        serde_json::json!([{ "name": "builder", "after": {} }]),
+        serde_json::json!([{
+            "name": "builder",
+            "registration_id": "019a8880000070008000000000000010",
+            "before": { "source": "default" },
+            "after": { "mode": "bot", "source": "default" }
+        }]),
+        serde_json::json!([{
+            "name": "builder",
+            "registration_id": "019a8880000070008000000000000010",
+            "before": { "mode": null, "source": "default" },
+            "after": { "mode": "bot" }
+        }]),
+        serde_json::json!([{
+            "name": "builder",
+            "registration_id": "019a8880000070008000000000000010",
+            "before": [null, "default"],
+            "after": { "mode": "bot", "source": "default" }
+        }]),
+        serde_json::json!([{
+            "name": "builder",
+            "registration_id": "not-a-registration",
+            "before": { "mode": null, "source": "default" },
+            "after": { "mode": "bot", "source": "default" }
+        }]),
+        serde_json::json!([{
+            "name": "   ",
+            "registration_id": "019a8880000070008000000000000010",
+            "before": { "mode": null, "source": "default" },
+            "after": { "mode": "bot", "source": "default" }
+        }]),
+        serde_json::json!([{
+            "name": "builder",
+            "registration_id": "019a8880000070008000000000000010",
+            "before": { "mode": null, "source": "default" },
+            "after": { "mode": "bot", "source": "default" },
+            "uncovered_repositories": {}
+        }]),
+    ] {
+        let mut choosing = json(fixture!("github-bot-setup-choosing-installation"));
+        choosing["preview"]["affected_agents"] = bad;
+        let decoded: Setup = serde_json::from_value(choosing).unwrap();
+        assert_eq!(decoded.preview, None);
+    }
+
+    // Personal sign-in accepts omitted or empty affected_agents, and rejects
+    // malformed impact entries before presenting a device code.
+    let mut empty_sign_in = json(fixture!("github-signin-pending-impact"));
+    empty_sign_in["affected_agents"] = serde_json::json!([]);
+    assert!(
+        serde_json::from_value::<SignIn>(empty_sign_in)
+            .unwrap()
+            .affected_agents
+            .is_empty()
+    );
+    let mut bad_sign_in = json(fixture!("github-signin-pending-impact"));
+    bad_sign_in["affected_agents"] = serde_json::json!({});
+    let mut bad_entry = json(fixture!("github-signin-pending-impact"));
+    bad_entry["affected_agents"][0]["after"] = serde_json::json!(42);
+    let (connection, server) = served(vec![(200, bad_sign_in), (200, bad_entry)]);
+    assert_eq!(
+        connection.start_github_sign_in(false, &[]),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        connection.github_sign_in("019a8880000070008000000000000001"),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let _ = server.join().unwrap();
+}
+
+#[test]
+fn sign_in_validates_returned_ids_and_binds_polls_to_the_requested_attempt() {
+    let mut bad_id = json(fixture!("github-signin-pending"));
+    bad_id["id"] = serde_json::json!("not-a-uuid");
+    let mut hyphenated_id = json(fixture!("github-signin-pending"));
+    hyphenated_id["id"] = serde_json::json!("019a8880-0000-7000-8000-000000000001");
+    let mut blank_code = json(fixture!("github-signin-pending"));
+    blank_code["user_code"] = serde_json::json!("   ");
+    let mut evil_uri = json(fixture!("github-signin-pending"));
+    evil_uri["verification_uri"] = serde_json::json!("https://evil.example/device");
+    let mut other_attempt = json(fixture!("github-signin-pending"));
+    other_attempt["id"] = serde_json::json!("019a8880000070008000000000000099");
+
+    let (connection, server) = served(vec![
+        (200, bad_id),
+        (200, hyphenated_id),
+        (200, blank_code),
+        (200, evil_uri),
+        (200, other_attempt),
+    ]);
+    for _ in 0..4 {
+        assert_eq!(
+            connection.start_github_sign_in(false, &[]),
+            Err(Failure::Connection(Error::Invalid))
+        );
+    }
+    assert_eq!(
+        connection.github_sign_in("019a8880-0000-7000-8000-000000000001"),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        connection.github_sign_in("019a8880000070008000000000000001"),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let _ = server.join().unwrap();
 }

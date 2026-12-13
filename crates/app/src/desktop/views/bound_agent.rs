@@ -436,6 +436,12 @@ impl Card {
                         agent::stop_notice(&stopped)
                     }
                     Err(access::Failure::Refused(refusal)) => refusal.message,
+                    Err(access::Failure::Connection(
+                        agent_interface_roster::profiles::Error::Invalid,
+                    )) => {
+                        "Agent Backbone's reply couldn't be read, so whether the run stopped couldn't be confirmed."
+                            .into()
+                    }
                     Err(_) => "Couldn't reach the profile's service.".into(),
                 });
                 card.refresh(cx);

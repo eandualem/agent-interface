@@ -360,3 +360,61 @@ fn an_unconfirmed_stop_and_a_withdrawn_queued_run_read_apart() {
     let mistyped: Run = serde_json::from_value(mistyped).unwrap();
     assert_eq!(mistyped.stop_requested_by, None);
 }
+
+#[test]
+fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() {
+    const WORKER: &str = "1234567890abcdef1234567890abcdef";
+    const QUEUED_RUN: &str = "0193a1b2c3d47e5f8a9b0c1d2e3f4a62";
+
+    let mut ended_lost = fixture("error-run-ended");
+    ended_lost["detail"]["current"]["state"] = json!("lost");
+    let mut wrong_agent = fixture("run-stop-pending");
+    wrong_agent["agent_id"] = json!(WORKER);
+    let mut unknown_state = fixture("run-stop-pending");
+    unknown_state["state"] = json!("paused");
+    let mut missing_request_at = fixture("run-stop-pending");
+    missing_request_at["stop_requested_at"] = json!(null);
+    let mut invalid_request_at = fixture("run-stop-pending");
+    invalid_request_at["stop_requested_at"] = json!("invalid");
+    let mut invalid_confirm_at = fixture("run-stop-confirmed");
+    invalid_confirm_at["stop_confirmed_at"] = json!("invalid");
+    let mut ended_still_running = fixture("error-run-ended");
+    ended_still_running["detail"]["current"]["state"] = json!("running");
+
+    let (connection, server) = served(vec![
+        (200, fixture("run-stop-withdrawn")),
+        (409, ended_lost),
+        (200, wrong_agent),
+        (200, unknown_state),
+        (200, fixture("run-stop-unconfirmed")),
+        (200, missing_request_at),
+        (200, invalid_request_at),
+        (200, invalid_confirm_at),
+        (409, ended_still_running),
+    ]);
+
+    // A queued run withdrawn with valid RFC 3339 confirmation succeeds.
+    let Stopped::Accepted(withdrawn) = connection.stop_run("worker", WORKER, QUEUED_RUN).unwrap()
+    else {
+        panic!("confirmed withdrawal succeeds");
+    };
+    assert_eq!(withdrawn.state, "cancelled");
+    assert!(withdrawn.stop_confirmed_at.is_some());
+
+    // A lost run is a valid terminal state on 409 run_ended.
+    let Stopped::Ended(lost) = connection.stop_run("builder", AGENT, BUILD).unwrap() else {
+        panic!("lost run is a valid terminal state");
+    };
+    assert_eq!(lost.state, "lost");
+
+    // Mismatched registration, unknown state, unconfirmed cancellation,
+    // missing/invalid RFC 3339 timestamps, and 409 run_ended carrying an
+    // active state all fail closed as Error::Invalid so retry stays available.
+    for _ in 0..7 {
+        assert_eq!(
+            connection.stop_run("builder", AGENT, BUILD),
+            Err(Failure::Connection(Error::Invalid))
+        );
+    }
+    let _ = server.join().unwrap();
+}
