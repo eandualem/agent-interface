@@ -220,7 +220,7 @@ impl Eq for Runs {}
 
 impl Runs {
     /// Construct a run snapshot with an empty lazy registration index.
-    pub fn new(active: Vec<Run>, finished: Vec<Run>, stale: bool) -> Self {
+    fn new(active: Vec<Run>, finished: Vec<Run>, stale: bool) -> Self {
         Self {
             active,
             finished,
@@ -242,12 +242,6 @@ impl Runs {
     /// Clear active runs and invalidate the lazy registration index.
     pub fn clear_active(&mut self) {
         self.active.clear();
-        self.invalidate_index();
-    }
-
-    /// Replace active runs and invalidate the lazy registration index.
-    pub fn set_active(&mut self, active: Vec<Run>) {
-        self.active = active;
         self.invalidate_index();
     }
 

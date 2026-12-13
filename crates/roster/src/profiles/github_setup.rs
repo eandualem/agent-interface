@@ -563,7 +563,7 @@ impl From<Error> for Failure {
 
 /// Backbone's own page on this machine: plain HTTP on a loopback address
 /// with a port named.
-pub fn local_page(url: &str) -> bool {
+fn local_page(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };

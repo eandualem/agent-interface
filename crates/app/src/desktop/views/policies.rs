@@ -830,7 +830,7 @@ fn index(
         .size_full()
         .flex()
         .flex_col()
-        .child(ui::grouped_header(header))
+        .child(header)
         .child(ui::grouped_page("policy-rows", column))
         .into_any_element()
 }

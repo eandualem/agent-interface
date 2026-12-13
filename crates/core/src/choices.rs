@@ -108,7 +108,7 @@ impl SessionChoices {
 
     /// Select a loaded row by position. Invalid positions leave state unchanged.
     /// The caller must present the resulting highlight before activation.
-    pub fn select(&mut self, index: usize) -> bool {
+    fn select(&mut self, index: usize) -> bool {
         let Some(name) = self.rows.get(index) else {
             return false;
         };

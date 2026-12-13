@@ -1,17 +1,6 @@
 //! One geometry for the ledger and its time rail. Labels hold time still;
 //! message times land at row centres, and long gaps take compressed space.
 
-/// The normal split also needs enough space for the actual sibling panels.
-pub(super) fn split_fits(
-    width: f32,
-    threshold: f32,
-    reader: f32,
-    discussion: f32,
-    ledger: f32,
-) -> bool {
-    width >= threshold && width - reader - discussion >= ledger
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Time {
     Label,

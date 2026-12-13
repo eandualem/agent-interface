@@ -120,7 +120,7 @@ impl Backend for ReadOnly {
         let scroll = match input {
             Input::Scroll(scroll) => scroll,
             Input::Wheel(_, rows) => Scroll::Lines(rows),
-            Input::Mouse(..) | Input::Click(..) => return Ok(()),
+            Input::Mouse(..) => return Ok(()),
             Input::Key(_) | Input::Paste(_) | Input::Place(_) => {
                 return Err(io::Error::other(READ_ONLY));
             }

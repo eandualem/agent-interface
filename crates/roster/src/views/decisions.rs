@@ -11,11 +11,11 @@ use super::{Api, UNAVAILABLE, UNREADABLE};
 use crate::profiles::{Connection, Error};
 
 /// The most answers one submission holds.
-pub const MOST_ANSWERS: usize = 100;
+const MOST_ANSWERS: usize = 100;
 /// The longest note, in characters.
 pub const NOTE_LIMIT: usize = 2_000;
 /// The largest submission body the service takes, in bytes.
-pub const BODY_LIMIT: usize = 128 * 1024;
+const BODY_LIMIT: usize = 128 * 1024;
 /// The largest queue, history page or submission receipt read. The queue
 /// comes whole, and every decision in it, or in a receipt of 100 answers,
 /// may hold 12,000 characters of details.

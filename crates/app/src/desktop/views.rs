@@ -2810,15 +2810,13 @@ impl ViewPane {
                             .children(
                                 (self.view.kind == ViewKind::Reports)
                                     .then(|| {
-                                        self.reports.waiting.link_failure(Shown::Records).map(
-                                            |failure| {
-                                                ui::column_strip(ui::notice(
-                                                    "triangle-alert",
-                                                    failure.to_owned(),
-                                                    None,
-                                                ))
-                                            },
-                                        )
+                                        self.reports.waiting.link_failure().map(|failure| {
+                                            ui::column_strip(ui::notice(
+                                                "triangle-alert",
+                                                failure.to_owned(),
+                                                None,
+                                            ))
+                                        })
                                     })
                                     .flatten(),
                             )

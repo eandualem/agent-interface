@@ -207,18 +207,6 @@ pub fn grouped_strip(strip: Div) -> Div {
     )
 }
 
-/// [`grouped_strip`] for a header led by an icon button: the button overhangs
-/// the column by its own inset, so its glyph stands on the column's edge.
-pub fn grouped_header(header: Div) -> Div {
-    let t = tokens();
-    on_column(
-        header,
-        t.size.grouped_width + 2.0 * t.space.s20,
-        t.space.s20,
-        (t.size.icon_button - t.size.icon) / 2.0,
-    )
-}
-
 /// [`grouped_strip`] for a workspace view, whose column is the boards'.
 pub fn column_strip(strip: Div) -> Div {
     let t = tokens();

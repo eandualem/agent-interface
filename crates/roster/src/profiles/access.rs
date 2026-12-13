@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
-pub const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 1;
 
 /// An agent's role below the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

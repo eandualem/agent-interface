@@ -567,7 +567,6 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         # Exec quoting must survive desktop string unescaping before argument parsing.
         entry = next(line[5:] for line in self.launcher.read_text().splitlines() if line.startswith("Exec="))
         entry = entry.replace("\\\\", "\\")
-        import shlex
         path = shlex.split(entry)[0].replace("\\$", "$").replace("%%", "%")
         self.assertEqual(Path(path).resolve(), self.link.resolve())
 

@@ -148,7 +148,7 @@ fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
         .get("view_feed")
         .and_then(Value::as_str)
         .and_then(Feed::parse)
-        .filter(|feed| kind == ViewKind::Reports && *feed != Feed::Waiting);
+        .filter(|_| kind == ViewKind::Reports);
     let view = View {
         kind,
         agent,

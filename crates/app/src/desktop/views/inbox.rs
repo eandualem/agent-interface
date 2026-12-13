@@ -809,14 +809,9 @@ pub(super) fn body(
             (unread > 0).then(|| format!("{unread} unread")),
             cx,
         ))
-        .children(
-            pane.reports
-                .waiting
-                .link_failure(super::Shown::Records)
-                .map(|failure| {
-                    ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
-                }),
-        )
+        .children(pane.reports.waiting.link_failure().map(|failure| {
+            ui::column_strip(ui::notice("triangle-alert", failure.to_owned(), None))
+        }))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .into_any_element()
 }

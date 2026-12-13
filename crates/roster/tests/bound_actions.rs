@@ -189,12 +189,19 @@ fn interaction_state_binding_refusal_invalidates_the_whole_snapshot() {
         ],
     );
     let client = interactions::Client::new(connection);
+    let (summary, at) = client.read_summary_while("start", "end", &|| true).unwrap();
     assert_eq!(
-        client.read("start", "end", None).unwrap().state_error,
+        client
+            .read_first_page_while("start", "end", None, Some((&summary, at)), &|| true)
+            .unwrap()
+            .state_error,
         Some(interactions::Error::Unavailable)
     );
+    let (summary, at) = client.read_summary_while("start", "end", &|| true).unwrap();
     assert_eq!(
-        client.read("start", "end", None).unwrap_err(),
+        client
+            .read_first_page_while("start", "end", None, Some((&summary, at)), &|| true)
+            .unwrap_err(),
         interactions::Error::Connection(Error::BindingRequired)
     );
     server.join().unwrap();

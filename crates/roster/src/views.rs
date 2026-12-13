@@ -23,18 +23,18 @@ mod documents;
 mod library;
 mod reports;
 
+pub(crate) use documents::DOCUMENT_WAIT;
 #[cfg(test)]
 pub(crate) use documents::decode_for_bench;
 pub use documents::{
-    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DOCUMENT_WAIT, DocumentHead, DocumentMetadata,
-    DocumentRevision,
+    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DocumentHead, DocumentMetadata, DocumentRevision,
 };
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    AMENDMENT_UNREAD, Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory,
-    PolicyLibrary, Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
+    Category, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyCategory, PolicyLibrary,
+    Reason, Scope, SkillLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -606,7 +606,7 @@ impl Usage {
     }
 
     /// Only `agent`'s sessions, with totals, cost and coverage over them.
-    pub fn of(self, agent: &str) -> Self {
+    fn of(self, agent: &str) -> Self {
         let sessions: Vec<Session> = self
             .sessions
             .into_iter()
@@ -681,7 +681,7 @@ pub struct Activity {
 pub enum History {
     /// It could not be read this time.
     Failed(&'static str),
-    /// Observations, oldest first, read from up to [`HISTORY_LOOKBACK`]
+    /// Observations, oldest first, read from up to `HISTORY_LOOKBACK`
     /// before the hour so a state that began then is drawn from the hour's
     /// start. `complete` is false when the page limit stopped the read
     /// before its oldest observation, so earlier states may be missing.
@@ -756,7 +756,7 @@ const HISTORY_PAGES: usize = 4;
 
 /// How far before the hour history is read, so a state that began earlier
 /// is drawn from the hour's start.
-pub const HISTORY_LOOKBACK: u64 = 6 * 3_600;
+const HISTORY_LOOKBACK: u64 = 6 * 3_600;
 
 /// State changes observed since `since`, oldest first, following Backbone's
 /// cursor and stopping when the read is no longer wanted.
@@ -1149,7 +1149,7 @@ pub struct Source {
 
 /// What a base or setup brief holds once to mark where the agent's policies
 /// go. A brief without it has them after its own words.
-pub const POLICY_PLACE: &str = "{shared_policy}";
+const POLICY_PLACE: &str = "{shared_policy}";
 
 impl Source {
     /// What keys a source without a file: a policy's name, as the catalog

@@ -14,8 +14,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 const CAPTURE_LIMIT: usize = 1024 * 1024;
 
 /// List attachable session names without starting a server or attaching a client.
-/// `socket` must be an absolute path selected by the caller. Helper sessions
-/// marked `@agent_interface_attachment=1` are excluded. Names retain their exact
+/// `socket` must be an absolute path selected by the caller. Names retain their exact
 /// spelling, including spaces and a leading `=`; they are not command targets.
 ///
 /// An absent server is a successful empty list. Other failures return the fixed
@@ -26,13 +25,7 @@ pub fn read_sessions(socket: &Path) -> io::Result<Vec<String>> {
     let _span = tracing::trace_span!("tmux_query", operation = "list_sessions").entered();
     Ok(names(&list(
         socket,
-        &[
-            "list-sessions",
-            "-f",
-            "#{!=:#{@agent_interface_attachment},1}",
-            "-F",
-            "#{session_name}",
-        ],
+        &["list-sessions", "-F", "#{session_name}"],
     )?))
 }
 
@@ -115,8 +108,6 @@ fn current_path(socket: &Path, session: &str) -> Option<String> {
 pub struct AttachmentPolicy {
     /// Numeric part of tmux's `$N` session ID.
     pub session_id: u32,
-    /// Numeric part of the source's current `@N` window ID.
-    pub window_id: u32,
     /// PID of the tmux server that supplied these IDs.
     pub server_pid: u32,
 }
@@ -140,7 +131,7 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
     command.args([
         "list-sessions",
         "-F",
-        "#{session_id}|#{window_id}|#{pid}|#{session_name}",
+        "#{session_id}|#{pid}|#{session_name}",
     ]);
     let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
     if !output.status.success() {
@@ -163,7 +154,7 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
     } else {
         let matching_name = output
             .lines()
-            .any(|line| line.splitn(4, '|').nth(3) == Some(session));
+            .any(|line| line.splitn(3, '|').nth(2) == Some(session));
         tracing::debug!(
             event = "session_unresolved",
             matching_name,
@@ -176,8 +167,8 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
 fn named_policy(output: &str, session: &str) -> Option<AttachmentPolicy> {
     let mut found = None;
     for line in output.strip_suffix('\n')?.split('\n') {
-        // The three fixed fields come first; a raw name may itself contain '|'.
-        let separator = line.match_indices('|').nth(2)?.0;
+        // The two fixed fields come first; a raw name may itself contain '|'.
+        let separator = line.match_indices('|').nth(1)?.0;
         if &line[separator + 1..] == session {
             if found.is_some() {
                 return None;
@@ -201,14 +192,12 @@ fn policy(line: &str) -> Option<AttachmentPolicy> {
     }
     let mut fields = line.split('|');
     let session_id = number(fields.next()?.strip_prefix('$')?)?;
-    let window_id = number(fields.next()?.strip_prefix('@')?)?;
     let server_pid = number(fields.next()?)?;
     if server_pid == 0 || fields.next().is_some() {
         return None;
     }
     Some(AttachmentPolicy {
         session_id,
-        window_id,
         server_pid,
     })
 }
@@ -412,22 +401,13 @@ mod tests {
     use agent_interface_test_support::TmuxServer;
 
     #[test]
-    fn discovery_preserves_names_excludes_helpers_and_never_attaches_or_creates() {
+    fn discovery_preserves_names_and_never_attaches_or_creates() {
         let server = TmuxServer::start().unwrap();
-        for name in [" a ", "=leading", "café", "ai-ordinary", "helper"] {
+        for name in [" a ", "=leading", "café", "ai-ordinary"] {
             server
                 .run(&["new-session", "-d", "-s", name, "sleep 60"])
                 .unwrap();
         }
-        server
-            .run(&[
-                "set-option",
-                "-t",
-                "=helper:",
-                "@agent_interface_attachment",
-                "1",
-            ])
-            .unwrap();
         let socket = server.socket().unwrap();
         let mut found = read_sessions(&socket).unwrap();
         found.sort();
@@ -441,7 +421,6 @@ mod tests {
         expected.sort();
         assert_eq!(found, expected);
         assert!(server.run(&["list-clients"]).unwrap().is_empty());
-        assert!(server.run(&["has-session", "-t", "=helper:"]).is_ok());
         let missing = server.address().0.join("missing.sock");
         assert!(read_sessions(&missing).unwrap().is_empty());
         assert!(!missing.exists());

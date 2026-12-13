@@ -529,7 +529,7 @@ fn reader(
     let mut column = ui::reader_column().gap(px(t.space.s16)).children(
         pane.reports
             .waiting
-            .link_failure(Shown::Records)
+            .link_failure()
             .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None)),
     );
     match &item.content {

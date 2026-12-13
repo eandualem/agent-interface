@@ -171,7 +171,7 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert_eq!(own_view.view(), Some(format!("run-{REVIEW}")).as_deref());
     assert_eq!(other_view.view(), None);
 
-    // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on set_active/clear_active,
+    // Runs::of uses lazy registration index above LINEAR_DIFF_LIMIT, invalidates on clear_active,
     // and hides active runs while keeping finished runs when stale.
     let mut many_active = Vec::new();
     for i in 0..40u32 {
@@ -208,11 +208,9 @@ fn runs_indexing_staleness_and_book_lifecycle_track_departed_and_recalled_runs()
     assert_eq!(runs.of("reg-a").finished().len(), 1);
 
     runs.stale = false;
-    runs.set_active(vec![make_run(REVIEW, "reg-b", "running", None, None)]);
-    assert!(runs.of("reg-a").active().is_empty());
-    assert_eq!(runs.of("reg-b").active().len(), 1);
     runs.clear_active();
-    assert!(runs.of("reg-b").active().is_empty());
+    assert!(runs.of("reg-a").active().is_empty());
+    assert_eq!(runs.of("reg-a").finished().len(), 1);
 
     // Book::recalling filters invalid/duplicate IDs and preserves recall order in finished_ids.
     let mut book = Book::recalling(vec![

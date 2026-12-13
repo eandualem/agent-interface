@@ -2696,7 +2696,18 @@ mod tests {
             ..Default::default()
         };
         panes
-            .send_reserved_input(pane, Input::Click(pointer, Button::Left), None)
+            .send_reserved_input(
+                pane,
+                Input::Mouse(pointer, MouseAction::Press(Button::Left)),
+                None,
+            )
+            .unwrap();
+        panes
+            .send_reserved_input(
+                pane,
+                Input::Mouse(pointer, MouseAction::Release(Button::Left)),
+                None,
+            )
             .unwrap();
         panes
             .send_reserved_input(pane, Input::Wheel(pointer, -1), None)
