@@ -1154,19 +1154,25 @@ impl Browser {
     /// preserving all existing preferences and workspace layouts.
     pub(super) fn check_core_upgrade_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
+        let generation = self.library_generation;
+        let expected_directory = self.directory.clone();
         cx.spawn(async move |browser, cx| {
             let probe = cx
                 .background_executor()
                 .spawn(async { super::onboarding::probe::Probe::run() })
                 .await;
-            match super::onboarding::core_upgrade_action(&probe) {
+            let has_pending = super::settings::Settings::current().setup_profile.is_some();
+            match super::onboarding::core_upgrade_action(&probe, has_pending) {
                 super::onboarding::CoreUpgradeAction::AlreadyRunning => {
                     super::onboarding::mark_core_ready();
                 }
                 super::onboarding::CoreUpgradeAction::StartSetup => {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = browser.update(cx, |browser, cx| {
-                            if browser.onboarding.is_none() {
+                            if browser.library_generation == generation
+                                && browser.directory == expected_directory
+                                && browser.onboarding.is_none()
+                            {
                                 let directory = browser.directory.clone();
                                 let onboarding = cx.new(|cx| {
                                     super::onboarding::Onboarding::new_from_probe(
@@ -1335,10 +1341,15 @@ impl Browser {
             cx.notify();
             return true;
         }
-        let claim = self
-            .layout
-            .as_ref()
-            .and_then(|layout| super::workspace::claim_first(layout, &bind.item.display_name));
+        // Upgrade and Settings recovery setup must never overwrite an existing
+        // workspace; only a genuine first run may claim the untouched starting one.
+        let claim = (!super::settings::Settings::current().setup_done)
+            .then(|| {
+                self.layout.as_ref().and_then(|layout| {
+                    super::workspace::claim_first(layout, &bind.item.display_name)
+                })
+            })
+            .flatten();
         let (item, connection) = (bind.item.clone(), bind.connection.clone());
         match claim {
             Some((base, proposed)) => {

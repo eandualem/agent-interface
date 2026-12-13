@@ -31,6 +31,12 @@ function __agent_interface_is_desktop {
     agent-interface-desktop) return 0 ;;
     agent-interface)
       dir=${p%/*}
+      if [ "$dir" = "$p" ]; then
+        dir=.
+      elif [ -z "$dir" ]; then
+        dir=/
+      fi
+      dir=$(CDPATH= cd -P -- "$dir" 2>/dev/null && pwd -P) || return 0
       case ${dir##*/} in
         bin)
           __agent_interface_has_desktop_marker "$dir/../INSTALLER" && return 0

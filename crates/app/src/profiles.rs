@@ -70,6 +70,8 @@ pub struct Client {
     executable: PathBuf,
     directory: PathBuf,
     environment: Vec<(OsString, OsString)>,
+    #[cfg(test)]
+    test_machine_id: Option<String>,
 }
 
 impl Client {
@@ -88,6 +90,8 @@ impl Client {
             executable,
             directory: std::env::current_dir().map_err(|_| Error::Unavailable)?,
             environment,
+            #[cfg(test)]
+            test_machine_id: Some("test-machine-default".into()),
         })
     }
 
@@ -103,7 +107,16 @@ impl Client {
             executable,
             directory,
             environment,
+            test_machine_id: Some("test-machine-default".into()),
         }
+    }
+
+    /// Override (or disable with `None`) the test-only fallback machine identity
+    /// used when no real `service.sock` is listening in unit tests.
+    #[cfg(test)]
+    pub(crate) fn with_test_machine_id(mut self, id: Option<String>) -> Self {
+        self.test_machine_id = id;
+        self
     }
 
     /// The same provider with a new PATH, such as after an agent tool was
@@ -122,11 +135,12 @@ impl Client {
         }
     }
 
-    /// Stable digest identifying the Agent Interface Core data root targeted
-    /// by this captured environment (`AGENT_INTERFACE_CORE_DIR`, else
-    /// `XDG_DATA_HOME/agent-interface-core`, else `HOME/.local/share/agent-interface-core`).
-    /// Used to bind durable lifecycle recovery records to the original Core
-    /// installation without storing raw environment paths in checkpoints.
+    /// Stable digest identifying both the physical Agent Interface Core data
+    /// root (`AGENT_INTERFACE_CORE_DIR`, else `XDG_DATA_HOME/agent-interface-core`,
+    /// else `HOME/.local/share/agent-interface-core`) and Core's persistent
+    /// `machine.id` from `GET /api/machine` on `service.sock`. Fails closed on
+    /// ambiguous/non-plain paths or when Core's persistent identity cannot be
+    /// verified, without storing raw environment paths in checkpoints.
     pub(crate) fn core_installation_id(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
         use std::os::unix::ffi::OsStrExt;
@@ -141,10 +155,19 @@ impl Client {
         let core_dir = abs("AGENT_INTERFACE_CORE_DIR")
             .or_else(|| abs("XDG_DATA_HOME").map(|dir| dir.join("agent-interface-core")))
             .or_else(|| abs("HOME").map(|dir| dir.join(".local/share/agent-interface-core")))?;
-        let canonical = canonicalize_best_effort(&core_dir);
+        let canonical = resolve_core_dir(&core_dir)?;
+        let machine_id = match agent_interface_roster::joining::Machine::at(&canonical).machine_id()
+        {
+            Ok(id) => id,
+            #[cfg(test)]
+            Err(_) if !canonical.join("service.sock").exists() => self.test_machine_id.clone()?,
+            Err(_) => return None,
+        };
         let mut digest = Sha256::new();
         digest.update(b"agent-interface-core\0");
         digest.update(canonical.as_os_str().as_bytes());
+        digest.update(b"\0");
+        digest.update(machine_id.as_bytes());
         Some(
             digest
                 .finalize()
@@ -407,37 +430,37 @@ impl Drop for Invocation {
     }
 }
 
-fn canonicalize_best_effort(path: &std::path::Path) -> PathBuf {
-    use std::path::Component;
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
+/// Resolve `path` to its physical location without collapsing `..` before
+/// symlink resolution: walk upward only across missing plain `Normal`
+/// components, canonicalize the nearest existing ancestor, then append the
+/// missing tail. Any ambiguous path (such as `..` in a missing tail) returns `None`.
+fn resolve_core_dir(path: &std::path::Path) -> Option<PathBuf> {
+    use std::{io, path::Component};
+    if !path.is_absolute() {
+        return None;
     }
-    let mut tail = Vec::new();
-    let mut cursor = normalized.as_path();
-    loop {
-        if let Ok(resolved) = std::fs::canonicalize(cursor) {
-            let mut full = resolved;
-            for part in tail.into_iter().rev() {
-                full.push(part);
+    let mut rest = Vec::new();
+    let mut existing = path;
+    let resolved = loop {
+        match std::fs::canonicalize(existing) {
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.components().next_back()) {
+                    (Some(parent), Some(Component::Normal(name))) => {
+                        rest.push(name);
+                        existing = parent;
+                    }
+                    _ => return None,
+                }
             }
-            return full;
+            Err(_) => return None,
         }
-        let Some(name) = cursor.file_name() else {
-            return normalized;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cursor.parent() else {
-            return normalized;
-        };
-        cursor = parent;
-    }
+    };
+    Some(
+        rest.into_iter()
+            .rev()
+            .fold(resolved, |acc, name| acc.join(name)),
+    )
 }
 
 fn controller_key(domain: &str, request_id: &str) -> String {

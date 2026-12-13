@@ -47,6 +47,7 @@ impl Stub {
                 ("ROOT".into(), directory.as_os_str().into()),
                 ("CAPTURE".into(), directory.join("calls").into_os_string()),
             ],
+            test_machine_id: Some("test-machine-default".into()),
         };
         let journal = directory.join("journal");
         Self {

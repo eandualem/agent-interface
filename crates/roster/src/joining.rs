@@ -115,10 +115,53 @@ impl Machine {
     }
 
     /// The service of the Core folder `folder`.
-    fn at(folder: &Path) -> Self {
+    pub fn at(folder: &Path) -> Self {
         Self {
             socket: folder.join("service.sock"),
         }
+    }
+
+    /// Read this Core installation's persistent machine identity from
+    /// `GET /api/machine` on `service.sock`.
+    pub fn machine_id(&self) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct MachineReply {
+            machine: MachineField,
+        }
+        #[derive(Deserialize)]
+        struct MachineField {
+            id: String,
+        }
+        let response = local::service_response(
+            self.socket()?,
+            "/api/machine",
+            crate::RESPONSE_LIMIT,
+            Duration::from_secs(3),
+        )
+        .map_err(|status| match status {
+            Some(403) => Error::Forbidden,
+            Some(status) => Error::Refused(status),
+            None => Error::Unavailable,
+        })?;
+        if response.status != 200 {
+            return Err(match response.status {
+                403 => Error::Forbidden,
+                status => Error::Refused(status),
+            });
+        }
+        let reply: MachineReply =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        if reply.machine.id.is_empty()
+            || reply.machine.id.len() > 128
+            || !reply
+                .machine
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(reply.machine.id)
     }
 
     /// Follow every join of this machine's service until `live` is false,

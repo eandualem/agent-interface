@@ -271,4 +271,102 @@ fn pre_cutover_and_other_installation_records_cannot_be_replayed_and_can_be_forg
         Err(Error::Historical)
     );
     assert_eq!(fixture.calls(), "");
+
+    // 3. Reinitializing Core at the EXACT same path with a new persistent
+    // machine identity must invalidate replay of unfinished requests.
+    let same_path_new_registry = fixture
+        .client
+        .clone()
+        .with_test_machine_id(Some("reinitialized-machine-id-9999".into()));
+    let reinit_controller = Controller::new(
+        journal::Journal::open(&fixture.journal).unwrap(),
+        &same_path_new_registry,
+    );
+    let after_reinit = reinit_controller.read(&current.key).unwrap();
+    assert!(after_reinit.historical);
+    assert_eq!(
+        reinit_controller.submit(&current.key, &|| true),
+        Err(Error::Historical)
+    );
+    assert_eq!(
+        reinit_controller.retry(&current.key, &|| true),
+        Err(Error::Historical)
+    );
+    assert_eq!(fixture.calls(), "");
+}
+
+#[test]
+fn symlink_dotdot_core_paths_do_not_collide_and_service_sock_binds_machine_id() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let other_sub = base.join("other/subdir");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&other_sub).unwrap();
+    std::os::unix::fs::symlink(&other_sub, data.join("link")).unwrap();
+
+    // /data/link/../core points to /other/core, NOT /data/core!
+    let client_for = |core_dir: std::path::PathBuf| {
+        Client::for_test(
+            base.join("provider"),
+            base.clone(),
+            vec![("AGENT_INTERFACE_CORE_DIR".into(), core_dir.into_os_string())],
+        )
+    };
+    let via_symlink = client_for(data.join("link/../core")).core_installation_id();
+    let plain_data = client_for(data.join("core")).core_installation_id();
+    let real_other = client_for(base.join("other/core")).core_installation_id();
+    assert_ne!(via_symlink, plain_data);
+    assert_eq!(via_symlink, real_other);
+
+    // Ambiguous `..` inside a non-existent tail fails closed.
+    let ambiguous = client_for(data.join("missing/../core")).core_installation_id();
+    assert_eq!(ambiguous, None);
+
+    // Real service.sock GET /api/machine verification (no test fallback).
+    let core_dir = base.join("live-core");
+    fs::create_dir_all(&core_dir).unwrap();
+    fs::set_permissions(&core_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let sock_path = core_dir.join("service.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let serve_once = |machine_id: &'static str, listener: &UnixListener| {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let body = format!(
+            r#"{{"protocol_version":2,"core_version":"0.5.0","instance_id":"inst-1","machine":{{"id":"{machine_id}","name":"host"}}}}"#
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    };
+
+    let server = std::thread::spawn(move || {
+        serve_once(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            &listener,
+        );
+        serve_once(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            &listener,
+        );
+    });
+
+    let live_client = client_for(core_dir).with_test_machine_id(None);
+    let id_a = live_client
+        .core_installation_id()
+        .expect("first machine_id");
+    let id_b = live_client
+        .core_installation_id()
+        .expect("second machine_id");
+    server.join().unwrap();
+    assert_ne!(id_a, id_b);
 }

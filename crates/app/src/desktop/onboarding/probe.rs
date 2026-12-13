@@ -184,6 +184,9 @@ fn is_legacy_desktop_binary(resolved: &Path) -> bool {
 }
 
 fn not_desktop(candidate: &Path, self_exe: Option<&Path>) -> bool {
+    if !candidate.is_absolute() {
+        return false;
+    }
     let Ok(resolved) = std::fs::canonicalize(candidate) else {
         return false;
     };

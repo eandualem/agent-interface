@@ -39,18 +39,17 @@ const WATCH: Duration = Duration::from_secs(4);
 const SERVICE_WAIT: Duration = Duration::from_secs(30);
 const SERVICE_POLL: Duration = Duration::from_secs(1);
 
-/// Whether this launch opens with first run: only a completed setup skips it.
-/// Existing libraries and preferences may predate first run and do not
-/// establish that it was completed.
+/// Whether this launch opens with first run: only a completed setup with no
+/// unfinished resumed profile skips it.
 pub fn first_run(preferences: &Settings) -> bool {
-    !preferences.setup_done
+    !preferences.setup_done || preferences.setup_profile.is_some()
 }
 
 /// Whether an existing user upgraded from a pre-0.5.0 release (`setup_done` is
-/// already true, but Agent Interface Core setup has not yet completed or been
-/// verified running).
+/// already true, no unfinished setup profile is pending, and Agent Interface
+/// Core setup has not yet completed or been verified running).
 pub fn needs_core_setup(preferences: &Settings) -> bool {
-    preferences.setup_done && !preferences.setup_core
+    preferences.setup_done && !preferences.setup_core && preferences.setup_profile.is_none()
 }
 
 /// What a pre-0.5.0 upgrade check should do once [`Probe::run`] finishes.
@@ -58,16 +57,21 @@ pub fn needs_core_setup(preferences: &Settings) -> bool {
 pub(super) enum CoreUpgradeAction {
     /// Agent Interface Core is already serving a profile: record completion silently.
     AlreadyRunning,
-    /// Agent Interface Core CLI is installed but not yet initialized/serving: open setup.
+    /// Agent Interface Core CLI is installed and usable, or setup is already in
+    /// progress, so open the setup flow.
     StartSetup,
-    /// No Core CLI installed (e.g. terminal-only or `--archive` install): leave workspace alone.
+    /// No usable Core CLI installed (e.g. terminal-only or `--archive` install):
+    /// leave the workspace alone.
     Skip,
 }
 
-pub(super) fn core_upgrade_action(probe: &Probe) -> CoreUpgradeAction {
+pub(super) fn core_upgrade_action(probe: &Probe, has_pending_setup: bool) -> CoreUpgradeAction {
+    if has_pending_setup {
+        return CoreUpgradeAction::StartSetup;
+    }
     if probe.core == Core::Running {
         CoreUpgradeAction::AlreadyRunning
-    } else if probe.path("agent-interface").is_some() {
+    } else if probe.client().is_some() {
         CoreUpgradeAction::StartSetup
     } else {
         CoreUpgradeAction::Skip
@@ -574,9 +578,9 @@ impl Onboarding {
         let Service::Failed(reason) = &self.service else {
             return None;
         };
-        // Nothing failed without Agent Interface Core: terminals are the way on,
-        // and checking again finds it once it is installed.
-        if probe.path("agent-interface").is_none() {
+        // Nothing failed without a usable Agent Interface Core CLI: terminals
+        // are the way on, and checking again finds it once it is installed.
+        if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
         let outdated = match &probe.core {
@@ -634,7 +638,7 @@ impl Onboarding {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if probe.path("agent-interface").is_none() {
+        if probe.client().is_none() {
             self.service =
                 Service::Failed("Agent Interface Core isn't installed on this computer.".into());
             return;
@@ -1526,6 +1530,12 @@ mod tests {
         );
         preferences.setup_core = true;
         assert!(!needs_core_setup(&preferences));
+        // An interrupted upgrade setup with a saved setup_profile must resume
+        // via first_run rather than being silently marked complete.
+        preferences.setup_core = false;
+        preferences.setup_profile = Some("prof-interrupted".into());
+        assert!(first_run(&preferences));
+        assert!(!needs_core_setup(&preferences));
     }
 
     #[test]
@@ -1540,8 +1550,13 @@ mod tests {
             Core::Running,
         );
         assert_eq!(
-            core_upgrade_action(&running),
+            core_upgrade_action(&running, false),
             CoreUpgradeAction::AlreadyRunning
+        );
+        // Pending setup takes precedence even when Core is already running.
+        assert_eq!(
+            core_upgrade_action(&running, true),
+            CoreUpgradeAction::StartSetup
         );
 
         for unready in [
@@ -1560,8 +1575,23 @@ mod tests {
                 Some(PathBuf::from("/usr/bin/tmux")),
                 unready,
             );
-            assert_eq!(core_upgrade_action(&probe), CoreUpgradeAction::StartSetup);
+            assert_eq!(
+                core_upgrade_action(&probe, false),
+                CoreUpgradeAction::StartSetup
+            );
         }
+
+        // A relative Core path cannot build a Client and must not trap onboarding.
+        let relative = Probe::for_test(
+            ".",
+            vec![("agent-interface", PathBuf::from("./agent-interface"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::NotSetUp,
+        );
+        assert_eq!(
+            core_upgrade_action(&relative, false),
+            CoreUpgradeAction::Skip
+        );
 
         let absent = Probe::for_test(
             "/usr/bin",
@@ -1569,7 +1599,7 @@ mod tests {
             Some(PathBuf::from("/usr/bin/tmux")),
             Core::NotSetUp,
         );
-        assert_eq!(core_upgrade_action(&absent), CoreUpgradeAction::Skip);
+        assert_eq!(core_upgrade_action(&absent, false), CoreUpgradeAction::Skip);
     }
 
     #[gpui::test]

@@ -29,11 +29,29 @@ function __agent_interface_is_desktop --argument-names p
     end
     if test "$base" = agent-interface
         set -l dir (string replace -r '/[^/]*$' '' -- "$p")
-        set -l parent (string replace -r '.*/' '' -- "$dir")
+        if test "$dir" = "$p"
+            set dir .
+        else if test -z "$dir"
+            set dir /
+        end
+        set -l phys
+        if type -q path
+            set phys (path resolve -- "$dir" 2>/dev/null)
+            or return 0
+        else
+            set -l prev "$PWD"
+            if cd -- "$dir" 2>/dev/null
+                set phys (pwd -P)
+                cd -- "$prev" 2>/dev/null
+            else
+                return 0
+            end
+        end
+        set -l parent (string replace -r '.*/' '' -- "$phys")
         if test "$parent" = bin
-            __agent_interface_has_desktop_marker "$dir/../INSTALLER"; and return 0
-        else if string match -q '*/Contents/MacOS' -- "$dir"
-            __agent_interface_has_desktop_marker "$dir/../Resources/INSTALLER"; and return 0
+            __agent_interface_has_desktop_marker "$phys/../INSTALLER"; and return 0
+        else if string match -q '*/Contents/MacOS' -- "$phys"
+            __agent_interface_has_desktop_marker "$phys/../Resources/INSTALLER"; and return 0
         end
     end
     return 1
