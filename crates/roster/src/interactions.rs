@@ -3,7 +3,11 @@
 //! are separate. The client never reads the claiming inbox as history.
 
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 const LIMIT: usize = 4 * 1024 * 1024;
 const PAGES: usize = 20;
@@ -50,6 +54,7 @@ pub struct Snapshot {
     pub states: Option<StateSpanPage>,
     /// Why state context is missing on this read.
     pub state_error: Option<Error>,
+    summary_at: Instant,
     client: Client,
 }
 
@@ -57,6 +62,11 @@ impl Snapshot {
     /// Full origin of the read.
     pub fn identity(&self) -> &crate::profiles::Identity {
         self.client.identity()
+    }
+
+    /// When `summary` was obtained from the provider (not when later pages finished).
+    pub fn summary_fetched_at(&self) -> Instant {
+        self.summary_at
     }
 
     /// Read retained detail with this snapshot's original connection.
@@ -96,21 +106,22 @@ impl Client {
     }
 
     /// Read only the bounded summary for a window (used for lightweight quiet-poll probing).
-    pub fn read_summary(&self, since: &str, until: &str) -> Result<Summary, Error> {
+    pub fn read_summary(&self, since: &str, until: &str) -> Result<(Summary, Instant), Error> {
         let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
-        fetch_summary(self, &bounds)
+        let summary = fetch_summary(self, &bounds)?;
+        Ok((summary, Instant::now()))
     }
 
     /// Read the first page of bounded history and observed state spans,
-    /// reusing `reuse_summary` (and its snapshot token) when provided for an
-    /// agent read on the same window. Falls back to a fresh summary if the
-    /// reused snapshot is rejected by the provider.
+    /// reusing `reuse_summary` (and its snapshot token + original fetch time)
+    /// when provided for an agent read on the same window. Falls back to a
+    /// fresh summary if the reused snapshot is rejected by the provider.
     pub fn read_first_page(
         &self,
         since: &str,
         until: &str,
         agent: Option<&str>,
-        reuse_summary: Option<&Summary>,
+        reuse_summary: Option<(&Summary, Instant)>,
     ) -> Result<Snapshot, Error> {
         read_first_page_using(self, since, until, agent, reuse_summary)
     }
@@ -193,7 +204,7 @@ fn decoded<T: serde::de::DeserializeOwned + Versioned>(
 }
 
 fn parse<T: serde::de::DeserializeOwned + Versioned>(body: &[u8]) -> Result<T, Error> {
-    if body.len() > LIMIT || !crate::within_depth(body) {
+    if body.len() > LIMIT || !crate::views::is_json_object(body) || !crate::within_depth(body) {
         return Err(Error::Unreadable);
     }
     let decoded: T = serde_json::from_slice(body).map_err(|_| Error::Unreadable)?;
@@ -409,6 +420,7 @@ fn read_using(
 ) -> Result<Snapshot, Error> {
     let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
     let summary = fetch_summary(client, &bounds)?;
+    let summary_at = Instant::now();
     let history = if let Some(agent) = agent {
         let first = fetch_history_first_page(client, &bounds, agent, &summary.snapshot)?;
         Some(drain_history_pages(
@@ -428,6 +440,7 @@ fn read_using(
         history,
         states,
         state_error,
+        summary_at,
         client: client.clone(),
     })
 }
@@ -440,10 +453,10 @@ fn read_first_page_using(
     since: &str,
     until: &str,
     agent: Option<&str>,
-    reuse_summary: Option<&Summary>,
+    reuse_summary: Option<(&Summary, Instant)>,
 ) -> Result<Snapshot, Error> {
     let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
-    if let (Some(agent), Some(reused)) = (agent, reuse_summary) {
+    if let (Some(agent), Some((reused, reused_at))) = (agent, reuse_summary) {
         let (history_res, states_res) = std::thread::scope(|scope| {
             let states_handle =
                 scope.spawn(|| fetch_state_spans_first_page(client, &bounds, Some(agent)));
@@ -464,6 +477,7 @@ fn read_first_page_using(
                     history: Some(history),
                     states,
                     state_error,
+                    summary_at: reused_at,
                     client: client.clone(),
                 });
             }
@@ -472,6 +486,7 @@ fn read_first_page_using(
             Err(error @ (Error::Forbidden | Error::Connection(_))) => return Err(error),
             Err(_) => {
                 let summary = fetch_summary(client, &bounds)?;
+                let summary_at = Instant::now();
                 let history = fetch_history_first_page(client, &bounds, agent, &summary.snapshot)?;
                 let (states, state_error) = classify_state_result(states_res)?;
                 return Ok(Snapshot {
@@ -479,17 +494,19 @@ fn read_first_page_using(
                     history: Some(history),
                     states,
                     state_error,
+                    summary_at,
                     client: client.clone(),
                 });
             }
         }
     }
 
-    let (summary_res, states_res) = std::thread::scope(|scope| {
+    let ((summary_res, summary_at), states_res) = std::thread::scope(|scope| {
         let states_handle = scope.spawn(|| fetch_state_spans_first_page(client, &bounds, agent));
         let summary_res = fetch_summary(client, &bounds);
+        let summary_at = Instant::now();
         let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
-        (summary_res, states_res)
+        ((summary_res, summary_at), states_res)
     });
     if let Some(refusal) = binding_refusal(&summary_res).or_else(|| binding_refusal(&states_res)) {
         return Err(refusal);
@@ -511,6 +528,7 @@ fn read_first_page_using(
         history,
         states,
         state_error,
+        summary_at,
         client: client.clone(),
     })
 }
@@ -546,19 +564,27 @@ fn continue_snapshot_using(
     } else {
         None
     };
+    let refused = AtomicBool::new(false);
+    let active = || live() && !refused.load(Ordering::Relaxed);
     let (history_res, states_res) = std::thread::scope(|scope| {
         let states_handle = scope.spawn(|| {
-            states_page.map(|page| drain_state_span_pages(client, &bounds, agent, page, live))
+            states_page.map(|page| {
+                let res = drain_state_span_pages(client, &bounds, agent, page, &active);
+                if binding_refusal(&res).is_some() {
+                    refused.store(true, Ordering::Relaxed);
+                }
+                res
+            })
         });
         let history_res = match (history_page, agent) {
-            (Some(page), Some(agent)) => Some(drain_history_pages(
-                client,
-                &bounds,
-                agent,
-                &summary_snapshot,
-                page,
-                live,
-            )),
+            (Some(page), Some(agent)) => {
+                let res =
+                    drain_history_pages(client, &bounds, agent, &summary_snapshot, page, &active);
+                if binding_refusal(&res).is_some() {
+                    refused.store(true, Ordering::Relaxed);
+                }
+                Some(res)
+            }
             (page, _) => page.map(Ok),
         };
         let states_res = states_handle
@@ -620,19 +646,31 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
     if item.id != id {
         return Err(Error::Unreadable);
     }
+    let refused = AtomicBool::new(false);
     let drain_attempts = |mut attempts: AttemptPage| -> Result<AttemptPage, Error> {
         let mut cursors = HashSet::new();
         for _ in 1..PAGES {
+            if refused.load(Ordering::Relaxed) {
+                return Ok(attempts);
+            }
             let Some(cursor) = attempts.next_cursor.take() else {
                 break;
             };
             if !cursors.insert(cursor.clone()) {
                 return Err(Error::Unreadable);
             }
-            let page: AttemptPage = client.get(
+            let page: AttemptPage = match client.get(
                 &format!("{path}/attempts?limit=200&cursor={}", quote(&cursor)?),
                 true,
-            )?;
+            ) {
+                Ok(page) => page,
+                Err(error) => {
+                    if is_binding_refusal(&error) {
+                        refused.store(true, Ordering::Relaxed);
+                    }
+                    return Err(error);
+                }
+            };
             if page.items.len() > 200 {
                 return Err(Error::Unreadable);
             }
@@ -644,16 +682,27 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
     let drain_events = |mut lifecycle: EventPage| -> Result<EventPage, Error> {
         let mut cursors = HashSet::new();
         for _ in 1..PAGES {
+            if refused.load(Ordering::Relaxed) {
+                return Ok(lifecycle);
+            }
             let Some(cursor) = lifecycle.next_cursor.take() else {
                 break;
             };
             if !cursors.insert(cursor.clone()) {
                 return Err(Error::Unreadable);
             }
-            let page: EventPage = client.get(
+            let page: EventPage = match client.get(
                 &format!("{path}/events?limit=200&cursor={}", quote(&cursor)?),
                 true,
-            )?;
+            ) {
+                Ok(page) => page,
+                Err(error) => {
+                    if is_binding_refusal(&error) {
+                        refused.store(true, Ordering::Relaxed);
+                    }
+                    return Err(error);
+                }
+            };
             if page.items.len() > 200 {
                 return Err(Error::Unreadable);
             }
@@ -1299,6 +1348,22 @@ mod tests {
         assert!(summary.items[1].latest.is_none());
         assert!(parse::<Summary>(b"{\"schema_version\":2}").is_err());
         assert!(parse::<Interaction>(b"{}").is_err());
+        // Positional JSON array envelopes must be rejected for every interaction type.
+        assert_eq!(parse::<AttemptPage>(b"[1,[],null]"), Err(Error::Unreadable));
+        assert_eq!(parse::<EventPage>(b"[1,[],null]"), Err(Error::Unreadable));
+        assert_eq!(
+            parse::<Summary>(b"[1,[],\"s\",{},false]"),
+            Err(Error::Unreadable)
+        );
+        assert_eq!(
+            parse::<InteractionPage>(b"[1,[],null,\"s\",{}]"),
+            Err(Error::Unreadable)
+        );
+        assert_eq!(
+            parse::<StateSpanPage>(b"[1,[],{},\"s\",null]"),
+            Err(Error::Unreadable)
+        );
+        assert_eq!(parse::<Interaction>(b"[]"), Err(Error::Unreadable));
         assert!(quote("unsafe\ncursor").is_err());
         assert_eq!(quote("a+b/c=").unwrap(), "a%2Bb%2Fc%3D");
         assert!(id_path("../inbox").is_err());
@@ -1448,7 +1513,7 @@ mod tests {
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
-                Some(&summary),
+                Some((&summary, Instant::now())),
             )
             .unwrap();
         assert_eq!(first.summary, summary);
@@ -1518,7 +1583,7 @@ mod tests {
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
-                Some(&summary),
+                Some((&summary, Instant::now())),
             )
             .unwrap_err();
         assert_eq!(

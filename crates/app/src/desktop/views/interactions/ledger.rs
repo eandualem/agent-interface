@@ -122,11 +122,14 @@ pub(super) fn build(
                     .map(|event| event.index)
                     .collect();
                 let key = ordered[end - 1].id.clone();
+                let is_expanded = ordered[cursor..end]
+                    .iter()
+                    .any(|event| expanded.contains(&event.id));
                 units.push(Unit {
                     row: Row::Burst {
-                        key: key.clone(),
+                        key,
                         members: members.clone(),
-                        expanded: expanded.contains(&key),
+                        expanded: is_expanded,
                     },
                     top: first.at.max(lo),
                     bottom: ordered[end - 1].at.max(lo),

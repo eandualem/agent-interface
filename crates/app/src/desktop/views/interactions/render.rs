@@ -1085,6 +1085,10 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     let newest = epoch(&view.items()[members[0]].accepted_at);
                     let oldest =
                         epoch(&view.items()[*members.last().expect("burst members")].accepted_at);
+                    let member_ids: Vec<String> = members
+                        .iter()
+                        .map(|&idx| view.items()[idx].id.clone())
+                        .collect();
                     let selected = selected_index.is_some_and(|idx| members.contains(&idx));
                     ui::interaction_row(SharedString::from(format!("burst-{key}")), selected, false)
                         .h(px(t.size.interaction_burst_row))
@@ -1150,7 +1154,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                                 .into_any_element()
                         })
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            v.toggle_expanded(key.clone(), cx);
+                            v.toggle_expanded(key.clone(), member_ids.clone(), cx);
                         }))
                         .into_any_element()
                 }

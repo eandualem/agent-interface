@@ -59,7 +59,11 @@ impl Source {
         self.connection().identity() == snapshot.identity()
     }
 
-    fn read_summary(&self, since: &str, until: &str) -> Result<api::Summary, Error> {
+    fn read_summary(
+        &self,
+        since: &str,
+        until: &str,
+    ) -> Result<(api::Summary, std::time::Instant), Error> {
         api::Client::new(self.connection().clone()).read_summary(since, until)
     }
 
@@ -68,7 +72,7 @@ impl Source {
         since: &str,
         until: &str,
         agent: Option<&str>,
-        reuse_summary: Option<&api::Summary>,
+        reuse_summary: Option<(&api::Summary, std::time::Instant)>,
     ) -> Result<Snapshot, Error> {
         api::Client::new(self.connection().clone()).read_first_page(
             since,
@@ -565,18 +569,25 @@ impl Interactions {
         if self.reading || self.is_continuing() {
             return;
         }
+        // When an earlier progressive load failed to finish its later pages,
+        // retry continuation from the retained first page and original snapshot
+        // token so newer messages can never be silently inserted into it.
+        if self.incomplete_history
+            && let Some(seed) = self.snapshot.clone()
+        {
+            self.spawn_continue(self.generation, self.window, seed, cx);
+            return;
+        }
         self.reading = true;
         let generation = self.generation;
         let live_generation = Arc::clone(&self.live_generation);
         let agent = self.agent.clone();
-        // When an earlier progressive load failed to finish its later pages,
-        // complete the original frozen window first before advancing to now().
-        let requested = if self.snapshot.is_some() && !self.incomplete_history {
+        let requested = if self.snapshot.is_some() {
             self.window.at(now() as f64)
         } else {
             self.window
         };
-        let reused_entry = if std::mem::take(&mut self.reuse_summary)
+        let reuse_summary = if std::mem::take(&mut self.reuse_summary)
             && agent.is_some()
             && self.snapshot.is_none()
             && let Some((w, at)) = self.roster_at
@@ -586,13 +597,6 @@ impl Interactions {
             self.roster.clone().map(|summary| (summary, at))
         } else {
             None
-        };
-        let (reuse_summary, reused_meta) = match reused_entry {
-            Some((summary, at)) => {
-                let snap = summary.snapshot.clone();
-                (Some(summary), Some((snap, at)))
-            }
-            None => (None, None),
         };
         let frozen = self.snapshot.as_ref().map(|snapshot| {
             (
@@ -605,20 +609,24 @@ impl Interactions {
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
             let live = || live_generation.load(Ordering::Relaxed) == generation;
-            let read_first = |period: TimeWindow, reuse: Option<&api::Summary>| {
-                source.read_first_page(
-                    &stamp(period.start),
-                    &stamp(period.end),
-                    agent.as_deref(),
-                    reuse,
-                )
-            };
+            let read_first =
+                |period: TimeWindow, reuse: Option<(&api::Summary, std::time::Instant)>| {
+                    if !live() {
+                        return Err(Error::Unavailable);
+                    }
+                    source.read_first_page(
+                        &stamp(period.start),
+                        &stamp(period.end),
+                        agent.as_deref(),
+                        reuse,
+                    )
+                };
             let read_complete =
-                |period: TimeWindow,
-                 reuse: Option<&api::Summary>,
-                 summary_at: Option<std::time::Instant>| {
+                |period: TimeWindow, reuse: Option<(&api::Summary, std::time::Instant)>| {
                     let first = read_first(period, reuse)?;
-                    let fetched_at = summary_at.unwrap_or_else(std::time::Instant::now);
+                    if !live() {
+                        return Err(Error::Unavailable);
+                    }
                     let full = source.continue_snapshot_while(
                         &stamp(period.start),
                         &stamp(period.end),
@@ -626,19 +634,24 @@ impl Interactions {
                         first,
                         &live,
                     )?;
-                    Ok((full, fetched_at))
+                    if !live() {
+                        return Err(Error::Unavailable);
+                    }
+                    Ok(full)
                 };
             if let Some((frozen_window, ids)) = frozen {
                 if frozen_window == requested {
-                    return read_complete(frozen_window, None, None).map(
-                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
-                    );
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
                 }
                 // Probe only the lightweight summary for `requested` first so
                 // quiet rolling polls never fetch and discard 20+20 pages of
                 // history and state spans before refreshing `frozen_window`.
-                let probe = source.read_summary(&stamp(requested.start), &stamp(requested.end))?;
-                let probe_at = std::time::Instant::now();
+                let (probe, probe_at) =
+                    source.read_summary(&stamp(requested.start), &stamp(requested.end))?;
+                if !live() {
+                    return Err(Error::Unavailable);
+                }
                 let probe_quiet = !probe.coverage.truncated
                     && match agent.as_deref() {
                         None => {
@@ -667,20 +680,18 @@ impl Interactions {
                 if probe_quiet {
                     // Preserve the displayed frozen window until new activity
                     // arrives, refreshing delivery and state evidence for it.
-                    return read_complete(frozen_window, None, None).map(
-                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
-                    );
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
                 }
-                let (latest, latest_at) = read_complete(requested, Some(&probe), Some(probe_at))?;
+                let latest = read_complete(requested, Some((&probe, probe_at)))?;
                 if snapshot_message_ids(&latest).all(|id| ids.contains(id)) {
-                    return read_complete(frozen_window, None, None).map(
-                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
-                    );
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
                 }
-                return Ok((latest, requested, false, latest_at));
+                return Ok((latest, requested, false));
             }
-            let first = read_first(requested, reuse_summary.as_ref())?;
-            let fetched_at = std::time::Instant::now();
+            let reuse_ref = reuse_summary.as_ref().map(|(summary, at)| (summary, *at));
+            let first = read_first(requested, reuse_ref)?;
             let has_more = first
                 .history
                 .as_ref()
@@ -689,7 +700,7 @@ impl Interactions {
                     .states
                     .as_ref()
                     .is_some_and(|page| page.next_cursor.is_some());
-            Ok((first, requested, has_more, fetched_at))
+            Ok((first, requested, has_more))
         });
         cx.spawn(async move |this, cx| {
             let result = worker.await;
@@ -708,7 +719,7 @@ impl Interactions {
                 let mut accepted_ok = false;
                 let mut continue_from: Option<(Snapshot, TimeWindow)> = None;
                 match result {
-                    Ok((mut fresh, requested, has_more, fetched_at)) => {
+                    Ok((mut fresh, requested, has_more)) => {
                         if !this.source.accepts(&fresh) {
                             this.error = Some(Error::Unavailable);
                             if this.shown && this.visible.get() {
@@ -723,12 +734,9 @@ impl Interactions {
                                 .as_ref()
                                 .and_then(|previous| previous.states.clone());
                         }
-                        let summary_at = match &reused_meta {
-                            Some((snap, at)) if snap == &fresh.summary.snapshot => *at,
-                            _ => fetched_at,
-                        };
+                        let summary_at = fresh.summary_fetched_at();
                         let count = this.new_count(&fresh);
-                        if this.snapshot.is_some() && !this.incomplete_history && count > 0 {
+                        if this.snapshot.is_some() && count > 0 {
                             this.pending = Some((fresh, requested, count, summary_at));
                         } else {
                             this.reconcile_selected(&fresh, cx);
@@ -863,10 +871,14 @@ impl Interactions {
             self.snapshot = Some(snapshot);
             self.snapshot_at = Some((window, at));
             self.incomplete_history = false;
+            self.error = None;
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.window = window;
             if let Some(id) = selected {
                 self.load_detail(id, cx);
+            }
+            if self.agent.is_none() && self.split() {
+                self.auto_select_split(cx);
             }
             // Keep scroll and the opened record untouched.
             cx.notify();
@@ -1322,8 +1334,12 @@ impl Interactions {
         }
     }
 
-    fn toggle_expanded(&mut self, key: String, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&key) {
+    fn toggle_expanded(&mut self, key: String, member_ids: Vec<String>, cx: &mut Context<Self>) {
+        let mut removed = self.expanded.remove(&key);
+        for id in &member_ids {
+            removed |= self.expanded.remove(id);
+        }
+        if !removed {
             self.expanded.insert(key);
         }
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
