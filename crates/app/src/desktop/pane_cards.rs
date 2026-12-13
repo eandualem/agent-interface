@@ -111,7 +111,10 @@ pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], C
 pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
     let (rows, colour) = cli_mark_spec(runtime)?;
     let scale = display_scale.max(1.0);
-    let cell = px(((tokens().size.icon / 10.0) * scale).round().max(1.0) / scale);
+    // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
+    // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
+    let raw = (tokens().size.icon / 10.0) * scale;
+    let cell = px((raw - 0.5).ceil().max(1.0) / scale);
     let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
     let fallback = colors().text;
     Some(

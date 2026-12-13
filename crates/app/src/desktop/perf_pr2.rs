@@ -270,6 +270,22 @@ fn turning_arc_culls_offscreen_and_hidden_window_spinners() {
             "visible working agents should register with the arc clock"
         );
 
+        // With WindowVisibility::Hidden, drawing must not register any view with the arc clock.
+        super::components::cards::clear_arc_views();
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        draw_frame(&mut vcx, true);
+        assert_eq!(
+            super::components::cards::pending_arc_view_count(),
+            0,
+            "hidden window must not schedule arc ticks"
+        );
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        draw_frame(&mut vcx, true);
+        assert!(
+            super::components::cards::pending_arc_view_count() >= 1,
+            "restoring window visibility must resume arc clock registration"
+        );
+
         // With reduced motion enabled, drawing must not register any view with the arc clock.
         super::components::cards::clear_arc_views();
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -414,19 +430,67 @@ fn window_hidden_pauses_live_terminal_without_ignore_size_and_allows_layout_hide
 }
 
 #[test]
-fn cli_mark_canvas_snaps_cell_geometry_to_device_pixels() {
-    let icon_px = super::design::tokens().size.icon;
-    for scale in [1.0_f32, 2.0_f32] {
-        let snapped_cell = ((icon_px / 10.0) * scale).round().max(1.0) / scale;
-        let device_cell = (snapped_cell * scale).round();
-        // A 10-column logo like antigravity or codex snaps identically to 10 * device_cell.
-        let total_device_px = (snapped_cell * 10.0 * scale).round();
-        assert_eq!(
-            total_device_px,
-            device_cell * 10.0,
-            "scale {scale}: canvas width must match 10 device-snapped cells"
-        );
+fn cli_mark_canvas_matches_div_grid_layout_bounds() {
+    let mut cx = TestAppContext::single();
+    let canvas_bounds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let div_bounds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+    struct BoundsProbe {
+        use_canvas: bool,
+        out: std::rc::Rc<std::cell::RefCell<Vec<gpui::Size<gpui::Pixels>>>>,
     }
+    impl Render for BoundsProbe {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let scale = window.scale_factor();
+            self.out.borrow_mut().clear();
+            let mut row = div().flex().items_center().gap(px(4.0));
+            for runtime in ["claude", "antigravity", "opencode", "codex"] {
+                let mark = if self.use_canvas {
+                    cli_mark(runtime, scale).unwrap().into_any_element()
+                } else {
+                    cli_mark_div_grid_reference(runtime)
+                        .unwrap()
+                        .into_any_element()
+                };
+                let out = self.out.clone();
+                row = row.child(
+                    div().relative().child(mark).child(
+                        gpui::canvas(
+                            move |bounds, _, _| out.borrow_mut().push(bounds.size),
+                            |_, _, _, _| (),
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+                );
+            }
+            row
+        }
+    }
+
+    let w1 = cx.add_window(|_, _| BoundsProbe {
+        use_canvas: true,
+        out: canvas_bounds.clone(),
+    });
+    let mut vcx1 = gpui::VisualTestContext::from_window(w1.into(), &cx);
+    draw_frame(&mut vcx1, true);
+    let w2 = cx.add_window(|_, _| BoundsProbe {
+        use_canvas: false,
+        out: div_bounds.clone(),
+    });
+    let mut vcx2 = gpui::VisualTestContext::from_window(w2.into(), &cx);
+    draw_frame(&mut vcx2, true);
+
+    assert_eq!(canvas_bounds.borrow().len(), 4);
+    assert_eq!(
+        *canvas_bounds.borrow(),
+        *div_bounds.borrow(),
+        "canvas cli_mark layout bounds must match previous div-grid bounds"
+    );
+
+    w1.update(&mut vcx1, |_, w, _| w.remove_window()).unwrap();
+    w2.update(&mut vcx2, |_, w, _| w.remove_window()).unwrap();
+    vcx1.run_until_parked();
 }
 
 #[test]

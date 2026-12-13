@@ -1438,27 +1438,6 @@ fn work(
                 break;
             }
             if capture_unavailable && !window.ready() {
-                // If output arrived while hidden and was not published before
-                // a resize+exit prevented recapture, preserve the newest
-                // pre-resize screens as the fallback revealed frame.
-                if hidden_unpublished
-                    && state.update.is_none()
-                    && state.revealed.is_none()
-                    && !changed.is_empty()
-                {
-                    let mut spare = std::mem::take(&mut state.spare);
-                    drop(state);
-                    let fallback = window.copy_screens(changed.iter().copied(), &mut spare);
-                    state = shared.lock();
-                    state.spare.extend(spare);
-                    if let Ok(screens) = fallback {
-                        state.revealed = Some(Update {
-                            layout: published_layout(&window),
-                            screens,
-                        });
-                    }
-                    hidden_unpublished = false;
-                }
                 // The new geometry cannot be verified without another capture.
                 // Preserve the previous display and report transport failure.
                 changed.clear();
@@ -1582,7 +1561,7 @@ fn work(
                 || drained_since_publish < OUTPUT_DRAIN_BUDGET)
         {
             drain_buf.clear();
-            let budget = if state.update.is_some() {
+            let budget = if state.hidden || state.update.is_some() {
                 OUTPUT_DRAIN_BUDGET
             } else {
                 OUTPUT_DRAIN_BUDGET.saturating_sub(drained_since_publish)
@@ -1601,7 +1580,7 @@ fn work(
                 batch_bytes += len;
                 drain_buf.push((pane, bytes));
             }
-            if state.update.is_none() {
+            if !state.hidden && state.update.is_none() {
                 drained_since_publish = drained_since_publish.saturating_add(batch_bytes);
             }
             let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
@@ -1674,13 +1653,39 @@ fn work(
         {
             state.queue_head_seq += 1;
             state.queued = state.queued.saturating_sub(event.size());
+            let layout_event =
+                matches!(&event, Event::Layout(change) if change.window == window.layout.window);
+            let geometry_mutation =
+                layout_event || matches!(&event, Event::Geometry(value) if !window.holds(value));
+            let snapshot_before_resize =
+                state.hidden && hidden_unpublished && geometry_mutation && window.ready();
+            let mut pre_resize_spare = if snapshot_before_resize {
+                std::mem::take(&mut state.spare)
+            } else {
+                Vec::new()
+            };
             let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
             drop(state);
             if wake_reader {
                 shared.changed.notify_all();
             }
-            let layout_event =
-                matches!(&event, Event::Layout(change) if change.window == window.layout.window);
+            if snapshot_before_resize {
+                let ids: Vec<PaneId> = window.layout.panes.iter().map(|p| p.id).collect();
+                let snapshot = window.copy_screens(ids, &mut pre_resize_spare);
+                let mut state = shared.lock();
+                state.spare.extend(pre_resize_spare);
+                if let Ok(screens) = snapshot {
+                    if let Some(replaced) = state.revealed.replace(Update {
+                        layout: published_layout(&window),
+                        screens,
+                    }) {
+                        state
+                            .spare
+                            .extend(replaced.screens.into_iter().map(|(_, screen)| screen));
+                    }
+                    hidden_unpublished = false;
+                }
+            }
             let had_recovery = recovering.is_some();
             let result = apply(
                 event,
@@ -1717,7 +1722,7 @@ fn work(
                     }
                 }
             }
-            if state.hidden && !changed.is_empty() {
+            if state.hidden && !geometry_mutation && !changed.is_empty() {
                 hidden_unpublished = true;
             }
             if layout_event || missing_retired || (had_recovery && recovering.is_none()) {
