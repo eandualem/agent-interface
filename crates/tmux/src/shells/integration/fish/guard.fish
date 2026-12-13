@@ -5,9 +5,12 @@
 
 function __agent_interface_is_desktop --argument-names p
     set -l depth 0
-    while test -L "$p" -a $depth -lt 16
+    while test -L "$p"
+        if test $depth -ge 16
+            return 0
+        end
         set -l target (readlink "$p" 2>/dev/null)
-        or break
+        or return 0
         if string match -q '/*' -- "$target"
             set p "$target"
         else

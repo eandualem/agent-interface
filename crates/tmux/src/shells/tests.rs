@@ -405,16 +405,27 @@ fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
     std::fs::write(&core_cli, "#!/bin/sh\necho 'agent-interface 0.5.0'\n").unwrap();
     std::fs::set_permissions(&core_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let find_shell = |name: &str| -> Option<PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|path| {
+                path.metadata()
+                    .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+            })
+    };
+
     let both_paths = format!(
         "{}:{}:/usr/bin:/bin",
         first_dir.display(),
         second_dir.display()
     );
     let desktop_only_path = format!("{}:/usr/bin:/bin", first_dir.display());
+    // PATH with no `readlink` so symlink resolution fails closed.
+    let no_readlink_path = first_dir.display().to_string();
     let guard_sh = guard_root.join("guard.sh");
     let guard_fish = guard_root.join("fish/guard.fish");
 
-    let run_posix = |shell: &str, path: &str| {
+    let run_posix = |shell: &Path, path: &str| {
         Command::new(shell)
             .env_clear()
             .env("HOME", &home)
@@ -428,32 +439,37 @@ fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
     };
 
     // Bash is required; zsh is tested when installed on the host.
-    let mut posix_shells = vec!["bash"];
-    if Command::new("zsh").arg("--version").output().is_ok() {
-        posix_shells.push("zsh");
+    let mut posix_shells = vec![find_shell("bash").expect("bash on PATH")];
+    if let Some(zsh) = find_shell("zsh") {
+        posix_shells.push(zsh);
     }
     for shell in posix_shells {
-        let found = run_posix(shell, &both_paths);
+        let found = run_posix(&shell, &both_paths);
         assert!(
             found.status.success(),
-            "{shell} failed: {}",
+            "{} failed: {}",
+            shell.display(),
             String::from_utf8_lossy(&found.stderr)
         );
         assert_eq!(
             String::from_utf8_lossy(&found.stdout).trim(),
             core_cli.to_string_lossy(),
-            "{shell} should skip desktop symlink and pick later Core CLI"
+            "{} should skip desktop symlink and pick later Core CLI",
+            shell.display()
         );
-        let absent = run_posix(shell, &desktop_only_path);
-        assert!(
-            !absent.status.success() && absent.stdout.is_empty(),
-            "{shell} should return no Core CLI when only desktop symlink exists"
-        );
+        for path in [&desktop_only_path, &no_readlink_path] {
+            let absent = run_posix(&shell, path);
+            assert!(
+                !absent.status.success() && absent.stdout.is_empty(),
+                "{} should return no Core CLI for PATH={path}",
+                shell.display()
+            );
+        }
     }
 
-    if Command::new("fish").arg("--version").output().is_ok() {
+    if let Some(fish) = find_shell("fish") {
         let run_fish = |path: &str| {
-            Command::new("fish")
+            Command::new(&fish)
                 .env_clear()
                 .env("HOME", &home)
                 .env("PATH", path)
@@ -479,10 +495,12 @@ fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
             core_cli.to_string_lossy(),
             "fish should skip desktop symlink and pick later Core CLI"
         );
-        let absent = run_fish(&desktop_only_path);
-        assert!(
-            !absent.status.success() && absent.stdout.is_empty(),
-            "fish should return no Core CLI when only desktop symlink exists"
-        );
+        for path in [&desktop_only_path, &no_readlink_path] {
+            let absent = run_fish(path);
+            assert!(
+                !absent.status.success() && absent.stdout.is_empty(),
+                "fish should return no Core CLI for PATH={path}"
+            );
+        }
     }
 }

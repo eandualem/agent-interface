@@ -2277,13 +2277,16 @@ its manifest changed.
    it and puts Agent Interface Core in place, by the target's layout.
 
 Every archive holds `LICENSE` and `THIRD-PARTY-NOTICES` at its top level, and
-`install` refuses one without both. Before it writes the marker, `install`
-puts each text in Core's data folder (`$AGENT_INTERFACE_CORE_DIR`, else
-`$XDG_DATA_HOME/agent-interface-core`, else
-`~/.local/share/agent-interface-core`, each only when absolute), with mode
-0644, by a rename over any earlier copy from a temporary file in that folder.
-The texts are never written inside the bundle, whose signature would then no
-longer hold.
+`install` refuses one without both. The texts go in Core's data folder
+(`$AGENT_INTERFACE_CORE_DIR`, else `$XDG_DATA_HOME/agent-interface-core`, else
+`~/.local/share/agent-interface-core`, each only when absolute) with mode 0644.
+On a first installation, `install` refuses unmanaged `LICENSE` or
+`THIRD-PARTY-NOTICES` collisions first, writes the ownership marker recording
+the resolved data folder, and creates each text without clobbering existing
+files (rolling back newly created texts and removing the marker only if cleanup
+succeeds). On an owned upgrade, `install` replaces each text by a rename over
+its earlier copy before updating the marker. The texts are never written inside
+the bundle, whose signature would then no longer hold.
 
 Every folder these commands write into is made if it is missing, and the
 folder that holds it is synced, as is the folder above each one made with it,
@@ -2348,8 +2351,10 @@ order, `install`:
    0755), verifies `<Core folder>/bin` ownership/permissions, runs it there
    with `--version` to confirm it reports the release's version, and opens the
    directories it will sync;
-4. rechecks `~/Applications` is still the locked folder, writes the licence
-   texts, writes the ownership marker, and renames the staged CLI to
+4. rechecks `~/Applications` is still the locked folder, places the ownership
+   marker and licence texts (refusing unmanaged collisions and writing the
+   marker first on an initial install, or replacing texts before updating the
+   marker on an owned upgrade), and renames the staged CLI to
    `<Core folder>/bin/agent-interface`;
 5. renames any previous bundle aside, renames the new `Agent Interface Core.app`
    into place (restoring the previous bundle if the rename fails), renames a
@@ -2368,14 +2373,16 @@ installer says Agent Interface Core is not published yet.
 
 The installer replaces `~/.local/bin/agent-interface` only while its marker
 `~/.local/bin/.agent-interface-core` exists as a regular file starting with
-`agent-interface core 1` and the version placed, owned by this account with no
-group or other write. On macOS the marker also records the link, bundle, and
-program paths, and the installer owns them only while the link (if present)
-points to `<Core folder>/bin/agent-interface` and the bundle (if present) is a
-directory. An unmanaged program, link, or bundle at any destination leaves it
-untouched and refuses the Core install with exit status 4 (`status::EXISTING`)
-while keeping the desktop app installed. `--archive` installs only the given
-app archive, offline, and skips Agent Interface Core.
+`agent-interface core 1`, the version placed, and the resolved `share` data
+folder path (without line breaks), owned by this account with no group or other
+write. On macOS the marker also records the link, bundle, and program paths,
+and the installer owns them only while the link (if present) points to
+`<Core folder>/bin/agent-interface` and the bundle (if present) is a directory.
+An unmanaged program, link, bundle, or first-install licence file (or a changed
+or redirected `share` folder) leaves it untouched and refuses the Core install
+with exit status 4 (`status::EXISTING`) while keeping the desktop app
+installed. `--archive` installs only the given app archive, offline, and skips
+Agent Interface Core.
 
 
 ### Retained Sheets

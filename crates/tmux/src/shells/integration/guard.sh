@@ -6,8 +6,11 @@
 
 function __agent_interface_is_desktop {
   local p=$1 target depth=0
-  while [ -L "$p" ] && [ "$depth" -lt 16 ]; do
-    target=$(readlink "$p" 2>/dev/null) || break
+  while [ -L "$p" ]; do
+    if [ "$depth" -ge 16 ]; then
+      return 0
+    fi
+    target=$(readlink "$p" 2>/dev/null) || return 0
     case $target in
       /*) p=$target ;;
       *) p=${p%/*}/$target ;;

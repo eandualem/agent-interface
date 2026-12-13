@@ -143,7 +143,7 @@ impl Fixture {
                 places.program().display(),
                 places.bundle().display(),
                 places.launcher_program().display(),
-                places.share.display()
+                places.resolved_share().unwrap().display()
             )
         );
         assert_eq!(self.bin(), [MARKER, PROGRAM]);
@@ -385,7 +385,7 @@ fn a_release_is_put_in_place_by_a_rename() {
         fs::read_to_string(fixture.places.marker()).unwrap(),
         format!(
             "{MARKER_HEADER}\nversion 0.3.0\nshare {}\n",
-            fixture.places.share.display()
+            fixture.places.resolved_share().unwrap().display()
         )
     );
     assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
@@ -1238,4 +1238,75 @@ fn retry_succeeds_after_interrupted_first_install_with_partial_texts() {
     fs::remove_dir(fixture.places.program()).unwrap();
     let retry = fixture.release("0.2.0", &entries);
     assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));
+}
+
+#[test]
+fn redirected_core_dir_symlink_refuses_to_overwrite_unrelated_licences() {
+    let fixture = Fixture::new();
+    let dir_a = fixture.root.path().join("core-a");
+    let dir_b = fixture.root.path().join("core-b");
+    make_dir(&dir_a).unwrap();
+    make_dir(&dir_b).unwrap();
+    let unrelated = dir_b.join("LICENSE");
+    fs::write(&unrelated, b"unrelated project licence").unwrap();
+    let core_link = fixture.root.path().join("core-link");
+    symlink(&dir_a, &core_link).unwrap();
+
+    let places = Places::new(&fixture.places.home, &core_link);
+    let install_v1 = fixture.release("0.2.0", &good(&program("0.2.0")));
+    assert_eq!(
+        execute(&install_v1, Some(&fixture.key), &TEST_MINIMUM, &places),
+        Ok("0.2.0\n".to_owned())
+    );
+
+    // Redirect the symlink to another directory holding unrelated licence files.
+    fs::remove_file(&core_link).unwrap();
+    symlink(&dir_b, &core_link).unwrap();
+
+    let upgrade_v2 = fixture.release("0.3.0", &good(&program("0.3.0")));
+    for command in [
+        check(TARGET),
+        manifest_only(&upgrade_v2),
+        verify_only(&upgrade_v2),
+        upgrade_v2,
+    ] {
+        assert_eq!(
+            execute(&command, Some(&fixture.key), &TEST_MINIMUM, &places),
+            Err(Failure::Existing)
+        );
+    }
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated project licence");
+}
+
+#[test]
+fn linux_refuses_core_dir_with_embedded_newline() {
+    let fixture = Fixture::new();
+    let bad_dir = fixture.root.path().join("bad\ndir");
+    let places = Places::new(&fixture.places.home, &bad_dir);
+    let release = fixture.release("0.2.0", &good(&program("0.2.0")));
+    for command in [check(TARGET), release] {
+        let err = execute(&command, Some(&fixture.key), &TEST_MINIMUM, &places).unwrap_err();
+        assert_eq!(err.status(), status::FAILED, "{err}");
+    }
+}
+
+#[test]
+fn failed_rollback_cleanup_preserves_marker_so_retry_recovers() {
+    let fixture = Fixture::new();
+    make_dir(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.share).unwrap();
+    // Simulate a first install where marker + LICENSE were written, then cleanup
+    // cannot remove LICENSE because the share folder became read-only.
+    write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Program).unwrap();
+    let license = fixture.places.share.join("LICENSE");
+    fs::write(&license, b"partial").unwrap();
+    fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(!remove_texts(&fixture.places));
+    // Caller preserves marker when remove_texts returns false, so once the folder
+    // is writable again a retry completes cleanly instead of returning Failure::Existing.
+    assert!(fixture.places.marker().exists());
+    fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o755)).unwrap();
+    let retry = fixture.release("0.2.0", &good(&program("0.2.0")));
+    assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));
+    assert_eq!(fs::read(&license).unwrap(), b"MIT");
 }

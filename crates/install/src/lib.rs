@@ -332,19 +332,33 @@ impl Places {
         self.programs.join(PROGRAM)
     }
 
+    /// Resolved data directory recorded in the ownership marker, rejecting
+    /// embedded newlines that would corrupt the line-oriented marker format.
+    fn resolved_share(&self) -> Result<PathBuf, Failure> {
+        let resolved = resolve_path(&self.share)?;
+        if resolved.as_os_str().as_bytes().contains(&b'\n') {
+            return Err(Failure::failed(format_args!(
+                "{} cannot contain a line break; set AGENT_INTERFACE_CORE_DIR to another folder",
+                self.share.display()
+            )));
+        }
+        Ok(resolved)
+    }
+
     /// The marker's lines that name `layout`'s places, after its version.
-    fn marker_lines(&self, layout: Layout) -> Vec<Vec<u8>> {
+    fn marker_lines(&self, layout: Layout) -> Result<Vec<Vec<u8>>, Failure> {
         let line =
             |key: &str, path: PathBuf| [key.as_bytes(), path.as_os_str().as_bytes()].concat();
-        match layout {
-            Layout::Program => vec![line("share ", self.share.clone())],
+        let share = self.resolved_share()?;
+        Ok(match layout {
+            Layout::Program => vec![line("share ", share)],
             Layout::Launcher => vec![
                 line("link ", self.program()),
                 line("bundle ", self.bundle()),
                 line("program ", self.launcher_program()),
-                line("share ", self.share.clone()),
+                line("share ", share),
             ],
-        }
+        })
     }
 }
 
@@ -623,6 +637,8 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
     }
     if layout == Layout::Launcher {
         separate(places)?;
+    } else {
+        places.resolved_share()?;
     }
     let program = places.program();
     let found = exists(&program)?;
@@ -720,11 +736,15 @@ fn marked(places: &Places, own: u32) -> Result<Marked, Failure> {
                 .any(|key| line.starts_with(key))
         })
         .collect();
+    let expected = [
+        (Layout::Program, places.marker_lines(Layout::Program)?),
+        (Layout::Launcher, places.marker_lines(Layout::Launcher)?),
+    ];
     Ok(Some(
-        [Layout::Program, Layout::Launcher]
+        expected
             .into_iter()
-            .find(|&layout| lines == places.marker_lines(layout))
-            .map(|layout| (layout, recorded)),
+            .find(|(_, want)| lines == *want)
+            .map(|(layout, _)| (layout, recorded)),
     ))
 }
 
@@ -941,9 +961,12 @@ fn refused(refusal: Refusal) -> Failure {
 /// Unpacks `agent-interface` from `archive` beside its destination, checks
 /// that it runs and reports `version`, and renames it into place.
 ///
-/// The texts, then the marker, are written first, so an interruption
-/// leaves either no program, or one this installer owns: the one it
-/// replaced, which the marker already covered, or the new one.
+/// On a first installation, unmanaged licence files are refused first, then
+/// the ownership marker (recording the resolved share folder) is written
+/// before creating the licence texts so an interruption mid-write remains
+/// repairable on rerun; rollback removes the marker only when newly created
+/// texts are also removed cleanly. On an owned upgrade, the texts are
+/// replaced before the marker updates.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     create_synced(places, &places.bin)?;
     // Opened before anything is replaced, so a folder that cannot be
@@ -959,18 +982,19 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         create_synced(places, &places.share)?;
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Program)?;
-        if let Err(failure) = write_texts(places, &texts, false) {
-            let _ = fs::remove_file(places.marker());
+        if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
+            if cleaned {
+                let _ = fs::remove_file(places.marker());
+            }
             return Err(failure);
         }
     } else {
-        write_texts(places, &texts, true)?;
+        write_texts(places, &texts, true).map_err(|(failure, _)| failure)?;
         write_marker(places, version, Layout::Program)?;
     }
     // The file that ran, from a folder only this account can change.
     if let Err(error) = fs::rename(staged.path().join(PROGRAM), places.program()) {
-        if !owned {
-            remove_texts(places);
+        if !owned && remove_texts(places) {
             let _ = fs::remove_file(places.marker());
         }
         return Err(Failure::failed(error));
@@ -1082,10 +1106,13 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 /// link over it. When Core's login service is already defined, the new program
 /// installs it again so it runs through the new bundle.
 ///
-/// The texts, then the marker, are written first, so an interruption leaves
-/// Core installed, or something [`installed`] owns and counts as no version,
-/// which a rerun completes. A bundle already in place is renamed into the
-/// staging folder, and removed with it.
+/// On a first installation, unmanaged licence files are refused first, then
+/// the ownership marker (recording the resolved share folder) is written
+/// before creating the licence texts so an interruption mid-write remains
+/// repairable on rerun; rollback removes the marker only when newly created
+/// texts are also removed cleanly. On an owned upgrade, the texts are
+/// replaced before the marker updates. A bundle already in place is renamed
+/// into the staging folder, and removed with it.
 fn place_bundle(
     places: &Places,
     held: &File,
@@ -1120,17 +1147,18 @@ fn place_bundle(
         create_synced(places, &places.share)?;
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Launcher)?;
-        if let Err(failure) = write_texts(places, &texts, false) {
-            let _ = fs::remove_file(places.marker());
+        if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
+            if cleaned {
+                let _ = fs::remove_file(places.marker());
+            }
             return Err(failure);
         }
     } else {
-        write_texts(places, &texts, true)?;
+        write_texts(places, &texts, true).map_err(|(failure, _)| failure)?;
         write_marker(places, version, Layout::Launcher)?;
     }
     if let Err(error) = program.persist(places.launcher_program()) {
-        if !owned {
-            remove_texts(places);
+        if !owned && remove_texts(places) {
             let _ = fs::remove_file(places.marker());
         }
         return Err(Failure::failed(error.error));
@@ -1168,9 +1196,8 @@ fn place_bundle(
         }),
     };
     if let Err(failure) = renamed {
-        // The marker goes only with the program it owns.
-        if !owned && fs::remove_file(places.launcher_program()).is_ok() {
-            remove_texts(places);
+        // The marker goes only with the program and texts it owns.
+        if !owned && fs::remove_file(places.launcher_program()).is_ok() && remove_texts(places) {
             let _ = fs::remove_file(places.marker());
         }
         return Err(failure);
@@ -1234,10 +1261,9 @@ fn separate(places: &Places) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `directory` as the file system finds it, in lower case: its nearest
-/// existing folder resolved, with the rest of its path, which must hold no
-/// `.` or `..`, after it.
-fn real(directory: &Path) -> Result<PathBuf, Failure> {
+/// `directory` as the file system finds it: its nearest existing folder
+/// resolved through symlinks, with any remaining plain components after it.
+fn resolve_path(directory: &Path) -> Result<PathBuf, Failure> {
     let mut rest = Vec::new();
     let mut existing = directory;
     let resolved = loop {
@@ -1260,10 +1286,17 @@ fn real(directory: &Path) -> Result<PathBuf, Failure> {
             Err(error) => return Err(unreadable(existing, &error)),
         }
     };
-    let path = rest
+    Ok(rest
         .iter()
         .rev()
-        .fold(resolved, |path, name| path.join(name));
+        .fold(resolved, |path, name| path.join(name)))
+}
+
+/// `directory` as the file system finds it, in lower case: its nearest
+/// existing folder resolved, with the rest of its path, which must hold no
+/// `.` or `..`, after it.
+fn real(directory: &Path) -> Result<PathBuf, Failure> {
+    let path = resolve_path(directory)?;
     Ok(PathBuf::from(path.to_string_lossy().to_lowercase()))
 }
 
@@ -1503,31 +1536,39 @@ fn check_unmanaged_texts(places: &Places) -> Result<(), Failure> {
     Ok(())
 }
 
-fn remove_texts(places: &Places) {
-    for name in TEXTS {
-        let _ = fs::remove_file(places.share.join(name));
+/// Removes each of [`TEXTS`] from Core's data folder. Returns `true` only
+/// when every file is absent or removed cleanly, so callers keep the
+/// ownership marker if cleanup failed and left a file behind.
+fn remove_texts(places: &Places) -> bool {
+    let paths: Vec<PathBuf> = TEXTS.iter().map(|name| places.share.join(name)).collect();
+    cleanup_created(&paths)
+}
+
+fn cleanup_created(paths: &[PathBuf]) -> bool {
+    let mut all_gone = true;
+    for path in paths {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => all_gone = false,
+        }
     }
+    all_gone
 }
 
 /// Puts each of the [`TEXTS`] in Core's data folder, with mode 0644, by a
 /// rename over its earlier copy when `allow_replace` is true, or atomically
 /// without clobbering existing files on a first installation. Nothing else in
-/// the folder is touched.
-fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<(), Failure> {
+/// the folder is touched. On error, the second tuple element indicates whether
+/// every file created during this call was cleanly removed.
+fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<(), (Failure, bool)> {
     if !allow_replace {
-        check_unmanaged_texts(places)?;
+        check_unmanaged_texts(places).map_err(|failure| (failure, true))?;
     }
-    create_synced(places, &places.share)?;
+    create_synced(places, &places.share).map_err(|failure| (failure, true))?;
     // Opened first, so a folder that cannot be synced changes nothing.
-    let folder = File::open(&places.share).map_err(Failure::failed)?;
+    let folder = File::open(&places.share).map_err(|error| (Failure::failed(error), true))?;
     let mut created = Vec::new();
-    let cleanup = |created: &[PathBuf]| {
-        if !allow_replace {
-            for path in created {
-                let _ = fs::remove_file(path);
-            }
-        }
-    };
     for (name, bytes) in TEXTS.iter().zip(texts) {
         let write = (|| -> Result<PathBuf, Failure> {
             let mut file = tempfile::Builder::new()
@@ -1559,14 +1600,22 @@ fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<()
         match write {
             Ok(destination) => created.push(destination),
             Err(failure) => {
-                cleanup(&created);
-                return Err(failure);
+                let cleaned = if allow_replace {
+                    true
+                } else {
+                    cleanup_created(&created)
+                };
+                return Err((failure, cleaned));
             }
         }
     }
     if let Err(error) = folder.sync_all() {
-        cleanup(&created);
-        return Err(Failure::failed(error));
+        let cleaned = if allow_replace {
+            true
+        } else {
+            cleanup_created(&created)
+        };
+        return Err((Failure::failed(error), cleaned));
     }
     Ok(())
 }
@@ -1596,7 +1645,7 @@ fn write_marker(places: &Places, version: &Version, layout: Layout) -> Result<()
         .tempfile_in(&places.bin)
         .map_err(Failure::failed)?;
     let mut contents = format!("{MARKER_HEADER}\nversion {version}\n").into_bytes();
-    for line in places.marker_lines(layout) {
+    for line in places.marker_lines(layout)? {
         contents.extend(line);
         contents.push(b'\n');
     }

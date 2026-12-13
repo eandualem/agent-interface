@@ -408,21 +408,18 @@ Interface Core installed. If you remove Agent Interface Core's `~/.local/bin/age
 and on macOS its bundle `~/Applications/Agent Interface Core.app` and the program
 the link leads to, also remove the
 installer's marker beside the program, `~/.local/bin/.agent-interface-core`,
-and the two licence files in `${AGENT_INTERFACE_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-interface-core}` (using `AGENT_INTERFACE_CORE_DIR` or `XDG_DATA_HOME` only when set to an absolute path). Remove only those files: the folder that holds them
-can also hold Agent Interface Core's data.
+and the two licence files in the folder that marker recorded. Remove only those
+files (removing the marker last): the folder that holds them can also hold Agent
+Interface Core's data.
 
 ```sh
-case "${AGENT_INTERFACE_CORE_DIR-}" in
-  /*) core_dir="$AGENT_INTERFACE_CORE_DIR" ;;
-  *)
-    case "${XDG_DATA_HOME-}" in
-      /*) core_dir="$XDG_DATA_HOME/agent-interface-core" ;;
-      *) core_dir="$HOME/.local/share/agent-interface-core" ;;
-    esac
-    ;;
-esac
-rm -f "$HOME/.local/bin/.agent-interface-core"
-rm -f "$core_dir/LICENSE" "$core_dir/THIRD-PARTY-NOTICES"
+marker="$HOME/.local/bin/.agent-interface-core"
+if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+  share=$(sed -n 's/^share //p' "$marker" | head -n 1)
+  case "$share" in
+    /*) rm -f "$share/LICENSE" "$share/THIRD-PARTY-NOTICES" ;;
+  esac && rm -f "$marker"
+fi
 ```
 
 See the
