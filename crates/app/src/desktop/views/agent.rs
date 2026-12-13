@@ -840,7 +840,18 @@ pub(super) fn stop_notice(stopped: &agent_interface_roster::profiles::runs::Stop
         Stopped::Accepted(run) if matches!(run.state.as_str(), "queued" | "running") => {
             format!("Asked {} to stop.", line(&run.label))
         }
-        Stopped::Accepted(run) => format!("Withdrew {}.", line(&run.label)),
+        Stopped::Accepted(run)
+            if run.state == "cancelled"
+                && run
+                    .stop_confirmed_at
+                    .as_deref()
+                    .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()) =>
+        {
+            format!("Withdrew {}.", line(&run.label))
+        }
+        Stopped::Accepted(run) => {
+            format!("Couldn't confirm whether {} stopped.", line(&run.label))
+        }
         Stopped::Ended(run) => format!("{} had already ended.", line(&run.label)),
     }
 }
@@ -1250,6 +1261,22 @@ mod tests {
         assert_eq!(
             stop_notice(&Stopped::Accepted(run(WITHDRAWN))),
             "Withdrew cargo build --workspace."
+        );
+        assert_eq!(
+            stop_notice(&Stopped::Accepted(run(UNCONFIRMED))),
+            "Couldn't confirm whether Review round 2, gpt-example stopped."
+        );
+        let mut invalid_ts = run(WITHDRAWN);
+        invalid_ts.stop_confirmed_at = Some("invalid".into());
+        assert_eq!(
+            stop_notice(&Stopped::Accepted(invalid_ts)),
+            "Couldn't confirm whether cargo build --workspace stopped."
+        );
+        let mut unknown = run(PENDING);
+        unknown.state = "paused".into();
+        assert_eq!(
+            stop_notice(&Stopped::Accepted(unknown)),
+            "Couldn't confirm whether Review round 2, gpt-example stopped."
         );
         assert_eq!(
             stop_notice(&Stopped::Ended(run(UNCONFIRMED))),

@@ -150,14 +150,13 @@ pub struct Installation {
 /// Who an agent acts as on GitHub, before or after a change.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Acting {
-    /// None when it had no credential to act with.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    /// None when it had no credential to act with (`"mode": null`).
+    #[serde(deserialize_with = "required_option")]
     pub mode: Option<super::github_identity::Mode>,
     /// Whether it was the profile's default or the agent's own.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub source: Option<super::github_identity::Source>,
+    pub source: super::github_identity::Source,
     /// The account it acts as.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default)]
     pub login: Option<String>,
 }
 
@@ -165,22 +164,22 @@ pub struct Acting {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Affected {
     /// The agent's name.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
+    #[serde(deserialize_with = "non_empty_string")]
     pub name: String,
-    /// The registration it is matched by.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
+    /// The registration it is matched by, 32 lowercase hex digits.
+    #[serde(deserialize_with = "canonical_id_string")]
     pub registration_id: String,
     /// Who it acts as now.
-    #[serde(default, deserialize_with = "crate::lenient_object")]
-    pub before: Option<Acting>,
+    #[serde(deserialize_with = "strict_object")]
+    pub before: Acting,
     /// Who it would act as.
-    #[serde(default, deserialize_with = "crate::lenient_object")]
-    pub after: Option<Acting>,
+    #[serde(deserialize_with = "strict_object")]
+    pub after: Acting,
     /// Granted here but no installation covers them: known gaps.
-    #[serde(default, deserialize_with = "repositories")]
+    #[serde(default)]
     pub uncovered_repositories: Vec<String>,
     /// Couldn't be checked; neither a loss nor a grant.
-    #[serde(default, deserialize_with = "repositories")]
+    #[serde(default)]
     pub unknown_repositories: Vec<String>,
 }
 
@@ -190,7 +189,7 @@ pub struct Preview {
     /// What confirming sends back, so a preview that moved is refused.
     pub revision: u64,
     /// The agents it moves.
-    #[serde(default, deserialize_with = "items")]
+    #[serde(deserialize_with = "strict_objects")]
     pub affected_agents: Vec<Affected>,
 }
 
@@ -459,7 +458,7 @@ pub struct SignIn {
     #[serde(default, deserialize_with = "crate::lenient_strings")]
     pub requested_scopes: Vec<String>,
     /// The agents saving it would move, to show before the code.
-    #[serde(default, deserialize_with = "items")]
+    #[serde(default, deserialize_with = "strict_objects")]
     pub affected_agents: Vec<Affected>,
     /// The account saved, once connected.
     #[serde(default, deserialize_with = "crate::lenient_object")]
@@ -664,17 +663,17 @@ impl Connection {
         }
         let body = json!({ "replace": replace, "check_repositories": check_repositories });
         let response = self.setup_change("POST", SIGN_IN, Some(body))?;
-        Ok(decode(&response.body)?)
+        Ok(decode_sign_in(&response.body, None)?)
     }
 
     /// The sign-in `id` as it is now. Runs on an I/O worker.
     pub fn github_sign_in(&self, id: &str) -> Result<SignIn, Failure> {
-        if !is_uuid(id) {
+        if !is_canonical_id(id) {
             return Err(Error::Invalid.into());
         }
         let response = self.response(&format!("{SIGN_IN}/{}", encode(id)), None, RESPONSE_LIMIT)?;
         refusal(&response)?;
-        Ok(decode(&response.body)?)
+        Ok(decode_sign_in(&response.body, Some(id))?)
     }
 
     fn setup_change(
@@ -706,6 +705,85 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
         .filter(|_| crate::within_depth(body))
         .and_then(crate::object)
         .ok_or(Error::Invalid)
+}
+
+fn is_canonical_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn decode_sign_in(body: &[u8], expected_id: Option<&str>) -> Result<SignIn, Error> {
+    let sign_in: SignIn = decode(body)?;
+    if !is_canonical_id(&sign_in.id) || expected_id.is_some_and(|expected| sign_in.id != expected) {
+        return Err(Error::Invalid);
+    }
+    if sign_in.state == SignInState::Pending
+        && (sign_in
+            .user_code
+            .as_deref()
+            .is_none_or(|code| code.trim().is_empty())
+            || sign_in.verification_uri().is_none())
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(sign_in)
+}
+
+fn non_empty_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.trim().is_empty() {
+        return Err(serde::de::Error::custom("empty string"));
+    }
+    Ok(value)
+}
+
+fn canonical_id_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if !is_canonical_id(&value) {
+        return Err(serde::de::Error::custom("expected 32 lowercase hex digits"));
+    }
+    Ok(value)
+}
+
+fn required_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
+fn strict_object<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = <Box<RawValue> as Deserialize>::deserialize(d)?;
+    if !raw.get().trim_start().starts_with('{') {
+        return Err(serde::de::Error::custom("expected JSON object"));
+    }
+    serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)
+}
+
+fn strict_objects<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = <Box<RawValue> as Deserialize>::deserialize(d)?;
+    let items =
+        serde_json::from_str::<Vec<&RawValue>>(raw.get()).map_err(serde::de::Error::custom)?;
+    items
+        .into_iter()
+        .map(|item| {
+            if !item.get().trim_start().starts_with('{') {
+                return Err(serde::de::Error::custom("expected JSON object"));
+            }
+            serde_json::from_str(item.get()).map_err(serde::de::Error::custom)
+        })
+        .collect()
 }
 
 fn refusal(response: &local::Response) -> Result<(), Failure> {

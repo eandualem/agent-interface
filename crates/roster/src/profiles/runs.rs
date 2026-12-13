@@ -682,13 +682,14 @@ impl Connection {
             crate::views::encode(name)
         );
         let response = self.write("POST", &path, Some(b"{}".to_vec()), None)?;
+        let has_timestamp = |value: &Option<String>| value.as_deref().is_some_and(valid_rfc3339);
         let decode = |body: &[u8]| -> Result<Run, Error> {
             let run: Run = std::str::from_utf8(body)
                 .ok()
                 .filter(|_| within_depth(body))
                 .and_then(object)
                 .ok_or(Error::Invalid)?;
-            if run.run_id == run_id {
+            if run.run_id == run_id && run.agent_id.as_deref() == Some(registration) {
                 Ok(run)
             } else {
                 Err(Error::Invalid)
@@ -711,12 +712,96 @@ impl Connection {
                 && detail.reason.as_deref() == Some("run_ended")
                 && let Some(current) = detail.current
             {
-                return Ok(Stopped::Ended(decode(current.get().as_bytes())?));
+                let run = decode(current.get().as_bytes())?;
+                if matches!(
+                    run.state.as_str(),
+                    "finished" | "failed" | "cancelled" | "lost"
+                ) {
+                    return Ok(Stopped::Ended(run));
+                }
+                return Err(Error::Invalid.into());
             }
         }
         super::access::refusal(&response)?;
-        Ok(Stopped::Accepted(decode(&response.body)?))
+        let run = decode(&response.body)?;
+        let accepted = (matches!(run.state.as_str(), "queued" | "running")
+            && has_timestamp(&run.stop_requested_at))
+            || (run.state == "cancelled" && has_timestamp(&run.stop_confirmed_at));
+        if accepted {
+            Ok(Stopped::Accepted(run))
+        } else {
+            Err(Error::Invalid.into())
+        }
     }
+}
+
+/// Validate an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`).
+fn valid_rfc3339(text: &str) -> bool {
+    let Some((date, rest)) = text.split_once(['T', 't']) else {
+        return false;
+    };
+    let date_bytes = date.as_bytes();
+    if date_bytes.len() != 10 || date_bytes[4] != b'-' || date_bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (Some(year), Some(month), Some(day)) = (
+        digits(&date[0..4])
+            .then(|| date[0..4].parse::<u32>().ok())
+            .flatten(),
+        digits(&date[5..7])
+            .then(|| date[5..7].parse::<u32>().ok())
+            .flatten(),
+        digits(&date[8..10])
+            .then(|| date[8..10].parse::<u32>().ok())
+            .flatten(),
+    ) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) {
+        return false;
+    }
+    let time = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
+        time
+    } else if rest.len() > 6 && matches!(rest.as_bytes()[rest.len() - 6], b'+' | b'-') {
+        let offset = &rest[rest.len() - 5..];
+        if offset.as_bytes()[2] != b':'
+            || !digits(&offset[0..2])
+            || !digits(&offset[3..5])
+            || offset[0..2].parse::<u8>().is_ok_and(|h| h > 23)
+            || offset[3..5].parse::<u8>().is_ok_and(|m| m > 59)
+        {
+            return false;
+        }
+        &rest[..rest.len() - 6]
+    } else {
+        return false;
+    };
+    let (hms, frac) = match time.split_once('.') {
+        Some((hms, frac)) => (hms, Some(frac)),
+        None => (time, None),
+    };
+    if frac.is_some_and(|f| !digits(f)) {
+        return false;
+    }
+    let hms_bytes = hms.as_bytes();
+    if hms_bytes.len() != 8 || hms_bytes[2] != b':' || hms_bytes[5] != b':' {
+        return false;
+    }
+    digits(&hms[0..2])
+        && digits(&hms[3..5])
+        && digits(&hms[6..8])
+        && hms[0..2].parse::<u8>().is_ok_and(|h| h <= 23)
+        && hms[3..5].parse::<u8>().is_ok_and(|m| m <= 59)
+        && hms[6..8].parse::<u8>().is_ok_and(|s| s <= 60)
 }
 
 /// Below this active-run count, a linear scan avoids allocating and hashing a
