@@ -539,10 +539,10 @@ fn read_first_page_using(
                     client: client.clone(),
                 });
             }
-            // Binding refusals, authorization and transport failures never retry;
-            // only a potentially expired/rejected snapshot falls back to a fresh summary.
-            Err(error @ (Error::Forbidden | Error::Connection(_))) => return Err(error),
-            Err(_) => {
+            // Only a rejected or expired snapshot token (422 -> Unreadable)
+            // falls back to a fresh summary; binding refusals, authorization,
+            // transport, and ordinary unavailable errors propagate directly.
+            Err(Error::Unreadable) => {
                 let summary = fetch_summary(client, &bounds, live)?;
                 let summary_at = Instant::now();
                 let history =
@@ -557,6 +557,7 @@ fn read_first_page_using(
                     client: client.clone(),
                 });
             }
+            Err(error) => return Err(error),
         }
     }
 

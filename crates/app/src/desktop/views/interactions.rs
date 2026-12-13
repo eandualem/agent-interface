@@ -304,6 +304,7 @@ pub(super) struct Interactions {
 pub(super) struct Answer {
     pub id: u64,
     pub request: u64,
+    pub epoch: u64,
     pub verified_seq: u64,
     pub anchor: String,
 }
@@ -523,6 +524,7 @@ impl Interactions {
             self.return_on_back = false;
             self.custom = false;
             self.peer_menu = false;
+            self.link_generation += 1;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
             // Stop any active refresh, continuation, or detail pagination while
@@ -559,9 +561,12 @@ impl Interactions {
                 .is_some_and(|selected| selected.id == id)
     }
 
-    /// Read the detail a hidden read found updated or hiding interrupted, if it
-    /// is still the one requested.
+    /// Read the detail a hidden read found updated or hiding/refusal
+    /// interrupted, if it is still the one requested.
     fn pay_detail(&mut self, cx: &mut Context<Self>) {
+        if self.binding_refused || !self.shown || !self.visible.get() {
+            return;
+        }
         let interrupted = self
             .detail_reading
             .as_ref()
@@ -570,8 +575,6 @@ impl Interactions {
             })
             .map(|(_, _, id)| id.clone());
         if let Some(id) = self.detail_owed.take().or(interrupted)
-            && self.shown
-            && self.visible.get()
             && self.detail_target_matches(&id)
         {
             self.load_detail(id, cx);
@@ -587,24 +590,28 @@ impl Interactions {
         cx.emit(Answer {
             id,
             request: self.link_generation,
+            epoch: self.cancel_epoch.load(Ordering::Acquire),
             verified_seq: self.verified_seq,
             anchor: selected.id.clone(),
         });
     }
 
-    pub(super) fn link_verified(&mut self) {
-        self.clear_binding_refusal();
+    pub(super) fn link_verified(&mut self, cx: &mut Context<Self>) {
+        if self.clear_binding_refusal() && self.shown && self.visible.get() {
+            cx.notify();
+        }
     }
 
     pub(super) fn link_failed(
         &mut self,
         error: AnswerError,
         request: u64,
+        epoch: u64,
         anchor: &str,
         verified_seq: u64,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.is_selected(anchor, request);
+        let selected = self.is_selected(anchor, request, epoch);
         let refused =
             error == AnswerError::BindingRefused && (selected || verified_seq == self.verified_seq);
         if refused {
@@ -618,8 +625,10 @@ impl Interactions {
         }
     }
 
-    pub fn is_selected(&self, id: &str, request: u64) -> bool {
-        request == self.link_generation && self.selected.as_ref().is_some_and(|m| m.id == id)
+    pub fn is_selected(&self, id: &str, request: u64, epoch: u64) -> bool {
+        request == self.link_generation
+            && epoch == self.cancel_epoch.load(Ordering::Acquire)
+            && self.selected.as_ref().is_some_and(|m| m.id == id)
     }
 
     fn open_discussion(&mut self, id: String, cx: &mut Context<Self>) {
@@ -646,20 +655,28 @@ impl Interactions {
         self.link_generation += 1;
         self.reading = None;
         self.continuing = None;
+        if let Some((generation, _, id)) = self.detail_reading.take()
+            && generation == self.detail_generation
+            && self.detail_target_matches(&id)
+        {
+            self.detail_owed = Some(id);
+        }
         self.bump_detail_generation();
-        self.detail_reading = None;
-        self.detail_owed = None;
     }
 
-    fn clear_binding_refusal(&mut self) {
+    fn clear_binding_refusal(&mut self) -> bool {
         self.verified_seq = self.verified_seq.wrapping_add(1);
         self.binding_refused = false;
+        let mut cleared = false;
         if self.error.is_some_and(is_binding_refusal) {
             self.error = None;
+            cleared = true;
         }
         if self.detail_error.is_some_and(is_binding_refusal) {
             self.detail_error = None;
+            cleared = true;
         }
+        cleared
     }
 
     fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
@@ -913,6 +930,7 @@ impl Interactions {
                 }
                 let mut snapshot_changed = false;
                 let mut accepted_ok = false;
+                let mut cleared_refusal = false;
                 let mut continue_from: Option<(Snapshot, TimeWindow)> = None;
                 match result {
                     Ok((mut fresh, requested, has_more)) => {
@@ -924,7 +942,7 @@ impl Interactions {
                             return;
                         }
                         accepted_ok = true;
-                        this.clear_binding_refusal();
+                        cleared_refusal = this.clear_binding_refusal();
                         if fresh.state_error.is_some() {
                             fresh.states = this
                                 .snapshot
@@ -975,6 +993,7 @@ impl Interactions {
                 }
                 let after_pending = this.pending.as_ref().map(Pending::summary_key);
                 let changed = snapshot_changed
+                    || cleared_refusal
                     || (after_pending, this.error, this.window)
                         != (before_pending, before_error, before_window);
                 if accepted_ok
@@ -989,6 +1008,9 @@ impl Interactions {
                     && let Some((seed, period)) = continue_from
                 {
                     this.spawn_continue(generation, period, seed, cx);
+                }
+                if accepted_ok {
+                    this.pay_detail(cx);
                 }
                 // A read that brings nothing new does not redraw, nor one
                 // landing while hidden, which showing draws.
@@ -1068,9 +1090,11 @@ impl Interactions {
                         }
                         let verified =
                             continued_history || (continued_states && full.state_error.is_none());
-                        if verified {
-                            this.clear_binding_refusal();
-                        }
+                        let cleared_refusal = if verified {
+                            this.clear_binding_refusal()
+                        } else {
+                            false
+                        };
                         if full.state_error.is_some() {
                             full.states = this
                                 .snapshot
@@ -1078,14 +1102,18 @@ impl Interactions {
                                 .and_then(|previous| previous.states.clone());
                         }
                         this.reconcile_selected(&full, cx);
+                        if verified {
+                            this.pay_detail(cx);
+                        }
                         let old = this.snapshot.replace(full);
                         this.incomplete_pages = false;
                         this.expired_snapshot = false;
-                        let had_error = if verified || !this.error.is_some_and(is_binding_refusal) {
-                            this.error.take().is_some()
-                        } else {
-                            false
-                        };
+                        let had_error = cleared_refusal
+                            || if verified || !this.error.is_some_and(is_binding_refusal) {
+                                this.error.take().is_some()
+                            } else {
+                                false
+                            };
                         this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
                         let auto_selected = if this.shown
                             && this.visible.get()
@@ -2772,9 +2800,11 @@ mod tests {
                     count: 3,
                     at: std::time::Instant::now(),
                 });
+                let epoch = v.cancel_epoch.load(Ordering::Acquire);
                 v.link_failed(
                     AnswerError::BindingRefused,
                     999,
+                    epoch,
                     "11111111111111111111111111111111",
                     verified_seq,
                     cx,
@@ -2782,6 +2812,23 @@ mod tests {
                 assert!(v.binding_refused);
                 assert!(v.pending.is_none());
                 assert!(v.link_generation > link_gen);
+                // Hiding invalidates link ownership for any earlier visit's epoch.
+                v.clear_binding_refusal();
+                v.selected = v.items().first().cloned();
+                let current_req = v.link_generation;
+                let current_epoch = v.cancel_epoch.load(Ordering::Acquire);
+                assert!(v.is_selected(
+                    "11111111111111111111111111111111",
+                    current_req,
+                    current_epoch
+                ));
+                v.set_pane_visible(false);
+                v.set_pane_visible(true);
+                assert!(!v.is_selected(
+                    "11111111111111111111111111111111",
+                    current_req,
+                    current_epoch
+                ));
             });
         });
         harness.finish();

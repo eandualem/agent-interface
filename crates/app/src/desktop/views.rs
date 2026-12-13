@@ -1738,12 +1738,14 @@ impl ViewPane {
                     let interactions::Answer {
                         id,
                         request,
+                        epoch,
                         verified_seq,
                         anchor,
                     } = event;
                     let source = answers.clone();
                     let id = *id;
                     let request = *request;
+                    let epoch = *epoch;
                     let verified_seq = *verified_seq;
                     let anchor = anchor.clone();
                     let worker = cx
@@ -1756,11 +1758,11 @@ impl ViewPane {
                                 if pane.visible.get()
                                     && pane.shown == Shown::Interactions
                                     && pane.interactions.as_ref().is_some_and(|view| {
-                                        view.read(cx).is_selected(&anchor, request)
+                                        view.read(cx).is_selected(&anchor, request, epoch)
                                     })
                                 {
                                     if let Some(view) = &pane.interactions {
-                                        view.update(cx, |view, _| view.link_verified());
+                                        view.update(cx, |view, cx| view.link_verified(cx));
                                     }
                                     pane.open_linked(page, true, cx);
                                 }
@@ -1768,7 +1770,14 @@ impl ViewPane {
                             Err(error) => {
                                 if let Some(view) = &pane.interactions {
                                     view.update(cx, |view, cx| {
-                                        view.link_failed(error, request, &anchor, verified_seq, cx)
+                                        view.link_failed(
+                                            error,
+                                            request,
+                                            epoch,
+                                            &anchor,
+                                            verified_seq,
+                                            cx,
+                                        )
                                     });
                                 }
                             }
