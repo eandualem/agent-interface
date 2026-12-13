@@ -1,5 +1,5 @@
 //! Connections are part of Pro. A Free person's request is held while they
-//! sign in, from the connect popover, and goes once Agent Backbone reports
+//! sign in, from the connect popover, and goes once Agent Interface Core reports
 //! Pro on, with no second press. The held request lives in the app's Pro
 //! session, in memory only; this pane keeps the name it carries.
 use super::*;
@@ -116,7 +116,7 @@ impl Pane {
         cx.notify();
     }
 
-    /// Agent Backbone refused a request for want of Pro, which the plan read
+    /// Agent Interface Core refused a request for want of Pro, which the plan read
     /// had not said: it is held, and the popover offers Pro.
     pub(super) fn refused_for_pro(&mut self, id: &str, cx: &mut Context<Self>) {
         let name = self.typed_name(cx);
@@ -352,7 +352,7 @@ impl Pane {
     }
 
     /// Under an empty list, for a person on Free: Connections are part of
-    /// Pro, and Agent Backbone's offer.
+    /// Pro, and Agent Interface Core's offer.
     pub(in crate::desktop::views::connections) fn free_line(&self, cx: &App) -> Option<Div> {
         let (pro::Phase::Free, status) = pro::without(cx)? else {
             return None;

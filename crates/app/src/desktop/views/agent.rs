@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use agent_interface_core::AgentSection;
+use agent_interface_model::AgentSection;
 use agent_interface_roster::{
     Background, Waiting,
     profiles::runs::{Requester, RequesterKind, Run, Runs},
@@ -316,7 +316,7 @@ pub(super) fn skills_section<V: 'static>(
     column = column.child(ui::group_title(
         "Plugin skills",
         format!(
-            "Loaded by {} itself; Agent Backbone does not list them.",
+            "Loaded by {} itself; Agent Interface Core does not list them.",
             agent.runtime
         ),
     ));
@@ -379,7 +379,7 @@ pub(super) fn policies_section<V: 'static>(
     }));
     if !brief.enabled {
         column = column.child(ui::group_note(
-            "Agent Backbone does not inject a brief into this agent.",
+            "Agent Interface Core does not inject a brief into this agent.",
         ));
     }
     let mut card: Option<(Div, bool)> = None;
@@ -814,7 +814,7 @@ fn requester(by: Option<&Requester>) -> String {
         .filter(|name| !name.is_empty());
     match by.map(|by| by.kind) {
         Some(RequesterKind::Owner) => "you".into(),
-        Some(RequesterKind::System) => "Agent Backbone".into(),
+        Some(RequesterKind::System) => "Agent Interface Core".into(),
         Some(RequesterKind::Agent) => name.unwrap_or_else(|| "an agent".into()),
         _ => name.unwrap_or_else(|| "someone".into()),
     }
@@ -1177,17 +1177,15 @@ pub(super) fn connections(agent: &Agent) -> AnyElement {
             .subscriptions
             .first()
             .map(|s| format!("Priority {}.", s.priority))
-            .unwrap_or_else(|| "Added with backbone agent subscribe.".into()),
+            .unwrap_or_else(|| "Added with agent-interface subscribe.".into()),
     );
     list("agent-connections")
         .px(px(t.space.s18))
         .py(px(t.space.s14))
         .gap(px(t.space.s16))
-        .child(
-            div().flex_shrink_0().flex().flex_col().child(
-                ui::view_heading("MCP SERVERS", "not served by Agent Backbone yet").px(px(0.0)),
-            ),
-        )
+        .child(div().flex_shrink_0().flex().flex_col().child(
+            ui::view_heading("MCP SERVERS", "not served by Agent Interface Core yet").px(px(0.0)),
+        ))
         .child(
             div()
                 .flex()

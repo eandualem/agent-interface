@@ -31,7 +31,7 @@ pub(in crate::profiles) fn served(
 ) -> (Connection, thread::JoinHandle<Vec<String>>) {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let entry = json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
@@ -42,7 +42,7 @@ pub(in crate::profiles) fn served(
     for field in ["state", "socket", "tmux_socket", "credential_reference"] {
         identity.as_object_mut().unwrap().remove(field);
     }
-    let health = json!({"version": crate::profiles::MINIMUM_BACKBONE.to_string()});
+    let health = json!({"version": crate::profiles::MINIMUM_CORE.to_string()});
     let server = serve(
         listener,
         [vec![(200, health), (200, identity)], replies].concat(),

@@ -2,7 +2,7 @@
 //! changes of a join, followed on this machine's own service socket. That
 //! socket names no profile, since none is joined yet; the service answers
 //! only its own user, and only outside an agent's terminal. Starting, retrying and cancelling a join go through
-//! `backbone setup` instead.
+//! `agent-interface setup` instead.
 
 use std::{
     ffi::OsString,
@@ -90,33 +90,81 @@ pub enum Error {
     Unavailable,
 }
 
-/// This machine's service: its socket, under the Backbone folder.
+/// This machine's service: its socket, under the Core folder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Machine {
     socket: PathBuf,
 }
 
 impl Machine {
-    /// The service of the Backbone folder `env` names, as Backbone finds it:
-    /// `BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
-    /// `HOME/.local/share/backbone`. A relative value counts as unset.
+    /// The service of the Core folder `env` names, as Core finds it:
+    /// `AGENT_INTERFACE_CORE_DIR`, else `XDG_DATA_HOME/agent-interface-core`, else
+    /// `HOME/.local/share/agent-interface-core`. A relative value counts as unset.
     pub fn from_env(env: &dyn Fn(&str) -> Option<OsString>) -> Option<Self> {
         let absolute = |name: &str| {
             env(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let folder = absolute("BACKBONE_DIR")
-            .or_else(|| absolute("XDG_DATA_HOME").map(|data| data.join("backbone")))
-            .or_else(|| absolute("HOME").map(|home| home.join(".local/share/backbone")))?;
+        let folder = absolute("AGENT_INTERFACE_CORE_DIR")
+            .or_else(|| absolute("XDG_DATA_HOME").map(|data| data.join("agent-interface-core")))
+            .or_else(|| {
+                absolute("HOME").map(|home| home.join(".local/share/agent-interface-core"))
+            })?;
         Some(Self::at(&folder))
     }
 
-    /// The service of the Backbone folder `folder`.
-    fn at(folder: &Path) -> Self {
+    /// The service of the Core folder `folder`.
+    pub fn at(folder: &Path) -> Self {
         Self {
             socket: folder.join("service.sock"),
         }
+    }
+
+    /// Read this Core installation's persistent machine identity from
+    /// `GET /api/machine` on `service.sock`. Requires protocol version 2 and
+    /// a valid 64-lowercase-hex machine identity so malformed replies never
+    /// produce a bogus recovery digest.
+    pub fn machine_id(&self) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct MachineReply {
+            protocol_version: u32,
+            machine: MachineField,
+        }
+        #[derive(Deserialize)]
+        struct MachineField {
+            id: String,
+        }
+        let response = local::service_response(
+            self.socket()?,
+            "/api/machine",
+            crate::RESPONSE_LIMIT,
+            Duration::from_secs(3),
+        )
+        .map_err(|status| match status {
+            Some(403) => Error::Forbidden,
+            Some(status) => Error::Refused(status),
+            None => Error::Unavailable,
+        })?;
+        if response.status != 200 {
+            return Err(match response.status {
+                403 => Error::Forbidden,
+                status => Error::Refused(status),
+            });
+        }
+        let reply: MachineReply =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        if reply.protocol_version != 2
+            || reply.machine.id.len() != 64
+            || !reply
+                .machine
+                .id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(reply.machine.id)
     }
 
     /// Follow every join of this machine's service until `live` is false,

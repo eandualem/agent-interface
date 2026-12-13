@@ -11,7 +11,7 @@ publish.workspace = true
 build = "../bench/build.rs"
 
 [[bin]]
-name = "agent-interface"
+name = "agent-interface-desktop"
 path = "src/main.rs"
 
 [lints]
@@ -49,7 +49,7 @@ base64.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
 # Stream that PNG, so one too large to send stops early: the version image uses (MIT OR Apache-2.0).
 png = "=0.18.1"
-agent-interface-core = { path = "../core" }
+agent-interface-model = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }
 agent-interface-term = { path = "../term" }

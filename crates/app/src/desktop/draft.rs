@@ -4,7 +4,7 @@
 //! it. Escape, or a change of selection, drops the draft and leaves the
 //! layout as it was. A workspace without tabs shows its first tab's draft.
 
-use agent_interface_core::{Direction, Leaf, Node};
+use agent_interface_model::{Direction, Leaf, Node};
 use gpui::{App, Context, Window};
 
 use super::{
@@ -343,7 +343,7 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use agent_interface_core::{Direction, Layout};
+    use agent_interface_model::{Direction, Layout};
     use agent_interface_roster::Snapshot;
     use gpui::{TestAppContext, VisualTestContext};
 

@@ -27,7 +27,7 @@ pub enum FeedbackKind {
 #[derive(Clone, Debug, Serialize)]
 pub struct Feedback {
     author: Option<String>,
-    /// Stable retry key, sent as `X-Backbone-Request-ID`.
+    /// Stable retry key, sent as `X-Agent-Interface-Request-ID`.
     #[serde(skip)]
     pub request_id: Id,
     /// Exact revision the user saw.

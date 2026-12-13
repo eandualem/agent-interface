@@ -1,5 +1,5 @@
-//! Agent Backbone's Pro status and refusals, as its command line prints
-//! them. Agent Backbone holds the licence and enforces every limit; the app
+//! Agent Interface Core's Pro status and refusals, as its command line prints
+//! them. Agent Interface Core holds the licence and enforces every limit; the app
 //! only reads these bodies to show the plan and to explain a refusal.
 
 use serde::Deserialize;
@@ -63,7 +63,7 @@ pub struct Limits {
     pub connections: bool,
 }
 
-/// The body of `backbone pro status --json`, and of a completed sign-in.
+/// The body of `agent-interface pro status --json`, and of a completed sign-in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Status {
     /// The account's plan.
@@ -89,14 +89,14 @@ pub struct Status {
     /// The main profile's ID, which stays usable without Pro.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub main_profile: Option<String>,
-    /// Whether sign-up is open; `None` from an Agent Backbone that doesn't say.
+    /// Whether sign-up is open; `None` from an Agent Interface Core that doesn't say.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub signup: Option<Signup>,
-    /// The offer sign-up starts now; `None` when Agent Backbone names none.
+    /// The offer sign-up starts now; `None` when Agent Interface Core names none.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub offer: Option<Offer>,
     /// Whether the account joined while the Founding Member offer ran;
-    /// `None` when Agent Backbone does not say. For display only.
+    /// `None` when Agent Interface Core does not say. For display only.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub founding_member: Option<bool>,
     /// What stopped when Pro ended; `None` unless it has.
@@ -104,7 +104,7 @@ pub struct Status {
     pub lapsed: Option<Lapsed>,
 }
 
-/// What waits for Pro to come back, as Agent Backbone counts it.
+/// What waits for Pro to come back, as Agent Interface Core counts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Lapsed {
     /// Profiles locked and signed out.
@@ -131,7 +131,7 @@ pub enum OfferKind {
     Unknown,
 }
 
-/// The offer Agent Backbone reports. The app shows its dates and counts
+/// The offer Agent Interface Core reports. The app shows its dates and counts
 /// and never works one out.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Offer {
@@ -149,7 +149,7 @@ pub struct Offer {
 }
 
 impl Status {
-    /// Whether Agent Backbone says sign-up isn't open yet.
+    /// Whether Agent Interface Core says sign-up isn't open yet.
     pub fn signup_closed(&self) -> bool {
         self.signup == Some(Signup::Closed)
     }
@@ -216,7 +216,7 @@ pub enum Code {
     InvalidCode,
     /// Too many tries; wait before the next.
     RateLimited,
-    /// Agent Backbone could not reach the sign-up service.
+    /// Agent Interface Core could not reach the sign-up service.
     SignupUnavailable,
     /// Pro sign-up isn't open yet.
     SignupClosed,
@@ -244,7 +244,7 @@ pub struct Refusal {
     pub code: Code,
     /// For `pro_required`, the feature that needs Pro.
     pub feature: Option<Feature>,
-    /// Agent Backbone's own sentence, when it gave one.
+    /// Agent Interface Core's own sentence, when it gave one.
     pub message: Option<String>,
 }
 
@@ -283,7 +283,7 @@ impl Refusal {
     }
 }
 
-/// The body of `backbone pro login start --json`: a sign-in on the website.
+/// The body of `agent-interface pro login start --json`: a sign-in on the website.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LoginStart {
     /// The sign-in's ID, for its later `login` commands.
@@ -324,7 +324,7 @@ pub enum LoginState {
     Unknown,
 }
 
-/// The body of `backbone pro login status --json ID`.
+/// The body of `agent-interface pro login status --json ID`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoginStatus {
     /// Where the sign-in stands.

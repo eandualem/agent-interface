@@ -106,7 +106,7 @@ pub(crate) fn provider_with_tmux(
                     continue;
                 }
                 if request.starts_with("get /health ") {
-                    let body = json!({"version": profiles::MINIMUM_BACKBONE.to_string()});
+                    let body = json!({"version": profiles::MINIMUM_CORE.to_string()});
                     unix_http::write_response(&mut stream, 200, &body.to_string()).unwrap();
                     continue;
                 }
@@ -127,14 +127,16 @@ pub(crate) fn provider_with_tmux(
                 );
             }
             assert!(
-                request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")),
+                request.contains(&format!(
+                    "x-agent-interface-profile-id: profile-{label}\r\n"
+                )),
                 "{request}"
             );
             if let Some(capture) = reply.capture {
                 let request_id = headers
                     .lines()
                     .filter_map(|line| line.split_once(':'))
-                    .find(|(name, _)| name.eq_ignore_ascii_case("X-Backbone-Request-ID"))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("X-Agent-Interface-Request-ID"))
                     .expect("request ID header")
                     .1
                     .trim();
@@ -344,7 +346,7 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     assert_eq!(
         content::read(&connection, &Request::Document(7), &|| true).result,
         Err(content::Error::Content(
-            "This document revision is no longer available from Agent Backbone."
+            "This document revision is no longer available from Agent Interface Core."
         ))
     );
     server.join().unwrap();

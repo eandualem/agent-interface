@@ -9,7 +9,7 @@
 
 use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
-use agent_interface_core::View;
+use agent_interface_model::View;
 use agent_interface_roster::{
     profiles::{Connection, Error as ProfileError},
     sheets,

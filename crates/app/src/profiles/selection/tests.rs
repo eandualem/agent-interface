@@ -92,7 +92,7 @@ fn fixture(
             if !request.starts_with("get /health ") {
                 break (stream, request);
             }
-            let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+            let version = agent_interface_roster::profiles::MINIMUM_CORE.to_string();
             let body = json!({ "version": version }).to_string();
             write!(
                 stream,
@@ -102,7 +102,7 @@ fn fixture(
             .unwrap();
         };
         assert!(request.starts_with("get /api/profile http/1.1\r\n"));
-        let expected = format!("x-backbone-profile-id: profile-{label}");
+        let expected = format!("x-agent-interface-profile-id: profile-{label}");
         assert!(request.contains(&expected), "missing {expected}");
         if let Some((arrived, held)) = delay {
             arrived.send(()).unwrap();

@@ -1,6 +1,9 @@
 //! Private setup request storage; this is not a provider result or authority.
 
-use super::{Action, Agent, CANCEL_LIMIT, Error, Prepared, REQUEST_LIMIT};
+use super::{
+    Action, Agent, CANCEL_LIMIT, Error, LEGACY_SCHEMA_VERSION, Prepared, REQUEST_LIMIT,
+    SCHEMA_VERSION,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -16,8 +19,7 @@ struct Checkpoint {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    #[serde(rename = "schema_version")]
-    _version: u32,
+    schema_version: u32,
     request_id: String,
     action: Action,
     profile_id: String,
@@ -57,10 +59,16 @@ impl Prepared {
         }
         let request: Request =
             serde_json::from_str(&checkpoint.first).map_err(|_| Error::Invalid)?;
-        if request.action != Action::FirstAgent {
+        if request.action != Action::FirstAgent
+            || !matches!(
+                request.schema_version,
+                LEGACY_SCHEMA_VERSION | SCHEMA_VERSION
+            )
+        {
             return Err(Error::Invalid);
         }
-        let prepared = Self::prepare(
+        let prepared = Self::prepare_with_version(
+            request.schema_version,
             &request.request_id,
             &request.profile_id,
             request.agent,

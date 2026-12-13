@@ -45,6 +45,11 @@ def notices(destination, target, native, env):
             continue  # Complete notices below replace generic placeholder text.
         rust += [license["name"], ", ".join(members), license["text"]]
     rust.append((ROOT / "packaging/rust-notices.txt").read_text())
+    rust.append(
+        "Vendored Rust crates\n====================\n\n"
+        "agent-interface-core-release@0.1.0 (vendored from Agent Interface Core, crates/release)\n\n"
+        + (ROOT / "crates/release/LICENSE").read_text().strip()
+    )
     if target.endswith("unknown-linux-gnu"):
         rust.append((ROOT / "packaging/wayland-notices.txt").read_text())
     (destination / "RUST-LICENSES.txt").write_text("\n\n".join(rust) + "\n")
@@ -101,7 +106,7 @@ def main():
     ])
     # Never infer optimization from Cargo's debug-info setting.
     build = subprocess.Popen(["cargo", "build", "--release", "--locked", "--target", target, "-p", "agent-interface-app",
-                              "--bin", "agent-interface", "--message-format=json-render-diagnostics"],
+                              "--bin", "agent-interface-desktop", "--message-format=json-render-diagnostics"],
                              cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
     binary = None
     for line in build.stdout:
@@ -110,7 +115,7 @@ def main():
             binary = Path(message["executable"])
     if build.wait() != 0 or binary is None:
         raise SystemExit("Release build failed.")
-    version = output(str(binary), "--version").removeprefix("agent-interface ")
+    version = output(str(binary), "--version").removeprefix("agent-interface-desktop ")
     source = output("git", "rev-parse", "HEAD")
     dirty = bool(output("git", "status", "--porcelain", "--untracked-files=normal"))
     dist = ROOT / "dist"
@@ -123,7 +128,7 @@ def main():
         resources = bundle / "Contents/Resources" if mac else bundle
         bin_dir.mkdir(parents=True)
         resources.mkdir(parents=True, exist_ok=True)
-        executable = bin_dir / "agent-interface"
+        executable = bin_dir / "agent-interface-desktop"
         shutil.copyfile(binary, executable)
         executable.chmod(0o755)
         run("strip", "-x" if mac else "--strip-unneeded", str(executable))
@@ -141,7 +146,7 @@ def main():
         if mac:
             with (bundle / "Contents/Info.plist").open("wb") as stream:
                 plistlib.dump({"CFBundleIdentifier": APP_ID, "CFBundleName": "Agent Interface",
-                               "CFBundleExecutable": "agent-interface", "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
+                               "CFBundleExecutable": "agent-interface-desktop", "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
                                "CFBundleShortVersionString": version, "CFBundleVersion": version,
                                "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True}, stream)
             run("codesign", "--force", "--sign", "-", str(bundle))

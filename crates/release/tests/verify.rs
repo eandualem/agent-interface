@@ -1,12 +1,12 @@
 //! Verifying a release, signed here with a key the test makes.
 
-use backbone_release::{Refusal, Release, TrustedKey, Verified, verify};
+use agent_interface_core_release::{Refusal, Release, TrustedKey, Verified, verify};
 use minisign::KeyPair;
 use semver::Version;
 use sha2::{Digest, Sha256};
 
 const TARGET: &str = "aarch64-apple-darwin";
-const NAME: &str = "backbone-0.2.0-aarch64-apple-darwin.tar.gz";
+const NAME: &str = "agent-interface-core-0.2.0-aarch64-apple-darwin.tar.gz";
 const ARTIFACT: &[u8] = b"the release's archive";
 
 /// A release key, and the manifest and artifact it signs.
@@ -36,8 +36,10 @@ impl Signer {
 /// A manifest of `version` naming `digest` for the artifact.
 fn manifest(version: &str, digest: &[u8]) -> Vec<u8> {
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("backbone-release-manifest 1\nversion {version}\nartifact {TARGET} {NAME} {hex}\n")
-        .into_bytes()
+    format!(
+        "agent-interface-core-release-manifest 1\nversion {version}\nartifact {TARGET} {NAME} {hex}\n"
+    )
+    .into_bytes()
 }
 
 fn installed() -> Version {

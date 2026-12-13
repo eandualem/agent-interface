@@ -64,7 +64,7 @@ pub(crate) fn remember_server(library: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn saved_leaves(model: &agent_interface_core::Layout) -> Vec<String> {
+fn saved_leaves(model: &agent_interface_model::Layout) -> Vec<String> {
     model
         .workspaces
         .iter()
@@ -301,7 +301,7 @@ pub fn ordinary_session(leaf_id: &str) -> Option<String> {
 /// Only this in-memory field changes, and only after a successful read. No shell
 /// is created, no client attaches, and nothing is persisted.
 pub fn remember_shell_directory(
-    leaf: &mut agent_interface_core::Leaf,
+    leaf: &mut agent_interface_model::Leaf,
     socket: &Path,
 ) -> io::Result<()> {
     let session = ordinary_session(&leaf.id)
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(select("abcdef012345", false).unwrap(), Some(socket.clone()));
         let selected = select("abcdef012345", true).unwrap().unwrap();
         assert_eq!(selected, socket);
-        let mut leaf = agent_interface_core::Leaf {
+        let mut leaf = agent_interface_model::Leaf {
             id: "abcdef012345".into(),
             attachment: None,
             cwd: Some("/previous".into()),

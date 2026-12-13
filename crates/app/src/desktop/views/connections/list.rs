@@ -102,7 +102,7 @@ pub(super) enum State {
 }
 
 /// The rows for `summary` in list order: requests not yet accepted, then
-/// connections, each group's rows kept in the order Agent Backbone gives.
+/// connections, each group's rows kept in the order Agent Interface Core gives.
 pub(super) fn rows(summary: &Summary) -> Vec<Row<'_>> {
     let overview = &summary.overview;
     let requests = overview
@@ -613,7 +613,7 @@ impl Pane {
                 "Connect a profile",
                 ui::Button::Primary,
                 cx,
-                // Sending is paused while Agent Backbone isn't answering.
+                // Sending is paused while Agent Interface Core isn't answering.
                 move |pane, window, cx| {
                     if can_send || pane.connecting() {
                         pane.toggle_connect(window, cx)
@@ -721,7 +721,7 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s12))
                 .child(format!(
-                    "Connect {profile} to another Agent Backbone profile so your agents can message each other. You review what crosses in each direction."
+                    "Connect {profile} to another Agent Interface Core profile so your agents can message each other. You review what crosses in each direction."
                 ))
                 .child(
                     div()

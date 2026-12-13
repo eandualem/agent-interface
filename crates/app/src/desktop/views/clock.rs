@@ -168,7 +168,7 @@ pub(in crate::desktop) fn ago_now(seconds: f64) -> String {
     ago(seconds)
 }
 
-/// When something Backbone reports only as `age` seconds old began, by
+/// When something Core reports only as `age` seconds old began, by
 /// this machine's clock to the second: stored in place of the age, which
 /// grows with every read, so the label clock ages it. `previous` is what an
 /// earlier read gave; within two seconds of it the start is taken as the
@@ -202,7 +202,7 @@ pub(super) fn settle_agent(agent: &mut views::Agent, previous: Option<&views::Ag
         super::agent_status::drawn_evidence(agent.state_source.as_deref(), state, &agent.evidence);
 }
 
-/// Members as a view shows them. Backbone sends the read time as an online
+/// Members as a view shows them. Core sends the read time as an online
 /// agent's `state_since`, and its evidence, on every read; neither is drawn
 /// from a view's members (the roster's own copy is).
 pub(super) fn quiet_members<'a>(members: impl IntoIterator<Item = &'a mut views::Member>) {

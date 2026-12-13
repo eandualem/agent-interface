@@ -55,7 +55,7 @@
   "orchestrator": "main",
   "relay": {
     "state": "refused",
-    "note": "The relay refused this profile's requests (unauthorized): it does not accept their signature. The relay may run another version than this Agent Backbone, or this machine's clock may be wrong.",
+    "note": "The relay refused this profile's requests (unauthorized): it does not accept their signature. The relay may run another version than this Agent Interface Core, or this machine's clock may be wrong.",
     "code": "unauthorized"
   }
 }

@@ -17,7 +17,7 @@ fn setup_and_cancellation_preserve_choices_caller_and_terminal_authority() {
     let cancelled = cancelled(&id());
     let (dir, mut client) = stub(&format!(
         r#"
-test "$BACKBONE_AGENT" = original || exit 9
+test "$AGENT_INTERFACE_CORE_AGENT" = original || exit 9
 test "$1" = setup && test "$2" = --file && test "$4" = --jsonl || exit 8
 /bin/cat "$3" >> "$CAPTURE.body"; printf '\n' >> "$CAPTURE.body"
 case "$(/bin/cat "$3")" in
@@ -35,11 +35,11 @@ esac
     ));
     client
         .environment
-        .push(("BACKBONE_AGENT".into(), "original".into()));
+        .push(("AGENT_INTERFACE_CORE_AGENT".into(), "original".into()));
     let setup = Setup::new(&client, prepared());
     client
         .environment
-        .push(("BACKBONE_AGENT".into(), "replacement".into()));
+        .push(("AGENT_INTERFACE_CORE_AGENT".into(), "replacement".into()));
     let mut events = Vec::new();
     let completed = setup
         .run(Action::FirstAgent, &|| true, |event| events.push(event))

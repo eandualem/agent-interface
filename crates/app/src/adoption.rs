@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agent_interface_core::{Leaf, Node, Workspace};
+use agent_interface_model::{Leaf, Node, Workspace};
 use agent_interface_roster::profiles::Connection;
 
 use crate::library::{self, location::resolve_path};
@@ -111,7 +111,7 @@ fn each_leaf(node: &mut Node, visit: &mut dyn FnMut(&mut Leaf)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_core::Attachment;
+    use agent_interface_model::Attachment;
 
     #[test]
     fn a_session_on_the_profiles_own_server_follows_it_whatever_the_spelling() {
@@ -120,13 +120,13 @@ mod tests {
         std::fs::write(&server, b"").unwrap();
         let alias = folder.path().join("alias.sock");
         std::os::unix::fs::symlink(&server, &alias).unwrap();
-        let mut layout = agent_interface_core::Layout::initial("/tmp".into());
+        let mut layout = agent_interface_model::Layout::initial("/tmp".into());
         layout.attach(Some(Attachment {
             remote_profile: None,
             session: "worker".into(),
             source_socket: Some(alias.to_str().unwrap().into()),
         }));
-        assert!(layout.split(agent_interface_core::Direction::Right, "/tmp".into(), true));
+        assert!(layout.split(agent_interface_model::Direction::Right, "/tmp".into(), true));
         layout.attach(Some(Attachment {
             remote_profile: None,
             session: "notes".into(),

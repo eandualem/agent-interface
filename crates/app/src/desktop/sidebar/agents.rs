@@ -25,7 +25,7 @@ fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
 }
 
 impl Browser {
-    /// Agents from Agent Backbone, pinned above the switcher.
+    /// Agents from Agent Interface Core, pinned above the switcher.
     pub(super) fn agents_block(
         &mut self,
         window: &mut Window,
@@ -162,7 +162,10 @@ impl Browser {
                 ))
             }
             None if observed => {
-                rows = rows.child(quiet("Agent Backbone unavailable".into(), Some("unplug")))
+                rows = rows.child(quiet(
+                    "Agent Interface Core unavailable".into(),
+                    Some("unplug"),
+                ))
             }
             None => rows = rows.child(quiet("Loading agents…".into(), None)),
             Some(entries) => {

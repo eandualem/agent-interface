@@ -60,7 +60,7 @@ fn next(listener: &UnixListener, label: &str, path: &str) -> (UnixStream, Vec<u8
     let headers = headers.to_ascii_lowercase();
     // `/health` names no profile.
     assert_eq!(
-        headers.contains(&format!("x-backbone-profile-id: {label}\r\n")),
+        headers.contains(&format!("x-agent-interface-profile-id: {label}\r\n")),
         path != "GET /health",
         "{headers}"
     );
@@ -70,7 +70,7 @@ fn next(listener: &UnixListener, label: &str, path: &str) -> (UnixStream, Vec<u8
 /// Answer the version check each connection makes first.
 fn healthy(listener: &UnixListener) {
     let (mut stream, _) = next(listener, "", "GET /health");
-    let version = crate::profiles::MINIMUM_BACKBONE.to_string();
+    let version = crate::profiles::MINIMUM_CORE.to_string();
     reply(&mut stream, 200, json!({"version": version}));
 }
 

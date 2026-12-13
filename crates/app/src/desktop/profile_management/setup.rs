@@ -71,6 +71,8 @@ fn status(s: &Snapshot) -> &'static str {
         "Safely cancelled"
     } else if started(s) {
         "Agent started"
+    } else if s.legacy {
+        "Saved in an earlier version"
     } else if s.phase == Phase::Prepared {
         "Saved, not submitted"
     } else if s.phase == Phase::CancelPending && s.cancellation_result.is_none() {
@@ -121,11 +123,11 @@ fn said(event: &Event) -> Option<String> {
             _ => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
         },
         "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
-        // A Backbone from before the choice refuses the field it doesn't know.
+        // A Core from before the choice refuses the field it doesn't know.
         // It stays because a refusal saved by an earlier setup is shown again from the journal.
-        "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Backbone is too old to make an agent the orchestrator during setup: run backbone upgrade, or turn Orchestrator off under More options and start again.".into(),
+        "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Interface Core is too old to make an agent the orchestrator during setup: run agent-interface upgrade, or turn Orchestrator off under More options and start again.".into(),
         "invalid_request" => "Setup refused the request as it was sent: change the agent's name, folder, model or instructions.".into(),
-        "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with backbone up --detach.".into(),
+        "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with agent-interface up --detach.".into(),
         // Setup's message carries the machine's own reason when it has one.
         "launch_failed" => event
             .message
@@ -181,7 +183,7 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
     } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
-        // Agent Backbone forgets the agent it could not start; where that
+        // Agent Interface Core forgets the agent it could not start; where that
         // failed too, its message says how to forget it.
         "If it's still listed under Agents, open it there to see why."
     } else {

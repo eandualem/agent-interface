@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
-use agent_interface_core::{Attachment, AttachmentTarget, Layout, Leaf, NameEdit, Tab, View};
+use agent_interface_model::{Attachment, AttachmentTarget, Layout, Leaf, NameEdit, Tab, View};
 use agent_interface_store::Document;
 use gpui::{Bounds, Task, actions};
 
@@ -165,7 +165,7 @@ impl TabMenu {
         Some((base, proposed))
     }
 
-    fn current(&self, layout: &agent_interface_core::Layout) -> bool {
+    fn current(&self, layout: &agent_interface_model::Layout) -> bool {
         layout.selected == self.workspace && layout.tab() == Some(&self.tab)
     }
 }
@@ -363,7 +363,7 @@ fn tab_name(label: &str) -> String {
 /// Frame-local first-match index of every leaf in a layout, avoiding repeated
 /// full-layout scans during render reconciliation.
 struct LeafIndex<'a> {
-    by_id: HashMap<&'a str, (&'a agent_interface_core::Workspace, &'a Leaf)>,
+    by_id: HashMap<&'a str, (&'a agent_interface_model::Workspace, &'a Leaf)>,
 }
 
 impl<'a> LeafIndex<'a> {
@@ -514,6 +514,13 @@ struct Browser {
     focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
+    /// Whether the active onboarding flow is a genuine first run (permitted to
+    /// seed a starting tab or claim an untouched `"Workspace 1"`), as opposed
+    /// to an upgrade or Settings Core recovery flow.
+    onboarding_first_run: bool,
+    /// Upgrade setup deferred while Settings or a popover was open, pinned to
+    /// its library generation; rechecked afresh once overlays close.
+    deferred_upgrade_onboarding: Option<u64>,
     /// First run asked to open its guide's pane and waits to hear how it went.
     first_open: bool,
     /// That pane is in the save now running: first run hears when it ends.
@@ -683,7 +690,7 @@ struct Browser {
     /// The agent whose browser each empty pane shows. Kept only in memory:
     /// the pane is saved as an empty pane.
     browser_panes: HashMap<String, String>,
-    /// The browsers Agent Backbone runs that Browser panes watch, by the key
+    /// The browsers Agent Interface Core runs that Browser panes watch, by the key
     /// such a pane holds in place of an agent.
     watched_browsers: HashMap<String, browser_view::Watched>,
     /// The view in each shown Browser pane.

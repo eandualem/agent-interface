@@ -32,12 +32,18 @@ fn unknown_storage_and_submission_never_enable_replacement_submission() {
         request_id: "request-a".into(),
         identity: None,
         terminal: None,
+        historical: false,
     };
     assert!(Command::Submit.allowed(Some(&snapshot)));
     assert!(!Command::Retry.allowed(Some(&snapshot)));
     snapshot.phase = Phase::Submitted;
     assert!(!Command::Submit.allowed(Some(&snapshot)));
     assert!(Command::Retry.allowed(Some(&snapshot)));
+    snapshot.historical = true;
+    assert!(!Command::Submit.allowed(Some(&snapshot)));
+    assert!(!Command::Retry.allowed(Some(&snapshot)));
+    assert!(Command::Read.allowed(Some(&snapshot)));
+    snapshot.historical = false;
     snapshot.terminal = Some(Receipt {
         request_id: snapshot.request_id.clone(),
         identity: None,
@@ -54,19 +60,20 @@ fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Clien
     let show_file = root.join("show.json");
     std::fs::write(&show_file, show_json.to_string()).unwrap();
     let script = "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ]; then\n    /bin/cat \"$SHOW_FILE\"\n    exit 0\nfi\nexit 1\n";
-    let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+    let executable = crate::desktop::tests::write_test_script(root, "agent-interface", script);
     Client::for_test(
         executable,
         root.to_path_buf(),
         vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
+            ("HOME".into(), root.as_os_str().to_os_string()),
             ("SHOW_FILE".into(), show_file.into_os_string()),
         ],
     )
 }
 
 fn serving_profile_json(
-    server: &crate::desktop::tests::FakeBackbone,
+    server: &crate::desktop::tests::FakeCore,
     label: &str,
 ) -> serde_json::Value {
     let tmux = server.connection().tmux_socket().to_path_buf();
@@ -74,7 +81,7 @@ fn serving_profile_json(
     serde_json::json!({
         "state": "serving",
         "protocol_version": 2,
-        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
         "profile_id": server.profile_id(),
         "display_name": label,
         "instance_id": format!("instance-{label}"),
@@ -96,7 +103,7 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let ready_server = crate::desktop::tests::FakeBackbone::start("mgmt");
+    let ready_server = crate::desktop::tests::FakeCore::start("mgmt");
     ready_server.route(
         "GET",
         "/api/secrets",
@@ -132,7 +139,7 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
     // A Failed profile must fail closed without opening any connection or sending requests.
     let failed_dir = tempfile::tempdir().unwrap();
     let failed_root = failed_dir.path().canonicalize().unwrap();
-    let failed_server = crate::desktop::tests::FakeBackbone::start("mgmt-down");
+    let failed_server = crate::desktop::tests::FakeCore::start("mgmt-down");
     let mut failed = serving_profile_json(&failed_server, "mgmt-down");
     failed["state"] = serde_json::json!("failed");
     failed["reason"] = serde_json::json!("Database server did not answer");
@@ -165,7 +172,7 @@ fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("mgmt-signin");
+    let server = crate::desktop::tests::FakeCore::start("mgmt-signin");
     let status_path = "/api/profile/accounts/status?runtime=claude";
     server.enqueue(
         "GET",
@@ -305,5 +312,57 @@ fn history_opens_unreadable_operation_record_and_forgetting_removes_only_that_re
             assert_eq!(rows[0].0, readable_key);
         }
         _ => panic!("expected Page::History with remaining readable record"),
+    });
+}
+
+#[gpui::test]
+fn history_shows_legacy_v042_request_as_historical_and_forgets_it_without_replay(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let journal_dir = root.join("profile-operations");
+    let legacy_key = crate::profiles::controller::tests::save_legacy_v1(
+        &journal_dir,
+        "019a8f3f1a2b7c3d8e4f5a6b7c8d9e99",
+        "LegacyProfile",
+        Phase::Submitted,
+    );
+
+    let (pane, cx) = cx.add_window_view(|_, cx| Management::new(None, Some(root), None, cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.open_record(&legacy_key, &ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        let Page::Operation {
+            snapshot: Some(snapshot),
+            ..
+        } = &view.page
+        else {
+            panic!("expected Page::Operation with historical snapshot");
+        };
+        assert!(snapshot.historical);
+        assert!(!Command::Submit.allowed(Some(snapshot)));
+        assert!(!Command::Retry.allowed(Some(snapshot)));
+        assert_eq!(status(snapshot), "Saved in an earlier installation");
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.forget(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => assert!(rows.is_empty()),
+        _ => panic!("expected empty Page::History after forgetting historical record"),
     });
 }

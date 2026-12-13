@@ -372,7 +372,7 @@ impl ProfilePicker {
         cx.notify();
     }
 
-    /// The profile that stays usable without Pro, as Agent Backbone names it,
+    /// The profile that stays usable without Pro, as Agent Interface Core names it,
     /// else the first one served.
     fn main_profile(&self, cx: &Context<Self>) -> Option<&Item> {
         let main = pro::read(cx)
@@ -516,24 +516,22 @@ pub(super) fn whose_accounts(accounts: Accounts) -> Option<&'static str> {
 }
 
 pub(super) fn message(error: &Error) -> SharedString {
-    use agent_interface_roster::profiles::{Error as ProfileError, MINIMUM_BACKBONE};
+    use agent_interface_roster::profiles::{Error as ProfileError, MINIMUM_CORE};
     let text = match error {
         Error::Profile(ProfileError::Outdated(running)) => {
             return format!(
-                "This profile\u{2019}s Agent Backbone is version {running}. This app needs \
-                 {MINIMUM_BACKBONE} or newer. Run `backbone upgrade`, then try again."
+                "This profile\u{2019}s Agent Interface Core is version {running}. This app needs \
+                 {MINIMUM_CORE} or newer. Run `agent-interface upgrade`, then try again."
             )
             .into();
         }
         Error::Profile(ProfileError::Earlier) => {
-            "This computer has the earlier Agent Backbone, which Agent Interface 0.3.0 \
-             installed and this app can\u{2019}t work with. Remove it and run the install \
-             command again, as the install guide\u{2019}s Upgrading from Agent Interface 0.3.0 \
-             says."
+            "This computer has an older, unsupported installation of Agent Interface Core. \
+             Remove it and run the installer again to install a supported version."
         }
         Error::Profile(ProfileError::VersionUnknown) => {
-            "This profile\u{2019}s Agent Backbone didn\u{2019}t report a version this app can \
-             read. Run `backbone upgrade`, then try again."
+            "This profile\u{2019}s Agent Interface Core didn\u{2019}t report a version this app can \
+             read. Run `agent-interface upgrade`, then try again."
         }
         Error::CommandFailed => "Profile discovery was refused or failed.",
         Error::TimedOut => "Profile discovery timed out. Try again.",
@@ -841,7 +839,7 @@ mod tests {
         serde_json::json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
             "profile_id": format!("profile-{label}"),
             "display_name": label,
             "instance_id": format!("instance-{label}"),
@@ -884,7 +882,7 @@ if [ "$1" = "profiles" ] && [ "$2" = "show" ]; then
 fi
 exit 2
 "#;
-        let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", script);
         Client::for_test(
             executable,
             dir.to_path_buf(),
@@ -960,7 +958,7 @@ exit 2
     fn selecting_a_ready_profile_verifies_socket_and_emits_selected_choice(
         cx: &mut gpui::TestAppContext,
     ) {
-        let server = crate::desktop::tests::FakeBackbone::start("picker");
+        let server = crate::desktop::tests::FakeCore::start("picker");
         let expected_identity = server.connection().identity().clone();
         let tmux = server.connection().tmux_socket().to_path_buf();
         let api_sock = tmux.parent().unwrap().join("api.sock");
@@ -1004,7 +1002,7 @@ exit 2
 
     #[gpui::test]
     fn a_locked_profile_shows_its_card_and_opens_once_pro_is_back(cx: &mut gpui::TestAppContext) {
-        let server = crate::desktop::tests::FakeBackbone::start("picker");
+        let server = crate::desktop::tests::FakeCore::start("picker");
         let tmux = server.connection().tmux_socket().to_path_buf();
         let api_sock = tmux.parent().unwrap().join("api.sock");
         let main = serving_entry("main", &dir_sock(&tmux), &tmux);
@@ -1050,7 +1048,7 @@ fi
 if [ "$1" = "profiles" ] && [ "$2" = "show" ] && [ -f "$ROOT/signed-in" ]; then /bin/cat "$ROOT/show.json"; exit 0; fi
 exit 2
 "#;
-        let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+        let executable = crate::desktop::tests::write_test_script(root, "agent-interface", script);
         let client = Client::for_test(
             executable,
             root.to_path_buf(),
@@ -1131,7 +1129,7 @@ exit 2
 
     #[gpui::test]
     fn failed_verification_surfaces_selection_error_without_closing(cx: &mut gpui::TestAppContext) {
-        let server = crate::desktop::tests::FakeBackbone::start("mismatch");
+        let server = crate::desktop::tests::FakeCore::start("mismatch");
         server.route(
             "GET",
             "/api/profile",

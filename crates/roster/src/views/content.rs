@@ -149,7 +149,7 @@ pub fn agent_part(
 }
 
 /// The head entry of document `document_id`'s metadata-only history, carrying
-/// its newest revision ID and current author names; `None` when Backbone has
+/// its newest revision ID and current author names; `None` when Core has
 /// no such document.
 pub fn newest_document_head(
     connection: &Connection,
@@ -162,7 +162,7 @@ pub fn newest_document_head(
 }
 
 /// `known` brought up to its document's newest revision from the
-/// metadata-only history; `None` when Backbone has no such document. Its
+/// metadata-only history; `None` when Core has no such document. Its
 /// title, size and digest stay as last read.
 pub fn newest_document(
     connection: &Connection,
@@ -175,7 +175,7 @@ pub fn newest_document(
 }
 
 /// Document `document_id`'s newest revision, to open by a link titled
-/// `title`, read from its metadata-only history; `None` when Backbone has no
+/// `title`, read from its metadata-only history; `None` when Core has no
 /// such document. The reader reads and checks the revision itself.
 pub fn linked_document(
     connection: &Connection,

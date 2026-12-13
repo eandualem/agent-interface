@@ -1,5 +1,5 @@
 //! Pro's words, by state and by feature. Dates and counts come from Agent
-//! Backbone as they are; the app formats them and never works one out.
+//! Core as they are; the app formats them and never works one out.
 use crate::profiles::{Error, ProFailure};
 use agent_interface_roster::pro::{Code, Feature, Offer, OfferKind, Refusal, Status};
 use gpui::SharedString;
@@ -40,7 +40,7 @@ pub(in crate::desktop) fn topic(feature: Feature) -> Topic {
 }
 
 /// The tinted note on a Free person's way into `feature`, before anything
-/// is pressed: what needs Pro, and Agent Backbone's offer.
+/// is pressed: what needs Pro, and Agent Interface Core's offer.
 pub(in crate::desktop) fn note(feature: Feature, offer: Option<&Offer>) -> String {
     let title = topic(feature).title;
     let Some(offer) = offer else {
@@ -164,7 +164,7 @@ pub(in crate::desktop) fn day(at: &str) -> String {
     }
 }
 
-/// "N days left" for a pill, as Agent Backbone counts them.
+/// "N days left" for a pill, as Agent Interface Core counts them.
 pub(in crate::desktop) fn left(days: u32) -> String {
     match days {
         0 => "Last day".to_owned(),
@@ -173,7 +173,7 @@ pub(in crate::desktop) fn left(days: u32) -> String {
     }
 }
 
-/// "N days left", as Agent Backbone counts them.
+/// "N days left", as Agent Interface Core counts them.
 pub(in crate::desktop) fn days_left(days: u32) -> String {
     match days {
         0 => "Today is the last day.".to_owned(),
@@ -186,32 +186,35 @@ pub(in crate::desktop) fn days_left(days: u32) -> String {
 pub(in crate::desktop) fn unread(failure: &ProFailure) -> SharedString {
     match failure {
         ProFailure::Unreachable => {
-            "Can't reach Agent Backbone, so the plan couldn't be read. Nothing was changed.".into()
+            "Can't reach Agent Interface Core, so the plan couldn't be read. Nothing was changed."
+                .into()
         }
         ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
-            "This Agent Backbone has no Pro yet. Update it to sign up.".into()
+            "This Agent Interface Core has no Pro yet. Update it to sign up.".into()
         }
-        _ => "Agent Backbone didn't answer. Check again in a moment.".into(),
+        _ => "Agent Interface Core didn't answer. Check again in a moment.".into(),
     }
 }
 
-/// Why a `pro` command did not succeed, when Agent Backbone did not refuse it.
+/// Why a `pro` command did not succeed, when Agent Interface Core did not refuse it.
 pub(in crate::desktop) fn unavailable(failure: &ProFailure) -> SharedString {
     match failure {
         ProFailure::Refused(refusal) => refused(refusal).into(),
         ProFailure::Unreachable => {
-            "Can't reach Agent Backbone, so nothing was started or changed.".into()
+            "Can't reach Agent Interface Core, so nothing was started or changed.".into()
         }
-        ProFailure::Unknown => "Agent Backbone didn't say whether that worked. Check the plan \
+        ProFailure::Unknown => {
+            "Agent Interface Core didn't say whether that worked. Check the plan \
             before trying again."
-            .into(),
-        // The plan was read, so this Agent Backbone has Pro: the request failed.
+                .into()
+        }
+        // The plan was read, so this Agent Interface Core has Pro: the request failed.
         ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
-            "Agent Backbone couldn't do that. Try again.".into()
+            "Agent Interface Core couldn't do that. Try again.".into()
         }
         // A request that ran out of time may still have been carried out.
         ProFailure::Failed(Error::TimedOut) => unavailable(&ProFailure::Unknown),
-        ProFailure::Failed(_) => "Agent Backbone couldn't be asked. Try again.".into(),
+        ProFailure::Failed(_) => "Agent Interface Core couldn't be asked. Try again.".into(),
     }
 }
 
@@ -222,7 +225,7 @@ pub(in crate::desktop) fn refused(refusal: &Refusal) -> String {
         Code::RateLimited => "Too many tries. Try again later.".into(),
         Code::SignupClosed => "Pro sign-up isn't open yet.".into(),
         Code::SignupUnavailable => {
-            "Agent Backbone couldn't reach the sign-up service. Check the connection and try again."
+            "Agent Interface Core couldn't reach the sign-up service. Check the connection and try again."
                 .into()
         }
         Code::ProRequired => refusal.message.clone().unwrap_or_else(|| {
@@ -233,6 +236,6 @@ pub(in crate::desktop) fn refused(refusal: &Refusal) -> String {
         Code::Other(code) => refusal
             .message
             .clone()
-            .unwrap_or_else(|| format!("Agent Backbone refused this ({code}).")),
+            .unwrap_or_else(|| format!("Agent Interface Core refused this ({code}).")),
     }
 }

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72",
   "seq": 9,
   "type": "result",
@@ -8,10 +8,10 @@
   "code": "joined",
   "message": "this machine joined Team, and serves it",
   "data": {
-    "backbone_dir": "/home/user/.local/share/backbone",
+    "core_dir": "/home/user/.local/share/agent-interface-core",
     "profile": {
       "protocol_version": 2,
-      "backbone_version": "0.1.0",
+      "core_version": "0.1.0",
       "profile_id": "1a2b3c4d5e6f",
       "display_name": "Team",
       "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c6e",
@@ -20,8 +20,8 @@
         "name": "desktop"
       },
       "home": false,
-      "socket": "/home/user/.local/share/backbone/profiles/1a2b3c4d5e6f/api.sock",
-      "tmux_socket": "/home/user/.local/share/backbone/profiles/1a2b3c4d5e6f/tmux.sock",
+      "socket": "/home/user/.local/share/agent-interface-core/profiles/1a2b3c4d5e6f/api.sock",
+      "tmux_socket": "/home/user/.local/share/agent-interface-core/profiles/1a2b3c4d5e6f/tmux.sock",
       "credential_reference": {
         "type": "socket"
       },

@@ -1,11 +1,11 @@
-//! Bound Backbone terminal, watch-only remote stream, swarm tiling, and outage
+//! Bound Core terminal, watch-only remote stream, swarm tiling, and outage
 //! black-box scenarios (8-10; former #7 folded into #10).
 //!
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/access/fixtures/agents.json`
 //! - `crates/roster/src/profiles/access/fixtures/swarms.json`
 //! - `crates/roster/src/profiles/terminal/wire.json`
-//! - `crates/roster/src/profiles/terminal.rs` (`backbone-terminal-v1` upgrade)
+//! - `crates/roster/src/profiles/terminal.rs` (`agent-interface-terminal-v1` upgrade)
 
 use std::time::Instant;
 
@@ -19,13 +19,13 @@ use serde_json::{Value, json};
 
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, focus_terminal_pane, open_bound_browser,
-    paste_chord, reload_layout, route_default_backbone, start_tmux_session, terminal_screen_text,
+    paste_chord, reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
     type_terminal_command, type_terminal_text, wait_for_save, wait_for_sh_prompt_ready,
     wait_for_terminal_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     agent_status::AgentState,
-    tests::{FakeBackbone, FakeReply},
+    tests::{FakeCore, FakeReply},
 };
 
 const AGENTS_FIXTURE: &str =
@@ -33,9 +33,9 @@ const AGENTS_FIXTURE: &str =
 const SWARMS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/access/fixtures/swarms.json");
 
-fn local_agents_fixture(backbone: &FakeBackbone, state: &str) -> Value {
+fn local_agents_fixture(core: &FakeCore, state: &str) -> Value {
     let mut parsed: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
-    let local_machine_id = backbone.connection().identity().installation_id.clone();
+    let local_machine_id = core.connection().identity().installation_id.clone();
     for item in parsed["items"].as_array_mut().unwrap() {
         item["machine"]["id"] = json!(local_machine_id);
         if item["name"] == "worker" {
@@ -46,18 +46,18 @@ fn local_agents_fixture(backbone: &FakeBackbone, state: &str) -> Value {
 }
 
 /// Scenario 8:
-/// Open a remote-machine agent in Browser whose `FakeBackbone`
-/// `POST /api/terminals/open` upgrades to `backbone-terminal-v1` with
+/// Open a remote-machine agent in Browser whose `FakeCore`
+/// `POST /api/terminals/open` upgrades to `agent-interface-terminal-v1` with
 /// `access = "watch"` -> verify watch-only status, verify `TerminalView`
 /// drag-selection/copy and scroll work, and verify keyboard typing/paste
-/// surface the watch-only refusal and send zero input frames to `FakeBackbone`.
+/// surface the watch-only refusal and send zero input frames to `FakeCore`.
 #[gpui::test]
 fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().expect("dummy tmux socket dir");
     let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-remote", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("bt-remote", Some(tmux_socket));
+    route_default_core(&core);
 
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
     let remote_agent = agents["items"][0].clone();
@@ -70,7 +70,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
         "name": "build-box",
     });
     agents["items"] = json!([remote_worker]);
-    backbone.route("GET", "/api/agents", FakeReply::ok(agents));
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
 
     // Enable remote mouse reporting (DECSET 1000 + 1006) AND produce > 40 lines
     // so drag-selection/copy and scroll prove watch-only local override even when
@@ -79,7 +79,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
     for line in 1..=45 {
         initial_output.push_str(&format!("WATCH_LINE_{line:02}_CONTENT\r\n"));
     }
-    let received_frames = backbone.enable_remote_terminal(
+    let received_frames = core.enable_remote_terminal(
         "remote-worker",
         "watch",
         80,
@@ -87,7 +87,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
         initial_output.into_bytes(),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     wait_until(&mut vcx, window, |browser, _| {
         browser.active_agents().is_some_and(|agents| {
@@ -105,7 +105,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
                 .expect("remote-worker target");
             assert_eq!(
                 target.remote_profile.as_deref(),
-                Some(backbone.profile_id()),
+                Some(core.profile_id()),
                 "remote machine agent must resolve to remote_profile target"
             );
             browser.go_to_agent_target(&target, window, cx);
@@ -292,15 +292,10 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
             );
         })
         .unwrap();
-    assert!(
-        !backbone
-            .requests()
-            .iter()
-            .any(|r| r.path.contains("/files?"))
-    );
+    assert!(!core.requests().iter().any(|r| r.path.contains("/files?")));
 
     // Switch to the first tab (hiding the remote pane, which sends `pause` on
-    // the remote stream) and wait until FakeBackbone's reader records `pause`,
+    // the remote stream) and wait until FakeCore's reader records `pause`,
     // fencing any bytes on the ordered Unix socket before checking zero inputs.
     window
         .update(&mut vcx, |browser, _, cx| {
@@ -339,7 +334,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
     );
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
@@ -347,7 +342,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
 /// Scenario 9:
 /// Choose a running swarm from the empty-pane chooser (`NewPaneEvent::Swarm`) ->
 /// Browser tiles initiator and members on real tmux in a saved tab (persisted to
-/// `layouts.db`, live output visible); then remove the swarm from `FakeBackbone`'s
+/// `layouts.db`, live output visible); then remove the swarm from `FakeCore`'s
 /// next roster read and verify the swarm tab auto-closes.
 #[gpui::test]
 fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &mut TestAppContext) {
@@ -369,10 +364,10 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
     }
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-swarm", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("bt-swarm", Some(tmux_socket));
+    route_default_core(&core);
 
-    let local_machine_id = backbone.connection().identity().installation_id.clone();
+    let local_machine_id = core.connection().identity().installation_id.clone();
     let base_agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
     let template = base_agents["items"][0].clone();
     let mut agent_items = Vec::new();
@@ -384,14 +379,14 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
         entry["machine"]["id"] = json!(local_machine_id);
         agent_items.push(entry);
     }
-    backbone.route(
+    core.route(
         "GET",
         "/api/agents",
         FakeReply::ok(json!({ "items": agent_items })),
     );
-    backbone.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
+    core.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Wait for real roster poll to load the running swarm and mount the empty-pane chooser.
     let empty_pane_id = window
@@ -467,8 +462,8 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
         wait_for_terminal_text(window, &mut vcx, &leaf.id, &expected_banner);
     }
 
-    // Remove the swarm from FakeBackbone's next roster read and verify auto-close.
-    backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+    // Remove the swarm from FakeCore's next roster read and verify auto-close.
+    core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
 
     let deadline = Instant::now() + SCENARIO_TIMEOUT;
     loop {
@@ -507,34 +502,32 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
     );
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux);
     drop(dir);
 }
 
 /// Scenario 10 (includes former #7):
-/// Bound Browser reads agents from `FakeBackbone`, lists them in the sidebar,
+/// Bound Browser reads agents from `FakeCore`, lists them in the sidebar,
 /// opens a local agent's live tmux session (persisting attachment to `layouts.db`),
-/// then switches `FakeBackbone` to HTTP 500 mid-session -> sidebar surfaces
+/// then switches `FakeCore` to HTTP 500 mid-session -> sidebar surfaces
 /// unavailable/not-answering instead of stale-as-current while typing a new
 /// command in the local terminal executes and renders on screen.
 #[gpui::test]
-fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
-    cx: &mut TestAppContext,
-) {
+fn core_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(cx: &mut TestAppContext) {
     let tmux = TmuxServer::start().expect("start tmux server");
     start_tmux_session(&tmux, "worker", "BEFORE_OUTAGE_101");
     let tmux_socket = tmux.socket().expect("tmux socket");
 
-    let backbone = FakeBackbone::start_with_tmux("bt-5xx", Some(tmux_socket));
-    route_default_backbone(&backbone);
-    backbone.route(
+    let core = FakeCore::start_with_tmux("bt-5xx", Some(tmux_socket));
+    route_default_core(&core);
+    core.route(
         "GET",
         "/api/agents",
-        FakeReply::ok(local_agents_fixture(&backbone, "busy")),
+        FakeReply::ok(local_agents_fixture(&core, "busy")),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     // Wait for initial healthy roster read listing "worker", then open "worker" local terminal.
     wait_until(&mut vcx, window, |browser, _| {
@@ -576,9 +569,9 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
     wait_for_terminal_text(window, &mut vcx, &pane_id, "BEFORE_OUTAGE_101");
     wait_for_sh_prompt_ready(window, &mut vcx, &pane_id);
 
-    // Flip FakeBackbone to HTTP 500 mid-session.
-    backbone.route("GET", "/api/agents", FakeReply::raw(500, "internal error"));
-    backbone.route("GET", "/api/swarms", FakeReply::raw(500, "internal error"));
+    // Flip FakeCore to HTTP 500 mid-session.
+    core.route("GET", "/api/agents", FakeReply::raw(500, "internal error"));
+    core.route("GET", "/api/swarms", FakeReply::raw(500, "internal error"));
 
     // Wait for the next roster poll to surface unavailable instead of stale-as-current.
     wait_until(&mut vcx, window, |browser, _| {
@@ -587,7 +580,7 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
         })
     });
 
-    // While Backbone is returning 500, typing a new command in the local terminal works.
+    // While Core is returning 500, typing a new command in the local terminal works.
     focus_terminal_pane(window, &mut vcx, &pane_id);
     type_terminal_command(&mut vcx, "printf 'DURING_%s_202\\n' OUTAGE");
     wait_for_terminal_text(window, &mut vcx, &pane_id, "DURING_OUTAGE_202");
@@ -596,7 +589,7 @@ fn backbone_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(
     assert!(screen.contains("DURING_OUTAGE_202"));
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux);
     drop(dir);
 }
@@ -620,8 +613,8 @@ fn drop_file(
 #[gpui::test]
 fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut TestAppContext) {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let service = FakeBackbone::start("bt-files");
-    route_default_backbone(&service);
+    let service = FakeCore::start("bt-files");
+    route_default_core(&service);
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
     let worker = agents["items"]
         .as_array_mut()
@@ -741,7 +734,7 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
     assert_eq!(files[2].header("content-type"), Some("image/png"));
     let ids: std::collections::HashSet<_> = files
         .iter()
-        .map(|r| r.header("x-backbone-request-id").unwrap())
+        .map(|r| r.header("x-agent-interface-request-id").unwrap())
         .collect();
     assert_eq!(ids.len(), 3);
     assert!(ids.iter().all(|id| {
@@ -816,8 +809,8 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
     for mode in ["sandboxed", "unsandboxed"] {
         let tmux = TmuxServer::start().unwrap();
         start_tmux_session(&tmux, "worker", "TRANSFER_READY");
-        let service = FakeBackbone::start_with_tmux("bt-local-file", Some(tmux.socket().unwrap()));
-        route_default_backbone(&service);
+        let service = FakeCore::start_with_tmux("bt-local-file", Some(tmux.socket().unwrap()));
+        route_default_core(&service);
         let mut agents = local_agents_fixture(&service, "busy");
         for agent in agents["items"].as_array_mut().unwrap() {
             agent["mode"] = json!(mode);

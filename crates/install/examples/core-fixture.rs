@@ -1,20 +1,20 @@
-//! The installer tests' stand-in for the app binary's Backbone commands,
+//! The installer tests' stand-in for the app binary's Core commands,
 //! with a release key the tests make. Never part of a package.
 //!
 //! - `keygen DIRECTORY` makes a key pair, as `DIRECTORY/public` (the base64
 //!   line of the public key) and `DIRECTORY/secret`.
 //! - `sign DIRECTORY FILE` writes the signature of `FILE` to `FILE.minisig`.
-//! - `backbone-install ARGUMENTS` runs the app's command, trusting the key
-//!   in `BACKBONE_FIXTURE_KEY`. An empty value stands for a build with no
+//! - `core-install ARGUMENTS` runs the app's command, trusting the key
+//!   in `CORE_FIXTURE_KEY`. An empty value stands for a build with no
 //!   release key. Without it, it runs what a shipped app runs, except
-//!   that it accepts Agent Backbone from its own `MINIMUM`, not the app's.
+//!   that it accepts Agent Interface Core from its own `MINIMUM`, not the app's.
 
 use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
 use minisign::{KeyPair, SecretKeyBox};
 
-/// The lowest Agent Backbone the commands accept here. The app passes
-/// roster's `MINIMUM_BACKBONE`; the installer tests check the comparison
+/// The lowest Agent Interface Core the commands accept here. The app passes
+/// roster's `MINIMUM_CORE`; the installer tests check the comparison
 /// with this minimum, so the install crate stays independent of roster.
 const MINIMUM: semver::Version = semver::Version::new(0, 2, 0);
 
@@ -43,9 +43,9 @@ fn main() -> ExitCode {
             name.push(".minisig");
             fs::write(name, signature.into_string()).unwrap();
         }
-        Some("backbone-install") => {
+        Some("core-install") => {
             // An empty key stands for a build that carries no release key.
-            return match std::env::var("BACKBONE_FIXTURE_KEY") {
+            return match std::env::var("CORE_FIXTURE_KEY") {
                 Ok(key) if key.is_empty() => {
                     agent_interface_install::run(arguments, None, &MINIMUM)
                 }
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: backbone-fixture keygen DIRECTORY | sign DIRECTORY FILE | backbone-install ARGUMENTS"
+                "Usage: core-fixture keygen DIRECTORY | sign DIRECTORY FILE | core-install ARGUMENTS"
             );
             return ExitCode::FAILURE;
         }

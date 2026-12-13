@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use agent_interface_core::Layout;
+use agent_interface_model::Layout;
 use rusqlite::Connection;
 
 use crate::{Document, Error, Store};

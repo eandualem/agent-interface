@@ -98,9 +98,9 @@ impl Page {
 pub struct SettingsWindow {
     origin: super::settings_profiles::Origin,
     page: Page,
-    /// Built when Profiles is first chosen, so other pages never ask Agent Backbone.
+    /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
-    /// Built when Pro is first chosen, so other pages never ask Agent Backbone.
+    /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
     pro: Option<gpui::Entity<super::settings_pro::Pro>>,
     error: Option<String>,
     focus: gpui::FocusHandle,
@@ -2000,14 +2000,14 @@ impl SettingsWindow {
             .child(mark(
                 false,
                 ui::AgentState::Unknown,
-                "Agent Backbone has not seen its state lately.",
+                "Agent Interface Core has not seen its state lately.",
             ));
         div().flex().flex_col()
             .child(Self::group("Navigation")).child(navigation)
             .child(Self::group("What the marks mean")).child(marks)
             .child(
                 Self::note(
-                    "A workspace with a profile shows its agents. States change as Agent Backbone reports them.",
+                    "A workspace with a profile shows its agents. States change as Agent Interface Core reports them.",
                 )
                 .pt(px(t.space.s14)),
             )
@@ -2219,10 +2219,10 @@ mod tests {
     fn settings_over_its_window_closes_on_esc_a_press_outside_or_close_and_gives_focus_back(
         cx: &mut gpui::TestAppContext,
     ) {
-        let backbone = crate::desktop::tests::FakeBackbone::start("settings-focus");
-        crate::desktop::scenarios::route_default_backbone(&backbone);
+        let core = crate::desktop::tests::FakeCore::start("settings-focus");
+        crate::desktop::scenarios::route_default_core(&core);
         let (_dir, window, mut vcx) =
-            crate::desktop::scenarios::open_bound_browser(&backbone, true, cx);
+            crate::desktop::scenarios::open_bound_browser(&core, true, cx);
         let vcx = &mut vcx;
         // A field drawn in the window: the empty pane's search.
         crate::desktop::scenarios::wait_until(vcx, window, |browser, _| {

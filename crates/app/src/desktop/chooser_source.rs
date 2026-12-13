@@ -12,7 +12,7 @@ use crate::sessions::{Observation, SessionSource};
 
 #[derive(Clone)]
 pub(super) enum Origin {
-    /// A workspace without a profile: the window's tmux server, no Backbone.
+    /// A workspace without a profile: the window's tmux server, no Core.
     Standalone {
         socket: Option<PathBuf>,
     },

@@ -36,18 +36,18 @@ def wait_for(check, label, seconds=120):
 
 
 def prepare_profile_env(root, *, extra_pop_keys=(), settings_prefix=""):
-    """Create an isolated HOME, XDG, tmux, settings and fake `backbone` CLI.
+    """Create an isolated HOME, XDG, tmux, settings and fake `agent-interface` CLI.
 
     Returns `(env, served_identity, api_socket_path)`.
     """
-    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_")
+    strip_prefixes = ("AGENT_INTERFACE_", "AGENT_BROWSER_")
     env = {
         k: v
         for k, v in os.environ.items()
         if k != "TMUX" and not k.startswith(strip_prefixes)
     }
     # The app's interactive login shell reads a file ENV or BASH_ENV names
-    # after .profile, which could put another `backbone` first again.
+    # after .profile, which could put another `agent-interface` first again.
     for key in ("ENV", "BASH_ENV", *extra_pop_keys):
         env.pop(key, None)
     env.update(
@@ -69,9 +69,9 @@ def prepare_profile_env(root, *, extra_pop_keys=(), settings_prefix=""):
         f"{settings_prefix}[setup]\nintro_seen = true\ndone = true\n"
         + accepted_terms()
     )
-    # A stand-in for the service: a `backbone` command that lists one served
+    # A stand-in for the service: an `agent-interface` command that lists one served
     # profile, whose private socket below answers the reads.
-    profile = root / "backbone/profiles" / DEFAULT_PROFILE
+    profile = root / "core/profiles" / DEFAULT_PROFILE
     profile.mkdir(mode=0o700, parents=True)
     served = dict(
         protocol_version=2,
@@ -95,7 +95,7 @@ def prepare_profile_env(root, *, extra_pop_keys=(), settings_prefix=""):
     shown = shlex.quote(json.dumps(entry))
     # Each argument is checked on its own, so one argument holding spaces
     # does not pass for several.
-    (commands / "backbone").write_text(
+    (commands / "agent-interface").write_text(
         '#!/bin/sh\n'
         'if [ "$#" -eq 3 ] && [ "$1" = profiles ] && [ "$2" = list ] && [ "$3" = --json ]; then\n'
         f"    printf '%s' {listed}; exit 0\n"
@@ -106,8 +106,8 @@ def prepare_profile_env(root, *, extra_pop_keys=(), settings_prefix=""):
         'fi\n'
         'exit 2\n'
     )
-    (commands / "backbone").chmod(0o755)
-    # The app asks a login shell, then PATH, for `backbone`: this fixture must
+    (commands / "agent-interface").chmod(0o755)
+    # The app asks a login shell, then PATH, for `agent-interface`: this fixture must
     # come first in both, whatever the runner has installed.
     env.update(SHELL="/bin/sh", PATH=f"{commands}:{env.get('PATH', '')}")
     (root / ".profile").write_text(

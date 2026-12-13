@@ -1,4 +1,4 @@
-//! What each agent may reach and what it may manage, on Backbone's
+//! What each agent may reach and what it may manage, on Core's
 //! per-agent access record: `GET /api/agents` (each agent's record without
 //! its consequence sentences), `GET /api/agents/{name}/access`, the atomic
 //! changes `PUT .../capabilities/{capability}`, `PUT .../scope/kind`,
@@ -8,7 +8,7 @@
 //! `PUT .../unsandboxed-skip-prompts`, `POST /api/access/bulk`, and the role
 //! with `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
-//! Backbone judges every change and replies with the record as it holds it
+//! Core judges every change and replies with the record as it holds it
 //! now, or a refusal whose message is written for the person. A record this
 //! version cannot fully read is shown, never changed: see
 //! [`AgentAccess::writable`].
@@ -277,7 +277,7 @@ pub enum Reach {
 }
 
 impl Default for Reach {
-    /// No repository at all, as Backbone has it for a field left out.
+    /// No repository at all, as Core has it for a field left out.
     fn default() -> Self {
         Self::Repositories { items: Vec::new() }
     }
@@ -378,7 +378,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    /// Every capability, in Backbone's order.
+    /// Every capability, in Core's order.
     pub const ALL: [Self; 11] = [
         Self::Folders,
         Self::Repos,
@@ -411,7 +411,7 @@ impl Capability {
     }
 }
 
-/// One agent's access record, as Backbone holds it: the reply to reading it
+/// One agent's access record, as Core holds it: the reply to reading it
 /// and to every change of it. Read from `GET /api/agents`, it has no
 /// consequence sentences and no warning. Each part is read leniently, so a
 /// record is always shown; one missing a part it needs, or holding one of
@@ -563,7 +563,7 @@ pub struct Agent {
 /// The agents whose access is recorded, and the running swarms.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
-    /// Registered agents in Backbone's order.
+    /// Registered agents in Core's order.
     pub agents: Vec<Agent>,
     /// Running swarms; empty when their read failed, as they only group agents.
     pub swarms: Vec<Swarm>,
@@ -774,7 +774,7 @@ pub enum AuthorityReason {
     Unknown,
 }
 
-/// Backbone's refusal of a change, with the fields its code carries.
+/// Core's refusal of a change, with the fields its code carries.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refusal {
     /// Its code, such as `outside_authority`.
@@ -792,17 +792,17 @@ pub struct Refusal {
     pub reasons: Vec<String>,
 }
 
-/// A change Backbone did not make.
+/// A change Core did not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// Backbone refused it and said why, for the person.
+    /// Core refused it and said why, for the person.
     Refused(Refusal),
     /// The record changed since the change was drawn up: what it holds now.
     Stale(Box<AgentAccess>),
     /// A browser's policies changed since the change was drawn up: what
     /// they are now, when the refusal could be read.
     StalePolicies(Option<Box<super::browsers::CurrentPolicies>>),
-    /// The connection failed, the change could not be sent, or Backbone
+    /// The connection failed, the change could not be sent, or Core
     /// gave no reason; a refusal without one keeps its status.
     Connection(Error),
 }
@@ -1007,7 +1007,7 @@ impl Connection {
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
-    /// Send a change with `body`, if any, and keep Backbone's refusal.
+    /// Send a change with `body`, if any, and keep Core's refusal.
     pub(super) fn send_change(
         &self,
         method: &'static str,
@@ -1043,8 +1043,8 @@ fn sendable(grant: &Grant) -> Result<Value, Error> {
     serde_json::to_value(grant).map_err(|_| Error::Invalid)
 }
 
-/// A refused change keeps Backbone's code, message and the fields its code
-/// carries; a stale one, the record Backbone holds now; one without a
+/// A refused change keeps Core's code, message and the fields its code
+/// carries; a stale one, the record Core holds now; one without a
 /// message keeps its status.
 pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
@@ -1089,7 +1089,7 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
 }
 
 /// Configured agents from an agents reply. An item that cannot be read or
-/// one Backbone does not manage is left out; the reply itself must be
+/// one Core does not manage is left out; the reply itself must be
 /// readable.
 fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
     #[derive(Deserialize)]

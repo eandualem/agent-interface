@@ -7,11 +7,11 @@
 //! and the empty `br` and `wbr`.
 //!
 //! ```html
-//! <figure data-backbone-diff="1" data-repo="owner/name"
+//! <figure data-agent-interface-diff="1" data-repo="owner/name"
 //!         data-base="<40 hex>" data-head="<40 hex>" data-paths='["src/a.rs"]'>
 //!   <figcaption>optional caption</figcaption>
 //! </figure>
-//! <figure data-backbone-code="1" data-repo="owner/name"
+//! <figure data-agent-interface-code="1" data-repo="owner/name"
 //!         data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
 //! ```
 
@@ -707,7 +707,7 @@ impl Scan<'_> {
             && tag
                 .attrs
                 .iter()
-                .any(|attr| &*attr.name.local == "data-backbone-json" && &*attr.value == "1")
+                .any(|attr| &*attr.name.local == "data-agent-interface-json" && &*attr.value == "1")
         {
             self.json_left -= 1;
             self.json = Some(JsonBlock {
@@ -838,7 +838,10 @@ fn pointer(tag: &Tag) -> Option<Pointer> {
             .find(|attribute| &*attribute.name.local == name)
             .map(|attribute| &*attribute.value)
     };
-    match (value("data-backbone-diff"), value("data-backbone-code")) {
+    match (
+        value("data-agent-interface-diff"),
+        value("data-agent-interface-code"),
+    ) {
         (Some("1"), None) => Some(Pointer::Diff {
             repo: repo(value("data-repo")?)?,
             base: commit(value("data-base")?)?,
@@ -924,13 +927,13 @@ mod tests {
 
     fn diff(attributes: &str, content: &str) -> String {
         format!(
-            r#"<figure data-backbone-diff="1" data-repo="owner/name" data-base="{A}" data-head="{B}" {attributes}>{content}</figure>"#
+            r#"<figure data-agent-interface-diff="1" data-repo="owner/name" data-base="{A}" data-head="{B}" {attributes}>{content}</figure>"#
         )
     }
 
     fn code(attributes: &str) -> String {
         format!(
-            r#"<figure data-backbone-code="1" data-repo="owner/name" data-commit="{A}" data-path="src/a.rs" {attributes}></figure>"#
+            r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{A}" data-path="src/a.rs" {attributes}></figure>"#
         )
     }
 
@@ -955,7 +958,7 @@ mod tests {
             diff("", "").replace(r#"diff="1""#, r#"diff="2""#),
             diff("", "").replace(r#"diff="1""#, r#"diff="01""#),
             diff("", "").replace(r#"diff="1""#, r#"diff"#),
-            diff(r#"data-backbone-code="1""#, ""),
+            diff(r#"data-agent-interface-code="1""#, ""),
             // Commits.
             diff("", "").replace(A, short),
             diff("", "").replace(A, &long),

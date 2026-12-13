@@ -1,4 +1,4 @@
-use agent_interface_core::{
+use agent_interface_model::{
     AgentSection, Attachment, Direction, Feed, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
 };
 use serde_json::{Map, Value};
@@ -70,7 +70,7 @@ fn identify(item: &Object, at: &str, identities: &mut HashSet<String>) -> Result
 }
 
 // A view pane has neither an attachment nor the new-pane chooser. Only an
-// agent view names an agent, with Backbone's agent-name rule, and only it
+// agent view names an agent, with Core's agent-name rule, and only it
 // may name the section it opens on.
 fn view(item: &Object, occupied: bool, at: &str) -> Result<Option<View>> {
     let registration_id = match item.get("view_registration_id") {

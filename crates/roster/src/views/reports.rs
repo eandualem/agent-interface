@@ -1,4 +1,4 @@
-//! Backbone's Response reads and the record feeds shown by quick views and
+//! Core's Response reads and the record feeds shown by quick views and
 //! Documents panes; these never publish or acknowledge.
 
 use std::collections::BTreeMap;

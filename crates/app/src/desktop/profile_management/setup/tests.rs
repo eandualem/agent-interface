@@ -11,6 +11,7 @@ fn snapshot() -> Snapshot {
         request_id: "request-a".into(),
         first_result: None,
         cancellation_result: None,
+        legacy: false,
     }
 }
 fn event(s: &Snapshot) -> Event {
@@ -93,7 +94,7 @@ pub(in crate::desktop::profile_management) fn served_socket(
     let listener = UnixListener::bind(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let entry = serde_json::json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
@@ -144,7 +145,7 @@ pub(in crate::desktop::profile_management) fn served_socket(
                 if !request.starts_with("get /health ") {
                     break (stream, request);
                 }
-                let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+                let version = agent_interface_roster::profiles::MINIMUM_CORE.to_string();
                 let body = serde_json::json!({ "version": version }).to_string();
                 write!(
                     stream,
@@ -170,7 +171,7 @@ pub(in crate::desktop::profile_management) fn served_socket(
 /// The profile handshake's answer, for the socket above.
 pub(in crate::desktop::profile_management) fn served_identity() -> serde_json::Value {
     serde_json::json!({
-        "protocol_version": 2, "backbone_version": "0.2.0",
+        "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true
@@ -215,7 +216,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     let id = |at: usize| {
         requests[at]
             .lines()
-            .find_map(|line| line.strip_prefix("x-backbone-request-id: "))
+            .find_map(|line| line.strip_prefix("x-agent-interface-request-id: "))
             .map(str::to_owned)
     };
     assert_eq!(id(1).as_deref(), Some(first));
@@ -250,16 +251,16 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     assert_eq!(status(&s), "Agent started");
     assert!(outcome(&s).is_none());
 
-    // Old Backbone refusing `orchestrator` gets the targeted upgrade/More-options remedy.
-    let mut old_backbone = event(&s);
-    old_backbone.status = "action_required".into();
-    old_backbone.code = Some("invalid_request".into());
-    old_backbone.retry = Some("new_request".into());
-    old_backbone.message = Some("unknown field `orchestrator`".into());
-    s.first_result = Some(old_backbone);
+    // Old Core refusing `orchestrator` gets the targeted upgrade/More-options remedy.
+    let mut old_core = event(&s);
+    old_core.status = "action_required".into();
+    old_core.code = Some("invalid_request".into());
+    old_core.retry = Some("new_request".into());
+    old_core.message = Some("unknown field `orchestrator`".into());
+    s.first_result = Some(old_core);
     let (text, code) = outcome(&s).unwrap();
     assert_eq!(code, "invalid_request");
-    assert!(text.contains("backbone upgrade"), "{text}");
+    assert!(text.contains("agent-interface upgrade"), "{text}");
     assert_eq!(
         main_button(None, Some(&s)),
         Some(("Start a new request", Then::Fresh))
@@ -275,7 +276,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     assert_eq!(then(Some(&s)), Then::Wait);
     assert_eq!(main_button(None, Some(&s)), None);
     let (text, _) = outcome(&s).unwrap();
-    assert!(text.contains("backbone up --detach"), "{text}");
+    assert!(text.contains("agent-interface up --detach"), "{text}");
     assert!(text.contains("kept open and not sent again"), "{text}");
 
     // Served main_button distinguishes unknown outcome (Replay) vs stopped (Fresh).
@@ -414,7 +415,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("fresh-agent");
-    let server = crate::desktop::tests::FakeBackbone::start("setup-start");
+    let server = crate::desktop::tests::FakeCore::start("setup-start");
     server.enqueue(
         "POST",
         "/api/agents/start",
@@ -455,7 +456,10 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 
     assert!(folder.is_dir());
     let post = server.wait_for_request(0, "POST", "/api/agents/start");
-    assert_eq!(post.header("X-Backbone-Request-ID"), Some(request_id));
+    assert_eq!(
+        post.header("X-Agent-Interface-Request-ID"),
+        Some(request_id)
+    );
     assert_eq!(
         *opened.borrow(),
         Some((server.profile_id().to_owned(), "worker".into()))
@@ -467,7 +471,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
 fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_escape(
     cx: &mut gpui::TestAppContext,
 ) {
-    let server = crate::desktop::tests::FakeBackbone::start("setup-elsewhere");
+    let server = crate::desktop::tests::FakeCore::start("setup-elsewhere");
     server.enqueue(
         "POST",
         "/api/agents/start",
@@ -529,7 +533,7 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
 #[gpui::test]
 fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("setup-retry");
+    let server = crate::desktop::tests::FakeCore::start("setup-retry");
     server.enqueue(
         "POST",
         "/api/agents/start",
@@ -569,11 +573,11 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
-        requests[0].header("X-Backbone-Request-ID"),
+        requests[0].header("X-Agent-Interface-Request-ID"),
         Some(request_id)
     );
     assert_eq!(
-        requests[1].header("X-Backbone-Request-ID"),
+        requests[1].header("X-Agent-Interface-Request-ID"),
         Some(request_id)
     );
 }
@@ -582,7 +586,7 @@ fn setup_prepared_fixture(dir: &std::path::Path, profile_id: &str, request_id: &
     let entry = serde_json::json!({
         "state": "serving",
         "protocol_version": 2,
-        "backbone_version": "0.3.0",
+        "core_version": "0.3.0",
         "profile_id": profile_id,
         "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -620,8 +624,7 @@ fn setup_history_opens_saved_request_and_forgetting_clears_it_from_history(
     let root = dir.path().canonicalize().unwrap();
     let profile_id = "0a1b2c3d4e5f";
     let request_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e12";
-    let executable =
-        crate::desktop::tests::write_test_script(&root, "backbone", "#!/bin/sh\nexit 1\n");
+    let executable = crate::desktop::tests::write_test_script(&root, "core", "#!/bin/sh\nexit 1\n");
     let client = Client::for_test(
         executable,
         root.clone(),
@@ -694,7 +697,7 @@ fn a_cli_that_did_not_start_says_why_and_what_may_follow() {
     failed.code = Some("launch_failed".into());
     failed.retry = Some("none".into());
     s.first_result = Some(failed);
-    // Where Agent Backbone could not forget the agent: look at it.
+    // Where Agent Interface Core could not forget the agent: look at it.
     let (said, _) = outcome(&s).unwrap();
     assert!(said.starts_with("The agent's CLI didn't start. "), "{said}");
     assert!(said.contains("listed under Agents"), "{said}");

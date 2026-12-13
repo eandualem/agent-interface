@@ -662,7 +662,7 @@ fn finish_pin_check(
 
 /// After the Documents list's first page is read: keep what it shows of
 /// pinned documents, and read the newest revision of each pinned document
-/// not on it, so the list can show it at the top. A document Backbone no
+/// not on it, so the list can show it at the top. A document Core no
 /// longer has loses its pin; one that cannot be read now is left out.
 pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if !pane.visible.get() {
@@ -737,7 +737,7 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             return (refusal, results);
         }
         // Bound parallel pin checks to 4 workers so pinned documents resolve
-        // in parallel without flooding the Backbone socket. Any worker seeing
+        // in parallel without flooding the Core socket. Any worker seeing
         // a binding refusal records it immediately and stops further reads.
         let refusal = std::sync::Mutex::new(None::<content::Error>);
         let workers = unlisted.len().min(4);
@@ -915,30 +915,13 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
-    let toolbar = ui::wrapping_view_toolbar()
-        .child(
-            ui::back_button("documents-back", "Documents").on_click(cx.listener(
-                |pane, _, _, cx| {
-                    pane.documents.clear();
-                    pane.reports.open = None;
-                    pane.refetch(true, cx);
-                },
-            )),
-        )
-        .child(
-            ui::text(
-                div()
-                    .flex_grow(1.)
-                    .flex_basis(px(t.size.toolbar_title))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(c.text),
-                &t.text.row_selected,
-            )
-            .child(metadata.title.clone()),
-        )
+    let chat = pane
+        .conversation
+        .clone()
+        .map(|conversation| conversation.update(cx, |c, cx| c.toggle_button(cx)));
+    let controls = ui::toolbar_end()
+        .debug_selector(|| "document-header-controls".into())
+        .min_w_0()
         .child(ui::revision_stepper(
             revision_step(
                 metadata,
@@ -957,80 +940,98 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 cx,
             ),
         ))
+        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
+        .children(pane.share.clone())
         .child(
-            ui::toolbar_end()
-                .children(super::share_menu::origin_line(metadata.origin.as_ref()))
-                .children(pane.share.clone())
-                .child(
-                    ui::chip(
-                        "document-author",
-                        format!("More from {}", metadata.author()),
-                        false,
-                    )
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.documents.clear();
-                        pane.reports.open = None;
-                        pane.reports.agent = None;
-                        // The list then shows one author: no agent chip narrows it.
-                        pane.reports.list.agent = None;
-                        pane.reports.list.cursor = None;
-                        pane.reports.list.archived = false;
-                        pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
-                        pane.reports.previous.clear();
-                        pane.refetch(true, cx);
-                    })),
-                )
-                .child(
-                    ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
-                        |pane, _, _, cx| {
-                            // Read again from Git as well: commits may have arrived.
-                            pane.documents.clear();
-                            pane.refetch(false, cx);
-                            watch_unread(pane, cx);
-                        },
-                    )),
-                ),
-        );
+            ui::chip(
+                "document-author",
+                format!("More from {}", metadata.author()),
+                false,
+            )
+            .debug_selector(|| "document-author".into())
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.documents.clear();
+                pane.reports.open = None;
+                pane.reports.agent = None;
+                // The list then shows one author: no agent chip narrows it.
+                pane.reports.list.agent = None;
+                pane.reports.list.cursor = None;
+                pane.reports.list.archived = false;
+                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
+                pane.reports.previous.clear();
+                pane.refetch(true, cx);
+            })),
+        )
+        .child(
+            ui::icon_button("document-refresh", "refresh-cw")
+                .debug_selector(|| "document-refresh".into())
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    // Read again from Git as well: commits may have arrived.
+                    pane.documents.clear();
+                    pane.refetch(false, cx);
+                    watch_unread(pane, cx);
+                })),
+        )
+        .children(chat);
     let newer = next.map(|next| {
         let newer = revision_of(metadata, next);
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s8))
-            .h(px(t.size.view_toolbar))
-            .pl(px(t.space.s16))
-            .pr(px(t.space.s10))
-            .bg(c.accent_soft)
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .child(ui::icon("history", t.size.icon, c.accent_text))
-            .child(
-                ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.body)
+        ui::column_strip(
+            div()
+                .flex()
+                .flex_wrap()
+                .flex_shrink_0()
+                .items_center()
+                .gap_x(px(t.space.s8))
+                .gap_y(px(t.space.s4))
+                .min_h(px(t.size.view_toolbar))
+                .py(px(t.space.s6))
+                .bg(c.accent_soft)
+                .border_b(px(t.size.hairline))
+                .border_color(ui::rule())
+                .child(ui::icon("history", t.size.icon, c.accent_text))
+                .child(
+                    ui::text(
+                        div()
+                            .flex_grow(1.)
+                            .flex_basis(px(t.size.toolbar_title))
+                            .min_w_0()
+                            .text_color(c.text),
+                        &t.text.body,
+                    )
                     .child("You're reading an earlier revision. A newer one is published."),
-            )
-            .child(ui::link(
-                div()
-                    .id("document-newer")
-                    .px(px(t.space.s8))
-                    .child("Open newer revision →")
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        open(pane, newer.clone(), cx);
-                    })),
-            ))
+                )
+                .child(ui::link(
+                    div()
+                        .id("document-newer")
+                        .flex_shrink_0()
+                        .px(px(t.space.s8))
+                        .child("Open newer revision →")
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            open(pane, newer.clone(), cx);
+                        })),
+                )),
+        )
     });
+    let fallback = |text: SharedString, color: gpui::Rgba| {
+        div()
+            .w_full()
+            .px(px(t.space.s24))
+            .py(px(t.space.s16))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(ui::column_inner()))
+                    .text_color(color)
+                    .child(text),
+            )
+            .into_any_element()
+    };
     let body = if !metadata.openable() {
-        div()
-            .p(px(t.space.s16))
-            .text_color(c.attention_text)
-            .child(too_large(metadata.content_bytes))
-            .into_any_element()
+        fallback(too_large(metadata.content_bytes).into(), c.attention_text)
     } else if let Some(error) = &pane.documents.error {
-        div()
-            .p(px(t.space.s16))
-            .text_color(c.attention_text)
-            .child(error.clone())
-            .into_any_element()
+        fallback(error.clone().into(), c.attention_text)
     } else if let Some(html) = pane.documents.page() {
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
@@ -1054,47 +1055,34 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .size_full()
         .into_any_element()
     } else {
-        div()
-            .p(px(t.space.s16))
-            // A loaded revision is being read from Git: a failed poll's stale
-            // error is not about it.
-            .child(match pane.documents.loaded {
-                Some(_) => "Reading document…",
-                None => pane.error.unwrap_or("Reading document…"),
-            })
-            .into_any_element()
+        // A loaded revision is being read from Git: a failed poll's stale
+        // error is not about it.
+        let message = match pane.documents.loaded {
+            Some(_) => "Reading document…",
+            None => pane.error.unwrap_or("Reading document…"),
+        };
+        fallback(message.into(), c.muted)
     };
     let content = div()
         .size_full()
         .flex()
         .flex_col()
-        .child(
-            ui::text(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .h(px(t.size.pane_header))
-                    .px(px(t.space.s16))
-                    .border_b(px(t.size.hairline))
-                    .border_color(ui::rule())
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .child(super::mono(metadata.author().to_owned()).text_color(c.text_2))
-            .child(SharedString::from(format!(
-                "· {} · revision #{id}{}",
-                super::reports::when(&metadata.created_at),
-                metadata
-                    .supersedes_id
-                    .map(|older| format!(" · replaces #{older}"))
-                    .unwrap_or_default()
-            ))),
-        )
         .children(newer)
         .child(div().flex_1().min_h_0().child(body));
-    super::reports::reader_frame(pane, toolbar, content, cx)
+    let page = div()
+        .size_full()
+        .flex()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(content),
+        )
+        .children(pane.conversation.clone());
+    super::reports::column_bar_frame(pane, controls, page, cx)
 }
 
 #[cfg(test)]
@@ -1352,7 +1340,7 @@ mod tests {
         use super::*;
         use crate::desktop::views::{
             Data, Opening, Section, pins, seen,
-            test_backbone::{BoundViewHarness, FakeReply},
+            test_core::{BoundViewHarness, FakeReply},
         };
         use agent_interface_roster::views::decisions::{Link, Target};
         use serde_json::{Value, json};
@@ -1412,7 +1400,7 @@ mod tests {
                 "https://github.com/Owner/Name.git",
             );
             let html = format!(
-                r#"<figure data-backbone-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
+                r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{commit}" data-path="a.txt" data-lines="2"></figure>"#
             );
             let own = document(1, &html);
             let mut peer = document(2, &html);
@@ -1480,18 +1468,18 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-open-html",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{rev_id}"),
                         FakeReply::ok(doc),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1509,7 +1497,7 @@ mod tests {
             );
             harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let meta = harness.read(|pane, _| {
                 let Some(Data::Reports(page)) = &pane.data else {
                     panic!("expected documents list");
@@ -1565,15 +1553,15 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-step-older",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route("GET", "/api/documents/42", FakeReply::ok(rev42));
-                    backbone.route("GET", "/api/documents/41", FakeReply::ok(rev41));
-                    backbone.route(
+                    core.route("GET", "/api/documents/42", FakeReply::ok(rev42));
+                    core.route("GET", "/api/documents/41", FakeReply::ok(rev41));
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1608,7 +1596,7 @@ mod tests {
             });
             harness.draw();
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let older = harness.read(|pane, _| {
                 let current = pane.documents.loaded.as_ref().expect("rev 42 loaded");
                 let prev_id = current.supersedes_id.expect("rev 42 supersedes 41");
@@ -1641,14 +1629,14 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-close-reader",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![list_doc])),
                     );
-                    backbone.route("GET", "/api/documents/41", FakeReply::ok(doc));
-                    backbone.route(
+                    core.route("GET", "/api/documents/41", FakeReply::ok(doc));
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({ "items": [] })),
@@ -1672,7 +1660,7 @@ mod tests {
             harness.wait_until(|pane, _| pane.documents.loaded.is_some());
             harness.draw();
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let escape = gpui::Keystroke::parse("escape").unwrap();
             harness.update(|pane, window, cx| assert!(pane.key(&escape, window, cx)));
             harness.drive_until_request(since, "GET", "/api/documents?limit=100");
@@ -1682,6 +1670,162 @@ mod tests {
             harness.draw();
 
             assert!(harness.read(|pane, _| pane.documents.loaded.is_none()));
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn opened_document_elevates_controls_centers_bar_and_documents_tab_closes_reader(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let doc = fixture_doc_41();
+            let rev_id = doc["id"].as_u64().unwrap();
+            let doc_id = doc["document_id"].as_str().unwrap().to_owned();
+            let author_id = doc["author_id"].as_str().unwrap().to_owned();
+            let filtered_path =
+                format!("/api/documents?limit=100&before_id=42&author_id={author_id}");
+            let list_doc = doc.clone();
+            let filtered_doc = doc.clone();
+            let filtered_route = filtered_path.clone();
+            let mut harness = BoundViewHarness::open_section(
+                "doc-header-cleanup",
+                Section::Documents,
+                move |core| {
+                    core.route(
+                        "GET",
+                        "/api/documents?limit=100",
+                        FakeReply::ok(list_response(vec![list_doc])),
+                    );
+                    core.route(
+                        "GET",
+                        &filtered_route,
+                        FakeReply::ok(list_response(vec![filtered_doc])),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{rev_id}"),
+                        FakeReply::ok(doc),
+                    );
+                    core.route(
+                        "GET",
+                        &format!("/api/documents/{doc_id}/revisions?limit=1"),
+                        FakeReply::ok(json!({
+                            "items": [{
+                                "revision_id": rev_id.to_string(),
+                                "created_at": "2026-11-09T16:12:05Z",
+                                "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                                "author_name": "builder",
+                                "agent_name": "builder"
+                            }]
+                        })),
+                    );
+                },
+                cx,
+            );
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(1600.0), px(900.0)));
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
+            harness.draw();
+
+            let list_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("Documents list bar bounds");
+            assert!(
+                list_bar.origin.x > px(0.0),
+                "list bar should be centered on a 1600px viewport: {list_bar:?}"
+            );
+
+            let meta = harness.read(|pane, _| match &pane.data {
+                Some(Data::Reports(page)) => match &page.items[0].content {
+                    ReportContent::Document(meta) => meta.clone(),
+                    _ => panic!("expected document"),
+                },
+                _ => panic!("expected reports"),
+            });
+            harness.update(|pane, _, cx| {
+                pane.reports.query = ReportQuery::Documents(Some(42), Some(author_id.clone()));
+                pane.reports
+                    .previous
+                    .push(ReportQuery::Documents(None, Some(author_id.clone())));
+                pane.occlude_web(true, cx);
+                open(pane, meta, cx);
+            });
+            harness.wait_until(|pane, _| {
+                pane.documents
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|m| m.id == rev_id)
+                    && pane.documents.page().is_some()
+            });
+            harness.draw();
+
+            let open_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("opened document bar bounds");
+            let controls = harness
+                .visual
+                .debug_bounds("document-header-controls")
+                .expect("elevated document header controls");
+            let author = harness
+                .visual
+                .debug_bounds("document-author")
+                .expect("More from author chip");
+            let refresh = harness
+                .visual
+                .debug_bounds("document-refresh")
+                .expect("document refresh button");
+            let docs_tab = harness
+                .visual
+                .debug_bounds("reports-Documents")
+                .expect("Documents top-bar tab");
+
+            assert_eq!(
+                open_bar.origin.x, list_bar.origin.x,
+                "opened document bar should match Documents list centering"
+            );
+            assert_eq!(
+                open_bar.size.width, list_bar.size.width,
+                "opened document bar width should match Documents list width"
+            );
+            assert!(
+                controls.origin.y >= open_bar.origin.y && controls.bottom() <= open_bar.bottom(),
+                "document controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
+            );
+            assert!(
+                author.origin.y >= open_bar.origin.y && refresh.bottom() <= open_bar.bottom(),
+                "author and refresh controls should sit inside the top bar"
+            );
+
+            let since = harness.core.requests().len();
+            harness
+                .visual
+                .simulate_click(docs_tab.center(), gpui::Modifiers::none());
+            harness.drive_until_request(since, "GET", &filtered_path);
+            harness.wait_until(|pane, _| {
+                pane.reports.open.is_none()
+                    && pane.documents.loaded.is_none()
+                    && matches!(pane.data, Some(Data::Reports(_)))
+            });
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| (pane.reports.query.clone(), pane.reports.previous.clone())),
+                (
+                    ReportQuery::Documents(Some(42), Some(author_id.clone())),
+                    vec![ReportQuery::Documents(None, Some(author_id))]
+                ),
+                "clicking Documents while reading must preserve originating author filter and page history"
+            );
+
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("document-header-controls")
+                    .is_none(),
+                "document header controls should disappear after returning to list"
+            );
             harness.finish();
         }
 
@@ -1704,13 +1848,13 @@ mod tests {
             let mut harness = BoundViewHarness::open_section(
                 "doc-unlisted-pin",
                 Section::Documents,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         "/api/documents?limit=100",
                         FakeReply::ok(list_response(vec![listed])),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{unlisted_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1729,7 +1873,7 @@ mod tests {
             harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Reports(_))));
 
             // Pin a document that is absent from the first page, then trigger pin check.
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let origin = pane.connection.as_ref().unwrap().identity().clone();
                 pins::toggle_document(&origin, &pinned_meta, cx);
@@ -1758,8 +1902,8 @@ mod tests {
             let doc = fixture_doc_41();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let rev_id = doc["id"].as_u64().unwrap();
-            let view = agent_interface_core::View {
-                kind: agent_interface_core::ViewKind::Reports,
+            let view = agent_interface_model::View {
+                kind: agent_interface_model::ViewKind::Reports,
                 agent: None,
                 section: None,
                 registration_id: None,
@@ -1768,8 +1912,8 @@ mod tests {
             let mut harness = BoundViewHarness::open_configured(
                 "doc-open-link",
                 view,
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "GET",
                         &format!("/api/documents/{doc_id}/revisions?limit=1"),
                         FakeReply::ok(json!({
@@ -1782,7 +1926,7 @@ mod tests {
                             }]
                         })),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/documents/{rev_id}"),
                         FakeReply::ok(doc),
@@ -1824,7 +1968,7 @@ mod tests {
                     && pane.documents.page().is_some()
             });
             harness.draw();
-            let requests = harness.backbone.requests();
+            let requests = harness.core.requests();
             assert!(
                 !requests.iter().any(|req| {
                     req.path.starts_with("/api/decisions")

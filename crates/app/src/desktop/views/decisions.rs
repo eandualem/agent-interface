@@ -1,5 +1,5 @@
 //! Waiting on You: the decisions an orchestrator puts to the owner, read
-//! from Agent Backbone's Decisions routes and answered in one submission,
+//! from Agent Interface Core's Decisions routes and answered in one submission,
 //! and the history of those answered.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -401,7 +401,7 @@ fn over_limit(state: &State, decision: &Decision, cx: &gpui::App) -> Option<usiz
         .filter(|&count| count > decisions::NOTE_LIMIT)
 }
 
-/// Whether `decision`'s note holds characters Agent Backbone refuses:
+/// Whether `decision`'s note holds characters Agent Interface Core refuses:
 /// controls other than line breaks and tabs, or ones that turn the
 /// direction of writing. Such an answer waits until they are removed, so
 /// it cannot have the whole submission refused.
@@ -770,7 +770,7 @@ pub(super) fn open_link(
                         }
                         Ok(None) => {
                             pane.reports.waiting.link_failure =
-                                Some("That document is no longer in Agent Backbone.".into());
+                                Some("That document is no longer in Agent Interface Core.".into());
                             pane.pace();
                         }
                         Err(_) => {
@@ -959,7 +959,7 @@ fn judge(
         // try's outcome is still unknown, and it stays to be sent again.
         Err(SubmitError::Refused(reason)) if waiting.unconfirmed.is_some() => {
             waiting.failure = Some(format!(
-                "Not sent again: {reason} Agent Backbone has still not confirmed the earlier submission."
+                "Not sent again: {reason} Agent Interface Core has still not confirmed the earlier submission."
             ));
         }
         // Refused whole: nothing was taken, and the answers can change.

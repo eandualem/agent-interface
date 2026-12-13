@@ -1,5 +1,5 @@
 //! Images the person adds to a message: read from the clipboard or a file,
-//! kept as Backbone takes them, and drawn as thumbnails.
+//! kept as Core takes them, and drawn as thumbnails.
 //!
 //! Every image is decoded here, within limits, to one still frame of a
 //! bounded size, so a hostile or huge file never reaches GPUI's decoder.
@@ -38,12 +38,12 @@ pub(in crate::desktop) struct Picked {
     pub bytes: Arc<Vec<u8>>,
     pub media_type: &'static str,
     pub thumbnail: Arc<RenderImage>,
-    /// Its ID once Backbone keeps it, so sending again names it instead of
+    /// Its ID once Core keeps it, so sending again names it instead of
     /// uploading it again.
     pub uploaded: Option<String>,
 }
 
-/// A stored image read back from Backbone: a thumbnail, or the full view of
+/// A stored image read back from Core: a thumbnail, or the full view of
 /// an image.
 pub(super) enum Shown {
     Loading,
@@ -56,7 +56,7 @@ pub(super) enum Shown {
 pub(super) enum Original {
     /// Still here, in the draft or a message not yet stored.
     Bytes(Arc<Vec<u8>>),
-    /// Kept by Backbone, by ID.
+    /// Kept by Core, by ID.
     Stored(String),
 }
 
@@ -95,7 +95,7 @@ pub(in crate::desktop) fn sources(item: &ClipboardItem, most: usize) -> Vec<Sour
         .collect()
 }
 
-/// Read `source` as an image Backbone takes, or say why it can't be sent.
+/// Read `source` as an image Core takes, or say why it can't be sent.
 /// Reads files, decodes and converts, so it runs on an I/O worker.
 pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
     let bytes = match source {
@@ -144,7 +144,7 @@ pub(in crate::desktop) fn read(path: &std::path::Path) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
-/// `bytes` as Backbone takes them: PNG, JPEG, GIF and WebP as they are,
+/// `bytes` as Core takes them: PNG, JPEG, GIF and WebP as they are,
 /// any other image the app reads, such as a TIFF from the clipboard, as PNG.
 fn prepare(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
     let kept = match image::guess_format(&bytes) {

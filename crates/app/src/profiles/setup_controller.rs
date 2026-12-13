@@ -69,15 +69,19 @@ pub struct Snapshot {
     pub first_result: Option<Event>,
     /// Latest durable cancellation result, absent during an unknown cancel attempt.
     pub cancellation_result: Option<Event>,
+    /// True for historical records saved under an earlier setup schema; they
+    /// stay readable and forgettable without blocking or replaying on schema 4.
+    pub legacy: bool,
 }
 impl Snapshot {
     /// Whether this request has nothing further to do.
     pub fn closed(&self) -> bool {
-        closed(
-            self.phase,
-            self.first_result.as_ref(),
-            self.cancellation_result.as_ref(),
-        )
+        self.legacy
+            || closed(
+                self.phase,
+                self.first_result.as_ref(),
+                self.cancellation_result.as_ref(),
+            )
     }
 }
 
@@ -144,10 +148,11 @@ impl Stored {
             runtime: self.setup.runtime(),
             first_result: self.first.clone(),
             cancellation_result: self.cancel.clone(),
+            legacy: self.setup.is_legacy(),
         }
     }
     fn closed(&self) -> bool {
-        closed(self.phase, self.first.as_ref(), self.cancel.as_ref())
+        self.setup.is_legacy() || closed(self.phase, self.first.as_ref(), self.cancel.as_ref())
     }
 }
 
@@ -178,6 +183,9 @@ impl Controller {
     /// Invalid records fail closed.
     /// The scan has a bounded record count and an eight-second read budget.
     pub fn enqueue(&self, prepared: Prepared) -> Result<Snapshot, Error> {
+        if prepared.is_legacy() {
+            return Err(Error::Invalid);
+        }
         let setup = Setup::new(&self.client, prepared);
         let key = Self::key(setup.request_id());
         let bytes = encode(Phase::Prepared, &setup, None, None)?;
@@ -327,6 +335,9 @@ impl Controller {
         mut emit: impl FnMut(Progress),
     ) -> Result<Event, Error> {
         let mut stored = self.load(key)?;
+        if stored.setup.is_legacy() {
+            return Err(Error::RetryRefused);
+        }
         if stored.closed() {
             return Err(Error::Completed);
         }
@@ -455,6 +466,7 @@ fn inspect(record: &journal::Record) -> Result<(Envelope, Snapshot), Error> {
             .as_ref()
             .map(|bytes| outcome(Action::CancelFirstAgent, bytes))
             .transpose()?,
+        legacy: prepared.is_legacy(),
     };
     Ok((envelope, snapshot))
 }

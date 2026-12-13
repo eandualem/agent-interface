@@ -1,5 +1,5 @@
 //! What first-run setup checks on this computer: the tools a terminal finds
-//! and whether Agent Backbone answers. Read-only; `install` holds the fixes.
+//! and whether Agent Interface Core answers. Read-only; `install` holds the fixes.
 
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
@@ -10,9 +10,9 @@ use std::{
 
 /// Commands looked up through the user's own shell. tmux is not among them:
 /// terminals use the app's own resolver, so setup checks with that.
-const COMMANDS: &[&str] = &["git", "backbone", "claude", "codex", "opencode"];
+const COMMANDS: &[&str] = &["git", "agent-interface", "claude", "codex", "opencode"];
 
-/// Agent tools Backbone can run: command, name, official install command.
+/// Agent tools Agent Interface Core can run: command, name, official install command.
 pub const TOOLS: &[(&str, &str, &str)] = &[
     (
         "claude",
@@ -36,10 +36,10 @@ const SHELL_LIMIT: Duration = Duration::from_secs(8);
 /// More than enough for our lines after any startup-file noise.
 const OUTPUT_LIMIT: usize = 256 * 1024;
 
-/// Whether Agent Backbone is set up and answering.
+/// Whether Agent Interface Core is set up and answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Backbone {
-    /// No `backbone` command, or no profile served yet.
+pub enum Core {
+    /// No `agent-interface` CLI, or no profile served yet.
     NotSetUp,
     /// No local profile listing could be read.
     ListUnavailable,
@@ -63,7 +63,7 @@ pub struct Probe {
     found: Vec<(&'static str, PathBuf)>,
     /// tmux as terminals will find it.
     pub tmux: Option<PathBuf>,
-    pub backbone: Backbone,
+    pub core: Core,
 }
 
 impl Probe {
@@ -72,26 +72,38 @@ impl Probe {
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let (fallback, path_env) = path_lookup(&path_env, home.as_deref());
+        let self_exe = current_exe_canonical();
+        // Drop a login-shell `agent-interface` hit that resolves to this desktop
+        // binary itself so `path_lookup` can supply a valid Core CLI later on PATH.
+        found.retain(|(name, path)| {
+            *name != "agent-interface" || not_desktop(path, self_exe.as_deref())
+        });
+        let (fallback, path_env) = path_lookup(&path_env, home.as_deref(), self_exe.as_deref());
         for (name, path) in fallback {
             if !found.iter().any(|(existing, _)| *existing == name) {
                 found.push((name, path));
             }
         }
+        // Prefer the managed Core CLI and never resolve the desktop binary itself.
+        let cli = resolve_core_cli(home.as_deref(), &found, self_exe.as_deref());
+        found.retain(|(name, _)| *name != "agent-interface");
+        if let Some(cli) = cli {
+            found.push(("agent-interface", cli));
+        }
         let mut probe = Self {
             found,
             path_env,
             tmux: agent_interface_tmux::connection::tmux_binary().ok(),
-            backbone: Backbone::NotSetUp,
+            core: Core::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
-        probe.backbone = answers(probe.client(), None);
+        probe.core = answers(probe.client(), None);
         probe
     }
 
-    /// A profile client for the Backbone this check found, with its PATH.
+    /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
-        let executable = self.path("backbone")?.clone();
+        let executable = self.path("agent-interface")?.clone();
         crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()
     }
 
@@ -108,15 +120,143 @@ impl Probe {
         path_env: impl Into<String>,
         found: Vec<(&'static str, PathBuf)>,
         tmux: Option<PathBuf>,
-        backbone: Backbone,
+        core: Core,
     ) -> Self {
         Self {
             path_env: path_env.into(),
             found,
             tmux,
-            backbone,
+            core,
         }
     }
+}
+
+fn current_exe_canonical() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path).ok())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+}
+
+const LEGACY_DESKTOP_MARKER: &str = "io.github.eandualem.agent-interface";
+
+fn has_legacy_desktop_marker(marker: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(marker) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > 256 {
+        return false;
+    }
+    std::fs::read_to_string(marker)
+        .is_ok_and(|content| content.trim_end_matches(['\r', '\n']) == LEGACY_DESKTOP_MARKER)
+}
+
+/// Recognize a pre-0.5.0 desktop installation binary (`agent-interface` inside
+/// its installer-owned Linux `bin/` or macOS `Contents/MacOS/` layout).
+fn is_legacy_desktop_binary(resolved: &Path) -> bool {
+    if resolved
+        .file_name()
+        .is_none_or(|name| name != "agent-interface")
+    {
+        return false;
+    }
+    let Some(parent) = resolved.parent() else {
+        return false;
+    };
+    let Some(grandparent) = parent.parent() else {
+        return false;
+    };
+    match parent.file_name().and_then(|name| name.to_str()) {
+        Some("bin") => has_legacy_desktop_marker(&grandparent.join("INSTALLER")),
+        Some("MacOS") => {
+            grandparent
+                .file_name()
+                .is_some_and(|name| name == "Contents")
+                && has_legacy_desktop_marker(&grandparent.join("Resources/INSTALLER"))
+        }
+        _ => false,
+    }
+}
+
+fn not_desktop(candidate: &Path, self_exe: Option<&Path>) -> bool {
+    if !candidate.is_absolute() {
+        return false;
+    }
+    let Ok(resolved) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    if resolved
+        .file_name()
+        .is_some_and(|name| name == "agent-interface-desktop")
+        || is_legacy_desktop_binary(&resolved)
+    {
+        return false;
+    }
+    self_exe.is_none_or(|self_exe| resolved != self_exe)
+}
+
+/// Prefer the managed Core CLI (`~/.local/bin/agent-interface`, or Core's
+/// managed `bin/agent-interface`), falling back to discovered PATH candidates,
+/// and rejecting any path that resolves to this desktop binary itself.
+fn resolve_core_cli(
+    home: Option<&Path>,
+    discovered: &[(&'static str, PathBuf)],
+    self_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    let core_dir = std::env::var_os("AGENT_INTERFACE_CORE_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    resolve_core_cli_with(
+        home,
+        core_dir.as_deref(),
+        xdg_data_home.as_deref(),
+        discovered,
+        self_exe,
+    )
+}
+
+fn resolve_core_cli_with(
+    home: Option<&Path>,
+    core_dir_env: Option<&Path>,
+    xdg_data_home_env: Option<&Path>,
+    discovered: &[(&'static str, PathBuf)],
+    self_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut managed = Vec::new();
+    if let Some(home) = home {
+        managed.push(home.join(".local/bin/agent-interface"));
+    }
+    let core_dir = core_dir_env
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            xdg_data_home_env
+                .filter(|path| path.is_absolute())
+                .map(|data| data.join("agent-interface-core"))
+        })
+        .or_else(|| home.map(|home| home.join(".local/share/agent-interface-core")));
+    if let Some(core_dir) = core_dir {
+        managed.push(core_dir.join("bin/agent-interface"));
+    }
+    for candidate in managed {
+        if is_executable_file(&candidate) && not_desktop(&candidate, self_exe) {
+            return Some(candidate);
+        }
+    }
+    discovered
+        .iter()
+        .filter(|(name, _)| *name == "agent-interface")
+        .map(|(_, path)| path)
+        .find(|path| is_executable_file(path) && not_desktop(path, self_exe))
+        .cloned()
 }
 
 /// Ask the user's login shell, as a new terminal pane would, so tools added
@@ -207,8 +347,11 @@ fn parse(output: &str) -> Vec<(&'static str, PathBuf)> {
 /// Keep the shell's precedence, but also find tools installed while the app
 /// was open. Some login profiles do not source the installer's shell rc file.
 /// Use this same PATH for provider discovery and the submitted setup request.
-fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathBuf)>, String) {
-    use std::os::unix::fs::PermissionsExt;
+fn path_lookup(
+    path_env: &str,
+    home: Option<&Path>,
+    self_exe: Option<&Path>,
+) -> (Vec<(&'static str, PathBuf)>, String) {
     let mut directories: Vec<PathBuf> = std::env::split_paths(path_env).collect();
     let mut extra = Vec::new();
     if let Some(home) = home {
@@ -237,8 +380,8 @@ fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathB
                 .iter()
                 .map(|directory| directory.join(command))
                 .find(|path| {
-                    path.metadata()
-                        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                    is_executable_file(path)
+                        && (*command != "agent-interface" || not_desktop(path, self_exe))
                 })
                 .map(|path| (*command, path))
         })
@@ -246,16 +389,16 @@ fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathB
     (found, path_env)
 }
 
-/// Whether `profile`, else the first profile Agent Backbone serves, answers,
-/// read through its verified connection with a client already found, so the
-/// login shell is not asked again. Blocks for a moment; call off the UI
+/// Whether `profile`, else the first profile Agent Interface Core serves,
+/// answers, read through its verified connection with a client already found,
+/// so the login shell is not asked again. Blocks for a moment; call off the UI
 /// thread.
-pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Backbone {
+pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Core {
     use agent_interface_roster::profiles::State;
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
     let Some(client) = client else {
-        return Backbone::NotSetUp;
+        return Core::NotSetUp;
     };
     let items = match client.list(&live) {
         Ok(items) => items,
@@ -264,9 +407,9 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
                 agent_interface_roster::profiles::Error::Earlier,
             ),
         ) => {
-            return Backbone::Outdated(super::super::profile_picker::message(&error).into());
+            return Core::Outdated(super::super::profile_picker::message(&error).into());
         }
-        Err(_) => return Backbone::ListUnavailable,
+        Err(_) => return Core::ListUnavailable,
     };
     let served = items.iter().find(|item| match profile {
         Some(id) => item.profile_id == id,
@@ -274,17 +417,17 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
     });
     let Some(served) = served else {
         return if profile.is_some() {
-            Backbone::Gone
+            Core::Gone
         } else {
-            Backbone::NotSetUp
+            Core::NotSetUp
         };
     };
     if served.state != State::Ready {
-        return Backbone::Failed(
+        return Core::Failed(
             served
                 .reason
                 .clone()
-                .unwrap_or_else(|| "Agent Backbone isn't serving the saved profile.".into()),
+                .unwrap_or_else(|| "Agent Interface Core isn't serving the saved profile.".into()),
         );
     }
     let connected = client
@@ -297,15 +440,15 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
             | agent_interface_roster::profiles::Error::VersionUnknown),
         )) => {
             let error = crate::profiles::Error::Profile(error);
-            return Backbone::Outdated(super::super::profile_picker::message(&error).into());
+            return Core::Outdated(super::super::profile_picker::message(&error).into());
         }
         connected => connected
             .and_then(Result::ok)
             .and_then(|connection| connection.roster().ok()),
     };
     match roster {
-        Some(_) => Backbone::Running,
-        None => Backbone::Unreachable(UNANSWERED),
+        Some(_) => Core::Running,
+        None => Core::Unreachable(UNANSWERED),
     }
 }
 
@@ -346,7 +489,7 @@ pub fn login_path() -> String {
         .map(|(_, path_env)| path_env)
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    path_lookup(&path_env, home.as_deref()).1
+    path_lookup(&path_env, home.as_deref(), None).1
 }
 
 /// Resolve only the provider executable; never probe ambient provider content.
@@ -354,15 +497,17 @@ pub(in crate::desktop) fn profile_client() -> Option<crate::profiles::Client> {
     let (mut found, path_env) =
         shell_lookup().unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let (fallback, path_env) = path_lookup(&path_env, home.as_deref());
+    let self_exe = current_exe_canonical();
+    let (fallback, path_env) = path_lookup(&path_env, home.as_deref(), self_exe.as_deref());
     found.extend(fallback);
-    let executable = found.into_iter().find(|(name, _)| *name == "backbone")?.1;
+    let executable = resolve_core_cli(home.as_deref(), &found, self_exe.as_deref())?;
     crate::profiles::Client::new(executable, path_env.into()).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn parse_keeps_only_marked_absolute_paths_for_known_commands() {
@@ -378,5 +523,148 @@ mod tests {
                 ("claude", PathBuf::from("/Users/me/.local/bin/claude")),
             ]
         );
+    }
+
+    #[test]
+    fn resolve_core_cli_prefers_managed_path_and_rejects_self() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let managed = home.join(".local/bin/agent-interface");
+        let other = root.path().join("other/agent-interface");
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        for path in [&managed, &other] {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let discovered = vec![("agent-interface", other.clone())];
+        // Managed CLI wins over PATH.
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &discovered, None),
+            Some(managed.clone())
+        );
+        // When managed CLI points to self, it is rejected and fallback is used.
+        let managed_canon = std::fs::canonicalize(&managed).unwrap();
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &discovered, Some(&managed_canon)),
+            Some(other.clone())
+        );
+        // When the only candidate is self, resolution returns None.
+        let other_canon = std::fs::canonicalize(&other).unwrap();
+        assert_eq!(
+            resolve_core_cli_with(None, None, None, &discovered, Some(&other_canon)),
+            None
+        );
+    }
+
+    #[test]
+    fn path_lookup_skips_desktop_symlink_and_finds_later_core_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let desktop_bin = root.path().join("app/agent-interface-desktop");
+        let first_dir = root.path().join("first");
+        let second_dir = root.path().join("second");
+        std::fs::create_dir_all(desktop_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&first_dir).unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        std::fs::write(&desktop_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&desktop_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let self_link = first_dir.join("agent-interface");
+        std::os::unix::fs::symlink(&desktop_bin, &self_link).unwrap();
+        let core_cli = second_dir.join("agent-interface");
+        std::fs::write(&core_cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&core_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let self_canon = std::fs::canonicalize(&desktop_bin).unwrap();
+        let path_env = format!("{}:{}", first_dir.display(), second_dir.display());
+        let (found, _) = path_lookup(&path_env, None, Some(&self_canon));
+        let cli = found
+            .iter()
+            .find(|(name, _)| *name == "agent-interface")
+            .map(|(_, path)| path.clone());
+        assert_eq!(cli, Some(core_cli.clone()));
+        assert_eq!(
+            resolve_core_cli_with(None, None, None, &found, Some(&self_canon)),
+            Some(core_cli.clone())
+        );
+
+        // Even when a symlink points to a *different* agent-interface-desktop
+        // binary (not self_exe), both managed and PATH discovery reject it.
+        let home = root.path().join("home");
+        let managed = home.join(".local/bin/agent-interface");
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&desktop_bin, &managed).unwrap();
+        let other_self = root.path().join("other-self/agent-interface-desktop");
+        let (found_other, _) = path_lookup(&path_env, None, Some(&other_self));
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found_other, Some(&other_self)),
+            Some(core_cli.clone())
+        );
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found_other, None),
+            Some(core_cli)
+        );
+    }
+
+    #[test]
+    fn discovery_skips_legacy_v042_desktop_launcher_and_selects_core_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        // Pre-0.5.0 Linux layout: ~/.local/bin/agent-interface -> ~/.local/lib/agent-interface/bin/agent-interface
+        let legacy_root = home.join(".local/lib/agent-interface");
+        let legacy_bin = legacy_root.join("bin/agent-interface");
+        let legacy_link = home.join(".local/bin/agent-interface");
+        let core_dir = root.path().join("core-data");
+        let core_cli = core_dir.join("bin/agent-interface");
+        for path in [&legacy_bin, &core_cli] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            legacy_root.join("INSTALLER"),
+            "io.github.eandualem.agent-interface\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(legacy_link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&legacy_bin, &legacy_link).unwrap();
+
+        // Managed resolution skips the legacy ~/.local/bin/agent-interface launcher
+        // and picks Core's managed bin/agent-interface.
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), Some(&core_dir), None, &[], None),
+            Some(core_cli.clone())
+        );
+
+        // PATH lookup also skips ~/.local/bin/agent-interface and picks a later Core CLI.
+        let later_dir = root.path().join("later");
+        let later_cli = later_dir.join("agent-interface");
+        std::fs::create_dir_all(&later_dir).unwrap();
+        std::fs::write(&later_cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&later_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = format!(
+            "{}:{}",
+            legacy_link.parent().unwrap().display(),
+            later_dir.display()
+        );
+        let (found, _) = path_lookup(&path_env, Some(&home), None);
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found, None),
+            Some(later_cli)
+        );
+
+        // Legacy macOS layout is also rejected.
+        let mac_app = root.path().join("Agent Interface.app/Contents");
+        let mac_bin = mac_app.join("MacOS/agent-interface");
+        std::fs::create_dir_all(mac_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(mac_app.join("Resources")).unwrap();
+        std::fs::write(&mac_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mac_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            mac_app.join("Resources/INSTALLER"),
+            "io.github.eandualem.agent-interface\n",
+        )
+        .unwrap();
+        assert!(!not_desktop(&mac_bin, None));
+        assert!(not_desktop(&core_cli, None));
     }
 }

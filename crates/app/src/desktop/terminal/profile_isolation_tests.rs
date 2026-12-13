@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::roster::content::tests::{Reply, provider_with_tmux};
-use agent_interface_core::Attachment;
+use agent_interface_model::Attachment;
 use agent_interface_test_support::TmuxServer;
 use serde_json::json;
 use std::time::{Duration, Instant};

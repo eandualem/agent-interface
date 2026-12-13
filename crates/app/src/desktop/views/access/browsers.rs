@@ -60,7 +60,7 @@ pub(super) struct Browsing {
 pub(super) struct NewBrowser {
     /// Monotonic identifier for this sheet instance.
     pub draft_id: u64,
-    /// Its ID once Backbone has made it; none while it is being named.
+    /// Its ID once Core has made it; none while it is being named.
     pub id: Option<String>,
     /// Whether its name and address are being changed before saving, and
     /// what they were before, given back if the change is dropped.
@@ -171,7 +171,7 @@ impl Browsing {
     }
 
     /// After a change to browser `id`'s policies was refused as stale, show
-    /// them as Backbone holds them `now`, unless a newer read is shown
+    /// them as Core holds them `now`, unless a newer read is shown
     /// already; without them, its limits wait for a fresh read. Says
     /// whether its card shows its policies as they are now.
     pub fn policies_now(&mut self, id: &str, now: Option<&CurrentPolicies>) -> bool {
@@ -317,7 +317,7 @@ impl Pane {
     }
 
     /// Open the new browser sheet again for `browser`, which was made and
-    /// not saved: its name and address as Backbone has them. If an
+    /// not saved: its name and address as Core has them. If an
     /// uncancelled draft already exists, switch to it instead of overwriting
     /// it.
     pub(super) fn resume_new(
@@ -370,7 +370,7 @@ impl Pane {
     }
 
     /// The new browser's name and address as the sheet shows them: what the
-    /// fields hold, else what Backbone has, the address without its scheme.
+    /// fields hold, else what Core has, the address without its scheme.
     fn new_name(&self, detail: Option<&Detail>, cx: &gpui::App) -> (String, String) {
         let typed = |field: &gpui::Entity<super::super::NameField>| {
             Some(field.read(cx).value().trim().to_owned()).filter(|value| !value.is_empty())
@@ -458,7 +458,7 @@ impl Pane {
 
     /// Change browser `id`'s limits to `policies`, drawn from their
     /// `revision`. They are sent whole, so none is sent from a detail that
-    /// is not freshly read, and Backbone refuses them once the limits have
+    /// is not freshly read, and Core refuses them once the limits have
     /// changed elsewhere since that revision.
     pub(super) fn set_policies(
         &mut self,
@@ -524,10 +524,10 @@ impl Pane {
             return;
         }
         let save = Save {
-            // An emptied field keeps what Backbone has.
+            // An emptied field keeps what Core has.
             name: Some(self.name_field.read(cx).value().trim().to_owned())
                 .filter(|name| !name.is_empty()),
-            // Backbone keeps the address it was given in full; one the
+            // Core keeps the address it was given in full; one the
             // person did not change is not sent again.
             opens_at: Some(self.opens_field.read(cx).value().trim().to_owned())
                 .filter(|opens| !opens.is_empty() && *opens != new.opens_given),
@@ -551,7 +551,7 @@ impl Pane {
         );
     }
 
-    /// Close the new browser sheet; once Backbone has made the browser, this
+    /// Close the new browser sheet; once Core has made the browser, this
     /// signs it out and deletes it.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While a browser sheet change is under way, wait for it to finish.
@@ -588,7 +588,7 @@ impl Pane {
         }
     }
 
-    /// Show a browser Backbone returned for the change `key`.
+    /// Show a browser Core returned for the change `key`.
     pub(super) fn browsed(
         &mut self,
         key: &str,

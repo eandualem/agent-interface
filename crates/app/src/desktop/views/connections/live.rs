@@ -39,10 +39,10 @@ pub(super) enum Change {
     KeepAs(Box<api::Share>, Option<String>),
 }
 
-/// What Agent Backbone says when it was calculating another Sheet; the
+/// What Agent Interface Core says when it was calculating another Sheet; the
 /// next try goes under a new request key.
 pub(super) const KEEP_BUSY: &str =
-    "Agent Backbone was calculating another sheet. Keep it again in a moment.";
+    "Agent Interface Core was calculating another sheet. Keep it again in a moment.";
 
 /// What the owner does with a share from the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1310,7 +1310,7 @@ impl Pane {
                                 // The service has no invitation route yet.
                                 (Some(_), Error::Refused(404)) => {
                                     pane.connect_failure = Some(
-                                        "This Agent Backbone can\u{2019}t send connection requests yet.".into(),
+                                        "This Agent Interface Core can\u{2019}t send connection requests yet.".into(),
                                     );
                                 }
                                 (Some(_), error) => pane.connect_failure = Some(failure(error)),
@@ -1386,7 +1386,7 @@ impl Pane {
             return;
         }
         match &self.live.form {
-            // Only an ID Agent Backbone would take is sent.
+            // Only an ID Agent Interface Core would take is sent.
             // A profile already asked or connected is shown, not asked again.
             Some(Form::Connect) => {
                 if let Some(local) = self.local_id()
@@ -1421,7 +1421,7 @@ impl Pane {
 }
 
 /// What already stands between this profile and `peer_id`: a request either
-/// way that waits for its answer, or a connection. Agent Backbone refuses a
+/// way that waits for its answer, or a connection. Agent Interface Core refuses a
 /// new request to such a profile.
 pub(super) fn existing(overview: &api::Overview, peer_id: &str) -> Option<Selection> {
     overview
@@ -1438,7 +1438,7 @@ pub(super) fn existing(overview: &api::Overview, peer_id: &str) -> Option<Select
         })
 }
 
-/// A change's repeat key: Agent Backbone takes only a UUIDv7 in 32 hex digits
+/// A change's repeat key: Agent Interface Core takes only a UUIDv7 in 32 hex digits
 /// and refuses any other request ID before routing it.
 fn request_key() -> String {
     uuid::Uuid::now_v7().simple().to_string()
@@ -1532,7 +1532,7 @@ fn link_status(peer: &api::Peer) -> String {
     }
 }
 
-/// Whether the connection ended because Agent Backbone no longer knew it,
+/// Whether the connection ended because Agent Interface Core no longer knew it,
 /// so only a new connection request connects again.
 pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
     peer.state == "disconnected"
@@ -1597,8 +1597,8 @@ mod tests {
 
     mod view_tests {
         use super::*;
-        use crate::desktop::views::test_backbone::{BoundViewHarness, FakeBackbone, FakeReply};
-        use agent_interface_core::{View, ViewKind};
+        use crate::desktop::views::test_core::{BoundViewHarness, FakeCore, FakeReply};
+        use agent_interface_model::{View, ViewKind};
         use serde_json::{Value, json};
 
         const GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
@@ -1662,35 +1662,35 @@ mod tests {
 
         fn open_connections(
             label: &str,
-            setup: impl FnOnce(&FakeBackbone),
+            setup: impl FnOnce(&FakeCore),
             cx: &mut gpui::TestAppContext,
         ) -> BoundViewHarness {
             let mut harness = BoundViewHarness::open(
                 label,
                 View::of(ViewKind::Connections),
-                move |backbone| {
-                    backbone.enable_peer_stream();
-                    backbone.route(
+                move |core| {
+                    core.enable_peer_stream();
+                    core.route(
                         "GET",
                         "/api/peer-connections",
                         FakeReply::ok(peer_overview()),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         "/api/peer-connections/reviews",
                         FakeReply::ok(peer_reviews()),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/peer-connections/{GEN_ID}/history"),
                         FakeReply::ok(peer_history()),
                     );
-                    backbone.route(
+                    core.route(
                         "GET",
                         &format!("/api/peer-connections/{GEN_ID}/shares"),
                         FakeReply::ok(peer_shares()),
                     );
-                    setup(backbone);
+                    setup(core);
                 },
                 cx,
             );
@@ -1726,8 +1726,8 @@ mod tests {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-ok",
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "POST",
                         "/api/peer-connections/requests",
                         FakeReply::ok(invite_reply),
@@ -1736,7 +1736,7 @@ mod tests {
                 cx,
             );
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -1747,7 +1747,7 @@ mod tests {
             });
             let req = harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
             assert_eq!(req.json(), json!({ "peer_id": target_id }));
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending && c.live.form.is_none() && c.live.notice.is_none()
@@ -1762,8 +1762,8 @@ mod tests {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-named",
-                move |backbone| {
-                    backbone.route(
+                move |core| {
+                    core.route(
                         "POST",
                         "/api/peer-connections/requests",
                         FakeReply::ok(reply),
@@ -1771,7 +1771,7 @@ mod tests {
                 },
                 cx,
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -1810,15 +1810,15 @@ mod tests {
                  \x20 *) exit 1 ;;\nesac\n"
             );
             let client = crate::profiles::Client::for_test(
-                write_test_script(dir.path(), "backbone", &script),
+                write_test_script(dir.path(), "core", &script),
                 dir.path().to_path_buf(),
                 vec![("PATH".into(), "/usr/bin:/bin".into())],
             );
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-pro",
-                |backbone| {
-                    backbone.route(
+                |core| {
+                    core.route(
                         "POST",
                         "/api/peer-connections/requests",
                         FakeReply::json(
@@ -1832,7 +1832,7 @@ mod tests {
             harness.update(|_, _, cx| {
                 pro::use_session(client, cx);
             });
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -1851,12 +1851,12 @@ mod tests {
             harness.draw();
             // Signed in with Pro on: the same request goes, with no second press.
             let reply = peer_actions()["invite"]["response"].clone();
-            harness.backbone.route(
+            harness.core.route(
                 "POST",
                 "/api/peer-connections/requests",
                 FakeReply::ok(reply),
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|_, _, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
             harness.visual.run_until_parked();
             harness
@@ -1889,8 +1889,8 @@ mod tests {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-refused",
-                |backbone| {
-                    backbone.route(
+                |core| {
+                    core.route(
                         "POST",
                         "/api/peer-connections/requests",
                         FakeReply::refused(409, "conflict", "Already connected to this peer."),
@@ -1899,7 +1899,7 @@ mod tests {
                 cx,
             );
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -1936,8 +1936,8 @@ mod tests {
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
             let mut harness = open_connections(
                 "conn-invite-lost",
-                |backbone| {
-                    backbone.route(
+                |core| {
+                    core.route(
                         "POST",
                         "/api/peer-connections/requests",
                         FakeReply::raw(503, ""),
@@ -1945,7 +1945,7 @@ mod tests {
                 },
                 cx,
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -1973,12 +1973,12 @@ mod tests {
             });
             assert!(shown, "the lost request is not offered");
 
-            harness.backbone.route(
+            harness.core.route(
                 "POST",
                 "/api/peer-connections/requests",
                 FakeReply::ok(peer_actions()["invite"]["response"].clone()),
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -1989,8 +1989,8 @@ mod tests {
             let again =
                 harness.drive_until_request(since, "POST", "/api/peer-connections/requests");
             assert_eq!(
-                again.header("x-backbone-request-id"),
-                first.header("x-backbone-request-id")
+                again.header("x-agent-interface-request-id"),
+                first.header("x-agent-interface-request-id")
             );
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
@@ -2017,13 +2017,13 @@ mod tests {
             }));
             let mut harness = open_connections(
                 "conn-invite-waiting",
-                move |backbone| {
-                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                move |core| {
+                    core.route("GET", "/api/peer-connections", FakeReply::ok(overview));
                 },
                 cx,
             );
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 pane.open_connect(window, cx);
                 let conn = pane.connections.clone().unwrap();
@@ -2044,7 +2044,7 @@ mod tests {
                 let conn = pane.connections.as_ref().unwrap().read(cx);
                 assert!(conn.root_focus.is_focused(window), "focus left the page");
             });
-            let sent = harness.backbone.requests()[since..]
+            let sent = harness.core.requests()[since..]
                 .iter()
                 .any(|r| r.method == "POST");
             let notice = harness.read(|pane, cx| {
@@ -2075,8 +2075,8 @@ mod tests {
                 for (current, policy) in [(Policy::Review, "auto"), (Policy::Auto, "review")] {
                     let mut peer = peer_actions()["gate"]["response"].clone();
                     peer["gates"][key] = json!(policy);
-                    harness.backbone.route("PATCH", &path, FakeReply::ok(peer));
-                    let since = harness.backbone.requests().len();
+                    harness.core.route("PATCH", &path, FakeReply::ok(peer));
+                    let since = harness.core.requests().len();
                     let change = gate_choices(GEN_ID, direction, current)
                         .into_iter()
                         .find_map(|(_, _, change)| change)
@@ -2089,7 +2089,7 @@ mod tests {
                     });
                     let req = harness.drive_until_request(since, "PATCH", &path);
                     assert_eq!(req.json(), json!({"direction": key, "policy": policy}));
-                    assert!(req.header("x-backbone-request-id").is_some());
+                    assert!(req.header("x-agent-interface-request-id").is_some());
                     harness.wait_until(|pane, cx| {
                         let c = pane.connections.as_ref().unwrap().read(cx);
                         !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
@@ -2114,8 +2114,8 @@ mod tests {
 
                 let mut harness = open_connections(
                     fixture,
-                    move |backbone| {
-                        backbone.route("POST", &review_path, FakeReply::ok(reply));
+                    move |core| {
+                        core.route("POST", &review_path, FakeReply::ok(reply));
                     },
                     cx,
                 );
@@ -2137,7 +2137,7 @@ mod tests {
                         .clone()
                 });
 
-                let since = harness.backbone.requests().len();
+                let since = harness.core.requests().len();
                 harness.update(|pane, window, cx| {
                     let conn = pane.connections.clone().unwrap();
                     conn.update(cx, |p, cx| {
@@ -2146,7 +2146,7 @@ mod tests {
                 });
                 let req = harness.drive_until_request(since, "POST", &expected_path);
                 assert_eq!(req.json(), actions[fixture]["request"]);
-                assert!(req.header("x-backbone-request-id").is_some());
+                assert!(req.header("x-agent-interface-request-id").is_some());
                 harness.wait_until(|pane, cx| {
                     let c = pane.connections.as_ref().unwrap().read(cx);
                     !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
@@ -2166,8 +2166,8 @@ mod tests {
 
             let mut harness = open_connections(
                 "conn-review-revise",
-                move |backbone| {
-                    backbone.route("POST", &review_path, FakeReply::ok(revise_reply));
+                move |core| {
+                    core.route("POST", &review_path, FakeReply::ok(revise_reply));
                 },
                 cx,
             );
@@ -2189,7 +2189,7 @@ mod tests {
                     .clone()
             });
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2239,14 +2239,14 @@ mod tests {
 
             let mut harness = open_connections(
                 "conn-share-review",
-                move |backbone| {
-                    backbone.route("POST", &share_review_path, FakeReply::ok(kept_reply));
+                move |core| {
+                    core.route("POST", &share_review_path, FakeReply::ok(kept_reply));
                 },
                 cx,
             );
             select_example_peer(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2303,14 +2303,14 @@ mod tests {
 
             let mut harness = open_connections(
                 "conn-keep-sheet",
-                move |backbone| {
-                    backbone.route("POST", &keep_path, FakeReply::json(201, keep_reply));
+                move |core| {
+                    core.route("POST", &keep_path, FakeReply::json(201, keep_reply));
                 },
                 cx,
             );
             select_example_peer(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2346,14 +2346,14 @@ mod tests {
 
             let mut harness = open_connections(
                 "conn-disconnect",
-                move |backbone| {
-                    backbone.route("POST", &path, FakeReply::ok(disconnect_reply));
+                move |core| {
+                    core.route("POST", &path, FakeReply::ok(disconnect_reply));
                 },
                 cx,
             );
             select_example_peer(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2373,7 +2373,7 @@ mod tests {
             });
             let req = harness.drive_until_request(since, "POST", &expected_path);
             assert_eq!(req.json(), json!({}));
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending
@@ -2404,16 +2404,16 @@ mod tests {
             let expected = path.clone();
             let mut harness = open_connections(
                 "conn-remove",
-                move |backbone| {
-                    backbone.route("GET", "/api/peer-connections", FakeReply::ok(overview));
-                    backbone.route("DELETE", &path, FakeReply::raw(204, ""));
+                move |core| {
+                    core.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                    core.route("DELETE", &path, FakeReply::raw(204, ""));
                 },
                 cx,
             );
             let target = Selection::Request(declined.into());
             harness.update(|pane, _, cx| pane.pick_peer(target.clone(), cx));
             harness.draw();
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2424,7 +2424,7 @@ mod tests {
             // The question is drawn atop the request's page, nothing sent yet.
             harness.draw();
             assert!(
-                !harness.backbone.requests()[since..]
+                !harness.core.requests()[since..]
                     .iter()
                     .any(|r| r.method == "DELETE")
             );
@@ -2450,7 +2450,7 @@ mod tests {
                 conn.update(cx, |p, cx| p.change(Change::Remove(target.clone()), cx));
             });
             let req = harness.drive_until_request(since, "DELETE", &expected);
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending && c.live.selected.is_none()
@@ -2496,7 +2496,7 @@ mod tests {
             let reply = json!({"peer_id": PEER_ID, "local_name": "Harbor team"});
             let mut harness = open_connections(
                 "conn-rename",
-                move |backbone| backbone.route("PATCH", &rename_path(), FakeReply::ok(reply)),
+                move |core| core.route("PATCH", &rename_path(), FakeReply::ok(reply)),
                 cx,
             );
             select_example_peer(&mut harness);
@@ -2508,13 +2508,13 @@ mod tests {
             let mut later = peer_overview();
             later["connections"][0]["local_name"] = json!("Newer name");
             harness
-                .backbone
+                .core
                 .route("GET", "/api/peer-connections", FakeReply::ok(later));
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             rename_example_peer(&mut harness, "  Harbor team ");
             let req = harness.drive_until_request(since, "PATCH", &rename_path());
             assert_eq!(req.json(), json!({"local_name": "Harbor team"}));
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
             harness.wait_until(|pane, cx| {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 matches!(
@@ -2550,8 +2550,8 @@ mod tests {
         fn a_refused_rename_keeps_the_field_with_its_reason(cx: &mut gpui::TestAppContext) {
             let mut harness = open_connections(
                 "conn-rename-refused",
-                |backbone| {
-                    backbone.route(
+                |core| {
+                    core.route(
                         "PATCH",
                         &rename_path(),
                         FakeReply::refused(422, "invalid_name", "Names are 1 to 80 characters."),
@@ -2560,7 +2560,7 @@ mod tests {
                 cx,
             );
             select_example_peer(&mut harness);
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             rename_example_peer(&mut harness, "Harbor team");
             harness.drive_until_request(since, "PATCH", &rename_path());
             harness.wait_until(|pane, cx| {
@@ -2604,7 +2604,7 @@ mod tests {
         #[gpui::test]
         fn the_preview_renames_every_record_of_a_profile(cx: &mut gpui::TestAppContext) {
             let mut harness = open_connections("conn-preview-rename", |_| {}, cx);
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             let peer_id = harness.update(|pane, window, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2640,18 +2640,18 @@ mod tests {
             assert!(names.iter().all(|n| n.as_deref() == Some("Mine")));
             assert!(
                 harness
-                    .backbone
+                    .core
                     .requests()
                     .into_iter()
                     .skip(since)
                     .all(|req| req.method.eq_ignore_ascii_case("GET")),
-                "a preview rename must not reach Agent Backbone"
+                "a preview rename must not reach Agent Interface Core"
             );
             harness.finish();
         }
 
         #[gpui::test]
-        fn sample_preview_handles_changes_locally_without_backbone_requests(
+        fn sample_preview_handles_changes_locally_without_core_requests(
             cx: &mut gpui::TestAppContext,
         ) {
             let mut harness = open_connections("conn-preview-toggle", |_| {}, cx);
@@ -2681,7 +2681,7 @@ mod tests {
             assert_eq!(generation.len(), 32);
             assert!(generation.bytes().all(|b| b.is_ascii_hexdigit()));
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let conn = pane.connections.clone().unwrap();
                 conn.update(cx, |p, cx| {
@@ -2706,7 +2706,7 @@ mod tests {
                 "revocation_pending"
             );
             let mutating: Vec<_> = harness
-                .backbone
+                .core
                 .requests()
                 .into_iter()
                 .skip(since)
@@ -2716,7 +2716,7 @@ mod tests {
                 .collect();
             assert!(
                 mutating.is_empty(),
-                "sample preview disconnect must not hit Agent Backbone: {mutating:?}"
+                "sample preview disconnect must not hit Agent Interface Core: {mutating:?}"
             );
 
             harness.update(|pane, _, cx| {

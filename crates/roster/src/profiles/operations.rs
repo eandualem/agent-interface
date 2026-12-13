@@ -179,7 +179,7 @@ mod tests {
         let entry = json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": "0.3.0",
+            "core_version": "0.3.0",
             "profile_id": profile_id,
             "display_name": "Work",
             "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",

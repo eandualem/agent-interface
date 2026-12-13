@@ -53,7 +53,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         column = column.child(ui::text(
             div()
                 .text_color(c.muted)
-                .child("Sent by you through Agent Backbone."),
+                .child("Sent by you through Agent Interface Core."),
             &t.text.meta,
         ));
     }
@@ -565,7 +565,7 @@ fn relation_label(relation: &str, inverse: bool, target: &api::RelationTarget) -
         ("for_owner_request", false) => "For your request",
         ("for_owner_request", true) => "Delegated as",
         ("asked_in_conversation", _) => "Asked for in your conversation",
-        // Agent Backbone keeps such records as they were stored, though it
+        // Agent Interface Core keeps such records as they were stored, though it
         // no longer keeps progress reports.
         // A report record whose own kind is an answer is that answer.
         ("from_report", _) if target.artifact_kind.as_deref() == Some("response") => {
@@ -591,7 +591,7 @@ enum LinkAction {
 
 /// What choosing a link to `target` opens; `None` shows it as a plain label.
 /// A progress report, and a report's or a plan's conversation, are among
-/// those: Agent Backbone no longer keeps them, though older records still
+/// those: Agent Interface Core no longer keeps them, though older records still
 /// name them.
 fn link_action(target: &api::RelationTarget) -> Option<LinkAction> {
     use agent_interface_roster::conversations::Kind;

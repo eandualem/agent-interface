@@ -18,7 +18,7 @@ use gpui::{
 
 enum List {
     Loading,
-    /// Agent Backbone is not installed: no `backbone` command was found.
+    /// Agent Interface Core is not installed: no `agent-interface` command was found.
     Absent,
     Failed(SharedString),
     Ready(Vec<Item>),
@@ -336,6 +336,17 @@ fn show_in_browser(
     }
 }
 
+fn start_core_setup(origin: &Origin, cx: &mut App) {
+    if let Some(handle) = origin.browser(cx) {
+        let _ = handle.update(cx, |browser, window, cx| {
+            window.activate_window();
+            if browser.leave_settings(cx) {
+                browser.start_core_recovery(window, cx);
+            }
+        });
+    }
+}
+
 fn new_profile(origin: &Origin, client: Option<Client>, cx: &mut App) {
     if let Some(handle) = origin.browser(cx) {
         let _ = handle.update(cx, |browser, window, cx| {
@@ -376,16 +387,33 @@ impl Render for Profiles {
             List::Loading => page = page.child(ui::group_note("Loading profiles…")),
             List::Absent => {
                 page = page.child(ui::group_note(
-                    "Agent Backbone is not installed, so there are no profiles.",
+                    "Agent Interface Core is not installed, so there are no profiles.",
                 ))
             }
             // Joining starts the profile's service itself, so it is offered
-            // even when the list could not be read.
+            // even when the list could not be read; Set up Agent Interface Core
+            // runs Core's own initialization for fresh or upgraded installs.
             List::Failed(message) => {
                 page = page.child(ui::group_note(message.clone())).child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(t.space.s8))
+                        .when(self.client.is_some(), |row| {
+                            row.child(
+                                ui::button(
+                                    "settings-setup-core",
+                                    "Set up Agent Interface Core",
+                                    ui::Button::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |page, _, _, cx| {
+                                        let origin = page.origin.clone();
+                                        cx.defer(move |cx| start_core_setup(&origin, cx));
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             ui::button("profiles-retry", "Check again", ui::Button::Quiet)
                                 .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
@@ -458,8 +486,24 @@ impl Render for Profiles {
                 page = page.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(px(t.space.s8))
                         .pt(px(t.space.s8))
+                        .when(items.is_empty() && self.client.is_some(), |row| {
+                            row.child(
+                                ui::button(
+                                    "settings-setup-core",
+                                    "Set up Agent Interface Core",
+                                    ui::Button::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |page, _, _, cx| {
+                                        let origin = page.origin.clone();
+                                        cx.defer(move |cx| start_core_setup(&origin, cx));
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             ui::button("settings-new-profile", "New profile", ui::Button::Quiet)
                                 // One more profile needs Pro: said on the

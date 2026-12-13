@@ -442,7 +442,7 @@ impl Pane {
                     .run(action, &|| live.load(Ordering::Acquire), &mut |_| {})
                     .map(Box::new)
                     .map_err(|_| {
-                        SharedString::from("Couldn't reach Agent Backbone on this machine.")
+                        SharedString::from("Couldn't reach Agent Interface Core on this machine.")
                     });
                 let _ = sender.unbounded_send((generation, Update::Ran(ran)));
             })
@@ -516,7 +516,7 @@ impl Pane {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         // A join in progress is given up first; the page leaves once
-        // Agent Backbone answers. Back again after a cancellation that got no
+        // Agent Interface Core answers. Back again after a cancellation that got no
         // answer leaves anyway, and closing keeps trying in the background.
         if self.join_live() && !self.leaving {
             self.leaving = true;
@@ -896,7 +896,7 @@ impl Render for Pane {
     }
 }
 
-/// The most the code field takes, well above the longest code `backbone
+/// The most the code field takes, well above the longest code `core
 /// setup` takes, 256 characters, so a longer paste shows and is refused as
 /// not a code rather than cut.
 pub(super) const CODE_LIMIT: usize = 1024;
@@ -974,7 +974,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         _ => {
             let message = event
                 .message
-                .unwrap_or_else(|| "Agent Backbone couldn't go on.".into());
+                .unwrap_or_else(|| "Agent Interface Core couldn't go on.".into());
             // Only a failure that rules out sending the request again ends
             // the join; one that says nothing yet keeps it going.
             let unsettled = matches!(
@@ -1040,7 +1040,7 @@ mod tests {
     const HOME_KEY: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 
-    /// Build a scripted fake `backbone setup --file <req> --jsonl` executable.
+    /// Build a scripted fake `agent-interface setup --file <req> --jsonl` executable.
     /// Each `(exit_code, json_template)` entry is served in FIFO order; any
     /// `__REQ_ID__` placeholder is replaced with the `request_id` sent by the app.
     fn fake_setup_cli(
@@ -1073,7 +1073,7 @@ sed "s/__REQ_ID__/$req_id/g" "$reply_file"
 printf '\n'
 exit $(/bin/cat "$exit_file")
 "#;
-        let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+        let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", script);
         let client = Client::for_test(
             executable,
             dir.to_path_buf(),
@@ -1101,7 +1101,7 @@ exit $(/bin/cat "$exit_file")
         (
             0,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 1,
                 "type": "result",
@@ -1129,7 +1129,7 @@ exit $(/bin/cat "$exit_file")
         (
             3,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 2,
                 "type": "result",
@@ -1155,7 +1155,7 @@ exit $(/bin/cat "$exit_file")
         (
             0,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 3,
                 "type": "result",
@@ -1164,17 +1164,17 @@ exit $(/bin/cat "$exit_file")
                 "code": "joined",
                 "message": "joined Team",
                 "data": {
-                    "backbone_dir": "/tmp/backbone",
+                    "core_dir": "/tmp/agent-interface-core",
                     "profile": {
                         "protocol_version": 2,
-                        "backbone_version": "0.3.0",
+                        "core_version": "0.3.0",
                         "profile_id": "1a2b3c4d5e6f",
                         "display_name": "Team",
                         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c6e",
                         "machine": {"id": "7c1d3e5f9a2b4c68", "name": "desktop"},
                         "home": false,
-                        "socket": "/tmp/backbone/profiles/1a2b3c4d5e6f/api.sock",
-                        "tmux_socket": "/tmp/backbone/profiles/1a2b3c4d5e6f/tmux.sock",
+                        "socket": "/tmp/agent-interface-core/profiles/1a2b3c4d5e6f/api.sock",
+                        "tmux_socket": "/tmp/agent-interface-core/profiles/1a2b3c4d5e6f/tmux.sock",
                         "credential_reference": {"type": "socket"}
                     },
                     "service_state": "running",
@@ -1186,7 +1186,7 @@ exit $(/bin/cat "$exit_file")
         )
     }
 
-    /// A refusal for want of Pro, as `backbone setup` gives it, for `feature`.
+    /// A refusal for want of Pro, as `agent-interface setup` gives it, for `feature`.
     fn pro_required_reply(feature: &str) -> (i32, serde_json::Value) {
         let mut reply: serde_json::Value = serde_json::from_str(include_str!(
             "../../../roster/src/profiles/setup/fixtures/setup-event-join-pro-required.json"
@@ -1281,7 +1281,7 @@ exit $(/bin/cat "$exit_file")
              \x20 *) exit 1 ;;\nesac\n"
         );
         let pro_client = Client::for_test(
-            write_test_script(pro_dir.path(), "backbone", &script),
+            write_test_script(pro_dir.path(), "core", &script),
             pro_dir.path().to_path_buf(),
             vec![("PATH".into(), "/usr/bin:/bin".into())],
         );
@@ -1425,7 +1425,7 @@ exit $(/bin/cat "$exit_file")
         let denied = (
             1,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 2,
                 "type": "result",
@@ -1484,7 +1484,7 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        // A code longer than Backbone accepts is rejected locally before running setup.
+        // A code longer than Core accepts is rejected locally before running setup.
         pane.update_in(cx, |view, _, cx| {
             view.code
                 .as_ref()
@@ -1509,7 +1509,7 @@ exit $(/bin/cat "$exit_file")
         let cancelled = (
             0,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 3,
                 "type": "result",
@@ -1574,7 +1574,7 @@ exit $(/bin/cat "$exit_file")
         let cancelled = (
             0,
             json!({
-                "schema_version": 3,
+                "schema_version": 4,
                 "request_id": "__REQ_ID__",
                 "seq": 3,
                 "type": "result",

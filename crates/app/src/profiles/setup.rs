@@ -1,4 +1,4 @@
-//! Explicit schema-3 setup execution in the captured operator context.
+//! Explicit schema-4 setup execution in the captured operator context.
 
 use super::{Client, Error, Invocation, OUTPUT_LIMIT};
 use agent_interface_roster::profiles::setup::{Action, Event, Prepared, Stream, join};
@@ -39,6 +39,12 @@ impl Setup {
         let state = super::recovery::restore_checkpoint(super::recovery::Kind::Setup, bytes)?;
         let prepared = Prepared::restore(&state).map_err(Error::Profile)?;
         Ok(Self::new(client, prepared))
+    }
+
+    /// Whether this restored setup record used an earlier wire schema and must
+    /// not be executed against schema-4 Core.
+    pub fn is_legacy(&self) -> bool {
+        self.prepared.is_legacy()
     }
 
     /// Original setup operation ID, unchanged for cancellation and recovery.
@@ -103,6 +109,11 @@ impl Setup {
         mut emit: impl FnMut(Event),
         timeout: Duration,
     ) -> Result<Event, Error> {
+        if self.is_legacy() {
+            return Err(Error::Profile(
+                agent_interface_roster::profiles::Error::Invalid,
+            ));
+        }
         execute(
             &self.client,
             self.bytes(action),
@@ -166,7 +177,7 @@ impl Lines for join::Stream {
     }
 }
 
-/// Run `backbone setup` once with `bytes`, emitting validated progress and
+/// Run `agent-interface setup` once with `bytes`, emitting validated progress and
 /// returning the result once the process has exited as that result says.
 /// Run off the UI thread.
 pub(super) fn execute<L: Lines>(
@@ -237,7 +248,7 @@ pub(super) fn execute<L: Lines>(
 
 impl Client {
     /// The CLIs a profile of the Rust service can start its first agent in:
-    /// its `backbone runtimes --json`, which describes this machine and takes
+    /// its `agent-interface runtimes --json`, which describes this machine and takes
     /// no profile or setup check. Run off the UI thread.
     pub fn served_runtimes(
         &self,

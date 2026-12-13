@@ -1,4 +1,4 @@
-//! Optional Backbone roster and view reads, plus explicit user feedback.
+//! Optional Core roster and view reads, plus explicit user feedback.
 //! Transport and response types stay separate from polling.
 //!
 //! This crate depends on no other project crate. Response decoding stays
@@ -28,7 +28,7 @@ pub mod views;
 
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
-/// Whether `value` is a lowercase UUID as Backbone writes one: 32 hex digits,
+/// Whether `value` is a lowercase UUID as Core writes one: 32 hex digits,
 /// or the same digits hyphenated 8-4-4-4-12.
 pub(crate) fn is_uuid(value: &str) -> bool {
     let hex = |part: &str| {
@@ -41,7 +41,7 @@ pub(crate) fn is_uuid(value: &str) -> bool {
         _ => false,
     }
 }
-const UNAVAILABLE: &str = "Agent Backbone unavailable; states stale";
+const UNAVAILABLE: &str = "Agent Interface Core unavailable; states stale";
 
 /// Presentation metadata from the same observation as an agent's state.
 #[derive(Clone, Debug, Default, PartialEq)]

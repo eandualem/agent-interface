@@ -1,4 +1,4 @@
-//! Agent Backbone profiles: explicit discovery and a pinned local connection.
+//! Agent Interface Core profiles: explicit discovery and a pinned local connection.
 
 use std::{
     fmt,
@@ -75,21 +75,21 @@ pub enum Error {
     RegistrationChanged,
     /// Another HTTP refusal, retaining only its status.
     Refused(u16),
-    /// The service is older than [`MINIMUM_BACKBONE`]; it holds the version it reported.
+    /// The service is older than [`MINIMUM_CORE`]; it holds the version it reported.
     Outdated(ReportedVersion),
     /// The service reported no version this app can read.
     VersionUnknown,
-    /// The earlier Agent Backbone, which speaks protocol 1, listed the
-    /// profiles. Its `backbone upgrade` doesn't reach protocol 2: it is
+    /// The earlier Agent Interface Core, which speaks protocol 1, listed the
+    /// profiles. Its `agent-interface upgrade` doesn't reach protocol 2: it is
     /// replaced instead.
     Earlier,
 }
 
-/// The lowest Agent Backbone version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.5.0. Agent Backbone
+/// The lowest Agent Interface Core version this app works with, compared with the
+/// `version` the service reports from `GET /health`: 0.5.0. Agent Interface Core
 /// and Agent Interface release with matching versions, and each app works
-/// with the Agent Backbone of its own release or newer.
-pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 5, 0);
+/// with the Agent Interface Core of its own release or newer.
+pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 0);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,7 +164,7 @@ pub enum State {
     Ready,
     /// The service could not start serving it.
     Failed,
-    /// Kept but not served without Pro: Agent Backbone serves only the main
+    /// Kept but not served without Pro: Agent Interface Core serves only the main
     /// profile then. Nothing in it is deleted.
     Locked,
 }
@@ -848,7 +848,7 @@ pub fn is_shell(session: &str) -> bool {
     })
 }
 
-/// Refuse a service older than [`MINIMUM_BACKBONE`], or one whose `GET /health`
+/// Refuse a service older than [`MINIMUM_CORE`], or one whose `GET /health`
 /// gives no version this app can read. `/health` names no profile.
 fn supported(socket: &Path) -> Result<(), Error> {
     let response = local::service_response(
@@ -875,8 +875,8 @@ fn supported(socket: &Path) -> Result<(), Error> {
         .and_then(|version| semver::Version::parse(version).ok())
         .ok_or(Error::VersionUnknown)?;
     // Full semantic precedence: a pre-release of the minimum is older than it.
-    if version < MINIMUM_BACKBONE {
-        tracing::debug!(event = "provider_version_outdated", %version, minimum = %MINIMUM_BACKBONE, "Provider older than the supported minimum");
+    if version < MINIMUM_CORE {
+        tracing::debug!(event = "provider_version_outdated", %version, minimum = %MINIMUM_CORE, "Provider older than the supported minimum");
         return Err(ReportedVersion::new(&version).map_or(Error::VersionUnknown, Error::Outdated));
     }
     Ok(())

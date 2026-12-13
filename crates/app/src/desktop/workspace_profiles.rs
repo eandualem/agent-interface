@@ -5,7 +5,7 @@ mod restoration_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use agent_interface_core::{Layout, Workspace};
+use agent_interface_model::{Layout, Workspace};
 use agent_interface_roster::profiles::Connection;
 
 use super::{Browser, agent_status, profile_picker};
@@ -39,7 +39,7 @@ struct Entry {
 }
 
 pub(super) enum Route<'a> {
-    /// A workspace without a profile: no Agent Backbone; it holds terminals.
+    /// A workspace without a profile: no Agent Interface Core; it holds terminals.
     Standalone,
     Bound(&'a Connection),
     Unavailable,
@@ -424,7 +424,7 @@ impl Browser {
     /// Why the selected workspace has no connection. `None` while still connecting.
     pub(super) fn profile_failure(&self) -> Option<SharedString> {
         if matches!(self.profile_client, Some(Err(_))) {
-            return Some("Agent Backbone could not be found on this computer.".into());
+            return Some("Agent Interface Core could not be found on this computer.".into());
         }
         let space = self.layout.as_ref()?.model().workspace()?;
         self.workspace_profiles
@@ -470,7 +470,7 @@ impl Browser {
                 | Open::Shell { profile_id, .. } => profile_id.clone(),
             };
             let profile = client.show(&profile_id, &live).map_err(|_| unavailable)?;
-            // Agent Backbone serves no profile locked without Pro.
+            // Agent Interface Core serves no profile locked without Pro.
             if profile.item().state == agent_interface_roster::profiles::State::Locked {
                 return Err(agent_interface_roster::pro::Feature::InactiveProfile.needs_pro());
             }
@@ -530,7 +530,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn keyboard_pane(&self) -> Option<&agent_interface_core::Leaf> {
+    pub(super) fn keyboard_pane(&self) -> Option<&agent_interface_model::Leaf> {
         if self.profile_content_unavailable() {
             return None;
         }
@@ -881,10 +881,10 @@ impl Browser {
         let Ok(client) = client else {
             if change.is_some() {
                 self.save_notice =
-                    Some("Agent Backbone could not be found on this computer.".into());
+                    Some("Agent Interface Core could not be found on this computer.".into());
                 return;
             }
-            // Without Agent Backbone the name is typed in place, as it always was.
+            // Without Agent Interface Core the name is typed in place, as it always was.
             self.begin_workspace(window, cx);
             return;
         };
@@ -1093,7 +1093,7 @@ impl Browser {
     fn propose_binding(
         &mut self,
         base: agent_interface_store::Document,
-        mut proposed: agent_interface_core::Layout,
+        mut proposed: agent_interface_model::Layout,
         item: agent_interface_roster::profiles::Item,
         connection: Connection,
         name: &str,
@@ -1122,6 +1122,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.onboarding.is_some() {
+            return;
+        }
         let Some(Ok(client)) = &self.profile_client else {
             return;
         };
@@ -1138,11 +1141,139 @@ impl Browser {
     }
 
     /// Show first run over this window: the scene, what this computer needs,
-    /// then the first profile and its guide.
+    /// then the first profile and its guide. Only one default-library window
+    /// may run onboarding at a time so concurrent flows cannot clobber global
+    /// setup progress.
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let genuine_first_run = !super::settings::Settings::current().setup_done;
+        self.open_onboarding(genuine_first_run, window, cx);
+    }
+
+    /// Show Core initialization recovery from Settings -> Profiles without
+    /// treating the window as a fresh first run (preserving existing workspaces).
+    pub(super) fn start_core_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_onboarding(false, window, cx);
+    }
+
+    fn open_onboarding(&mut self, first_run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
+        if self.directory.is_none() && focus_existing_default_onboarding(window, cx) {
+            return;
+        }
         let directory = self.directory.clone();
         let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
-        self.attach_onboarding(onboarding, window, cx);
+        self.attach_onboarding(onboarding, first_run, window, cx);
+    }
+
+    /// For an existing user upgrading from a pre-0.5.0 release, check in the
+    /// background whether Agent Interface Core is already running; if the Core
+    /// CLI is installed but not yet initialized, open the Core setup flow while
+    /// preserving all existing preferences and workspace layouts.
+    pub(super) fn check_core_upgrade_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        let generation = self.library_generation;
+        let expected_directory = self.directory.clone();
+        cx.spawn(async move |browser, cx| {
+            let probe = cx
+                .background_executor()
+                .spawn(async { super::onboarding::probe::Probe::run() })
+                .await;
+            let prefs = super::settings::Settings::current();
+            if !super::onboarding::needs_core_setup(&prefs) {
+                return;
+            }
+            match super::onboarding::core_upgrade_action(&probe, prefs.setup_profile.is_some()) {
+                super::onboarding::CoreUpgradeAction::AlreadyRunning => {
+                    if super::onboarding::needs_core_setup(&super::settings::Settings::current()) {
+                        super::onboarding::mark_core_ready();
+                    }
+                }
+                super::onboarding::CoreUpgradeAction::StartSetup => {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = browser.update(cx, |browser, cx| {
+                            if super::onboarding::needs_core_setup(
+                                &super::settings::Settings::current(),
+                            ) && browser.library_generation == generation
+                                && browser.directory == expected_directory
+                                && browser.onboarding.is_none()
+                            {
+                                if browser.has_upgrade_blocking_overlay(window, cx) {
+                                    // Do not steal keyboard focus behind Settings,
+                                    // a keyed quick view, or an open popover; recheck
+                                    // Core readiness once they close.
+                                    browser.deferred_upgrade_onboarding = Some(generation);
+                                } else if !(browser.directory.is_none()
+                                    && has_other_default_onboarding(window, cx))
+                                {
+                                    let directory = browser.directory.clone();
+                                    let onboarding = cx.new(|cx| {
+                                        super::onboarding::Onboarding::new_from_probe(
+                                            directory, probe, window, cx,
+                                        )
+                                    });
+                                    browser.attach_onboarding(onboarding, false, window, cx);
+                                }
+                            }
+                        });
+                    });
+                }
+                super::onboarding::CoreUpgradeAction::Skip => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Whether an overlay, popover, active profile flow, chooser, user-opened
+    /// draft, focused new-pane finder, pending picker, or inline rename editor
+    /// is currently active so delayed upgrade onboarding should wait.
+    fn has_upgrade_blocking_overlay(&self, window: &Window, cx: &gpui::App) -> bool {
+        let blocking_draft = self.draft.is_some() && !self.first_tab();
+        let focused_finder = self
+            .new_panes
+            .values()
+            .any(|(chooser, _)| chooser.read(cx).has_keys(window, cx));
+        self.settings.is_some()
+            || self.quick.keyed()
+            || self.profile_flow.is_some()
+            || self.chooser.is_some()
+            || blocking_draft
+            || focused_finder
+            || self.profile_picker.is_some()
+            || self.profile_picker_requested
+            || self.editing.is_some()
+            || self.peer_edit.is_some()
+            || self.jump.is_some()
+            || self.icon_picker
+            || self.tab_menu.is_some()
+            || self.agent_menu.is_some()
+            || self.peer_menu.is_some()
+            || self.presence_menu.is_some()
+            || self.workspace_menu
+    }
+
+    /// Re-run a deferred upgrade setup check once Settings and popovers have
+    /// closed, so Core readiness is verified afresh (e.g. after joining a
+    /// profile inside Settings).
+    pub(super) fn maybe_start_deferred_upgrade_onboarding(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_upgrade_blocking_overlay(window, cx) {
+            return;
+        }
+        let Some(generation) = self.deferred_upgrade_onboarding.take() else {
+            return;
+        };
+        if self.library_generation == generation
+            && self.directory.is_none()
+            && self.onboarding.is_none()
+            && super::onboarding::needs_core_setup(&super::settings::Settings::current())
+        {
+            self.check_core_upgrade_setup(window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1163,15 +1294,17 @@ impl Browser {
                 cx,
             )
         });
-        self.attach_onboarding(onboarding, window, cx);
+        self.attach_onboarding(onboarding, true, window, cx);
     }
 
     fn attach_onboarding(
         &mut self,
         onboarding: Entity<super::onboarding::Onboarding>,
+        first_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.onboarding_first_run = first_run;
         let events = cx.subscribe_in(&onboarding, window, |browser, _, event, window, cx| {
             use super::onboarding::Event;
             match event {
@@ -1185,11 +1318,14 @@ impl Browser {
                     browser.open_from_setup(open.clone(), Some(String::new()), window, cx);
                 }
                 Event::Terminal => {
+                    // Only genuine first run seeds a starting tab; skipping
+                    // upgrade or Settings recovery preserves any existing empty
+                    // workspace unchanged.
                     let empty = browser
                         .layout
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
-                    if empty {
+                    if browser.onboarding_first_run && empty {
                         let creation = browser.creation_target();
                         browser.create_from(
                             super::layout_edit::Create::Tab,
@@ -1201,12 +1337,40 @@ impl Browser {
                 }
                 Event::Done => {
                     browser.onboarding = None;
-                    // A guide's terminal that took focus as it opened keeps it.
-                    if window.focused(cx).is_none()
-                        && let Some(focus) = &browser.navigation
+                    browser.onboarding_first_run = false;
+                    let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                    // Drop stale terminal focus requests for panes no longer selected.
+                    if let Some(id) = browser.terminal_to_focus.as_deref()
+                        && selected_id.as_deref() != Some(id)
                     {
-                        window.focus(focus, cx);
+                        browser.terminal_to_focus = None;
                     }
+                    // Defer focus restoration until the emitting onboarding entity has
+                    // been dropped so `window.focused(cx)` reflects any surviving focus
+                    // (e.g. a guide terminal) rather than the closing onboarding form.
+                    cx.defer_in(window, |browser, window, cx| {
+                        if window.focused(cx).is_none() {
+                            let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            let focused = browser
+                                .terminal_to_focus
+                                .as_ref()
+                                .filter(|id| {
+                                    !browser.has_upgrade_blocking_overlay(window, cx)
+                                        && selected_id.as_deref() == Some(id.as_str())
+                                })
+                                .and_then(|id| browser.terminals.get(id).cloned())
+                                .is_some_and(|terminal| {
+                                    terminal.update(cx, |terminal, cx| {
+                                        terminal.focus_terminal(window, cx)
+                                    })
+                                });
+                            if focused {
+                                browser.terminal_to_focus = None;
+                            } else if let Some(focus) = &browser.navigation {
+                                window.focus(focus, cx);
+                            }
+                        }
+                    });
                 }
             }
             cx.notify();
@@ -1296,10 +1460,17 @@ impl Browser {
             cx.notify();
             return true;
         }
+        // Upgrade, explicit `--data-dir`, and Settings recovery setup must never
+        // overwrite an existing workspace; only a genuine first run may claim
+        // the untouched starting workspace.
         let claim = self
-            .layout
-            .as_ref()
-            .and_then(|layout| super::workspace::claim_first(layout, &bind.item.display_name));
+            .onboarding_first_run
+            .then(|| {
+                self.layout.as_ref().and_then(|layout| {
+                    super::workspace::claim_first(layout, &bind.item.display_name)
+                })
+            })
+            .flatten();
         let (item, connection) = (bind.item.clone(), bind.connection.clone());
         match claim {
             Some((base, proposed)) => {
@@ -1402,6 +1573,44 @@ fn rebind<'a>(
         space.profile_id = Some(profile_id.to_owned());
     }
     Some(space)
+}
+
+/// Whether another default-library `Browser` window is already running onboarding.
+fn has_other_default_onboarding(window: &Window, cx: &gpui::App) -> bool {
+    let current = window.window_handle().window_id();
+    cx.windows()
+        .into_iter()
+        .filter(|handle| handle.window_id() != current)
+        .filter_map(|handle| handle.downcast::<Browser>())
+        .any(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|browser| browser.directory.is_none() && browser.onboarding.is_some())
+        })
+}
+
+/// If another default-library `Browser` window is already running onboarding,
+/// activate it on the next tick and return `true` so a second concurrent flow
+/// is never started.
+fn focus_existing_default_onboarding(window: &Window, cx: &mut Context<Browser>) -> bool {
+    let current = window.window_handle().window_id();
+    let existing = cx
+        .windows()
+        .into_iter()
+        .filter(|handle| handle.window_id() != current)
+        .filter_map(|handle| handle.downcast::<Browser>())
+        .find(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|browser| browser.directory.is_none() && browser.onboarding.is_some())
+        });
+    if let Some(handle) = existing {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        });
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1639,7 +1848,7 @@ mod tests {
         );
 
         // Switching the workspace to a profile without a connection makes it unavailable
-        // and hides keyboard_pane; profile_failure reports missing Backbone client first.
+        // and hides keyboard_pane; profile_failure reports missing Core client first.
         browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
             Some("profile-a".into());
         assert!(browser.profile_content_unavailable());

@@ -1,6 +1,6 @@
 //! Pure reconciliation of one window's edits with a newer shared document.
 
-use agent_interface_core::{Layout, merge::merge_shared_layout};
+use agent_interface_model::{Layout, merge::merge_shared_layout};
 use std::path::Path;
 
 use crate::{Document, Error, json, project, schema};

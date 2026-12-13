@@ -1,7 +1,7 @@
 //! Delayed navigation retains the displayed workspace and connection epoch.
 
 use super::{Browser, workspace_profiles::Route};
-use agent_interface_core::Workspace;
+use agent_interface_model::Workspace;
 use agent_interface_roster::profiles::ConnectionKey;
 use std::{path::PathBuf, rc::Rc};
 
@@ -67,7 +67,7 @@ impl Browser {
         tab: &str,
     ) -> Option<(
         agent_interface_store::Document,
-        agent_interface_core::Layout,
+        agent_interface_model::Layout,
     )> {
         if !self.selected_origin_is_current(Some(origin)) {
             return None;
@@ -79,10 +79,10 @@ impl Browser {
         &self,
         origin: &Origin,
         tab: &str,
-        pane: &agent_interface_core::Leaf,
+        pane: &agent_interface_model::Leaf,
     ) -> Option<(
         agent_interface_store::Document,
-        agent_interface_core::Layout,
+        agent_interface_model::Layout,
     )> {
         if !self.selected_origin_is_current(Some(origin)) {
             return None;
@@ -147,7 +147,7 @@ impl Browser {
 
     fn agent_target_in(
         &self,
-        space: &agent_interface_core::Workspace,
+        space: &agent_interface_model::Workspace,
         name: &str,
     ) -> Option<AgentTarget> {
         let remote = match self.workspace_profiles.route(space) {
@@ -240,7 +240,7 @@ impl Browser {
     /// The agent's pane in `space`, in its selected tab first.
     fn agent_pane_in(
         &self,
-        space: &agent_interface_core::Workspace,
+        space: &agent_interface_model::Workspace,
         target: &AgentTarget,
     ) -> Option<(String, String, String)> {
         match self.workspace_profiles.route(space) {

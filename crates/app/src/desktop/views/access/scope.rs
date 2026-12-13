@@ -1,6 +1,6 @@
 //! The chosen agent's management scope and capabilities: which agents it
 //! may manage, and what it may do for them, each capability with the
-//! sentence Backbone gives for it on this agent's record.
+//! sentence Core gives for it on this agent's record.
 use super::{
     Change, Menu, Pane,
     agents::{end_meta, labelled, meta},

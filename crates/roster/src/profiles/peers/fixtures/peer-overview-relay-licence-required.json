@@ -51,7 +51,7 @@
   "orchestrator": "main",
   "relay": {
     "state": "licence_required",
-    "note": "The relay needs an Agent Backbone Pro licence from this profile's machine; run backbone pro status.",
+    "note": "The relay needs an Agent Interface Pro licence from this profile's machine; run agent-interface pro status.",
     "code": "licence_required"
   }
 }

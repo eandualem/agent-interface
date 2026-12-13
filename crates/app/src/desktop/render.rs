@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use agent_interface_core::{Attachment, Direction, View};
+use agent_interface_model::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
@@ -113,6 +113,7 @@ impl Render for Browser {
         self.sync_quick(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
+        self.maybe_start_deferred_upgrade_onboarding(window, cx);
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -188,7 +189,7 @@ impl Render for Browser {
                                 &space.id,
                                 profiles.route(space).owner().as_ref(),
                                 leaf.view.as_ref().is_some_and(|view| {
-                                    view.kind == agent_interface_core::ViewKind::Reports
+                                    view.kind == agent_interface_model::ViewKind::Reports
                                 }),
                             )
                         })
@@ -409,11 +410,16 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings or a quick view with the keys it
-                        // waits: closing either focuses it.
+                        // Under Settings, a quick view with the keys, or active
+                        // onboarding it waits: closing them focuses it.
+                        let onboarding_active = browser
+                            .onboarding
+                            .as_ref()
+                            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none());
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
                             && !browser.quick.keyed()
+                            && !onboarding_active
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
@@ -477,7 +483,7 @@ impl Render for Browser {
                 .detach();
                 self.terminals.insert(leaf.id.clone(), terminal);
             }
-            // A stopped Backbone agent's pane offers Resume and Start new.
+            // A stopped Core agent's pane offers Resume and Start new.
             // A remote agent of the bound profile offers them too. Either
             // agent's pane also says when it restarts, whatever its state.
             let status = connection
@@ -521,7 +527,7 @@ impl Render for Browser {
         }
         let mut views_mutated = false;
         for (id, view) in shown.clone() {
-            let connections = view.kind == agent_interface_core::ViewKind::Connections;
+            let connections = view.kind == agent_interface_model::ViewKind::Connections;
             if connections
                 && self
                     .views
@@ -536,7 +542,7 @@ impl Render for Browser {
                     continue;
                 };
                 let agents = active_roster.clone().unwrap_or_default();
-                let reports = view.kind == agent_interface_core::ViewKind::Reports;
+                let reports = view.kind == agent_interface_model::ViewKind::Reports;
                 let feed = view.feed;
                 let browser = cx.entity().downgrade();
                 let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
@@ -601,7 +607,7 @@ impl Render for Browser {
                 && pane
                     .view
                     .as_ref()
-                    .is_some_and(|view| view.kind == agent_interface_core::ViewKind::Connections)
+                    .is_some_and(|view| view.kind == agent_interface_model::ViewKind::Connections)
                 && let Some((view, _)) = self.views.get(&pane.id)
             {
                 match opening {
@@ -1580,7 +1586,7 @@ impl Render for Browser {
 // Navigation changes this window's selection only. An unavailable terminal keeps
 // focus on navigation; no keys are queued for a future connection.
 pub(super) fn navigate_key(
-    model: &mut agent_interface_core::Layout,
+    model: &mut agent_interface_model::Layout,
     key: &gpui::Keystroke,
 ) -> bool {
     // Numbered selection stays fixed; other navigation comes from settings.

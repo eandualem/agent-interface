@@ -65,6 +65,10 @@ impl Operation {
         })
     }
 
+    pub(super) fn bind_client(&mut self, client: Client) {
+        self.client = Some(client);
+    }
+
     /// The name the owner entered in this create request.
     pub fn display_name(&self) -> Option<String> {
         self.prepared.display_name()
@@ -150,7 +154,7 @@ impl Operation {
                     .observe_created(&profile)
                     .map_err(Error::Profile);
             }
-            // Agent Backbone refuses a second profile without Pro.
+            // Agent Interface Core refuses a second profile without Pro.
             Some(1) if !repeat || self.unnamed(&name, live)? => {
                 if pro::Refusal::parse(&bytes).is_some_and(|r| r.pro_required().is_some()) {
                     "pro_required"

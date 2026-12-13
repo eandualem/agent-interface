@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::tests::{FakeBackbone, FakeReply};
+use crate::desktop::tests::{FakeCore, FakeReply};
 use serde_json::json;
 
 fn initial_secrets() -> serde_json::Value {
@@ -30,7 +30,7 @@ fn a_refusal_because_the_service_changed_says_so_on_both_paths() {
 fn submitting_empty_secret_value_is_refused_locally_without_http_request(
     cx: &mut gpui::TestAppContext,
 ) {
-    let server = FakeBackbone::start("secrets-empty");
+    let server = FakeCore::start("secrets-empty");
     server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
 
     let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
@@ -63,7 +63,7 @@ fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
             {"name": "TELEGRAM_TOKEN", "set": true}
         ]
     });
-    let server = FakeBackbone::start("secrets-add");
+    let server = FakeCore::start("secrets-add");
     server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.route("GET", "/api/secrets", FakeReply::ok(both_set));
     server.enqueue(
@@ -90,11 +90,14 @@ fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
 
     let put = server.wait_for_request(cursor, "PUT", "/api/secrets/TELEGRAM_TOKEN");
     assert_eq!(
-        put.header("X-Backbone-Profile-ID"),
+        put.header("X-Agent-Interface-Profile-ID"),
         Some(server.profile_id())
     );
     assert_eq!(put.json(), json!({"value": "tg-token-123"}));
-    assert_eq!(put.header("X-Backbone-Request-ID").map(str::len), Some(32));
+    assert_eq!(
+        put.header("X-Agent-Interface-Request-ID").map(str::len),
+        Some(32)
+    );
 
     section.read_with(cx, |view, _| {
         assert!(view.edit.is_none());
@@ -131,8 +134,8 @@ fn adding_a_secret_sends_put_and_refreshes_list(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn refused_secret_update_surfaces_backbone_reason(cx: &mut gpui::TestAppContext) {
-    let server = FakeBackbone::start("secrets-refused");
+fn refused_secret_update_surfaces_core_reason(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("secrets-refused");
     server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.enqueue(
         "PUT",
@@ -174,7 +177,7 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
             {"name": "TELEGRAM_TOKEN", "set": true}
         ]
     });
-    let server = FakeBackbone::start("secrets-remove");
+    let server = FakeCore::start("secrets-remove");
     server.enqueue("GET", "/api/secrets", FakeReply::ok(both_set));
     server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.enqueue(
@@ -197,7 +200,7 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
     let delete = server.wait_for_request(cursor, "DELETE", "/api/secrets/TELEGRAM_TOKEN");
     assert!(delete.body.is_empty());
     assert_eq!(
-        delete.header("X-Backbone-Request-ID").map(str::len),
+        delete.header("X-Agent-Interface-Request-ID").map(str::len),
         Some(32)
     );
 
@@ -225,7 +228,7 @@ fn removing_a_secret_sends_delete_and_refreshes_list(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn adding_a_new_named_secret_rejects_invalid_names_locally(cx: &mut gpui::TestAppContext) {
-    let server = FakeBackbone::start("secrets-new");
+    let server = FakeCore::start("secrets-new");
     server.route("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
 
     let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
@@ -268,7 +271,7 @@ fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
             }
         ]
     });
-    let server = FakeBackbone::start("secrets-refresh");
+    let server = FakeCore::start("secrets-refresh");
     server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.route("GET", "/api/secrets", FakeReply::ok(refreshed));
 
@@ -303,7 +306,7 @@ fn refresh_requested_during_initial_load_reloads_secrets_once_connected(
 
 #[gpui::test]
 fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui::TestAppContext) {
-    let server = FakeBackbone::start("secrets-raw-error");
+    let server = FakeCore::start("secrets-raw-error");
     server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
     server.enqueue(
         "PUT",

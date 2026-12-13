@@ -4,7 +4,7 @@ Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
 source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
-Backbone; a workspace without a profile holds terminals.
+Interface Core; a workspace without a profile holds terminals.
 
 The opening animation leads to **Before you start**. Click or press a key to
 skip the animation. **Replay the opening** plays it again. You can adjust
@@ -20,7 +20,7 @@ closes the app. The app saves the version you accepted and when, in its
 settings file, and asks again only when that version changes. Updating from a
 version without this screen asks once. **Settings › General › Terms** links to both documents and shows the version
 you accepted; on macOS, the **Help** menu links to them too.
-Accepting covers the Agent Backbone the installer adds.
+Accepting covers the Agent Interface Core the installer adds.
 
 If no library exists, the first launch creates one empty workspace. Add a tab
 with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose
@@ -28,7 +28,7 @@ with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
-First run with Agent Backbone sets up your first profile under the name you
+First run with Agent Interface Core sets up your first profile under the name you
 give it, or carries on with the profile this computer already has, and then
 starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
@@ -77,7 +77,7 @@ screenshots and image-only drops are received as private temporary PNG files,
 so the program in that terminal can read them.
 
 For a sandboxed agent or an agent on another machine, drop files or paste
-copied files or image data into its terminal. Agent Backbone gives that
+copied files or image data into its terminal. Agent Interface Core gives that
 agent a private, read-only copy of each file, up to 32 MiB per file. Wait
 for the quoted paths to appear before sending your message. The terminal
 names any files it could not transfer and inserts only successful paths.
@@ -123,8 +123,8 @@ The workspace icons at the bottom scroll horizontally when they do not fit.
 The agents list shows at most nine rows at once, with agents needing you
 first, then working and starting agents; scroll to reach the remaining
 agents. Each row shows the name and its status symbol. When messages wait
-for an agent's terminal, its view shows how many; when Agent Backbone holds
-them, hovering the agent's row says why. Agent Backbone reports a change
+for an agent's terminal, its view shows how many; when Agent Interface Core holds
+them, hovering the agent's row says why. Agent Interface Core reports a change
 within about a minute.
 
 The navigation panel on the left stands on the window, the full height of it. It
@@ -147,14 +147,14 @@ its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
 What an agent started sits under it: its reviews, running or queued, its
-other runs that Agent Backbone keeps a view of, such as research, its
+other runs that Agent Interface Core keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
 shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
 members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
 Click a run that has a view, under an agent on this machine, to watch its
 output read-only in a new tab, or in the pane already showing it.
-When Agent Backbone reports a swarm’s stage, it appears below the swarm name.
+When Agent Interface Core reports a swarm’s stage, it appears below the swarm name.
 **Developing** shows elapsed time against the expected duration. **Ready to merge**
 shows the swarm’s place in the queue. **Merging** shows the current merge step
 and time against the lock limit. Either timed stage reads **overdue** after its
@@ -217,7 +217,7 @@ no note matches, press Enter in the search to start one named as you typed),
 and delete one with the bin; **Undo** brings it back for a few seconds. The panel button beside
 **Notes** hides the list, leaving the open note's name as a chip to drag. To
 send a note to an agent, drag it from the list (or the chip) onto the agent in
-the Agents section: it goes through Agent Backbone as a message from the app,
+the Agents section: it goes through Agent Interface Core as a message from the app,
 the list then says which agent it was sent to, and the note stays in the pad.
 When the agent can't be reached, or it is unclear whether the note arrived, the
 pad says so under the list until something else happens there. To give a
@@ -259,9 +259,9 @@ configured channels, such as Telegram, when a decision needs your attention, or
 **Quiet** (moon) when you are unavailable and nothing is forwarded. Click it to
 choose another. Presence belongs to the profile, so you can be Active in one
 profile and Quiet in another, and the row follows a change made
-elsewhere, such as with `backbone presence`. The app never guesses your
+elsewhere, such as with `agent-interface presence`. The app never guesses your
 presence from what you do, and what each state changes is up to Agent
-Backbone. Without an Agent Backbone that supports presence, it is not shown.
+Interface Core. Without an Agent Interface Core that supports presence, it is not shown.
 
 A terminal pane's header shows who is in it on the left and, for an agent,
 what it runs on at the right: the mark the agent's CLI shows in its own terminal, named on hover, and
@@ -288,7 +288,7 @@ in**, **Check** where supported (on macOS it may ask for keychain access), and *
 shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
 secrets, whose values are never shown back), **Machines**, and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
-Agent Backbone can launch on the selected machine, including **OpenCode**
+Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
 Open **Settings → Profiles → Saved requests** to check a profile creation after
@@ -298,11 +298,11 @@ original request ID.
 
 **Who agents act as on GitHub.** A profile's page in **Settings → Profiles**
 has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
-Backbone, as one of two identities: **Bot**, the profile's GitHub App, whose
+Interface Core, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
 GitHub appears as yours, and their searches, notifications and granted
-repositories read with your token, so they read what it reads. Agent Backbone
+repositories read with your token, so they read what it reads. Agent Interface Core
 refuses their writes to repositories granted **Read** or not granted, pushes to
 repositories granted **Read + issues**, and writes naming no repository. Other
 writes carry your token, so **Read + issues** doesn't stop code changes through
@@ -376,7 +376,7 @@ scrubber. Settings reports unavailable logging, failed writes and dropped record
 A forced process termination can lose queued records.
 
 Off does not remove saved layouts/settings, setup requests and resumable progress,
-tmux terminal history, or data retained by Agent Backbone and agent harnesses. Those
+tmux terminal history, or data retained by Agent Interface Core and agent harnesses. Those
 are functional data with their own lifecycles. Operation errors remain visible.
 
 
@@ -405,11 +405,11 @@ then the amendments,
 those given to no one, and last the base brief every agent's policies are placed
 in, when it has words of its own. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
-model, and its row says which; set one with `backbone templates amend`.
+model, and its row says which; set one with `agent-interface templates amend`.
 Opening a policy or an amendment reads its text. An opened policy of your own
 has **Delete**: once you confirm, it is given to no one and leaves the list,
 and its earlier versions stay readable. A built-in policy whose text you
-changed has **Restore default** instead, which brings back Agent Backbone's
+changed has **Restore default** instead, which brings back Agent Interface Core's
 text.
 A built-in policy still at its default has neither. Opening the base brief shows its own words
 with the place where an agent's policies go marked between them. A tag's pill
@@ -418,7 +418,7 @@ no words of its own says so when opened: that agent's brief is then its policies
 alone. An agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
-policy to more agents with `backbone templates give POLICY SCOPE`.
+policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
 **Skills**, in the status row, lists every skill an agent can load beside
 the skill you open, under **Shared**, **Repository** and **User-level** in its
@@ -439,9 +439,9 @@ events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
 **Usage** summarizes recorded token counts by agent,
 model or CLI and expands a row to show its session totals.
 
-The agent roster refreshes immediately, and at once when Agent Backbone reports
+The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
-or every 15 seconds while Agent Backbone's push stream is connected or no
+or every 15 seconds while Agent Interface Core's push stream is connected or no
 workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills and Policies after 30; an
@@ -461,20 +461,20 @@ Documents or Sheets, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
-that ended stay listed after the app restarts, while Agent Backbone still
+that ended stay listed after the app restarts, while Agent Interface Core still
 has them. A run
-that Agent Backbone keeps a view of shows **View** when the agent runs on this
+that Agent Interface Core keeps a view of shows **View** when the agent runs on this
 machine. It opens the run's output read-only in a pane beside the card. A view
 lasts about 30 minutes after the run's output ends; then the pane says it has
 ended and does not reconnect. A queued or running run shows **Stop**; choose
 **Stop run** to confirm, or **Keep** (or Escape) to leave it. A queued run is
 withdrawn at once; a running one shows "stopping" until it ends. The row says
-who asked, and says "stopped by" only once Agent Backbone confirmed the stop: a
+who asked, and says "stopped by" only once Agent Interface Core confirmed the stop: a
 run that ended on its own first keeps its own result. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
 data, rather than treating the last successful state as current. When Agent
-Backbone does not answer in time, the sidebar says "not answering" and how long
+Interface Core does not answer in time, the sidebar says "not answering" and how long
 ago it last read the agents. These are
 polled observations, so changes appear after the next successful response.
 
@@ -564,12 +564,12 @@ are not restarted by this action.
 
 In a zsh, bash or fish terminal of a workspace without a profile, typing
 `claude`, `codex`, `opencode` or `agy` first asks
-whether to start an Agent Backbone agent instead, since a session started by hand has
-no Agent Backbone skills, policies or messaging. Press Enter (or Y) and give the
-agent a name, by default the folder's, to start it with `backbone agent start`
+whether to start an Agent Interface Core agent instead, since a session started by hand has
+no Agent Interface Core skills, policies or messaging. Press Enter (or Y) and give the
+agent a name, by default the folder's, to start it with `agent-interface start`
 in that folder; it starts in the background, without the arguments you typed,
 and appears among the agents. Answer n to run the program as typed. Shells
-started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Backbone are
+started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Interface Core are
 never asked, and a `claude`, `codex`, `opencode` or `agy` function of your own is kept.
 
 Ordinary shells use the library's persistent tmux shell server; attachments use
@@ -579,9 +579,9 @@ shells when the app has previously registered the library. A copy can use its
 own server. For a move between volumes or one made before registration,
 close the app and identify the intended destination and the former absolute
 folder path. With the standard Linux installation, run
-`"$HOME/.local/bin/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+`"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 With the standard macOS installation, run
-`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 Reopen the destination library to reach its existing sessions. If you moved
 the library to a different path and already started separate shells there,
 exit them before recovering the original server.
@@ -659,13 +659,13 @@ start an agent or create a session on their own. A pane showing an agent on
 another machine retries after a dropped connection, and while its agent
 restarts: at once, then less often after each failure, until it waits 30
 seconds between tries while shown or two minutes while hidden. When the pane shows a stopped
-Agent Backbone agent, **Resume** asks Agent Backbone to continue its saved conversation
+Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
 and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. While Agent Backbone restarts an
+the pane connects once the agent's session appears. While Agent Interface Core restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A
-restart that fails shows Agent Backbone's reason. This holds for an agent on another
+restart that fails shows Agent Interface Core's reason. This holds for an agent on another
 machine too. **Detach** returns the pane
 to its chooser. An ordinary terminal whose saved shell is no longer running, such
 as after a restart, starts a new shell in its saved directory once, automatically.
@@ -741,7 +741,7 @@ app may not answer says that only an approver with the Machines capability
 can, and has no buttons. Every machine of the profile shows the request, and it
 goes away on all of them once it is answered, lapses or the machine gives it
 up. Waiting on You then says briefly how it ended, unless the app was out of
-touch with Agent Backbone at the time. Agent Backbone lists join requests to
+touch with Agent Interface Core at the time. Agent Interface Core lists join requests to
 the owner and the profile's agents, and only the owner or an agent with the
 Machines capability may answer them. If it refuses this app the list, Waiting
 on You says so instead.
@@ -816,19 +816,19 @@ and the row opens it again.
 
 ### An agent's clean browser
 
-Agent Backbone can open a clean browser for an agent, with nothing of yours
-in it. While Agent Backbone records it open and the agent runs on this computer,
+Agent Interface Core can open a clean browser for an agent, with nothing of yours
+in it. While Agent Interface Core records it open and the agent runs on this computer,
 the agent's **Browser** row and an empty pane's chooser show that browser
 instead of any agent-browser session. Its view's header says whether it is
 **Headless** or has a **Window**, and since when it has been open. You can
 watch and use the page as above, but the view doesn't resize it and has no
-**Open in Chrome**. **Close** asks Agent Backbone to close the browser; if it can't, the
+**Open in Chrome**. **Close** asks Agent Interface Core to close the browser; if it can't, the
 header says **Couldn't close it**, and pointing at that gives the reason. When the browser closes, from the view or elsewhere, the view says
 **The agent's browser was closed.** and the row goes.
 
 ## Connections
 
-**Connections** shows a profile's links with other Agent Backbone profiles. Open
+**Connections** shows a profile's links with other Agent Interface Core profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
 by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
 section lists connections and requests by name with what waits on you.
@@ -856,7 +856,7 @@ Each row says where it stands and when, such as **Request sent today 01:26 ·
 expires in 6 days**, **Connected · last message 10:15** or **They disconnected ·
 3 December**, or how many messages wait for review. A request that hasn't
 reached the other profile yet says **Sending request** or **Not delivered yet**;
-its page says why and when Agent Backbone tries again. A row shows the name
+its page says why and when Agent Interface Core tries again. A row shows the name
 you gave that profile, else the name it gives itself, else **Unnamed profile**
 with the start and end of its connection ID. From five rows on, **All** and
 **Needs you** narrow the list and **Filter connections** searches names and
@@ -922,7 +922,7 @@ Connections. That Document's or Sheet's bar says **From** and the name the conne
 had when you kept it, or **From a connected profile** when it had none. A
 kept Document runs none of its own scripts, and its Git diffs and code excerpts
 are not looked up in your checkouts. If
-Agent Backbone can't keep it, the pane says why: it has no room for another
+Agent Interface Core can't keep it, the pane says why: it has no room for another
 Document or Sheet, the agent you chose is no longer registered, or it is
 calculating another Sheet at that moment; choose the keep again once that
 has passed.
@@ -930,9 +930,9 @@ has passed.
 To share a Document or Sheet, open it and choose **Share** in its bar, then
 the connected profile to send it to. The revision you are reading is the one
 sent, at most 2 MiB. The bar then says it was shared and waits for their
-review, or why it wasn't, in Agent Backbone's words: too large, its title
+review, or why it wasn't, in Agent Interface Core's words: too large, its title
 can't be shared, the connection stopped, or four shares already wait to
-leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
+leave. If Agent Interface Core stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
 and never makes a second share. **Share** shows where the profile has
 Connections; with no profile connected its menu says so. Without Pro it shows
@@ -941,7 +941,7 @@ it, and once you are signed in, **Connect a profile** if none is connected yet. 
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
-records that change nothing until **Exit preview**. While Agent Backbone isn't
+records that change nothing until **Exit preview**. While Agent Interface Core isn't
 sending updates, the pane says so at its foot and sending waits until it
 answers.
 
@@ -966,7 +966,7 @@ what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
 requires a role first. Machine badges
-throughout Access use the machine name or ID reported by Agent Backbone rather
+throughout Access use the machine name or ID reported by Agent Interface Core rather
 than assuming the local host.
 
 **Role** changes its role (including **Reviewer**) and place. Choosing a role
@@ -979,9 +979,9 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
-  with Agent Backbone's warning, before **Switch to MODE** confirms it.
+  with Agent Interface Core's warning, before **Switch to MODE** confirms it.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
-  Agent Backbone), lets its CLI run commands
+  Agent Interface Core), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,
   neither OS confinement nor permission prompts protect the machine it runs on.
 - **GitHub**: who it acts as, and its repositories at **Read**, **Read +
@@ -1006,14 +1006,14 @@ Each grant shows its status badge: **Active in launch**, **Configured (next
 launch)** (for launch-carried grants such as folders, secrets and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
-**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Backbone can't complete at once shows
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Interface Core can't complete at once shows
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the eleven capabilities, each with Agent
-Backbone's sentence on what it lets this agent do. A capability can be switched
+there), or the whole profile, and the eleven capabilities, each with Agent Interface
+Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
@@ -1053,7 +1053,7 @@ in** on its card later.
 
 The agent's **GitHub** row starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
-**You** set this agent apart from it. Agent Backbone enforces who may change it
+**You** set this agent apart from it. Agent Interface Core enforces who may change it
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
@@ -1067,7 +1067,7 @@ an agent can't change its own access or manage one of its own role or above,
 that only the profile's owner can change it,
 that a folder is outside the Dedicated Workspace Root, that a machine is
 unreachable or gone, or that the agent changed underneath the edit, with what
-changed; the agent is then shown as it is now. If Agent Backbone reports an access record of an unsupported schema version,
+changed; the agent is then shown as it is now. If Agent Interface Core reports an access record of an unsupported schema version,
 with an unknown confinement mode, or missing required fields or capabilities,
 Access displays the whole record read-only rather than hiding it or letting you
 overwrite it. An unrecognized role, scope, repository reach, extra capability,
@@ -1091,8 +1091,8 @@ home machine; on another machine the tab names the machine to open instead.
 **Suspended**, **Uninstalled** and so on) and any problem. Without an App,
 choose **Set up a new App** or **Connect an existing App**. A new App asks
 GitHub for the permissions listed with it; two switches let it also write
-Actions or change workflow files, each with its risk. Setup opens Agent
-Backbone's own page in your browser to register the App on GitHub, then walks
+Actions or change workflow files, each with its risk. Setup opens Agent Interface
+Core's own page in your browser to register the App on GitHub, then walks
 through three steps, shown as a card with the step and the one thing to do
 next: install the App on your account or an organization (**Install on
 GitHub**), wait for an organization admin's approval (**Copy the approval
@@ -1112,7 +1112,7 @@ with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
 GitHub**) and which agents act as you once you do; the tab follows it until
 you are signed in, then shows your account and its scopes, or why the sign-in
 didn't finish, until you leave the tab. When the profile already has a GitHub
-credential, signing in asks first and says what Agent Backbone changes.
+credential, signing in asks first and says what Agent Interface Core changes.
 
 ## Pro
 
@@ -1121,8 +1121,8 @@ Connections. Pro adds more profiles on a machine, more machines in a profile,
 and sharing and Connections with other people's profiles. Pro starts with a
 7-day free trial; Founding Members who start by December 31, 2026 get one
 month. No credit card is needed.
-Agent Backbone keeps the licence and decides what is allowed; Agent Interface
-shows the plan and asks Agent Backbone to sign in.
+Agent Interface Core keeps the licence and decides what is allowed; Agent Interface
+shows the plan and asks Agent Interface Core to sign in.
 
 **Settings → Pro** shows the plan (Free, Pro Trial, Pro or Owner), what it
 allows next to what Pro adds, when it ends and the account's email. On Free it
@@ -1200,7 +1200,7 @@ and key-release events are not yet wired into the product UI.
 In a workspace with a profile, **Decisions** (Waiting on You) and
 **Responses** open from the status row as quick views, and **documents** or
 **sheets** in an empty pane open the Workspace pane to read what Agent
-Backbone keeps for you. A bar at the top of the Workspace pane switches between
+Interface Core keeps for you. A bar at the top of the Workspace pane switches between
 **Documents** and **Sheets**; the grid button at its left, or Escape at a
 view's top level, returns the pane to the new-pane chooser. When a
 conversation in the view has a draft or a message not yet delivered, the view
@@ -1231,7 +1231,7 @@ says so and **Read the correction** opens the correction itself. A wide table sc
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this
-computer; nothing leaves Agent Backbone. A correction whose first answer cannot be read yet
+computer; nothing leaves Agent Interface Core. A correction whose first answer cannot be read yet
 cannot be pinned or archived until it can. Up and Down move through the list, P
 pins or unpins and E archives. The list reads the newest 500 answers; **Older
 responses** reads further back.
@@ -1256,7 +1256,7 @@ Nothing is sent until you submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
 **⌘↵** (Ctrl-Enter on Linux), sends them all at once. One submission holds at
 most 100 answers and 128 KiB; past that, the first ones go and the rest stay
-ready for the next. A card being sent cannot be changed until Agent Backbone
+ready for the next. A card being sent cannot be changed until Agent Interface Core
 answers. Each answer is judged on its own: one refused stays on its card with
 the reason, or, when its question has left the queue, is listed above it. An
 answer to a question reworded since you wrote it is held: read the question
@@ -1264,7 +1264,7 @@ again, then choose an option or **Keep my answer**; editing the note alone
 does not take the new wording. An answer whose note is over 2,000 characters
 waits until it is shortened, one whose note holds hidden characters that turn
 the direction of writing waits until they are removed, and one whose
-question no longer takes a note waits until you discard the note. When Agent Backbone
+question no longer takes a note waits until you discard the note. When Agent Interface Core
 does not confirm a submission, **Submit again** sends the same answers, which
 are taken once; **Change answers** unlocks them instead. If sending them
 again is refused, the earlier submission is still unconfirmed and stays. Unsent answers and unconfirmed submissions stay with the profile while you close Waiting on You or switch workspaces; disconnecting the profile or closing the app discards them.
@@ -1277,7 +1277,7 @@ cannot be edited; to change your mind, tell the agent.
 
 ### Documents
 
-**Documents** shows lasting rich documents stored by Agent Backbone: pinned
+**Documents** shows lasting rich documents stored by Agent Interface Core: pinned
 documents as cards at the top, and every other document in one table, the
 newest revision of each, newest first. A document's summary, when its author
 gave one, shows under its title on a card and after it in the table. Type in
@@ -1301,7 +1301,7 @@ of the list at once; choose **Undo**, or press **⌘Z** (Ctrl-Z on Linux), to
 bring it back (Undo stays for 10 seconds or until you open a document). **N archived** shows what you archived, each with **Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
-Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
+Agent Interface Core. A pinned document Agent Interface Core no longer has loses its pin.
 
 A pinned card shows a picture of the top of its page, taken a moment after
 you open the document. Until then it says **Not opened yet** (or **No picture
@@ -1317,17 +1317,17 @@ conversation with its author: **Chat** at the right end of the reader's toolbar.
 as a card lifted beside the record, headed with who it is with and what it is
 about; choose **Chat** again, the card's minimize button, press **C**
 outside the message field, or press Esc in the message field, to close it again, keeping the draft. Enter sends
-(as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
-its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
-sent**: with Agent Backbone's reason when it keeps the conversation, otherwise with
-"Agent Backbone refused this feedback. Your text is kept here." Each message includes a
+(as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Interface Core sets
+its own. A message Agent Interface Core refuses, such as one over that limit, shows **Not
+sent**: with Agent Interface Core's reason when it keeps the conversation, otherwise with
+"Agent Interface Core refused this feedback. Your text is kept here." Each message includes a
 reference to the exact record being read. In a stored conversation, if no
 active responsible agent is named (for example, after an author retires), the
 composer lets you pick an active recipient; one-way feedback checks that the
 author is still registered before sending. A message shows **Sending…** until Agent
-Backbone answers, then the time it was sent; **Not sent** offers **Retry**,
+Interface Core answers, then the time it was sent; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field.
-When Agent Backbone knows the record, the thread is the record's stored
+When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with an **N new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
@@ -1336,7 +1336,7 @@ ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier
 message's images finish uploading); for unconfirmed one-way feedback, the app
 asks you to check with the author before sending again.
-A message whose delivery failed after Agent Backbone stored it offers **Retry**,
+A message whose delivery failed after Agent Interface Core stored it offers **Retry**,
 which delivers it again without adding it twice.
 
 In a Document's conversation you can add up to four images to a message, such
@@ -1357,20 +1357,20 @@ reaches the author. In the thread, a message shows its images as thumbnails;
 choose one to see it over the whole window, and click or press Esc to close it.
 A long thread shows its newest images; an older one shows **Show image**, and an
 image that could not be read shows **Try again**.
-The author gets each image as a file it can open. Images need an Agent Backbone
+The author gets each image as a file it can open. Images need an Agent Interface Core
 that keeps them; an earlier one says so when you send.
 
-When Agent Backbone has no record of the item, the thread shows only
+When Agent Interface Core has no record of the item, the thread shows only
 the messages sent from this pane, and if delivery is uncertain the message
 says so: check with the author before sending it again. Delivered or queued
 does not mean the author has read it. Threads and drafts remain with their
 record when switching tabs or workspaces; detaching or closing the pane or app
-discards the ones Agent Backbone does not keep. A message never changes the authored
+discards the ones Agent Interface Core does not keep. A message never changes the authored
 record.
 
 A shared skill or policy opened in its reader has the same conversation once
 its snapshot has been read from the profile, so you can work on it with an
-agent. Agent Backbone names a maintainer only when one has been set; until then,
+agent. Agent Interface Core names a maintainer only when one has been set; until then,
 choose who to ask from the agents the skill reaches, the conversation's
 participants or the team. Skills kept in a repository or a CLI's own folder,
 the base brief, the setup brief, amendments, and policies opened from an
@@ -1391,12 +1391,12 @@ tab or workspace and back, as it does when the window is hidden, minimised or
 covered; closing the document resets them. A document's conversation opens or
 stays closed as you last left it, in every revision and pane of that document.
 
-Publish from an agent's configured Agent Backbone environment:
+Publish from an agent's configured Agent Interface Core environment:
 
 ```sh
-backbone documents publish --file explanation.html --title "Explanation" \
+agent-interface documents publish --file explanation.html --title "Explanation" \
   --summary "How a message waits for an agent and what holds it."
-backbone documents publish --file revised.html --title "Explanation" --supersedes 7
+agent-interface documents publish --file revised.html --title "Explanation" --supersedes 7
 ```
 
 A summary is one line of at most 280 characters; a correction without one
@@ -1406,7 +1406,7 @@ To show collapsible JSON, put the JSON text inside a tagged `pre` element.
 Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
 
 ```html
-<pre data-backbone-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
+<pre data-agent-interface-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
 ```
 
 The reader opens the first two levels and shows item counts. Select a summary
@@ -1422,11 +1422,11 @@ up to 100 optional path filters per diff, 4 MiB output per Git command and
 20,000 rendered rows:
 
 ```html
-<figure data-backbone-diff="1" data-repo="owner/name"
+<figure data-agent-interface-diff="1" data-repo="owner/name"
         data-base="<40 hex>" data-head="<40 hex>" data-paths='["src/a.rs"]'>
   <figcaption>optional caption</figcaption>
 </figure>
-<figure data-backbone-code="1" data-repo="owner/name"
+<figure data-agent-interface-code="1" data-repo="owner/name"
         data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
 ```
 
@@ -1434,7 +1434,7 @@ Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
 commits arrive, the reader's refresh button reads them from Git again;
 unresolved, partial-clone or over-limit figures are left as authored.
 
-An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
+An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
 Self-contained HTML is limited to 32 MiB, including inline assets. A
@@ -1508,7 +1508,7 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 
 ## Plans
 
-**Plans**, in the status row, shows the plans agents publish to Agent Backbone, one
+**Plans**, in the status row, shows the plans agents publish to Agent Interface Core, one
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
@@ -1568,12 +1568,12 @@ again. A group can contain messages from different hours. A message, or
 several in a row, from one recorded conversation about a message shows as a
 conversation row, **Your conversation about …**; choosing it opens that
 conversation in the panel when the message it is about is still available and
-Agent Backbone supports discussing it. Choose a message to read it. When Agent
-Backbone supports a discussion for that message, **Chat** and **Ask about
+Agent Interface Core supports discussing it. Choose a message to read it. When Agent
+Interface Core supports a discussion for that message, **Chat** and **Ask about
 this message** open the conversation panel to discuss it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. A message's links open what they name; a link to a progress
-report, or to a conversation about a report or a plan, which Agent Backbone
+report, or to a conversation about a report or a plan, which Agent Interface Core
 no longer keeps, shows as a plain label. New messages wait behind **N new since …** until you choose it,
 so the list does not move while you read. Delivery and state updates for the
 messages shown refresh on their own when no new messages arrive; otherwise
@@ -1595,19 +1595,19 @@ still, the agents and one agent's messages take turns.
 ## Sheets
 
 Use Sheets for research comparisons, budgets, opportunity trackers and test results.
-Agents create and update the workbooks through Agent Backbone. In the app, readers
+Agents create and update the workbooks through Agent Interface Core. In the app, readers
 inspect the results and send feedback. Documents hold the longer explanation,
 Plans record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
 Choose **sheets** under **VIEWS** in an empty pane, then a workbook, then a tab. The workspace's
-profile must be one that Agent Backbone serves. While the list is shown, a
+profile must be one that Agent Interface Core serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
 workbooks show as cards with their tabs and first rows; the rest are in one
 table you can search, filter by agent and sort, as in Documents. A workbook's
 description, when its author gave one, shows under its title on a card and in
 place of its tab names in the table; the search finds it too. Pins work as
-they do for Documents, except that a pinned workbook Agent Backbone no longer
+they do for Documents, except that a pinned workbook Agent Interface Core no longer
 lists is only hidden. Archiving a workbook asks first; it keeps every row and
 its history, agents can still write to it, and **N archived** restores it.
 The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a

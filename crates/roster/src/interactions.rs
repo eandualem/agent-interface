@@ -1,4 +1,4 @@
-//! Bounded read-only message history through the private Backbone API.
+//! Bounded read-only message history through the private Core API.
 //! Logical messages retain their original text; delivery evidence and discussion
 //! are separate. The client never reads the claiming inbox as history.
 
@@ -15,11 +15,11 @@ const PAGES: usize = 20;
 /// Why the history cannot currently be read. No response body is exposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Backbone could not provide the history: it answered with an unexpected status.
+    /// Core could not provide the history: it answered with an unexpected status.
     Unavailable,
     /// This specific retained record no longer exists.
     Missing,
-    /// Backbone answered that this app may not read the history.
+    /// Core answered that this app may not read the history.
     Forbidden,
     /// Invalid or oversized provider data.
     Unreadable,
@@ -31,14 +31,16 @@ impl Error {
     /// Safe text for an unavailable or stale view.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Agent Backbone could not provide the interaction history.",
-            Self::Missing => "This message is no longer retained by Agent Backbone.",
-            Self::Forbidden => "Agent Backbone did not let this app read the interaction history.",
-            Self::Unreadable => "Agent Backbone returned unreadable interaction history.",
+            Self::Unavailable => "Agent Interface Core could not provide the interaction history.",
+            Self::Missing => "This message is no longer retained by Agent Interface Core.",
+            Self::Forbidden => {
+                "Agent Interface Core did not let this app read the interaction history."
+            }
+            Self::Unreadable => "Agent Interface Core returned unreadable interaction history.",
             Self::Connection(
                 crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ) => "The original Agent Backbone profile binding was refused.",
-            Self::Connection(_) => "The original Agent Backbone profile is unavailable.",
+            ) => "The original Agent Interface Core profile binding was refused.",
+            Self::Connection(_) => "The original Agent Interface Core profile is unavailable.",
         }
     }
 }

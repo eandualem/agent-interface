@@ -156,11 +156,11 @@ async fn or_cancel<F: Future>(cancel: &Cancel, fut: F) -> Select<F::Output> {
 }
 
 struct Authentication<'a> {
-    /// Sent as `x-backbone-profile-id`. The owner-only socket is the
+    /// Sent as `x-agent-interface-profile-id`. The owner-only socket is the
     /// credential, so nothing else authenticates a request. Left out for a
     /// route of the service itself, such as `/health`.
     profile_id: Option<&'a str>,
-    /// Sent as `x-backbone-request-id`, so a repeat after a lost reply gets
+    /// Sent as `x-agent-interface-request-id`, so a repeat after a lost reply gets
     /// the first result. Left out, the Rust service makes one.
     request_id: Option<&'a str>,
 }
@@ -368,10 +368,10 @@ fn exchange_if(
                 request = request.header("Content-Type", content_type);
             }
             if let Some(id) = auth.profile_id {
-                request = request.header("X-Backbone-Profile-ID", id);
+                request = request.header("X-Agent-Interface-Profile-ID", id);
             }
             if let Some(id) = auth.request_id {
-                request = request.header("X-Backbone-Request-ID", id);
+                request = request.header("X-Agent-Interface-Request-ID", id);
             }
             let request = request
                 .body(Full::new(body.unwrap_or_default()))
@@ -388,7 +388,7 @@ fn exchange_if(
             let result = async {
                 let response = sender.send_request(request).await.map_err(|_| None)?;
                 let status = response.status().as_u16();
-                let sheet_warnings = match response.headers().get("X-Backbone-Sheet-Warnings") {
+                let sheet_warnings = match response.headers().get("X-Agent-Interface-Sheet-Warnings") {
                     Some(header) if header.as_bytes().len() <= 4096 => {
                         Some(header.as_bytes().to_vec())
                     }
@@ -460,7 +460,7 @@ async fn open_stream(
         .header("Host", "localhost")
         .header("Accept", "text/event-stream");
     if let Some(id) = profile_id {
-        request = request.header("X-Backbone-Profile-ID", id);
+        request = request.header("X-Agent-Interface-Profile-ID", id);
     }
     let request = if let Some(cursor) = cursor {
         request.header("Last-Event-ID", cursor)
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(unbound.status, 200);
 
         let headers = server.join().unwrap();
-        assert!(!headers.contains("x-backbone-profile-id:"));
+        assert!(!headers.contains("x-agent-interface-profile-id:"));
     }
 
     #[test]
@@ -742,7 +742,7 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(received, b"data: hello\n\n");
         assert!(headers.contains("accept: text/event-stream\r\n"));
-        assert!(headers.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(headers.contains("x-agent-interface-profile-id: 0a1b2c3d4e5f\r\n"));
         assert!(headers.contains("last-event-id: cursor-7\r\n"));
     }
 

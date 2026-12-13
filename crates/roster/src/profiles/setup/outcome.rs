@@ -1,6 +1,6 @@
 //! Private normalized terminal observations, never an interrupted stream.
 
-use super::{Action, Error, Event, LINE_LIMIT, Prepared, SCHEMA_VERSION};
+use super::{Action, Error, Event, LINE_LIMIT, Prepared};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -30,7 +30,7 @@ impl Prepared {
             json!({})
         };
         let result = serde_json::to_string(&json!({
-            "schema_version":SCHEMA_VERSION,"type":"result",
+            "schema_version":self.schema_version,"type":"result",
             "request_id":event.request_id,"action":event.action.name(),
             "seq":event.sequence,"status":event.status,"code":event.code,
             "message":event.message.as_deref().unwrap_or(""),"retry":event.retry,"completed_steps":[],"data":data,
@@ -72,7 +72,7 @@ impl Prepared {
         }
         // A terminal's original sequence need not start at one: preceding
         // progress is intentionally not retained as durable authority.
-        let mut stream = self.stream(action);
+        let mut stream = self.stream_for_schema(action, self.schema_version);
         stream.push(result.as_bytes())?;
         let event = stream.finish()?;
         if event.step.is_some() {

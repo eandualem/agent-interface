@@ -1,5 +1,5 @@
-//! A page reached over a browser endpoint Agent Backbone gives the owner,
-//! `ws://127.0.0.1:<port>/devtools/browser/<token>`. Backbone's proxy serves
+//! A page reached over a browser endpoint Agent Interface Core gives the owner,
+//! `ws://127.0.0.1:<port>/devtools/browser/<token>`. Core's proxy serves
 //! no `/json/*` listing and no page endpoint, so the client lists the
 //! browser's pages with `Target.getTargets` and attaches to one with
 //! `Target.attachToTarget` in flat mode: Chrome then answers and sends the

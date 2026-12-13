@@ -150,6 +150,7 @@ impl Conversation {
         };
         let button = div()
             .id("conversation-open")
+            .debug_selector(|| "conversation-open".into())
             .role(gpui::accesskit::Role::Button)
             .aria_label(label)
             .aria_expanded(self.open)
@@ -205,7 +206,7 @@ impl Conversation {
     }
 
     /// The agent the header names: the conversation's responsible agent once
-    /// Backbone answers, else the record's author.
+    /// Core answers, else the record's author.
     pub(super) fn agent(&self) -> String {
         if self.needs_recipient() {
             return self
@@ -365,7 +366,7 @@ impl Conversation {
                 .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
     }
 
-    /// Backbone's entries in order, with the "new" divider and day dividers.
+    /// Core's entries in order, with the "new" divider and day dividers.
     pub(super) fn entries(
         &self,
         now: Local,
@@ -478,7 +479,7 @@ impl Conversation {
                                         refusal: Some(why), ..
                                     }) => format!("Retry not confirmed: {why}"),
                                     Some(Redelivery::Unconfirmed { .. }) => {
-                                        "Agent Backbone did not confirm the retry.".to_owned()
+                                        "Agent Interface Core did not confirm the retry.".to_owned()
                                     }
                                     Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
                                     _ => "Not sent".to_owned(),
@@ -532,7 +533,7 @@ impl Conversation {
                     } else {
                         let who = match &entry.author {
                             Author::Agent { name, .. } => name.as_str(),
-                            _ => "Agent Backbone",
+                            _ => "Agent Interface Core",
                         };
                         let meta = self
                             .actions(&group, time, text, false, latest == Some(at), cx)

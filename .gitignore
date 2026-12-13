@@ -1,4 +1,5 @@
 # Local agent state stays out of the repository
+.agent-interface/
 .backbone/
 .agents/
 .claude/skills/

@@ -185,9 +185,9 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `step_dot` with `Step` | Where a direction, work item or step stands, `plan_dot` wide: an `ok` check on a soft `ok` fill done, the turning arc around an `accent` dot while its agent works on it now, a still `accent` ring around that dot while it is the current one and its agent is not running (`Step::Current`), a `muted` ring next, a dashed ring in outline, `!` on `attention` while it waits on you, two `info` bars while it waits on other work, a dash dropped. Always beside its state in words |
 | `views::plan_tree` (`quick_controls`, `quick_path`, `quick_fleet`, `agent`, `legend_row`) | Plans, a quick view: the zoom (Fleet, Direction, Work, Steps) and refresh at the header's end; the path (All agents › agent › direction › work) under the header once an agent is open; the fleet as one compact row per agent, the agent in focus opened in its place as a card, then **Between agents**; an agent's plan, one direction opened into its work and one work item into its steps, with dependency tags (`attention` for a decision, `info` with the other item's state for another agent's work); the legend of marks with "In order, not on a calendar" |
 | `action`, `revision_stepper`, `revision_step` | A reader bar's icon-and-label action, such as Copy values; the revision being read between older and newer arrows, `latest` marked |
-| `conversation_toggle`, `conversation_avatar`, `conversation_panel`, `conversation_card`, `conversation_header`, `thread_divider`, `thread_event`, `thread_pill`, `thread_alert`, `message_sent`, `message_reply`, `message_reference`, `message_meta`, `message_action`, `anchor`, `composer`, `composer_reference`, `composer_choice`, `send_button`, `sending_spinner` | The one conversation beside every reader. A `conversation_toggle` at the end of the reader's toolbar or header opens and closes it, taking none of the reader's width and covering none of its controls: the word **Chat**, then an accent mono count of new replies or the agent's symbol while it works or needs you, on `selected` with neither while open; Open: a `card`-cornered card lifted over the reader's right side (`field` with a `line_strong` edge and the popover shadow), at least `conversation_width` wide, headed **Chat**, the agent's name and what it is about, and a button that minimizes it; the thread (a centred day; an accent **new** divider; a `thread_pill` holding a `thread_event` line for a published revision; the person's messages on the right in a `bubble` on `selected` with an `icon_button` tail and what they refer to atop them, cut after six lines with **Show more**, any images they carry as thumbnails above the text that open full size over the window on a `ground` veil; an agent's reply as plain text across the card, named when it is not the agent the conversation is with; a dashed `attention` outline for a message not sent; under each message its state, or its time and **Copy** (a check once copied) while the pointer is over it, always under the latest reply); a `thread_alert` when Backbone stops answering; and the message box (chips to choose who to ask when nobody is responsible, scrolling past `chooser_height`; a muted `composer_reference` line, **About** what the message refers to; thumbnails of the images added, each with a button that removes it; the field; in a Document's conversation an `icon_button` that adds images; `send_button`, a round button in the accent once there is something to send; the box recessed on `panel`, with a focus ring in the accent). Messages are Markdown, drawn by the reader's renderer with headings near the text's size |
+| `conversation_toggle`, `conversation_avatar`, `conversation_panel`, `conversation_card`, `conversation_header`, `thread_divider`, `thread_event`, `thread_pill`, `thread_alert`, `message_sent`, `message_reply`, `message_reference`, `message_meta`, `message_action`, `anchor`, `composer`, `composer_reference`, `composer_choice`, `send_button`, `sending_spinner` | The one conversation beside every reader. A `conversation_toggle` at the end of the reader's toolbar or header opens and closes it, taking none of the reader's width and covering none of its controls: the word **Chat**, then an accent mono count of new replies or the agent's symbol while it works or needs you, on `selected` with neither while open; Open: a `card`-cornered card lifted over the reader's right side (`field` with a `line_strong` edge and the popover shadow), at least `conversation_width` wide, headed **Chat**, the agent's name and what it is about, and a button that minimizes it; the thread (a centred day; an accent **new** divider; a `thread_pill` holding a `thread_event` line for a published revision; the person's messages on the right in a `bubble` on `selected` with an `icon_button` tail and what they refer to atop them, cut after six lines with **Show more**, any images they carry as thumbnails above the text that open full size over the window on a `ground` veil; an agent's reply as plain text across the card, named when it is not the agent the conversation is with; a dashed `attention` outline for a message not sent; under each message its state, or its time and **Copy** (a check once copied) while the pointer is over it, always under the latest reply); a `thread_alert` when Agent Interface Core stops answering; and the message box (chips to choose who to ask when nobody is responsible, scrolling past `chooser_height`; a muted `composer_reference` line, **About** what the message refers to; thumbnails of the images added, each with a button that removes it; the field; in a Document's conversation an `icon_button` that adds images; `send_button`, a round button in the accent once there is something to send; the box recessed on `panel`, with a focus ring in the accent). Messages are Markdown, drawn by the reader's renderer with headings near the text's size |
 
-## Backbone views
+## Agent Interface Core views
 
 A pane can show a view instead of a terminal: an agent's card, Connections,
 or the workspace view on Documents or Sheets (`View::opens_in_pane`). Every
@@ -236,13 +236,15 @@ header (`view_header` for pane views, `quick_header` for quick views), controls
 and list; pane views also draw a footer and have no generic pane header. The workspace view's pane has one bar (`view_bar` high): a grid
 button that returns the pane to the chooser, then Documents and Sheets as
 tabs; as a quick view (Decisions, Responses, Plans) the bar
-names it and what waits there instead. Inside something, its own toolbar is a
-second row under the bar. The bar reaches as far as what is under it: over a
-list it stays on the centred column, and over something that fills the
-pane (a document, a workbook) it runs from edge to edge,
-its grid glyph on the second row's left margin. Escape goes up one level,
+names it and what waits there instead. Over a list, an opened document
+or an opened workbook, the bar stays on the centred column; an opened document
+or workbook elevates its controls onto the right end of that same bar (with no
+second title or metadata row), and clicking the Documents or Sheets tab returns
+to its list. An opened workbook also centres its grid and controls on that
+column beside its optional conversation panel. A response reader keeps its own
+toolbar as a second row under a full-width bar. Escape goes up one level,
 and at a view's top level it does what the grid button does.
-A view keeps its last data when Backbone stops answering and says so in a
+A view keeps its last data when Agent Interface Core stops answering and says so in a
 band at the bottom.
 
 Views follow five rules:
@@ -266,10 +268,10 @@ Views follow five rules:
   start, resume, restart and stop agents, and the Agent card also removes them;
   Skills and Documents add the person's own skill folder or HTML file;
   Documents and Sheets share a revision with a connected profile; Connections
-  and Access apply the person's own decisions to Backbone. Each shows what
-  Backbone returns, a refusal and its reason included. Pinning and archiving
+  and Access apply the person's own decisions to Agent Interface Core. Each shows what
+  Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
   Documents, Sheets and Responses is kept on this computer and changes nothing
-  in Backbone.
+  in Agent Interface Core.
 - **Group, then list.** A list people browse is grouped: sections for what
   kind of thing it is, subgroups for where it comes from or who receives it,
   and one line per row. Descriptions belong in the reader, not the list.
@@ -277,7 +279,7 @@ Views follow five rules:
   `coordinator` first and the others beneath it.
 
 Agent states always pair a shape with a colour, so they read without colour.
-Backbone's states use five visual categories (`AgentState::from_runtime`):
+Core's states use five visual categories (`AgentState::from_runtime`):
 attention (`waiting_for_human`, `blocked`), active (`busy`, `starting`), idle
 (`idle`, `running`), offline (`offline`) and unknown. Labels preserve the difference between
 blocked and waiting, and between starting and working. The active arc rotates,
@@ -381,8 +383,8 @@ continue" (or Git, or both) one button, Install tmux (Try again after a
 failed install), with Check again and, where terminals still work, Continue
 with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
-whose reason is `meta` in the mono font on `field`. Without Agent Backbone,
-"Agent Backbone isn't installed" has Continue with terminals as its button and
+whose reason is `meta` in the mono font on `field`. Without Agent Interface Core,
+"Agent Interface Core isn't installed" has Continue with terminals as its button and
 Check again as a text action.
 
 When the orchestrator's pane opens, the card expands toward the focused pane

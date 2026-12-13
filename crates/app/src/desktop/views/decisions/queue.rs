@@ -360,7 +360,7 @@ fn card(
     if refused_characters(waiting, decision, cx) {
         card = card.child(
             ui::text(div().text_color(c.attention_text), &t.text.status).child(
-                "The note holds hidden characters Agent Backbone does not take, such as \
+                "The note holds hidden characters Agent Interface Core does not take, such as \
                  ones that turn the direction of writing. Remove them to send it.",
             ),
         );
@@ -860,7 +860,7 @@ fn submit_bar(
                 if waiting.sending {
                     "Sending…".to_owned()
                 } else {
-                    "Agent Backbone did not confirm them. Submit again; they are taken once."
+                    "Agent Interface Core did not confirm them. Submit again; they are taken once."
                         .to_owned()
                 },
             ))

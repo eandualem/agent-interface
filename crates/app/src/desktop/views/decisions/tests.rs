@@ -94,13 +94,13 @@ mod view_tests {
         agent_status::{LiveAgents, start_bound},
         views::{
             Data, ViewEvent, ViewPane,
-            test_backbone::{
-                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
-                drive_until_request, open_window, test_folders, wait_until,
+            test_core::{
+                FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
+                open_window, test_folders, wait_until,
             },
         },
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
@@ -138,7 +138,7 @@ mod view_tests {
 
     struct WaitingHarness {
         decisions_json: Value,
-        backbone: FakeBackbone,
+        core: FakeCore,
         agents: LiveAgents,
         window: WindowHandle<ViewPane>,
         visual: VisualTestContext,
@@ -148,21 +148,21 @@ mod view_tests {
         fn open(cx: &mut gpui::TestAppContext, label: &str) -> Self {
             let decisions_json: Value =
                 serde_json::from_str(DECISIONS_FIXTURE).expect("parse decisions fixture");
-            let backbone = FakeBackbone::start(label);
-            backbone.route(
+            let core = FakeCore::start(label);
+            core.route(
                 "GET",
                 "/api/decisions",
                 FakeReply::raw(200, DECISIONS_FIXTURE),
             );
-            backbone.route(
+            core.route(
                 "GET",
                 "/api/agents",
                 FakeReply::ok(json!({ "items": [], "total": 0 })),
             );
-            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+            core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
 
             cx.executor().allow_parking();
-            let connection = backbone.connection();
+            let connection = core.connection();
             let agents = cx
                 .update(|cx| start_bound(connection.clone(), cx))
                 .expect("start bound live agents");
@@ -180,7 +180,7 @@ mod view_tests {
                 pane
             });
 
-            let cursor = backbone.request_cursor();
+            let cursor = core.request_cursor();
             window
                 .update(&mut visual, |pane, _, cx| {
                     pane.set_visible(true, false, cx);
@@ -188,7 +188,7 @@ mod view_tests {
                 .unwrap();
 
             drive_until_request(
-                &backbone,
+                &core,
                 &mut visual,
                 cursor,
                 "GET",
@@ -205,7 +205,7 @@ mod view_tests {
 
             Self {
                 decisions_json,
-                backbone,
+                core,
                 agents,
                 window,
                 visual,
@@ -237,7 +237,7 @@ mod view_tests {
             close_window(&mut self.visual, self.window);
             drop(self.agents);
             self.visual.run_until_parked();
-            drop(self.backbone);
+            drop(self.core);
         }
     }
 
@@ -250,16 +250,16 @@ mod view_tests {
 
         let accepted = accepted_results()[0].clone();
 
-        h.backbone.enqueue(
+        h.core.enqueue(
             "POST",
             "/api/decisions/answers",
             FakeReply::ok(json!({ "results": [accepted] })),
         );
         // Fail the follow-up poll so the POST receipt alone proves card removal.
-        h.backbone
+        h.core
             .route("GET", "/api/decisions", FakeReply::raw(500, ""));
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&submit_shortcut(), window, cx));
@@ -267,7 +267,7 @@ mod view_tests {
             .unwrap();
 
         let post = drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "POST",
@@ -275,8 +275,8 @@ mod view_tests {
             TEST_TIMEOUT,
         );
         assert_eq!(
-            post.header("x-backbone-profile-id"),
-            Some(h.backbone.profile_id())
+            post.header("x-agent-interface-profile-id"),
+            Some(h.core.profile_id())
         );
         assert_eq!(
             post.json(),
@@ -327,25 +327,25 @@ mod view_tests {
             .unwrap()
             .retain(|item| item["decision_id"] != DECISION_BUILDS);
 
-        h.backbone.enqueue(
+        h.core.enqueue(
             "POST",
             "/api/decisions/answers",
             FakeReply::json(500, json!({ "detail": { "message": "temporary outage" } })),
         );
-        h.backbone.enqueue(
+        h.core.enqueue(
             "POST",
             "/api/decisions/answers",
             FakeReply::ok(json!({ "results": [accepted] })),
         );
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&submit_shortcut(), window, cx));
             })
             .unwrap();
         let first_post = drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "POST",
@@ -353,8 +353,8 @@ mod view_tests {
             TEST_TIMEOUT,
         );
         let first_request_id = first_post
-            .header("x-backbone-request-id")
-            .expect("X-Backbone-Request-ID header")
+            .header("x-agent-interface-request-id")
+            .expect("X-Agent-Interface-Request-ID header")
             .to_owned();
 
         wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
@@ -369,17 +369,17 @@ mod view_tests {
             })
             .unwrap();
 
-        h.backbone
+        h.core
             .route("GET", "/api/decisions", FakeReply::ok(&remaining));
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&submit_shortcut(), window, cx));
             })
             .unwrap();
         let retry_post = drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "POST",
@@ -387,7 +387,7 @@ mod view_tests {
             TEST_TIMEOUT,
         );
         assert_eq!(
-            retry_post.header("x-backbone-request-id"),
+            retry_post.header("x-agent-interface-request-id"),
             Some(first_request_id.as_str())
         );
         assert_eq!(retry_post.json(), first_post.json());
@@ -438,12 +438,12 @@ mod view_tests {
             )
         });
 
-        h.backbone
+        h.core
             .enqueue("POST", "/api/decisions/answers", FakeReply::ok(&receipt));
-        h.backbone
+        h.core
             .route("GET", "/api/decisions", FakeReply::ok(&remaining));
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&submit_shortcut(), window, cx));
@@ -451,7 +451,7 @@ mod view_tests {
             .unwrap();
 
         let post = drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "POST",
@@ -522,7 +522,7 @@ mod view_tests {
         revised_changelog["revision"] = json!(2);
         revised_changelog["question"] = json!("Who should read the release notes?");
 
-        h.backbone.enqueue(
+        h.core.enqueue(
             "POST",
             "/api/decisions/answers",
             FakeReply::ok(json!({
@@ -537,17 +537,17 @@ mod view_tests {
             })),
         );
         // Fail follow-up poll so judge() itself proves stale marking and revision replacement.
-        h.backbone
+        h.core
             .route("GET", "/api/decisions", FakeReply::raw(500, ""));
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, window, cx| {
                 assert!(pane.key(&submit_shortcut(), window, cx));
             })
             .unwrap();
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "POST",
@@ -599,13 +599,13 @@ mod view_tests {
         older_item["decision_id"] = json!(older_id);
         older_item["question"] = json!(older_question);
 
-        h.backbone.route(
+        h.core.route(
             "GET",
             "/api/decisions?state=closed&limit=20",
             FakeReply::raw(200, DECISIONS_HISTORY_FIXTURE),
         );
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 pane.reports.waiting.show_history(true);
@@ -613,7 +613,7 @@ mod view_tests {
             })
             .unwrap();
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "GET",
@@ -640,13 +640,13 @@ mod view_tests {
             })
             .unwrap();
         let expected_path = format!("/api/decisions?state=closed&limit=20&before={served_older}");
-        h.backbone.route(
+        h.core.route(
             "GET",
             &expected_path,
             FakeReply::ok(json!({ "items": [older_item], "older": null })),
         );
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 let older = match &pane.data {
@@ -661,7 +661,7 @@ mod view_tests {
             .unwrap();
 
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "GET",
@@ -741,7 +741,7 @@ mod view_tests {
         let doc: Value =
             serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
         let doc_id = doc["document_id"].as_str().unwrap().to_owned();
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         let link = Link {
             title: doc["title"].as_str().unwrap().into(),
             target: Target::Document {
@@ -763,7 +763,7 @@ mod view_tests {
                 document_id: doc_id
             }
         );
-        let requests = h.backbone.requests();
+        let requests = h.core.requests();
         assert!(
             !requests[cursor..]
                 .iter()

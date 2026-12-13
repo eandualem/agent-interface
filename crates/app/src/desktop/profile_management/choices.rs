@@ -66,7 +66,7 @@ enum Elsewhere {
         /// When that machine was checked, RFC 3339.
         checked_at: Option<String>,
     },
-    /// They aren't listed, with Backbone's reason when it gave one: the
+    /// They aren't listed, with Core's reason when it gave one: the
     /// profile's default tool starts.
     NotListed(Option<String>),
     /// Why they can't be known now, as the service says.
@@ -1011,7 +1011,7 @@ fn freeze(
 fn read_again(last: Option<u64>, settled: Option<u64>) -> bool {
     settled.is_some() && settled != last
 }
-/// Tools that can't take a brief silently: Agent Backbone sends it as the
+/// Tools that can't take a brief silently: Agent Interface Core sends it as the
 /// agent's first turn, and the default brief asks it to greet.
 const BRIEF_AS_FIRST_TURN: [&str; 1] = ["antigravity"];
 /// The name a profile's first agent starts with.
@@ -1157,7 +1157,7 @@ fn elsewhere_tool<'a>(
 fn accepts_read(latest: u64, read_at: u64, chosen: Option<&str>, asked: &str) -> bool {
     latest == read_at && chosen == Some(asked)
 }
-/// The Runs in note where another machine's Backbone gave its reason for
+/// The Runs in note where another machine's Core gave its reason for
 /// not listing its tools.
 fn older_note(why: &str) -> String {
     let why = why.trim_end().trim_end_matches('.');

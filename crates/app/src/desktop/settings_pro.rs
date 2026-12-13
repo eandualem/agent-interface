@@ -1,4 +1,4 @@
-//! Settings › Pro: the plan Agent Backbone reports, drawn from the app's one
+//! Settings › Pro: the plan Agent Interface Core reports, drawn from the app's one
 //! [`pro::Session`](super::pro::Session). Signing in here is the same
 //! sign-in every Pro card starts, so it goes on after Settings closes.
 use super::{
@@ -164,7 +164,7 @@ fn value(text: String, lapsed: Option<String>) -> Div {
         }))
 }
 
-/// The plan card's three limits, as Agent Backbone reports them.
+/// The plan card's three limits, as Agent Interface Core reports them.
 fn limits(status: &Status, free: bool) -> [Div; 3] {
     let count = |n: Option<u32>| n.map_or("No limit".to_owned(), |n| n.to_string());
     let lapsed = |n: u32, what: &str| (n > 0).then(|| format!("{n} {what}"));
@@ -202,7 +202,7 @@ fn limits(status: &Status, free: bool) -> [Div; 3] {
     ]
 }
 
-/// The plan's dates, as Agent Backbone counts them.
+/// The plan's dates, as Agent Interface Core counts them.
 fn ends(status: &Status) -> Option<String> {
     let on = status.expires_at.as_deref().map(copy::day)?;
     let left = status.days_left.map(copy::days_left).unwrap_or_default();
@@ -441,7 +441,7 @@ impl Render for Pro {
             .gap(px(t.space.s12))
             // Settings' header names the page.
             .child(ui::text(div().text_color(c.muted), &t.text.status).child(
-                "Agent Backbone checks the plan; nothing about it is kept in Agent Interface.",
+                "Agent Interface Core checks the plan; nothing about it is kept in Agent Interface.",
             ));
         let session = self.session.read(cx);
         let (stale, note) = (session.stale.clone(), session.note.clone());
@@ -467,7 +467,7 @@ impl Render for Pro {
                 return body.child(
                     notice(
                         Some(("info", c.muted)),
-                        "Pro lives in Agent Backbone, which isn't installed on this machine.",
+                        "Pro lives in Agent Interface Core, which isn't installed on this machine.",
                     )
                     .child(
                         section()
@@ -528,7 +528,7 @@ mod tests {
             log = log.display(),
             gone = gone.display(),
         );
-        let path = write_test_script(dir.path(), "backbone", &script);
+        let path = write_test_script(dir.path(), "core", &script);
         let client = Client::for_test(
             path,
             dir.path().to_path_buf(),

@@ -30,7 +30,7 @@ fn from_discovery() -> Request {
 /// A result of `action` for the join, with `status`, `code`, `retry` and `data`.
 fn result(action: &str, status: &str, code: &str, retry: &str, data: Value) -> Vec<u8> {
     let mut line = serde_json::to_vec(&json!({
-        "schema_version": 3, "request_id": JOIN, "seq": 7, "type": "result",
+        "schema_version": 4, "request_id": JOIN, "seq": 7, "type": "result",
         "action": action, "status": status, "code": code,
         "message": "the service's words", "data": data,
         "completed_steps": ["preflight", "service"], "retry": retry,
@@ -59,13 +59,13 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
             "completed",
             "joined",
             "none",
-            json!({"backbone_dir": "/b", "profile": "x"}),
+            json!({"core_dir": "/b", "profile": "x"}),
         ),
         (
             "failed",
             "joined",
             "none",
-            json!({"backbone_dir": "/b", "profile": null}),
+            json!({"core_dir": "/b", "profile": null}),
         ),
         (
             "completed",
@@ -84,25 +84,25 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
             "completed",
             "joined",
             "none",
-            json!({"backbone_dir": "", "profile": null}),
+            json!({"core_dir": "", "profile": null}),
         ),
         (
             "completed",
             "joined",
             "none",
-            json!({"backbone_dir": "/b", "profile": {"profile_id": "0a0b0c0d0e0f"}}),
+            json!({"core_dir": "/b", "profile": {"profile_id": "0a0b0c0d0e0f"}}),
         ),
         (
             "completed",
             "joined",
             "none",
-            json!({"backbone_dir": "/b", "profile": null}),
+            json!({"core_dir": "/b", "profile": null}),
         ),
         (
             "completed",
             "joined",
             "none",
-            json!({"backbone_dir": "/b", "profile": {}, "service_state": "running", "health": "ok"}),
+            json!({"core_dir": "/b", "profile": {}, "service_state": "running", "health": "ok"}),
         ),
         ("failed", "service_unavailable", "none", json!({})),
         (
@@ -125,7 +125,7 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
 }
 
 #[test]
-fn reads_backbones_result_fixtures() {
+fn reads_cores_result_fixtures() {
     let request = from_discovery();
     for (action, fixture, expected) in [
         (
@@ -277,7 +277,7 @@ fn stream_rejects_non_increasing_sequence_numbers() {
     let step2 = format!(
         "{}\n",
         json!({
-            "schema_version": 3, "request_id": JOIN, "seq": 2,
+            "schema_version": 4, "request_id": JOIN, "seq": 2,
             "type": "step", "action": "join_profile", "step": "connect", "status": "running",
         })
     );
@@ -292,7 +292,7 @@ fn stream_rejects_line_with_foreign_request_id() {
     let other_req = format!(
         "{}\n",
         json!({
-            "schema_version": 3, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f99", "seq": 1,
+            "schema_version": 4, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f99", "seq": 1,
             "type": "step", "action": "join_profile", "step": "connect", "status": "running",
         })
     );
@@ -314,7 +314,7 @@ fn stream_rejects_trailing_line_after_result() {
     let after = format!(
         "{}\n",
         json!({
-            "schema_version": 3, "request_id": JOIN, "seq": 8,
+            "schema_version": 4, "request_id": JOIN, "seq": 8,
             "type": "step", "action": "join_profile", "step": "extra", "status": "done",
         })
     );
@@ -328,7 +328,7 @@ fn stream_finish_after_progress_without_result_returns_invalid() {
     let progress = format!(
         "{}\n",
         json!({
-            "schema_version": 3, "request_id": JOIN, "seq": 1,
+            "schema_version": 4, "request_id": JOIN, "seq": 1,
             "type": "step", "action": "join_profile", "step": "connect", "status": "running",
         })
     );

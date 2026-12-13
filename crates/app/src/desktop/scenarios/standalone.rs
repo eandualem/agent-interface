@@ -1,4 +1,4 @@
-//! Standalone black-box scenarios (1-4): first-run Terms + no-Backbone onboarding,
+//! Standalone black-box scenarios (1-4): first-run Terms + no-Core onboarding,
 //! workspace/tab layout persistence & shell re-attachment across Browser reopen,
 //! external tmux attach/detach isolation, and damaged library preservation +
 //! recovery via Open Library.
@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-use agent_interface_core::Direction;
+use agent_interface_model::Direction;
 use agent_interface_test_support::TmuxServer;
 use gpui::{AppContext, TestAppContext, VisualTestContext, WindowHandle, px};
 
@@ -22,17 +22,17 @@ use super::{
 use crate::desktop::{
     Browser, ClosePane, DetachSession, OpenLibrary,
     layout_edit::Create,
-    onboarding::probe::{Backbone, Probe},
+    onboarding::probe::{Core, Probe},
     settings, terms, workspace,
 };
 
 /// Scenario 1:
 /// Accept Terms (gates launch, persists `[terms]` to test settings), open Browser
 /// on a fresh library dir (creates `layouts.db`), run onboarding with an injected
-/// no-Backbone probe -> "Continue with terminals" -> open a shell pane on the
+/// no-Core probe -> "Continue with terminals" -> open a shell pane on the
 /// library tmux server -> type a command -> observe its output on screen.
 #[gpui::test]
-fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
+fn first_run_without_core_runs_command_in_shell(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     settings::Settings::default().apply();
     assert!(!terms::accepted(&settings::Settings::current()));
@@ -46,7 +46,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
         "/usr/bin:/bin",
         vec![("git", PathBuf::from("/usr/bin/git"))],
         Some(tmux_bin),
-        Backbone::NotSetUp,
+        Core::NotSetUp,
     );
 
     let browser_slot: Rc<RefCell<Option<WindowHandle<Browser>>>> = Rc::new(RefCell::new(None));
@@ -142,7 +142,7 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
         "opening Browser on fresh library dir must create layouts.db"
     );
 
-    // Onboarding must show BackboneMissing and offer "Continue with terminals".
+    // Onboarding must show CoreMissing and offer "Continue with terminals".
     // Clone the child entity first so Browser's subscriber is not blocked by a
     // re-entrant mutable borrow during emit(Event::Terminal).
     let onboarding = browser_window
@@ -152,8 +152,8 @@ fn first_run_without_backbone_runs_command_in_shell(cx: &mut TestAppContext) {
                 .as_ref()
                 .expect("onboarding active on first run");
             assert!(
-                onboarding.read(cx).shows_backbone_missing(),
-                "no-Backbone probe must show BackboneMissing screen"
+                onboarding.read(cx).shows_core_missing(),
+                "no-Core probe must show CoreMissing screen"
             );
             onboarding.clone()
         })

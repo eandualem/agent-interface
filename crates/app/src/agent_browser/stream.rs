@@ -3,8 +3,8 @@
 //!
 //! The client connects to the page's DevTools endpoint on `127.0.0.1`, at the
 //! port the agent's Chrome wrote in its own `DevToolsActivePort` file, and
-//! asks it to screencast. For a browser Agent Backbone runs, it connects to
-//! the browser endpoint Backbone gives the owner instead and reaches the page
+//! asks it to screencast. For a browser Agent Interface Core runs, it connects to
+//! the browser endpoint Core gives the owner instead and reaches the page
 //! through it ([`endpoint`]): `Target.getTargets` lists the pages,
 //! `Target.attachToTarget` attaches to one, and `Target.getTargetInfo` reads
 //! its address and title. Chrome keeps a few frames in flight and sends more
@@ -433,11 +433,11 @@ impl Stream {
         )
     }
 
-    /// Watch a browser Agent Backbone runs, through the browser endpoint
+    /// Watch a browser Agent Interface Core runs, through the browser endpoint
     /// `endpoint` it gives the owner, `ws://127.0.0.1:<port>/devtools/browser/<token>`:
     /// its page `target`, else its first page when there is none or the
     /// browser no longer lists it, found again before each connection.
-    /// Backbone's endpoint serves no `/json/*` listing and no page endpoint,
+    /// Core's endpoint serves no `/json/*` listing and no page endpoint,
     /// so the page is found and attached to over the browser's own
     /// connection, and every message to it goes in that attachment's session.
     pub fn open_endpoint(
@@ -527,7 +527,7 @@ enum Source {
         port: Box<dyn Fn() -> Option<(u16, Option<String>)> + Send>,
         target: Box<dyn Fn(u16) -> Option<String> + Send>,
     },
-    /// The browser endpoint Agent Backbone gives the owner, and the page to
+    /// The browser endpoint Agent Interface Core gives the owner, and the page to
     /// watch when it names one.
     Endpoint {
         endpoint: String,

@@ -10,8 +10,8 @@ use std::{
     },
 };
 
-const UNSUPPORTED: &str = "This Agent Backbone version doesn\u{2019}t offer Connections.";
-const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
+const UNSUPPORTED: &str = "This Agent Interface Core version doesn\u{2019}t offer Connections.";
+const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
 /// Quarter seconds between attempts to open the update stream, and the most
 /// they grow to while the service refuses it.
 const RETRY: u32 = 12;
@@ -30,11 +30,13 @@ pub(super) fn failure(error: Error) -> String {
         }
         Error::NotReady => "The profile isn\u{2019}t ready yet.".into(),
         Error::Invalid => "The request or its reply wasn\u{2019}t valid.".into(),
-        Error::Refused(status) => format!("Agent Backbone refused the request (status {status})."),
+        Error::Refused(status) => {
+            format!("Agent Interface Core refused the request (status {status}).")
+        }
     }
 }
 
-/// Whether `error` is Backbone that could not be reached or did not answer
+/// Whether `error` is Core that could not be reached or did not answer
 /// in time, rather than a refusal.
 fn lost(error: Error) -> bool {
     error == Error::Unavailable
@@ -226,7 +228,7 @@ impl Drop for Inbox {
 }
 
 impl Inbox {
-    /// Whether the overview is missing because Backbone did not answer or
+    /// Whether the overview is missing because Core did not answer or
     /// its updates stopped, rather than because it refused.
     pub fn not_answering(&self) -> bool {
         self.lost && self.error.is_some()
@@ -339,7 +341,7 @@ impl Inbox {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.online.load(Ordering::Acquire) {
-            let error = "Agent Backbone isn\u{2019}t sending updates. Reconnecting\u{2026}";
+            let error = "Agent Interface Core isn\u{2019}t sending updates. Reconnecting\u{2026}";
             let lost = !self.refused.load(Ordering::Acquire);
             // Each failed attempt says the same; only a change redraws.
             if self.error.as_deref() != Some(error) || self.lost != lost {

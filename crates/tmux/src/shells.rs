@@ -19,6 +19,7 @@ use uzers::os::unix::UserExt;
 
 const CONTEXT: &[&str] = &[
     "SSH_AUTH_SOCK",
+    "AGENT_INTERFACE_CORE_DIR",
     "XDG_CONFIG_HOME",
     "XDG_CONFIG_DIRS",
     "XDG_DATA_HOME",
@@ -102,7 +103,7 @@ impl Environment {
     }
 
     /// The command a new shell runs. With `guard`, the folder [`install_guard`]
-    /// filled, zsh, bash and fish also define the Backbone guard.
+    /// filled, zsh, bash and fish also define the Core guard.
     fn shell_command(&self, guard: Option<&Path>) -> OsString {
         let kind = guard.and_then(|guard| Some((guard, guarded(&self.shell)?)));
         let mut words: Vec<OsString> =
@@ -330,7 +331,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         if guard.is_none() && guarded(&environment.shell).is_some() {
             // A shell without the guard is still a working terminal.
             guard = Some(install_guard(parent).map_err(|error| {
-                tracing::warn!(event = "shell_guard_unavailable", %error, "Shell starts without the Agent Backbone guard");
+                tracing::warn!(event = "shell_guard_unavailable", %error, "Shell starts without the Agent Interface Core guard");
             }));
         }
         // tmux expands formats in -c even though this is a separate argv value.
@@ -392,7 +393,7 @@ impl Drop for Held {
     }
 }
 
-/// A shell that defines the Backbone guard for `claude`, `codex`, `opencode` and `agy`.
+/// A shell that defines the Core guard for `claude`, `codex`, `opencode` and `agy`.
 #[derive(Clone, Copy)]
 enum Guarded {
     Zsh,

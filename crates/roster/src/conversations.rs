@@ -1,4 +1,4 @@
-//! One conversation per artifact, read and written through Backbone's
+//! One conversation per artifact, read and written through Core's
 //! authenticated local API.
 //!
 //! A conversation lasts across all of an artifact's versions. Its entries are
@@ -28,7 +28,7 @@ pub enum Kind {
     Interaction,
 }
 
-/// One entry, in the order Backbone stored it.
+/// One entry, in the order Core stored it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Entry {
     /// Stable and increasing across the installation.
@@ -36,7 +36,7 @@ pub struct Entry {
     #[serde(flatten)]
     /// What it says.
     pub body: Body,
-    /// When Backbone stored it, RFC 3339 UTC.
+    /// When Core stored it, RFC 3339 UTC.
     pub created_at: String,
     /// Who wrote it; for events, who published.
     pub author: Author,
@@ -51,7 +51,7 @@ pub struct Entry {
 pub enum Body {
     /// Something the owner or an agent wrote.
     Message {
-        /// The text; Agent Backbone sets its length limit.
+        /// The text; Agent Interface Core sets its length limit.
         text: String,
         /// Owner messages: the agent it was addressed to.
         #[serde(default)]
@@ -90,7 +90,7 @@ pub struct Attachment {
 /// The types of image a message may carry.
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// The largest image Backbone keeps: 10 MiB.
+/// The largest image Core keeps: 10 MiB.
 pub const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
 
 /// The most images one message carries.
@@ -113,7 +113,7 @@ pub enum Author {
         /// Current registered name.
         name: String,
     },
-    /// Backbone itself, such as for a change it observed, or an author type
+    /// Core itself, such as for a change it observed, or an author type
     /// this client does not know.
     #[serde(other)]
     System,
@@ -282,10 +282,10 @@ pub enum Page {
 /// An owner message to append.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Message {
-    /// Client request ID, sent as `X-Backbone-Request-ID`; a retry reuses it.
+    /// Client request ID, sent as `X-Agent-Interface-Request-ID`; a retry reuses it.
     #[serde(skip)]
     pub request_id: String,
-    /// The text; Agent Backbone sets its length limit.
+    /// The text; Agent Interface Core sets its length limit.
     pub text: String,
     /// Registration ID or name; `None` for the responsible agent.
     pub recipient: Option<String>,
@@ -306,7 +306,7 @@ pub enum Upload {
     /// Refused, with text safe to show the person.
     Refused(String),
     /// No answer that says either way. An image kept without its answer is
-    /// one no message names, which Backbone removes after a day.
+    /// one no message names, which Core removes after a day.
     Unknown,
 }
 
@@ -334,11 +334,11 @@ pub enum Outcome {
 /// Why a conversation could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Backbone could not provide the conversation: it answered with an unexpected status.
+    /// Core could not provide the conversation: it answered with an unexpected status.
     Unavailable,
-    /// Backbone answered but did not let this app read or write it.
+    /// Core answered but did not let this app read or write it.
     Forbidden,
-    /// Backbone knows no such artifact.
+    /// Core knows no such artifact.
     UnknownArtifact,
     /// The response violated the bounded contract.
     Unreadable,
@@ -350,16 +350,16 @@ impl Error {
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Agent Backbone could not provide this conversation.",
-            Self::Forbidden => "Agent Backbone did not let this app open this conversation.",
-            Self::UnknownArtifact => "Agent Backbone has no record of this item.",
-            Self::Unreadable => "Agent Backbone returned an unreadable conversation.",
+            Self::Unavailable => "Agent Interface Core could not provide this conversation.",
+            Self::Forbidden => "Agent Interface Core did not let this app open this conversation.",
+            Self::UnknownArtifact => "Agent Interface Core has no record of this item.",
+            Self::Unreadable => "Agent Interface Core returned an unreadable conversation.",
             Self::Connection(
                 crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
             ) => {
-                "The Agent Backbone profile binding was refused. Reconnect to the original profile."
+                "The Agent Interface Core profile binding was refused. Reconnect to the original profile."
             }
-            Self::Connection(_) => "The original Agent Backbone profile is unavailable.",
+            Self::Connection(_) => "The original Agent Interface Core profile is unavailable.",
         }
     }
 }
@@ -624,24 +624,24 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
         .as_str()
         .or_else(|| refusal["detail"]["code"].as_str());
     match (response.status, code) {
-        // This app sends no image over 10 MB, the most Backbone takes, so a
-        // smaller limit or a body refused as not text is an Agent Backbone
+        // This app sends no image over 10 MB, the most Core takes, so a
+        // smaller limit or a body refused as not text is an Agent Interface Core
         // from before images.
         (413, _) | (422, Some("invalid_request")) => Upload::Refused(
-            "This Agent Backbone cannot take images. Update it to send them.".into(),
+            "This Agent Interface Core cannot take images. Update it to send them.".into(),
         ),
         (_, Some("too_large")) => Upload::Refused("An image can be at most 10 MB.".into()),
         (415, _) | (_, Some("unsupported_type")) => {
             Upload::Refused("Only whole PNG, JPEG, GIF and WebP images can be sent.".into())
         }
         (401 | 403, _) => {
-            Upload::Refused("Agent Backbone did not let this app send images.".into())
+            Upload::Refused("Agent Interface Core did not let this app send images.".into())
         }
-        // An Agent Backbone without images has no such route.
+        // An Agent Interface Core without images has no such route.
         (404 | 405, _) if refusal["detail"]["code"] != "not_found" => Upload::Refused(
-            "This Agent Backbone cannot take images. Update it to send them.".into(),
+            "This Agent Interface Core cannot take images. Update it to send them.".into(),
         ),
-        (404, _) => Upload::Refused("Agent Backbone has no record of this item.".into()),
+        (404, _) => Upload::Refused("Agent Interface Core has no record of this item.".into()),
         _ => Upload::Unknown,
     }
 }
@@ -690,7 +690,7 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
                 error: reply.error.unwrap_or_default(),
                 message: reply
                     .message
-                    .unwrap_or_else(|| "Agent Backbone refused the message.".to_owned()),
+                    .unwrap_or_else(|| "Agent Interface Core refused the message.".to_owned()),
             }
         }
         _ => Outcome::Unknown,
@@ -710,8 +710,7 @@ mod tests {
             serde_json::from_str(r#"{"agent_id":null,"name":null,"status":"unassigned"}"#).unwrap();
         assert!(unassigned.name.is_empty());
         let observed: Author =
-            serde_json::from_str(r#"{"type":"backbone","agent_id":null,"name":"backbone"}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"type":"system","agent_id":null,"name":"system"}"#).unwrap();
         assert_eq!(observed, Author::System);
         assert!(
             matches!(&page.entries[1].body, Body::Revision { revision } if revision.changed.is_empty())
@@ -826,7 +825,7 @@ mod tests {
         assert_eq!(
             result,
             Upload::Refused(
-                "This Agent Backbone cannot take images. Update it to send them.".into()
+                "This Agent Interface Core cannot take images. Update it to send them.".into()
             )
         );
     }

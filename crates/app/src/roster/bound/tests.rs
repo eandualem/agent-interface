@@ -6,7 +6,7 @@ use std::time::Instant;
 
 /// The version check each connection makes first.
 fn health() -> String {
-    let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+    let version = agent_interface_roster::profiles::MINIMUM_CORE.to_string();
     json!({ "version": version }).to_string()
 }
 
@@ -68,7 +68,9 @@ fn provider(
                 "/api/agents"
             };
             assert!(request.starts_with(&format!("get {target} http/1.1\r\n")));
-            assert!(request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")));
+            assert!(request.contains(&format!(
+                "x-agent-interface-profile-id: profile-{label}\r\n"
+            )));
             if swarms {
                 unix_http::write_response(&mut stream, 200, r#"{"items":[]}"#).unwrap();
                 continue;

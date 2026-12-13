@@ -43,7 +43,7 @@ fn health(version: &str) -> Value {
 }
 
 /// Answer each request with the next of `replies`, in order. With `healthy`,
-/// a `GET /health` gets [`MINIMUM_BACKBONE`] without taking a reply or being
+/// a `GET /health` gets [`MINIMUM_CORE`] without taking a reply or being
 /// recorded.
 fn serve_replies(
     listener: UnixListener,
@@ -60,7 +60,7 @@ fn serve_replies(
                 if !(healthy && request.starts_with("get /health ")) {
                     break (stream, request);
                 }
-                let body = health(&MINIMUM_BACKBONE.to_string()).to_string();
+                let body = health(&MINIMUM_CORE.to_string()).to_string();
                 write!(
                     stream,
                     "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -129,7 +129,7 @@ fn next_request(listener: &UnixListener) -> (std::os::unix::net::UnixStream, Str
 }
 
 #[test]
-fn connect_refuses_an_older_or_unreadable_backbone_before_its_handshake() {
+fn connect_refuses_an_older_or_unreadable_core_before_its_handshake() {
     let long = format!("0.0.9-{}", "a".repeat(60));
     let cases = [
         (200, health("0.0.9"), Some("0.0.9")),
@@ -188,7 +188,7 @@ fn connection_pins_identity_through_followup_and_replacement() {
     assert_eq!(requests.len(), 3);
     assert!(requests[1].starts_with("post /api/example "));
     for request in requests {
-        assert!(request.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(request.contains("x-agent-interface-profile-id: 0a1b2c3d4e5f\r\n"));
         assert!(!request.contains("authorization"));
     }
 }
@@ -263,7 +263,7 @@ mod library_snapshots;
 
 fn served_entry(socket: &str) -> Value {
     json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,

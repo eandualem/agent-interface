@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use agent_interface_core::{Direction, Leaf, Node};
+use agent_interface_model::{Direction, Leaf, Node};
 use agent_interface_roster::profiles::access::Mode;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Entity, Pixels, SharedString, div, point, prelude::*,
@@ -808,7 +808,7 @@ impl Browser {
 /// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
 fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
     match mode {
-        // Agent Backbone's setting applies from the agent's next start;
+        // Agent Interface Core's setting applies from the agent's next start;
         // a session already running keeps how it started.
         Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
         Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),

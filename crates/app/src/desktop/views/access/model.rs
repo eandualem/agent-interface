@@ -1,7 +1,7 @@
-//! What the Access pane shows, worked out from what Backbone served: agents
+//! What the Access pane shows, worked out from what Core served: agents
 //! grouped by role and swarm, each row's words, the filters' counts and the
 //! chain of agents above one. Replies to changes are applied here as
-//! Backbone returned them.
+//! Core returned them.
 use agent_interface_roster::{
     Machine,
     profiles::{
@@ -180,7 +180,7 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
     *shown = record;
 }
 
-/// Whether a refusal leaves unknown whether the change was made: Backbone
+/// Whether a refusal leaves unknown whether the change was made: Core
 /// timed out after committing it, or failed inside.
 pub(super) fn outcome_unknown(refusal: &Refusal) -> bool {
     matches!(refusal.code.as_str(), "outcome_unknown" | "internal")
@@ -310,7 +310,7 @@ pub(super) fn role_label(role: Role) -> &'static str {
     }
 }
 
-/// The capability Backbone names by `key`.
+/// The capability Core names by `key`.
 pub(super) fn capability(key: &str) -> Option<Capability> {
     Capability::ALL
         .into_iter()
@@ -458,14 +458,14 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The machine label Backbone reported for `agent`: its trimmed non-empty
+/// The machine label Core reported for `agent`: its trimmed non-empty
 /// name, else its trimmed non-empty ID, else none.
 pub(super) fn agent_machine_label(agent: &Agent) -> Option<String> {
     let machine = agent.machine.as_ref()?;
     non_empty(Some(&machine.name)).or_else(|| non_empty(Some(&machine.id)))
 }
 
-/// What a machine chip says from Backbone's fields: trimmed non-empty `name`;
+/// What a machine chip says from Core's fields: trimmed non-empty `name`;
 /// else if `id` is non-empty, `fallback`'s non-empty name when `fallback.id`
 /// matches `id`, else `id`; else `fallback`'s non-empty name or ID.
 pub(super) fn machine_label(
@@ -577,7 +577,7 @@ fn beyond(
 
 /// The agent's GITHUB lines: what it reaches, each with the repository grant
 /// on it when it holds one, then the grants its reach leaves out, such as
-/// profile-wide read reach. Backbone folds grants into reach and compares
+/// profile-wide read reach. Core folds grants into reach and compares
 /// names without case, so every grant appears once and can be taken away.
 pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
     let reach = &agent.access.execution_access.reach;
@@ -709,7 +709,7 @@ impl Model {
         self.overview.agents.iter().find(|agent| agent.name == name)
     }
 
-    /// Apply an agent's record as Backbone holds it now, unless the one
+    /// Apply an agent's record as Core holds it now, unless the one
     /// shown is newer. False, changing nothing, when no listed agent has its
     /// name.
     pub fn apply_access(&mut self, reply: AgentAccess) -> bool {
@@ -788,7 +788,7 @@ impl Model {
         (changed, anew)
     }
 
-    /// Show a browser as Backbone returned it, in its place or after the
+    /// Show a browser as Core returned it, in its place or after the
     /// others.
     pub fn apply_browser(&mut self, browser: Browser) {
         let items = &mut self.browsers.items;
@@ -803,7 +803,7 @@ impl Model {
         self.browsers.items.retain(|b| b.id != id);
     }
 
-    /// Show who the agent `name` acts as on GitHub as Backbone returned it.
+    /// Show who the agent `name` acts as on GitHub as Core returned it.
     /// False when no listed agent has its name.
     pub fn apply_github(&mut self, name: &str, reply: AgentGitHub) -> bool {
         let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) else {

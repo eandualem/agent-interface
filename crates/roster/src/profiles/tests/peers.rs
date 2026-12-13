@@ -68,7 +68,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     ));
     let requests = server.join().unwrap();
     for request in &requests {
-        assert!(request.contains("x-backbone-profile-id: "));
+        assert!(request.contains("x-agent-interface-profile-id: "));
     }
     let routes = [
         "get /api/profile ",
@@ -91,7 +91,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
     }
     assert_eq!(requests[7], requests[8]);
     // Withdraw sends no body.
-    assert!(requests[10].contains("x-backbone-request-id: withdraw-key\r\n"));
+    assert!(requests[10].contains("x-agent-interface-request-id: withdraw-key\r\n"));
     assert!(requests[10].ends_with("\r\n\r\n"));
     for (request, (key, body)) in requests[4..12]
         .iter()
@@ -112,7 +112,7 @@ fn owner_routes_use_the_profile_socket_generation_and_original_request_key() {
             ("rename-key", json!({"local_name":null})),
         ])
     {
-        assert!(request.contains(&format!("x-backbone-request-id: {key}\r\n")));
+        assert!(request.contains(&format!("x-agent-interface-request-id: {key}\r\n")));
         assert_eq!(
             serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(),
             body

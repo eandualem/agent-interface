@@ -136,6 +136,7 @@ pub(super) struct Sheets {
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
+    export_dismissed: Option<((), std::time::Instant)>,
     /// Shares the open workbook's revision with a connected profile.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
@@ -186,7 +187,7 @@ const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 /// How often the shown shelf is read whole, whatever its first page says.
 const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether the first shelf page Backbone lists, most recently changed
+/// Whether the first shelf page Core lists, most recently changed
 /// first, shows the workbooks and revisions already on the shelf.
 fn same_shelf(shelf: &[Record], first: &Page) -> bool {
     first.items.len() <= shelf.len()
@@ -204,8 +205,10 @@ impl Sheets {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
         let conversation = cx.new(|cx| {
             Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+                .with_return_focus(focus.clone())
         });
         let input = Self::watch(&conversation, cx);
         // Its shelf marks which workbooks were opened; an open one does not,
@@ -252,10 +255,11 @@ impl Sheets {
                 }
             }
         });
-        let share = cx.new(|_| super::share_menu::ShareMenu::new(source.0.clone()));
+        let share = cx
+            .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let mut state = Self {
             window: window.window_handle(),
-            focus: cx.focus_handle(),
+            focus,
             rows_scroll: UniformListScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
@@ -273,6 +277,7 @@ impl Sheets {
             conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
             export_open: false,
+            export_dismissed: None,
             share,
             pending: None,
             pending_uncertain: false,
@@ -433,9 +438,18 @@ impl Sheets {
         true
     }
 
-    /// Back from a workbook to the shelf, as its Back button goes.
+    /// Restore keyboard focus to the sheet view (for elevated top-bar actions
+    /// that sit outside the view's focus-tracking element).
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.export_open = false;
+        self.share.update(cx, |share, cx| {
+            share.dismiss(cx);
+        });
         if self.clean(cx) {
             self.catalog(cx);
         }
@@ -1138,6 +1152,7 @@ impl Sheets {
             ) {
                 existing
             } else {
+                let focus = self.focus.clone();
                 let conversation = cx.new(|cx| {
                     Conversation::delivered_by_owner(
                         "about this sheet",
@@ -1145,6 +1160,7 @@ impl Sheets {
                         window,
                         cx,
                     )
+                    .with_return_focus(focus)
                 });
                 let sub = Self::watch(&conversation, cx);
                 let keep_new = conversation.clone();
@@ -1189,6 +1205,109 @@ impl Sheets {
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        let body = if self.open.is_some() {
+            let column = div()
+                .debug_selector(|| "sheet-column".into())
+                .w_full()
+                .max_w(px(ui::column_inner()))
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .when_some(self.feedback_receipt.clone(), |e, receipt| {
+                    e.child(self.feedback_receipt_controls(&receipt, cx))
+                })
+                .when(self.busy, |e| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().py(px(t.space.s4)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child("Working…"),
+                    )
+                })
+                .when_some(self.error.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .py(px(t.space.s8))
+                                .text_color(c.attention_text),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .when_some(self.notice.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().py(px(t.space.s8)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .child(self.workbook(cx));
+            let centered = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(t.space.s24))
+                .flex()
+                .justify_center()
+                .child(column);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(centered)
+                .when(self.history.is_none(), |el| {
+                    el.child(self.conversation.clone())
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(self.busy, |e| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s12))
+                                .text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child("Working…"),
+                    )
+                })
+                .when_some(self.error.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .p(px(t.space.s8))
+                                .text_color(c.attention_text),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .when_some(self.notice.clone(), |e, message| {
+                    e.child(
+                        ui::text(
+                            div().flex_shrink_0().p(px(t.space.s8)).text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(message),
+                    )
+                })
+                .child(self.catalog_body(window, cx))
+                .into_any_element()
+        };
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -1205,36 +1324,7 @@ impl Sheets {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .children(self.toolbar(cx))
-            .when_some(self.feedback_receipt.clone(), |e, receipt| {
-                e.child(self.feedback_receipt_controls(&receipt, cx))
-            })
-            .when(self.busy, |e| {
-                e.child(
-                    ui::text(div().px(px(t.space.s12)).text_color(c.muted), &t.text.meta)
-                        .child("Working…"),
-                )
-            })
-            .when_some(self.error.clone(), |e, message| {
-                e.child(
-                    ui::text(
-                        div().p(px(t.space.s8)).text_color(c.attention_text),
-                        &t.text.meta,
-                    )
-                    .child(message),
-                )
-            })
-            .when_some(self.notice.clone(), |e, message| {
-                e.child(
-                    ui::text(div().p(px(t.space.s8)).text_color(c.muted), &t.text.meta)
-                        .child(message),
-                )
-            })
-            .child(if self.open.is_some() {
-                self.workbook(cx)
-            } else {
-                self.catalog_body(window, cx)
-            })
+            .child(body)
     }
 }
 
@@ -1365,7 +1455,7 @@ mod tests {
         use super::*;
         use crate::desktop::views::{
             Section, pins, seen,
-            test_backbone::{BoundViewHarness, FakeReply},
+            test_core::{BoundViewHarness, FakeReply},
         };
         use gpui::{Keystroke, Modifiers};
         use serde_json::{Value, json};
@@ -1434,7 +1524,7 @@ mod tests {
 
         fn open_sheets_shelf(
             label: &str,
-            setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+            setup: impl FnOnce(&crate::desktop::views::test_core::FakeCore),
             cx: &mut gpui::TestAppContext,
         ) -> BoundViewHarness {
             let mut harness = BoundViewHarness::open_section(label, Section::Sheets, setup, cx);
@@ -1488,14 +1578,14 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-pin-preview",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &preview_path, FakeReply::ok(preview));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &preview_path, FakeReply::ok(preview));
                 },
                 cx,
             );
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1567,13 +1657,13 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-open-workbook",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
                 },
                 cx,
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             open_first_workbook(&mut harness);
             harness.drive_until_request(since, "GET", &expected_path);
 
@@ -1612,16 +1702,16 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-switch-tab",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &path1, FakeReply::ok(range1));
-                    backbone.route("GET", &path2, FakeReply::ok(range2));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &path1, FakeReply::ok(range1));
+                    core.route("GET", &path2, FakeReply::ok(range2));
                 },
                 cx,
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1678,9 +1768,9 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-select-copy",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
                 },
                 cx,
             );
@@ -1729,16 +1819,16 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-accept",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
                 },
                 cx,
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1756,7 +1846,7 @@ mod tests {
                 body["anchor"]["row_ids"],
                 json!(["754a529cad9b5ddcbf68287f2fc35f14"])
             );
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
 
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
@@ -1787,10 +1877,10 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-refused",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route(
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route(
                         "POST",
                         &feedback_path,
                         FakeReply::json(422, json!({ "detail": { "code": "invalid" } })),
@@ -1800,7 +1890,7 @@ mod tests {
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1840,10 +1930,10 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-unknown",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route(
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route(
                         "POST",
                         &feedback_path,
                         FakeReply::json(500, json!({ "detail": "internal" })),
@@ -1853,7 +1943,7 @@ mod tests {
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1878,6 +1968,394 @@ mod tests {
             assert_eq!(
                 harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).error.clone()),
                 Some("Retry the feedback whose delivery is unknown before leaving Sheets.".into())
+            );
+
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn opened_sheet_elevates_controls_centers_column_and_sheets_tab_closes_workbook(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-header-cleanup",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(1600.0), px(900.0)));
+            harness.draw();
+
+            let shelf_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("Sheets shelf bar bounds");
+            assert!(
+                shelf_bar.origin.x > px(0.0),
+                "shelf bar should be centered on a 1600px viewport: {shelf_bar:?}"
+            );
+
+            open_first_workbook(&mut harness);
+
+            let open_bar = harness
+                .visual
+                .debug_bounds("reports-bar")
+                .expect("opened sheet bar bounds");
+            let controls = harness
+                .visual
+                .debug_bounds("sheet-header-controls")
+                .expect("elevated sheet header controls");
+            let copy = harness
+                .visual
+                .debug_bounds("sheet-copy")
+                .expect("Copy displayed values action");
+            let export = harness
+                .visual
+                .debug_bounds("sheet-export")
+                .expect("Export action");
+            let column = harness
+                .visual
+                .debug_bounds("sheet-column")
+                .expect("centered opened sheet column");
+            let sheets_tab = harness
+                .visual
+                .debug_bounds("reports-Sheets")
+                .expect("Sheets top-bar tab");
+
+            assert_eq!(
+                open_bar.origin.x, shelf_bar.origin.x,
+                "opened sheet bar should match Sheets list centering"
+            );
+            assert_eq!(
+                open_bar.size.width, shelf_bar.size.width,
+                "opened sheet bar width should match Sheets list width"
+            );
+            assert!(
+                controls.origin.y >= open_bar.origin.y && controls.bottom() <= open_bar.bottom(),
+                "sheet controls should sit inside the top bar: controls={controls:?} bar={open_bar:?}"
+            );
+            assert!(
+                copy.origin.y >= open_bar.origin.y && export.bottom() <= open_bar.bottom(),
+                "copy and export actions should sit inside the top bar"
+            );
+            let t = tokens();
+            let expected_left = open_bar.origin.x + px(t.space.s24);
+            assert!(
+                (f32::from(column.origin.x) - f32::from(expected_left)).abs() <= 1.0,
+                "opened sheet column left edge should align with the centred column: column={column:?} bar={open_bar:?}"
+            );
+            assert!(
+                (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,
+                "opened sheet column width should match ui::column_inner(): column={column:?}"
+            );
+
+            // Clicking an elevated header action (Copy) must keep Sheet keyboard
+            // focus so grid arrow navigation keeps working immediately.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
+            });
+            harness.draw();
+            // Blur before clicking Copy so the test proves the elevated action
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(copy.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Right arrow should still move selection after clicking Copy"
+            );
+
+            // Clicking Share and dismissing it with Escape must also preserve
+            // Sheet keyboard focus so grid arrow navigation keeps working.
+            harness.update(|pane, _, cx| {
+                let conn = pane.connection.clone().unwrap();
+                let overview: agent_interface_roster::profiles::peers::Overview =
+                    serde_json::from_value(json!({
+                        "local_id": format!("v1:{}", "0".repeat(64)),
+                        "invitations": [],
+                        "connections": [],
+                        "pending_reviews": 0,
+                        "pending_share_reviews": 0
+                    }))
+                    .unwrap();
+                let inbox = crate::desktop::peer_inbox::Inbox::shared(&conn, cx);
+                inbox.update(cx, |i, cx| {
+                    i.summary = Some(std::sync::Arc::new(
+                        crate::desktop::peer_inbox::Summary::from_overview(overview),
+                    ));
+                    cx.notify();
+                });
+            });
+            harness.draw();
+            let share_btn = harness
+                .visual
+                .debug_bounds("share-open")
+                .expect("Share button in elevated Sheet header");
+            // Blur before clicking Share so the test proves ShareMenu::with_focus
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(share_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("escape");
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 2)),
+                "Right arrow should still move selection after Share + Escape"
+            );
+
+            // Opening elevated Chat and dismissing it with Escape (or toggling it
+            // closed from the elevated button) must also restore Sheet focus so
+            // grid arrow navigation keeps working immediately.
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button in elevated Sheet header");
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("escape");
+            harness.draw();
+            harness.visual.simulate_keystrokes("left");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Left arrow should still move selection after elevated Chat + Escape"
+            );
+
+            // Toggling Chat closed by clicking the elevated Chat button again.
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button before second toggle");
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button while open");
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 2)),
+                "Right arrow should still move selection after toggling elevated Chat closed"
+            );
+
+            let since = harness.core.requests().len();
+            harness
+                .visual
+                .simulate_click(sheets_tab.center(), Modifiers::none());
+            harness.drive_until_request(since, "GET", "/api/sheets?limit=50");
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && !s.is_open()
+            });
+            harness.draw();
+
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("sheet-header-controls")
+                    .is_none(),
+                "sheet header controls should disappear after returning to shelf"
+            );
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn clicking_sheets_tab_respects_unsent_feedback_draft(cx: &mut gpui::TestAppContext) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let range = view_range_from_fixture(&fixture);
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-tab-draft-guard",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            harness.update(|pane, window, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.select(0, 0, false, cx);
+                    s.export_open = true;
+                    let conv = s.conversation.clone();
+                    conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
+                });
+                // Simulate pane mouse-down taking focus away before clicking Sheets.
+                window.blur(cx);
+            });
+            harness.draw();
+
+            let sheets_tab = harness
+                .visual
+                .debug_bounds("reports-Sheets")
+                .expect("Sheets top-bar tab");
+            harness
+                .visual
+                .simulate_click(sheets_tab.center(), Modifiers::none());
+            harness.draw();
+
+            let (is_open, export_open, error) = harness.read(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                (s.is_open(), s.export_open, s.error.clone())
+            });
+            assert!(
+                is_open,
+                "clicking Sheets must keep workbook open when a feedback draft exists"
+            );
+            assert!(
+                !export_open,
+                "single click on Sheets should dismiss an open Export menu while invoking back"
+            );
+            assert_eq!(
+                error.as_deref(),
+                Some("Send or clear the feedback draft before changing the workbook or revision.")
+            );
+
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Right arrow should still move selection after refused Sheets navigation"
+            );
+
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn narrow_opened_sheet_with_chat_keeps_tabs_visible_without_overflow(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let rows: Vec<Value> = (1..=40)
+                .map(|i| json!({ "row_id": format!("{i:032x}"), "index": i }))
+                .collect();
+            let columns: Vec<Value> = (1..=12)
+                .map(|i| json!({ "column_id": format!("{:032x}", 1000 + i), "index": i }))
+                .collect();
+            let range = json!({
+                "sheet_id": sheet_id,
+                "revision_id": rev_id,
+                "tab_id": tab_id,
+                "order": "view",
+                "total_rows": 100,
+                "total_columns": 24,
+                "rows": rows,
+                "columns": columns,
+                "cells": [],
+                "next_row_offset": 40
+            });
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-narrow-chat",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(640.0), px(720.0)));
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.conversation.update(cx, |c, cx| c.request_toggle(cx));
+                });
+            });
+            harness.draw();
+            harness.draw();
+
+            let column = harness
+                .visual
+                .debug_bounds("sheet-column")
+                .expect("centered opened sheet column");
+            let tabs = harness
+                .visual
+                .debug_bounds("sheet-tabs")
+                .expect("workbook tab scroller");
+            let paging = harness
+                .visual
+                .debug_bounds("sheet-paging")
+                .expect("workbook paging controls");
+
+            assert!(
+                tabs.size.width >= px(tokens().size.toolbar_title),
+                "workbook tabs must retain usable width in narrow pane with Chat open: tabs={tabs:?} column={column:?}"
+            );
+            assert!(
+                tabs.right() <= column.right() + px(1.0)
+                    && paging.right() <= column.right() + px(1.0),
+                "sheet footer controls must not overflow into Chat: tabs={tabs:?} paging={paging:?} column={column:?}"
             );
 
             harness.finish();

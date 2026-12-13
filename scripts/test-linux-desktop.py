@@ -32,7 +32,7 @@ OUTPUT.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory:
     root = Path(directory)
     env = {key: value for key, value in os.environ.items()
-           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_"))}
+           if key != "TMUX" and not key.startswith(("AGENT_INTERFACE_", "AGENT_BROWSER_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
                TMUX_TMPDIR=str(root / "tmux"),
@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
         with sqlite3.connect(library / "layouts.db") as connection:
             connection.execute("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
             connection.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
-        app = subprocess.Popen([str(ROOT / "target/debug/agent-interface"), "--data-dir", str(library)],
+        app = subprocess.Popen([str(ROOT / "target/debug/agent-interface-desktop"), "--data-dir", str(library)],
                                env=env, stdout=app_log, stderr=subprocess.STDOUT)
         window = wait_for(lambda: command("xdotool", "search", "--onlyvisible", "--pid", str(app.pid), check=False), "app window", seconds=20).splitlines()[0]
         command("xdotool", "windowactivate", "--sync", window)

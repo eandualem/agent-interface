@@ -94,7 +94,7 @@ const PIN_LINE: &str = "pin-line";
 
 /// Where tab `index` of `tabs` sits among the tab list's children: the pin
 /// row comes before the first tab that is not pinned.
-pub(super) fn tab_row(tabs: &[agent_interface_core::Tab], index: usize) -> usize {
+pub(super) fn tab_row(tabs: &[agent_interface_model::Tab], index: usize) -> usize {
     index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
 }
 
@@ -136,7 +136,7 @@ fn reorder_tab_proposal(
     after: bool,
 ) -> Option<(
     agent_interface_store::Document,
-    agent_interface_core::Layout,
+    agent_interface_model::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
     if proposed.selected != workspace || source == destination {
@@ -164,7 +164,7 @@ fn pin_tab_proposal(
     tab: &str,
 ) -> Option<(
     agent_interface_store::Document,
-    agent_interface_core::Layout,
+    agent_interface_model::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
     // Onto the pin row, an unpinned tab joins the pinned ones above it and a
@@ -188,7 +188,7 @@ fn reorder_workspace_proposal(
     after: bool,
 ) -> Option<(
     agent_interface_store::Document,
-    agent_interface_core::Layout,
+    agent_interface_model::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
     proposed
@@ -289,7 +289,7 @@ impl Browser {
         reorder: Reorder,
     ) -> Option<(
         agent_interface_store::Document,
-        agent_interface_core::Layout,
+        agent_interface_model::Layout,
     )> {
         self.reorder_target = None;
         if self.save_failed {
@@ -439,7 +439,7 @@ impl Browser {
     /// agent.
     pub(super) fn attachment_state(
         &self,
-        attachment: &agent_interface_core::Attachment,
+        attachment: &agent_interface_model::Attachment,
         states: Option<&HashMap<String, AgentState>>,
     ) -> Option<AgentState> {
         let state = states?.get(&attachment.session).copied()?;
@@ -454,8 +454,8 @@ impl Browser {
 
     pub(super) fn attachment_state_in(
         &self,
-        space: &agent_interface_core::Workspace,
-        attachment: &agent_interface_core::Attachment,
+        space: &agent_interface_model::Workspace,
+        attachment: &agent_interface_model::Attachment,
     ) -> Option<AgentState> {
         let states = self.workspace_agents(space)?.active()?;
         let matches = match self.workspace_profiles.route(space) {
@@ -472,7 +472,7 @@ impl Browser {
 
     fn workspace_attention_context<'a>(
         &'a self,
-        space: &agent_interface_core::Workspace,
+        space: &agent_interface_model::Workspace,
     ) -> Option<(
         std::rc::Rc<HashMap<String, AgentState>>,
         &'a agent_interface_roster::profiles::Connection,
@@ -486,7 +486,7 @@ impl Browser {
         Some((states, connection))
     }
 
-    pub(super) fn workspace_needs_you(&self, space: &agent_interface_core::Workspace) -> bool {
+    pub(super) fn workspace_needs_you(&self, space: &agent_interface_model::Workspace) -> bool {
         let Some((states, connection)) = self.workspace_attention_context(space) else {
             return false;
         };
@@ -1168,7 +1168,7 @@ impl Browser {
 /// attachment names its profile, any other runs on the profile's tmux server
 /// (saved without a server, it is on that one).
 fn shows_agent_of(
-    attachment: &agent_interface_core::Attachment,
+    attachment: &agent_interface_model::Attachment,
     connection: &agent_interface_roster::profiles::Connection,
 ) -> bool {
     match attachment.remote_profile.as_deref() {
@@ -1181,7 +1181,7 @@ fn shows_agent_of(
 }
 
 pub(super) fn tab_needs_you_in(
-    tab: &agent_interface_core::Tab,
+    tab: &agent_interface_model::Tab,
     states: &HashMap<String, AgentState>,
     connection: &agent_interface_roster::profiles::Connection,
 ) -> bool {

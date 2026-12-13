@@ -222,6 +222,7 @@ pub fn set_status_row(row: StatusRow) {
 static PANE_HEADERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static INTRO_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SETUP_CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SETUP_PROFILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static SETUP_IDENTITY: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 static TERMS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
@@ -258,6 +259,8 @@ pub struct Settings {
     pub intro_seen: bool,
     /// First-run setup was finished.
     pub setup_done: bool,
+    /// Agent Interface Core setup (0.5.0+) was finished or verified running.
+    pub setup_core: bool,
     /// The first profile first run made, until its guide starts.
     pub setup_profile: Option<String>,
     /// The Git name and email typed for that profile, if any.
@@ -282,6 +285,7 @@ impl Default for Settings {
             status_row: StatusRow::default(),
             intro_seen: false,
             setup_done: false,
+            setup_core: false,
             setup_profile: None,
             setup_identity: None,
             terms: None,
@@ -374,6 +378,7 @@ impl Settings {
             let flag = |key| setup.get(key).and_then(toml::Value::as_bool) == Some(true);
             settings.intro_seen = flag("intro_seen");
             settings.setup_done = flag("done");
+            settings.setup_core = flag("core");
             settings.setup_profile = setup
                 .get("profile")
                 .and_then(toml::Value::as_str)
@@ -449,6 +454,7 @@ impl Settings {
         }
         if self.intro_seen
             || self.setup_done
+            || self.setup_core
             || self.setup_profile.is_some()
             || self.setup_identity.is_some()
         {
@@ -456,6 +462,9 @@ impl Settings {
                 "\n[setup]\nintro_seen = {}\ndone = {}\n",
                 self.intro_seen, self.setup_done
             ));
+            if self.setup_core {
+                text.push_str("core = true\n");
+            }
             if let Some(profile) = &self.setup_profile {
                 text.push_str(&format!(
                     "profile = {}\n",
@@ -503,6 +512,7 @@ impl Settings {
         SIDEBAR_COLLAPSED.store(self.sidebar_collapsed, Ordering::Relaxed);
         INTRO_SEEN.store(self.intro_seen, Ordering::Relaxed);
         SETUP_DONE.store(self.setup_done, Ordering::Relaxed);
+        SETUP_CORE.store(self.setup_core, Ordering::Relaxed);
         *SETUP_PROFILE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.setup_profile.clone();
@@ -529,6 +539,7 @@ impl Settings {
             status_row: status_row(),
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
             setup_done: SETUP_DONE.load(Ordering::Relaxed),
+            setup_core: SETUP_CORE.load(Ordering::Relaxed),
             setup_profile: SETUP_PROFILE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1272,6 +1283,7 @@ mod tests {
             },
             intro_seen: true,
             setup_done: true,
+            setup_core: true,
             setup_profile: Some("prof_1-a".into()),
             setup_identity: Some(("Ada \"L\"".into(), String::new())),
             terms: Some(("2026-01".into(), "2026-01-02T03:04:05Z".into())),

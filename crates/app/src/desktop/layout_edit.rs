@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_core::{Direction, Layout, Leaf, Node, Tab};
+use agent_interface_model::{Direction, Layout, Leaf, Node, Tab};
 
 use crate::library;
 use agent_interface_store::{Document, Error, Reconciliation, Store};
@@ -192,7 +192,7 @@ fn remember_ordinary_directories(
     model: &mut Layout,
     previous: &Tab,
     shells: impl FnOnce() -> std::io::Result<Option<(std::path::PathBuf, Vec<String>)>>,
-    mut read: impl FnMut(&mut agent_interface_core::Leaf, &Path) -> std::io::Result<()>,
+    mut read: impl FnMut(&mut agent_interface_model::Leaf, &Path) -> std::io::Result<()>,
 ) {
     // The listing counts against the same deadline as the reads.
     let deadline = Instant::now() + DIRECTORY_DEADLINE;
@@ -225,7 +225,7 @@ fn remember_ordinary_directories(
 pub(super) fn remember_directories(
     model: &mut Layout,
     previous: &Tab,
-    refresh: impl FnMut(&mut agent_interface_core::Leaf) -> std::io::Result<()>,
+    refresh: impl FnMut(&mut agent_interface_model::Leaf) -> std::io::Result<()>,
 ) {
     remember_directories_until(
         model,
@@ -273,7 +273,7 @@ fn remember_directories_until(
     model: &mut Layout,
     previous: &Tab,
     deadline: Instant,
-    mut refresh: impl FnMut(&mut agent_interface_core::Leaf) -> std::io::Result<()>,
+    mut refresh: impl FnMut(&mut agent_interface_model::Leaf) -> std::io::Result<()>,
 ) {
     let mut directories = HashMap::new();
     for leaf in previous

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use agent_interface_core::Node;
+use agent_interface_model::Node;
 use gpui::{AnyElement, App, Context, IntoElement, Window, div, prelude::*, px};
 
 use super::{
@@ -328,8 +328,8 @@ impl Browser {
     #[allow(clippy::type_complexity)]
     pub(super) fn tab_leaf_agents(
         &self,
-        model: &agent_interface_core::Layout,
-        leaves: &[&agent_interface_core::Leaf],
+        model: &agent_interface_model::Layout,
+        leaves: &[&agent_interface_model::Leaf],
     ) -> (
         HashMap<String, ui::AgentState>,
         HashMap<

@@ -516,7 +516,7 @@ pub fn submit(
         Err(Error::Unavailable | Error::Invalid) => return Err(SubmitError::Unknown),
         Err(_) => {
             return Err(SubmitError::Refused(
-                "Agent Backbone could not be reached safely, so nothing was sent.".into(),
+                "Agent Interface Core could not be reached safely, so nothing was sent.".into(),
             ));
         }
     };
@@ -564,7 +564,9 @@ fn judged_whole(status: u16, body: &[u8]) -> SubmitError {
         _ if status == 413 => {
             SubmitError::Refused("These answers are too long to send together.".into())
         }
-        _ => SubmitError::Refused(format!("Agent Backbone refused the answers ({status}).")),
+        _ => SubmitError::Refused(format!(
+            "Agent Interface Core refused the answers ({status})."
+        )),
     }
 }
 
@@ -575,7 +577,7 @@ pub fn refusal_text(reason: &str) -> &'static str {
         "revised" => "The question changed since you read it. Read it again and answer.",
         "withdrawn" => "The agent took this question back.",
         "superseded" => "Another question replaced this one.",
-        "unknown_decision" => "Agent Backbone has no such question any more.",
+        "unknown_decision" => "Agent Interface Core has no such question any more.",
         "unknown_option" => "That option is no longer offered.",
         "note_not_accepted" => "This question takes an option, not a note.",
         "empty_answer" => "Choose an option or write a note.",
@@ -766,7 +768,7 @@ mod tests {
             assert!(
                 requests[idx]
                     .to_ascii_lowercase()
-                    .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+                    .contains(&format!("x-agent-interface-request-id: {req_id}\r\n"))
             );
         }
         let submitted: serde_json::Value =

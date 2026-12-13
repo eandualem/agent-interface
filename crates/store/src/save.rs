@@ -2,7 +2,7 @@
 
 use std::{path::Path, time::Duration};
 
-use agent_interface_core::Layout;
+use agent_interface_model::Layout;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::{Document, Error, Reconciliation, Store};

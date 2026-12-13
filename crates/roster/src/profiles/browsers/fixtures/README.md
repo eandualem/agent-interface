@@ -1,6 +1,6 @@
 # Browser fixtures
 
-Agent Backbone's named-browser contract, copied from its protocol crate's
+Agent Interface Core's named-browser contract, copied from its protocol crate's
 fixtures: the replies of `GET /api/browsers` (`browsers.json`),
 `GET /api/browsers/{id}` and the routes that change a browser
 (`browser.json`) and `GET /api/browsers/{id}/sessions`
