@@ -676,6 +676,10 @@ impl Interactions {
             self.detail_error = None;
             cleared = true;
         }
+        if self.link_error == Some(AnswerError::BindingRefused.message()) {
+            self.link_error = None;
+            cleared = true;
+        }
         cleared
     }
 
@@ -1108,12 +1112,13 @@ impl Interactions {
                         let old = this.snapshot.replace(full);
                         this.incomplete_pages = false;
                         this.expired_snapshot = false;
-                        let had_error = cleared_refusal
-                            || if verified || !this.error.is_some_and(is_binding_refusal) {
+                        let cleared_error =
+                            if verified || !this.error.is_some_and(is_binding_refusal) {
                                 this.error.take().is_some()
                             } else {
                                 false
                             };
+                        let had_error = cleared_refusal || cleared_error;
                         this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
                         let auto_selected = if this.shown
                             && this.visible.get()
@@ -1779,6 +1784,9 @@ impl Interactions {
                 self.record_binding_refusal();
                 if current {
                     self.detail_error = Some(error);
+                    if self.detail_target_matches(&id) {
+                        self.detail_owed = Some(id);
+                    }
                 }
                 if self.shown && self.visible.get() {
                     cx.notify();
