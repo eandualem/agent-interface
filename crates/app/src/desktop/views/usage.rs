@@ -341,6 +341,16 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
     let (agents, total_usd, row_count) = {
         let guard = pane.usage_cache.borrow();
         let cache = guard.as_ref().expect("usage cache populated");
+        // Register redraw deadlines for expanded session ages during render,
+        // before ViewPane::render calls Clock::end (uniform_list runs later).
+        for entry in &cache.visible {
+            if let TableRow::Session(group_idx, session_idx) = *entry {
+                let session = &cache.rows[group_idx].sessions[session_idx];
+                if !session.subagent {
+                    super::clock::track_since(session.first_seen);
+                }
+            }
+        }
         (cache.agents, cache.total_usd, cache.visible.len())
     };
 

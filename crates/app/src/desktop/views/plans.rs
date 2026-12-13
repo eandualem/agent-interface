@@ -137,6 +137,21 @@ impl Source {
             )));
             (fleet_res, plan_res, detail_res, members_res)
         });
+        // Inspect every joined result for a binding refusal before returning
+        // any ordinary failure so parallel reads never mask a refused binding.
+        if fleet_res.as_ref().err().is_some_and(Error::refused)
+            || plan_res
+                .as_ref()
+                .and_then(|res| res.as_ref().err())
+                .is_some_and(Error::refused)
+            || detail_res
+                .as_ref()
+                .and_then(|res| res.as_ref().err())
+                .is_some_and(Error::refused)
+            || members_res.as_ref().err().is_some_and(Error::refused)
+        {
+            return Err(Error::Refused);
+        }
         let fleet = fleet_res.map_err(Error::of)?;
         let mut partial = None;
         let mut fail = |error: content::Error| {

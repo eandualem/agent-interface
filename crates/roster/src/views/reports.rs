@@ -219,27 +219,37 @@ pub(super) fn read_knowing(
     agent: Option<&str>,
     known: Option<&ReportPage>,
 ) -> Result<ReportPage, &'static str> {
-    // A read a later page cut short is read whole again.
+    // A read a later page cut short is read whole again. Compare both ID and
+    // publication timestamp so restarted numbering within a profile never
+    // reuses an obsolete cached feed.
     if let (ReportQuery::Responses(None), Some(known)) = (query, known)
         && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
-        && newest_response(api, query, agent)? == known.items.first().map(|item| item.id)
+        && newest_response(api, query, agent)?
+            == known
+                .items
+                .first()
+                .map(|item| (item.id, item.created_at.clone()))
     {
         return Ok(known.clone());
     }
     read(api, query, agent)
 }
 
-/// The newest answer's ID, read alone.
+/// The newest answer's `(id, created_at)`, read alone.
 fn newest_response(
     api: &Api<'_>,
     query: &ReportQuery,
     agent: Option<&str>,
-) -> Result<Option<u64>, &'static str> {
+) -> Result<Option<(u64, String)>, &'static str> {
     let path = query
         .path(agent)
         .replacen(&format!("limit={RESPONSE_PAGE}"), "limit=1", 1);
     let page = decode(&api.get(&path)?)?;
-    Ok(page.items.first().map(|item| item.id))
+    Ok(page
+        .items
+        .into_iter()
+        .next()
+        .map(|item| (item.id, item.created_at)))
 }
 
 /// Up to [`RESPONSE_PAGES`] pages of responses from `query`'s, as one page
@@ -383,7 +393,8 @@ fn response_item(record: RawResponseRecord) -> ReportItem {
 }
 
 fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
-    if body.len() > super::VIEW_LIMIT || !crate::within_depth(body) {
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
         return Err(UNREADABLE);
     }
     let record: RawResponseRecord = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
@@ -513,5 +524,7 @@ mod tests {
 
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/responses?limit=1 HTTP/1.1\r\n"));
+        // Non-object positional arrays must be rejected rather than decoded.
+        assert_eq!(decode_response(b"[]"), Err(UNREADABLE));
     }
 }

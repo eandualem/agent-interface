@@ -55,6 +55,10 @@ impl Source {
         self.connection().identity() == snapshot.identity()
     }
 
+    fn read_summary(&self, since: &str, until: &str) -> Result<api::Summary, Error> {
+        api::Client::new(self.connection().clone()).read_summary(since, until)
+    }
+
     fn read_first_page(
         &self,
         since: &str,
@@ -121,10 +125,12 @@ struct LedgerCacheKey {
     direction: Direction,
     peer: Option<String>,
     window: TimeWindow,
+    local_day: (i32, u32, u32, i32),
 }
 
 struct LedgerCache {
     key: LedgerCacheKey,
+    needs_midnight_roll: bool,
     filtered: Vec<usize>,
     filtered_pos: HashMap<String, usize>,
     id_to_index: HashMap<String, usize>,
@@ -144,14 +150,18 @@ pub(super) struct Interactions {
     visible: Rc<Cell<bool>>,
     shown: bool,
     snapshot: Option<Snapshot>,
+    snapshot_at: Option<(TimeWindow, std::time::Instant)>,
     snapshot_rev: u64,
     expanded_rev: u64,
     ledger_cache: RefCell<Option<LedgerCache>>,
     error: Option<Error>,
-    pending: Option<(Snapshot, TimeWindow, usize)>,
+    pending: Option<(Snapshot, TimeWindow, usize, std::time::Instant)>,
     reading: bool,
-    continuing: bool,
-    dirty: bool,
+    /// Owning generation of an active Stage 2 continuation read, if any.
+    continuing: Option<u64>,
+    /// Whether the currently displayed history is only page 1 of a multi-page
+    /// progressive load whose later pages have not yet landed.
+    incomplete_history: bool,
     generation: u64,
     window: TimeWindow,
     agent: Option<String>,
@@ -198,7 +208,7 @@ pub(super) struct Interactions {
     /// way so the agent column stays in place, and reused when switching
     /// agents within the same fresh window.
     roster: Option<api::Summary>,
-    roster_meta: Option<(TimeWindow, std::time::Instant)>,
+    roster_at: Option<(TimeWindow, std::time::Instant)>,
     reuse_summary: bool,
     _poll: Task<()>,
     subscriptions: Vec<Subscription>,
@@ -330,14 +340,15 @@ impl Interactions {
             visible,
             shown: true,
             snapshot: None,
+            snapshot_at: None,
             snapshot_rev: 0,
             expanded_rev: 0,
             ledger_cache: RefCell::new(None),
             error: None,
             pending: None,
             reading: false,
-            continuing: false,
-            dirty: false,
+            continuing: None,
+            incomplete_history: false,
             generation: 0,
             window: period,
             agent: None,
@@ -375,7 +386,7 @@ impl Interactions {
             clock: super::Clock::default(),
             find,
             roster: None,
-            roster_meta: None,
+            roster_at: None,
             reuse_summary: false,
             _poll: poll,
             subscriptions: vec![searched],
@@ -465,17 +476,44 @@ impl Interactions {
     fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         self.link_generation += 1;
-        self.continuing = false;
+        self.continuing = None;
+        self.incomplete_history = false;
         if let Some(snapshot) = self.snapshot.take() {
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.roster = Some(snapshot.summary);
+            self.roster_at = self.snapshot_at.take();
         }
         self.reuse_summary = reuse_summary;
         self.pending = None;
         self.error = None;
-        self.dirty = true;
         self.refresh(cx);
         cx.notify();
+    }
+
+    pub(super) fn is_continuing(&self) -> bool {
+        self.continuing == Some(self.generation)
+    }
+
+    fn reconcile_selected(&mut self, fresh: &Snapshot, cx: &mut Context<Self>) {
+        let updated = self
+            .selected
+            .as_ref()
+            .and_then(|selected| {
+                fresh.history.as_ref()?.items.iter().find(|item| {
+                    item.id == selected.id
+                        && (item.last_event_at != selected.last_event_at
+                            || item.status != selected.status)
+                })
+            })
+            .map(|item| item.id.clone());
+        // Hidden, the detail is owed until it shows.
+        if let Some(id) = updated {
+            if self.shown && self.visible.get() {
+                self.load_detail(id, cx);
+            } else {
+                self.detail_owed = Some(id);
+            }
+        }
     }
 
     fn auto_select_split(&mut self, cx: &mut Context<Self>) {
@@ -499,11 +537,10 @@ impl Interactions {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reading || self.continuing {
+        if self.reading || self.is_continuing() {
             return;
         }
         self.reading = true;
-        self.dirty = false;
         let generation = self.generation;
         let agent = self.agent.clone();
         let requested = if self.snapshot.is_some() {
@@ -511,20 +548,24 @@ impl Interactions {
         } else {
             self.window
         };
-        let reuse_summary = if std::mem::take(&mut self.reuse_summary)
+        let reused_entry = if std::mem::take(&mut self.reuse_summary)
             && agent.is_some()
             && self.snapshot.is_none()
-            && self
-                .roster_meta
-                .is_some_and(|(w, at)| w == requested && at.elapsed() < Duration::from_secs(20))
+            && let Some((w, at)) = self.roster_at
+            && w == requested
+            && at.elapsed() < Duration::from_secs(20)
         {
-            self.roster.clone()
+            self.roster.clone().map(|summary| (summary, at))
         } else {
             None
         };
-        let reused_snapshot = reuse_summary
-            .as_ref()
-            .map(|summary| summary.snapshot.clone());
+        let (reuse_summary, reused_meta) = match reused_entry {
+            Some((summary, at)) => {
+                let snap = summary.snapshot.clone();
+                (Some(summary), Some((snap, at)))
+            }
+            None => (None, None),
+        };
         let frozen = self.snapshot.as_ref().map(|snapshot| {
             (
                 self.window,
@@ -543,34 +584,62 @@ impl Interactions {
                     reuse,
                 )
             };
-            let first = read_first(requested, reuse_summary.as_ref())?;
-            if let Some((frozen_window, ids)) = frozen {
-                // Background poll: drain remaining pages off-thread so the
-                // displayed list never flashes shorter, and avoid a second
-                // read when no displayed messages actually aged out.
-                let latest = source.continue_snapshot(
-                    &stamp(requested.start),
-                    &stamp(requested.end),
+            let read_complete = |period: TimeWindow, reuse: Option<&api::Summary>| {
+                let first = read_first(period, reuse)?;
+                source.continue_snapshot(
+                    &stamp(period.start),
+                    &stamp(period.end),
                     agent.as_deref(),
                     first,
-                )?;
-                if frozen_window != requested
-                    && snapshot_message_ids(&latest).all(|id| ids.contains(id))
-                {
-                    let latest_ids: HashSet<&str> = snapshot_message_ids(&latest).collect();
-                    if ids.iter().any(|id| !latest_ids.contains(id.as_str())) {
-                        let frozen_first = read_first(frozen_window, None)?;
-                        let frozen_full = source.continue_snapshot(
-                            &stamp(frozen_window.start),
-                            &stamp(frozen_window.end),
-                            agent.as_deref(),
-                            frozen_first,
-                        )?;
-                        return Ok((frozen_full, frozen_window, false));
+                )
+            };
+            if let Some((frozen_window, ids)) = frozen {
+                if frozen_window == requested {
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
+                }
+                // Probe only the lightweight summary for `requested` first so
+                // quiet rolling polls never fetch and discard 20+20 pages of
+                // history and state spans before refreshing `frozen_window`.
+                let probe = source.read_summary(&stamp(requested.start), &stamp(requested.end))?;
+                let probe_quiet = match agent.as_deref() {
+                    None => {
+                        !probe.items.iter().any(|item| item.ticks_truncated)
+                            && probe.items.iter().all(|item| {
+                                item.ticks
+                                    .iter()
+                                    .all(|tick| ids.contains(tick.interaction_id.as_str()))
+                            })
                     }
+                    Some(agent_id) => match probe
+                        .items
+                        .iter()
+                        .find(|item| item.agent.id.as_deref() == Some(agent_id))
+                    {
+                        None => true,
+                        Some(item) => {
+                            !item.ticks_truncated
+                                && item
+                                    .ticks
+                                    .iter()
+                                    .all(|tick| ids.contains(tick.interaction_id.as_str()))
+                        }
+                    },
+                };
+                if probe_quiet {
+                    // Preserve the displayed frozen window until new activity
+                    // arrives, refreshing delivery and state evidence for it.
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
+                }
+                let latest = read_complete(requested, Some(&probe))?;
+                if snapshot_message_ids(&latest).all(|id| ids.contains(id)) {
+                    return read_complete(frozen_window, None)
+                        .map(|snapshot| (snapshot, frozen_window, false));
                 }
                 return Ok((latest, requested, false));
             }
+            let first = read_first(requested, reuse_summary.as_ref())?;
             let has_more = first
                 .history
                 .as_ref()
@@ -585,7 +654,7 @@ impl Interactions {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
-                let before_pending = this.pending.as_ref().map(|(_, _, count)| *count);
+                let before_pending = this.pending.as_ref().map(|(_, _, count, _)| *count);
                 let before_error = this.error;
                 let before_window = this.window;
                 if generation != this.generation {
@@ -611,39 +680,29 @@ impl Interactions {
                                 .as_ref()
                                 .and_then(|previous| previous.states.clone());
                         }
-                        if reused_snapshot.as_deref() != Some(fresh.summary.snapshot.as_str()) {
-                            this.roster_meta = Some((requested, std::time::Instant::now()));
-                        }
+                        let summary_at = match &reused_meta {
+                            Some((snap, at)) if snap == &fresh.summary.snapshot => *at,
+                            _ => std::time::Instant::now(),
+                        };
                         let count = this.new_count(&fresh);
-                        if this.snapshot.is_some() && count > 0 {
-                            this.pending = Some((fresh, requested, count));
+                        if this.snapshot.is_some() && !this.incomplete_history && count > 0 {
+                            this.pending = Some((fresh, requested, count, summary_at));
                         } else {
-                            let updated = this
-                                .selected
-                                .as_ref()
-                                .and_then(|selected| {
-                                    fresh.history.as_ref()?.items.iter().find(|item| {
-                                        item.id == selected.id
-                                            && (item.last_event_at != selected.last_event_at
-                                                || item.status != selected.status)
-                                    })
-                                })
-                                .map(|item| item.id.clone());
+                            this.reconcile_selected(&fresh, cx);
+                            let history_incomplete = has_more
+                                && fresh
+                                    .history
+                                    .as_ref()
+                                    .is_some_and(|page| page.next_cursor.is_some());
                             if has_more {
                                 continue_from = Some((fresh.clone(), requested));
                             }
                             let old = this.snapshot.replace(fresh);
+                            this.snapshot_at = Some((requested, summary_at));
+                            this.incomplete_history = history_incomplete;
                             this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
                             snapshot_changed =
                                 !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref());
-                            // Hidden, the detail is owed until it shows.
-                            if let Some(id) = updated {
-                                if this.shown && this.visible.get() {
-                                    this.load_detail(id, cx);
-                                } else {
-                                    this.detail_owed = Some(id);
-                                }
-                            }
                             if this.selected.is_none() {
                                 this.window = requested;
                             }
@@ -652,13 +711,11 @@ impl Interactions {
                     }
                     Err(error) => this.error = Some(error),
                 }
-                let after_pending = this.pending.as_ref().map(|(_, _, count)| *count);
+                let after_pending = this.pending.as_ref().map(|(_, _, count, _)| *count);
                 let changed = snapshot_changed
                     || (after_pending, this.error, this.window)
                         != (before_pending, before_error, before_window);
-                if this.dirty && this.shown && this.visible.get() {
-                    this.refresh(cx);
-                } else if this.shown && this.visible.get() && this.agent.is_none() && this.split() {
+                if this.shown && this.visible.get() && this.agent.is_none() && this.split() {
                     this.auto_select_split(cx);
                 } else if let Some((seed, period)) = continue_from {
                     this.spawn_continue(generation, period, seed, cx);
@@ -680,7 +737,7 @@ impl Interactions {
         seed: Snapshot,
         cx: &mut Context<Self>,
     ) {
-        self.continuing = true;
+        self.continuing = Some(generation);
         let source = self.source.clone();
         let agent = self.agent.clone();
         let worker = cx.background_executor().spawn(async move {
@@ -694,9 +751,11 @@ impl Interactions {
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
-                this.continuing = false;
                 if generation != this.generation {
                     return;
+                }
+                if this.continuing == Some(generation) {
+                    this.continuing = None;
                 }
                 match result {
                     Ok(mut full) => {
@@ -709,9 +768,11 @@ impl Interactions {
                                 .as_ref()
                                 .and_then(|previous| previous.states.clone());
                         }
+                        this.reconcile_selected(&full, cx);
                         let old = this.snapshot.replace(full);
+                        this.incomplete_history = false;
                         this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
-                        if !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref())
+                        if (!snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref()) || this.reveal)
                             && this.shown
                             && this.visible.get()
                         {
@@ -743,9 +804,11 @@ impl Interactions {
     }
 
     fn accept_new(&mut self, cx: &mut Context<Self>) {
-        if let Some((snapshot, window, _)) = self.pending.take() {
+        if let Some((snapshot, window, _, at)) = self.pending.take() {
             let selected = self.selected.as_ref().map(|item| item.id.clone());
             self.snapshot = Some(snapshot);
+            self.snapshot_at = Some((window, at));
+            self.incomplete_history = false;
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.window = window;
             if let Some(id) = selected {
@@ -955,6 +1018,7 @@ impl Interactions {
             direction: self.direction,
             peer: self.peer.clone(),
             window: self.window,
+            local_day: super::clock::local_day_key(),
         }
     }
 
@@ -970,7 +1034,13 @@ impl Interactions {
             *self.ledger_cache.borrow_mut() = Some(built);
         }
         let guard = self.ledger_cache.borrow();
-        f(guard.as_ref().expect("ledger cache populated"))
+        let cache = guard.as_ref().expect("ledger cache populated");
+        // Cache hits skip ledger::build, so re-register the local midnight roll
+        // deadline whenever cached group labels depend on Today/Yesterday.
+        if !rebuild && cache.needs_midnight_roll {
+            super::clock::rolls_in(super::clock::Local::now().until_midnight());
+        }
+        f(cache)
     }
 
     fn build_ledger_cache(&self, key: LedgerCacheKey) -> LedgerCache {
@@ -1129,13 +1199,15 @@ impl Interactions {
             })
             .collect();
         let quiet_intervals = ledger::unoccupied(&quiet_intervals, &occupied);
-        let rail = ledger::build(
-            &events,
-            self.window,
-            history,
-            &quiet_intervals,
-            &self.expanded,
-        );
+        let (rail, needs_midnight_roll) = super::clock::observe_rolls(|| {
+            ledger::build(
+                &events,
+                self.window,
+                history,
+                &quiet_intervals,
+                &self.expanded,
+            )
+        });
         let spans = self.spans(agent);
         let lo = history.unwrap_or(self.window.start).max(self.window.start);
         let bands = observations::normalize(&spans, lo, self.window.end);
@@ -1180,6 +1252,7 @@ impl Interactions {
 
         LedgerCache {
             key,
+            needs_midnight_roll,
             filtered,
             filtered_pos,
             id_to_index,

@@ -95,6 +95,12 @@ impl Client {
         read_using(self, since, until, agent)
     }
 
+    /// Read only the bounded summary for a window (used for lightweight quiet-poll probing).
+    pub fn read_summary(&self, since: &str, until: &str) -> Result<Summary, Error> {
+        let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
+        fetch_summary(self, &bounds)
+    }
+
     /// Read the first page of bounded history and observed state spans,
     /// reusing `reuse_summary` (and its snapshot token) when provided for an
     /// agent read on the same window. Falls back to a fresh summary if the
@@ -345,16 +351,28 @@ fn drain_state_span_pages(
     Ok(all)
 }
 
+fn is_binding_refusal(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Connection(
+            crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch
+        )
+    )
+}
+
+fn binding_refusal<T>(result: &Result<T, Error>) -> Option<Error> {
+    match result {
+        Err(error) if is_binding_refusal(error) => Some(*error),
+        _ => None,
+    }
+}
+
 fn classify_state_result(
     result: Result<StateSpanPage, Error>,
 ) -> Result<(Option<StateSpanPage>, Option<Error>), Error> {
     match result {
         Ok(page) => Ok((Some(page), None)),
-        Err(
-            error @ Error::Connection(
-                crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ),
-        ) => Err(error),
+        Err(error) if is_binding_refusal(&error) => Err(error),
         Err(error) => Ok((None, Some(error))),
     }
 }
@@ -409,6 +427,11 @@ fn read_first_page_using(
             let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
             (history_res, states_res)
         });
+        if let Some(refusal) =
+            binding_refusal(&history_res).or_else(|| binding_refusal(&states_res))
+        {
+            return Err(refusal);
+        }
         match history_res {
             Ok(history) => {
                 let (states, state_error) = classify_state_result(states_res)?;
@@ -444,6 +467,9 @@ fn read_first_page_using(
         let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
         (summary_res, states_res)
     });
+    if let Some(refusal) = binding_refusal(&summary_res).or_else(|| binding_refusal(&states_res)) {
+        return Err(refusal);
+    }
     let summary = summary_res?;
     let history = if let Some(agent) = agent {
         Some(fetch_history_first_page(
@@ -513,6 +539,13 @@ fn continue_snapshot_using(
             .unwrap_or(Some(Err(Error::Unavailable)));
         (history_res, states_res)
     });
+    if let Some(refusal) = history_res
+        .as_ref()
+        .and_then(binding_refusal)
+        .or_else(|| states_res.as_ref().and_then(binding_refusal))
+    {
+        return Err(refusal);
+    }
     if let Some(res) = history_res {
         snapshot.history = Some(res?);
     }
@@ -603,49 +636,26 @@ fn detail_using(client: &Client, id: &str) -> Result<Interaction, Error> {
         Ok(lifecycle)
     };
     if item.attempts.next_cursor.is_some() && item.lifecycle.next_cursor.is_some() {
-        let attempts = std::mem::replace(
-            &mut item.attempts,
-            AttemptPage {
-                schema_version: WireVersion::default(),
-                items: Vec::new(),
-                next_cursor: None,
-            },
-        );
-        let lifecycle = std::mem::replace(
-            &mut item.lifecycle,
-            EventPage {
-                schema_version: WireVersion::default(),
-                items: Vec::new(),
-                next_cursor: None,
-            },
-        );
+        let attempts = std::mem::take(&mut item.attempts);
+        let lifecycle = std::mem::take(&mut item.lifecycle);
         let (attempts_res, events_res) = std::thread::scope(|scope| {
             let events_handle = scope.spawn(|| drain_events(lifecycle));
             let attempts_res = drain_attempts(attempts);
             let events_res = events_handle.join().unwrap_or(Err(Error::Unavailable));
             (attempts_res, events_res)
         });
+        if let Some(refusal) =
+            binding_refusal(&attempts_res).or_else(|| binding_refusal(&events_res))
+        {
+            return Err(refusal);
+        }
         item.attempts = attempts_res?;
         item.lifecycle = events_res?;
     } else if item.attempts.next_cursor.is_some() {
-        let attempts = std::mem::replace(
-            &mut item.attempts,
-            AttemptPage {
-                schema_version: WireVersion::default(),
-                items: Vec::new(),
-                next_cursor: None,
-            },
-        );
+        let attempts = std::mem::take(&mut item.attempts);
         item.attempts = drain_attempts(attempts)?;
     } else if item.lifecycle.next_cursor.is_some() {
-        let lifecycle = std::mem::replace(
-            &mut item.lifecycle,
-            EventPage {
-                schema_version: WireVersion::default(),
-                items: Vec::new(),
-                next_cursor: None,
-            },
-        );
+        let lifecycle = std::mem::take(&mut item.lifecycle);
         item.lifecycle = drain_events(lifecycle)?;
     }
     validate_record(&item)?;
@@ -875,7 +885,7 @@ pub struct Attempt {
 }
 
 /// AttemptPage from the version-one interaction projection.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct AttemptPage {
     #[serde(default)]
     schema_version: WireVersion,
@@ -892,7 +902,7 @@ impl Versioned for AttemptPage {
 }
 
 /// EventPage from the version-one interaction projection.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct EventPage {
     #[serde(default)]
     schema_version: WireVersion,
@@ -1440,5 +1450,55 @@ mod tests {
                 .all(|p| !p.contains("/api/interactions/summary"))
         );
         assert!(paths.iter().any(|p| p.contains("cursor=page-2")));
+    }
+
+    #[test]
+    fn parallel_binding_refusal_wins_over_ordinary_error_without_retrying() {
+        let summary_str = include_str!("../tests/fixtures/interactions/summary.json");
+        let summary: Summary = parse(summary_str.as_bytes()).unwrap();
+        let mismatch = r#"{"detail":{"code":"binding_mismatch"}}"#;
+
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        listener.set_nonblocking(false).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = req.lines().next().unwrap_or_default().to_owned();
+                let (status, body) = if line.contains("/api/interactions/state-spans") {
+                    ("409 Conflict", mismatch)
+                } else if line.contains("/api/interactions?") {
+                    ("500 Internal Server Error", "{}")
+                } else {
+                    panic!("unexpected retry after binding refusal: {line}");
+                };
+                paths.push(line);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                std::io::Write::write_all(&mut stream, reply.as_bytes()).unwrap();
+            }
+            paths
+        });
+
+        let client = Client::new(connection);
+        let err = client
+            .read_first_page(
+                "2026-10-27T00:00:00Z",
+                "2026-10-27T01:00:00Z",
+                Some("agent-1"),
+                Some(&summary),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            Error::Connection(crate::profiles::Error::BindingMismatch)
+        );
+        let paths = server.join().unwrap();
+        assert_eq!(paths.len(), 2);
     }
 }

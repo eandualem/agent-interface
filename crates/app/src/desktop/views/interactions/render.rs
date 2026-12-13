@@ -94,7 +94,7 @@ fn actor(actor: &Actor) -> gpui::Div {
     )
 }
 fn new_activity(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Stateful<gpui::Div> {
-    let count = view.pending.as_ref().map_or(0, |(_, _, count)| *count);
+    let count = view.pending.as_ref().map_or(0, |(_, _, count, _)| *count);
     ui::interaction_chip(
         "interactions-new",
         format!("{count} new since {}", time(view.window.end)),
@@ -1344,15 +1344,18 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
         (rows.child(rail_layer), selected_y)
     });
     if view.reveal && view.scroll.bounds().size.height > px(0.) {
-        view.reveal = false;
-        if let Some(y) = selected_y
-            && (px(y) < -view.scroll.offset().y
+        if let Some(y) = selected_y {
+            view.reveal = false;
+            if px(y) < -view.scroll.offset().y
                 || px(y + t.size.group_row)
-                    > -view.scroll.offset().y + view.scroll.bounds().size.height)
-        {
-            view.scroll
-                .set_offset(point(px(0.), px(-(y - t.size.interaction_gap_max).max(0.))));
-            cx.notify();
+                    > -view.scroll.offset().y + view.scroll.bounds().size.height
+            {
+                view.scroll
+                    .set_offset(point(px(0.), px(-(y - t.size.interaction_gap_max).max(0.))));
+                cx.notify();
+            }
+        } else if !view.is_continuing() {
+            view.reveal = false;
         }
     }
     // Layout can clamp a wheel offset after this render (especially near the

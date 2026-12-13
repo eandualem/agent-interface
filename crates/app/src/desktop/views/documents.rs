@@ -725,8 +725,10 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         let workers = unlisted.len().min(4);
         let chunk_size = unlisted.len().div_ceil(workers);
         std::thread::scope(|scope| {
-            let handles: Vec<_> = unlisted
-                .chunks(chunk_size)
+            let chunks: Vec<_> = unlisted.chunks(chunk_size).collect();
+            let handles: Vec<_> = chunks
+                .iter()
+                .copied()
                 .map(|chunk| {
                     let conn = &connection;
                     scope.spawn(move || {
@@ -741,9 +743,19 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 })
                 .collect();
             let mut all = Vec::with_capacity(unlisted.len());
-            for handle in handles {
-                if let Ok(part) = handle.join() {
-                    all.extend(part);
+            for (chunk, handle) in chunks.into_iter().zip(handles) {
+                match handle.join() {
+                    Ok(part) => all.extend(part),
+                    Err(_) => {
+                        for known in chunk {
+                            all.push((
+                                known.document_id.clone(),
+                                Err(content::Error::Content(
+                                    agent_interface_roster::views::UNAVAILABLE,
+                                )),
+                            ));
+                        }
+                    }
                 }
             }
             all
@@ -765,6 +777,23 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 check,
                 can_recheck,
             );
+            // A binding refusal anywhere in the batch invalidates the check:
+            // surface it immediately without forgetting pins or replaying.
+            if let Some(refusal) = reads.iter().find_map(|(_, read)| match read {
+                Err(
+                    error @ content::Error::Connection(
+                        agent_interface_roster::profiles::Error::BindingRequired
+                        | agent_interface_roster::profiles::Error::BindingMismatch,
+                    ),
+                ) => Some(*error),
+                _ => None,
+            }) {
+                pane.error = Some(super::source::message(refusal));
+                if pane.visible.get() {
+                    cx.notify();
+                }
+                return;
+            }
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {

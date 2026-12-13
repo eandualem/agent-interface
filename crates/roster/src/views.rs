@@ -509,7 +509,7 @@ pub struct Usage {
 
 impl Usage {
     fn decode(body: &[u8]) -> Result<Self, &'static str> {
-        if body.len() > VIEW_LIMIT || !within_depth(body) {
+        if body.len() > VIEW_LIMIT || !is_json_object(body) || !within_depth(body) {
             return Err(UNREADABLE);
         }
         #[derive(Deserialize, Default)]
@@ -1347,6 +1347,12 @@ pub(crate) fn encode(value: &str) -> String {
     encoded
 }
 
+/// Reject non-object JSON envelopes (such as positional arrays) in O(1) before
+/// typed deserialization so derived structs cannot accidentally decode `[...]`.
+pub(super) fn is_json_object(body: &[u8]) -> bool {
+    body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
+}
+
 fn document(body: &[u8]) -> Result<Document<'_>, &'static str> {
     document_up_to(body, VIEW_LIMIT)
 }
@@ -1724,5 +1730,7 @@ pub(crate) mod tests {
         assert_eq!(filtered.unmeasured.len(), 1);
         assert_eq!(filtered.unmeasured[0].agent, "alpha");
         assert!(filtered.more);
+        // Non-object positional arrays must be rejected rather than decoded.
+        assert_eq!(Usage::decode(b"[null, [], [], false]"), Err(UNREADABLE));
     }
 }
