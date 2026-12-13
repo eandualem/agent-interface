@@ -536,10 +536,10 @@ fn permission_label(name: &str) -> String {
 /// How many repositories an installation covers, in words.
 fn covers(installation: &Installation) -> String {
     match (
-        installation.repository_selection.as_deref(),
+        installation.repository_selection.as_str(),
         installation.repository_count,
     ) {
-        (Some("all"), _) => "every repository".into(),
+        ("all", _) => "every repository".into(),
         (_, Some(1)) => "1 repository".into(),
         (_, Some(n)) => format!("{n} repositories"),
         _ => "repositories it was given".into(),

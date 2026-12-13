@@ -216,9 +216,10 @@ fn calls_send_what_the_contract_asks_and_read_the_reply() {
         connection.start_bot_setup(&configured).unwrap().state,
         SetupState::Verifying
     );
+    const CONFIRMED_ID: &str = "019a8880000070008000000000000020";
     assert_eq!(
         connection
-            .confirm_installation(ID, "install-1", 1)
+            .confirm_installation(CONFIRMED_ID, "install-1", 1)
             .unwrap()
             .state,
         SetupState::Verifying
@@ -262,7 +263,9 @@ fn calls_send_what_the_contract_asks_and_read_the_reply() {
         body(&sent[3]),
         json(fixture!("github-bot-setup-start-configured"))
     );
-    assert!(sent[4].starts_with(&format!("PUT /api/github/bot-setup/{ID}/installation ")));
+    assert!(sent[4].starts_with(&format!(
+        "PUT /api/github/bot-setup/{CONFIRMED_ID}/installation "
+    )));
     assert_eq!(body(&sent[4]), json(fixture!("github-bot-setup-confirm")));
     assert!(sent[5].starts_with(&format!("DELETE /api/github/bot-setup/{ID} ")));
     assert!(sent[6].starts_with("POST /api/github/bot-setup/verify "));
@@ -561,8 +564,22 @@ fn malformed_installation_inventory_fails_closed_for_confirmation() {
     bad_selection["repository_selection"] = serde_json::json!("invalid");
     let mut blank_selection = valid_entry.clone();
     blank_selection["repository_selection"] = serde_json::json!("");
+    let mut null_selection = valid_entry.clone();
+    null_selection["repository_selection"] = serde_json::Value::Null;
+    let mut missing_selection = valid_entry.clone();
+    missing_selection
+        .as_object_mut()
+        .unwrap()
+        .remove("repository_selection");
     let mut bad_truncated = valid_entry.clone();
     bad_truncated["truncated"] = serde_json::json!("yes");
+    let mut null_truncated = valid_entry.clone();
+    null_truncated["truncated"] = serde_json::Value::Null;
+    let mut missing_truncated = valid_entry.clone();
+    missing_truncated
+        .as_object_mut()
+        .unwrap()
+        .remove("truncated");
 
     for bad in [
         serde_json::json!({}),
@@ -575,7 +592,11 @@ fn malformed_installation_inventory_fails_closed_for_confirmation() {
         serde_json::json!([blank_repo]),
         serde_json::json!([bad_selection]),
         serde_json::json!([blank_selection]),
+        serde_json::json!([null_selection]),
+        serde_json::json!([missing_selection]),
         serde_json::json!([bad_truncated]),
+        serde_json::json!([null_truncated]),
+        serde_json::json!([missing_truncated]),
     ] {
         let mut choosing = base.clone();
         choosing["installations"] = bad;
@@ -593,4 +614,65 @@ fn malformed_installation_inventory_fails_closed_for_confirmation() {
             .repositories
             .is_empty()
     );
+}
+
+#[test]
+fn bot_setup_validates_canonical_ids_and_binds_confirm_and_cancel_replies() {
+    let mut bad_id = json(fixture!("github-bot-setup-registering"));
+    bad_id["id"] = serde_json::json!("not-a-uuid");
+    let mut hyphenated_id = json(fixture!("github-bot-setup-registering"));
+    hyphenated_id["id"] = serde_json::json!("019a8880-0000-7000-8000-000000000002");
+    let mut uppercase_id = json(fixture!("github-bot-setup-registering"));
+    uppercase_id["id"] = serde_json::json!("019A8880000070008000000000000002");
+    let other_confirm = json(fixture!("github-bot-setup-confirmed"));
+    let mut other_cancel = json(fixture!("github-bot-setup-cancelled"));
+    other_cancel["id"] = serde_json::json!("019a8880000070008000000000000099");
+
+    let (connection, server) = served(vec![
+        (200, bad_id),
+        (200, hyphenated_id),
+        (200, uppercase_id),
+        (200, other_confirm),
+        (200, other_cancel),
+    ]);
+    // Non-canonical outgoing attempt IDs fail locally before sending.
+    assert_eq!(
+        connection.confirm_installation("019a8880-0000-7000-8000-000000000002", "install-1", 1),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        connection.cancel_bot_setup("019a8880-0000-7000-8000-000000000002"),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    // Non-canonical IDs returned by GET or POST /api/github/bot-setup are rejected.
+    assert_eq!(
+        connection.bot_setup(),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        connection.bot_setup(),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let start = Start {
+        source: Source::Configured,
+        replace: false,
+        target_account: None,
+        check_repositories: Vec::new(),
+        actions_write: false,
+        workflows_write: false,
+    };
+    assert_eq!(
+        connection.start_bot_setup(&start),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    // Confirmation and cancellation replies must match the requested attempt ID.
+    assert_eq!(
+        connection.confirm_installation(ID, "install-1", 1),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
+        connection.cancel_bot_setup(ID),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let _ = server.join().unwrap();
 }

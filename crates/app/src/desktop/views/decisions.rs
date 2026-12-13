@@ -267,6 +267,21 @@ impl State {
         }
     }
 
+    /// Whether answers would be lost with the pane: written and not sent,
+    /// being sent, or sent and not confirmed.
+    pub(super) fn unsent(&self) -> bool {
+        self.sending
+            || self.unconfirmed.is_some()
+            || !self.in_flight.is_empty()
+            || !self.written.is_empty()
+            || self.picks.values().any(|pick| pick.option.is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_unconfirmed(&self) -> bool {
+        self.unconfirmed.is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn pick_option_for_test(
         &mut self,

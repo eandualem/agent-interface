@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 
 use super::{Connection, Error, github_identity::Identity, successful};
-use crate::{RESPONSE_LIMIT, is_uuid, transport::local, views::encode};
+use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 
 const SETUP: &str = "/api/github/bot-setup";
 const VERIFY: &str = "/api/github/bot-setup/verify";
@@ -121,8 +121,8 @@ pub struct Installation {
     #[serde(default, deserialize_with = "crate::lenient")]
     pub account_type: Option<String>,
     /// `all` or `selected`.
-    #[serde(default, deserialize_with = "optional_repository_selection")]
-    pub repository_selection: Option<String>,
+    #[serde(deserialize_with = "repository_selection")]
+    pub repository_selection: String,
     /// How many repositories it covers, when known.
     #[serde(default)]
     pub repository_count: Option<u64>,
@@ -130,7 +130,6 @@ pub struct Installation {
     #[serde(default, deserialize_with = "optional_strings")]
     pub repositories: Vec<String>,
     /// `repositories` lists fewer than it covers.
-    #[serde(default)]
     pub truncated: bool,
     /// GitHub suspended this installation.
     pub suspended: bool,
@@ -229,6 +228,7 @@ pub struct RepositoryCheck {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Setup {
     /// Its ID, 32 lowercase hex digits.
+    #[serde(deserialize_with = "canonical_id_string")]
     pub id: String,
     /// Where it has got to.
     pub state: SetupState,
@@ -619,7 +619,7 @@ impl Connection {
     /// worker.
     pub fn cancel_bot_setup(&self, id: &str) -> Result<Setup, Failure> {
         let response = self.setup_change("DELETE", &attempt(id)?, None)?;
-        Ok(decode(&response.body)?)
+        Ok(decode_setup(&response.body, Some(id))?)
     }
 
     /// Confirm the installation `reference` for the attempt `id`, under the
@@ -634,7 +634,7 @@ impl Connection {
         let path = format!("{}/installation", attempt(id)?);
         let body = json!({ "ref": reference, "preview_revision": revision });
         let response = self.setup_change("PUT", &path, Some(body))?;
-        Ok(decode(&response.body)?)
+        Ok(decode_setup(&response.body, Some(id))?)
     }
 
     /// Check what the agent `name` can do in one to 32 repositories. Runs
@@ -692,7 +692,7 @@ impl Connection {
 }
 
 fn attempt(id: &str) -> Result<String, Error> {
-    if !is_uuid(id) {
+    if !is_canonical_id(id) {
         return Err(Error::Invalid);
     }
     Ok(format!("{SETUP}/{}", encode(id)))
@@ -704,6 +704,14 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
         .filter(|_| crate::within_depth(body))
         .and_then(crate::object)
         .ok_or(Error::Invalid)
+}
+
+fn decode_setup(body: &[u8], expected_id: Option<&str>) -> Result<Setup, Error> {
+    let setup: Setup = decode(body)?;
+    if expected_id.is_some_and(|expected| setup.id != expected) {
+        return Err(Error::Invalid);
+    }
+    Ok(setup)
 }
 
 fn is_canonical_id(value: &str) -> bool {
@@ -848,15 +856,14 @@ where
     Ok(parsed.ok())
 }
 
-/// For `deserialize_with`: an optional `repository_selection` (`"all"` or
-/// `"selected"`), failing on unknown or blank values.
-fn optional_repository_selection<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<String>, D::Error> {
-    match Option::<String>::deserialize(d)? {
-        None => Ok(None),
-        Some(value) if matches!(value.as_str(), "all" | "selected") => Ok(Some(value)),
-        Some(_) => Err(serde::de::Error::custom("expected \"all\" or \"selected\"")),
+/// For `deserialize_with`: a required `repository_selection` (`"all"` or
+/// `"selected"`), failing on missing, null, unknown, or blank values.
+fn repository_selection<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if matches!(value.as_str(), "all" | "selected") {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("expected \"all\" or \"selected\""))
     }
 }
 

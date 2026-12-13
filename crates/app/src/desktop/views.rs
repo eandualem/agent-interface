@@ -644,6 +644,11 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn waiting_has_unconfirmed(&self) -> bool {
+        self.reports.waiting.has_unconfirmed()
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn waiting_sent_summary(&self) -> Option<&str> {
         self.reports.waiting.sent_summary()
     }
@@ -854,13 +859,16 @@ impl ViewPane {
         }
     }
 
-    /// Whether this pane holds unfinished conversation state (unsent drafts,
-    /// in-flight/unconfirmed sends or redeliveries, or pane-local messages)
-    /// that must survive switching to another workspace and returning.
-    pub(super) fn has_retained_conversations(&self, cx: &gpui::App) -> bool {
-        self.conversation
-            .as_ref()
-            .is_some_and(|conversation| conversation.read(cx).keep_for_eviction(cx))
+    /// Whether this pane holds unfinished user work (unsent decision answers or
+    /// unconfirmed submissions, unsent conversation drafts, in-flight/unconfirmed
+    /// sends or redeliveries, or pane-local messages) that must survive switching
+    /// to another workspace and returning.
+    pub(super) fn has_unfinished_work(&self, cx: &gpui::App) -> bool {
+        self.reports.waiting.unsent()
+            || self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.read(cx).keep_for_eviction(cx))
             || self
                 .conversations
                 .values()
