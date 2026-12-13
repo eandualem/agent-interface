@@ -136,6 +136,7 @@ pub(super) struct Sheets {
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
+    export_dismissed: Option<((), std::time::Instant)>,
     /// Shares the open workbook's revision with a connected profile.
     pub(super) share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
@@ -273,6 +274,7 @@ impl Sheets {
             conversations: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             message: None,
             export_open: false,
+            export_dismissed: None,
             share,
             pending: None,
             pending_uncertain: false,
@@ -1199,6 +1201,7 @@ impl Sheets {
                 .max_w(px(ui::column_inner()))
                 .h_full()
                 .min_h_0()
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .when_some(self.feedback_receipt.clone(), |e, receipt| {
@@ -1959,6 +1962,7 @@ mod tests {
             harness.finish();
         }
 
+        #[cfg(debug_assertions)]
         #[gpui::test]
         fn opened_sheet_elevates_controls_centers_column_and_sheets_tab_closes_workbook(
             cx: &mut gpui::TestAppContext,
@@ -2070,6 +2074,7 @@ mod tests {
             harness.finish();
         }
 
+        #[cfg(debug_assertions)]
         #[gpui::test]
         fn clicking_sheets_tab_respects_unsent_feedback_draft(cx: &mut gpui::TestAppContext) {
             let fixture = sheets_api_fixture();
@@ -2095,6 +2100,7 @@ mod tests {
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
+                    s.export_open = true;
                     let conv = s.conversation.clone();
                     conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
                 });
@@ -2110,17 +2116,101 @@ mod tests {
                 .simulate_click(sheets_tab.center(), Modifiers::none());
             harness.draw();
 
-            let (is_open, error) = harness.read(|pane, cx| {
+            let (is_open, export_open, error) = harness.read(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
-                (s.is_open(), s.error.clone())
+                (s.is_open(), s.export_open, s.error.clone())
             });
             assert!(
                 is_open,
                 "clicking Sheets must keep workbook open when a feedback draft exists"
             );
+            assert!(
+                !export_open,
+                "single click on Sheets should dismiss an open Export menu while invoking back"
+            );
             assert_eq!(
                 error.as_deref(),
                 Some("Send or clear the feedback draft before changing the workbook or revision.")
+            );
+
+            harness.finish();
+        }
+
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn narrow_opened_sheet_with_chat_keeps_tabs_visible_without_overflow(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let fixture = sheets_api_fixture();
+            let list_body = fixture["list"].clone();
+            let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
+            let rev_id = "c861dbc9e9d246db8da8c36058eee229";
+            let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let rows: Vec<Value> = (1..=40)
+                .map(|i| json!({ "row_id": format!("{i:032x}"), "index": i }))
+                .collect();
+            let columns: Vec<Value> = (1..=12)
+                .map(|i| json!({ "column_id": format!("{:032x}", 1000 + i), "index": i }))
+                .collect();
+            let range = json!({
+                "sheet_id": sheet_id,
+                "revision_id": rev_id,
+                "tab_id": tab_id,
+                "order": "view",
+                "total_rows": 100,
+                "total_columns": 24,
+                "rows": rows,
+                "columns": columns,
+                "cells": [],
+                "next_row_offset": 40
+            });
+            let range_path = format!(
+                "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
+            );
+
+            let mut harness = open_sheets_shelf(
+                "sheets-narrow-chat",
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                },
+                cx,
+            );
+            open_first_workbook(&mut harness);
+
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(640.0), px(720.0)));
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    s.conversation.update(cx, |c, cx| c.request_toggle(cx));
+                });
+            });
+            harness.draw();
+            harness.draw();
+
+            let column = harness
+                .visual
+                .debug_bounds("sheet-column")
+                .expect("centered opened sheet column");
+            let tabs = harness
+                .visual
+                .debug_bounds("sheet-tabs")
+                .expect("workbook tab scroller");
+            let paging = harness
+                .visual
+                .debug_bounds("sheet-paging")
+                .expect("workbook paging controls");
+
+            assert!(
+                tabs.size.width >= px(tokens().size.toolbar_title),
+                "workbook tabs must retain usable width in narrow pane with Chat open: tabs={tabs:?} column={column:?}"
+            );
+            assert!(
+                tabs.right() <= column.right() + px(1.0)
+                    && paging.right() <= column.right() + px(1.0),
+                "sheet footer controls must not overflow into Chat: tabs={tabs:?} paging={paging:?} column={column:?}"
             );
 
             harness.finish();

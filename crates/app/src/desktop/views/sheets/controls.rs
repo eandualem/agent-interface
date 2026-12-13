@@ -25,7 +25,9 @@ impl Sheets {
             .debug_selector(|| "sheet-export".into())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .on_click(cx.listener(|s, _, _, cx| {
-                s.export_open = !s.export_open;
+                // A press on the button of the menu it just closed only closes it.
+                let dismissed = ui::just_dismissed(&mut s.export_dismissed, ());
+                s.export_open = !s.export_open && !dismissed;
                 cx.notify();
             }));
         if self.export_open {
@@ -36,9 +38,8 @@ impl Sheets {
                 .id("sheet-export-menu")
                 .occlude()
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                    // Dismiss this menu without activating the underlying trigger.
-                    cx.stop_propagation();
                     s.export_open = false;
+                    s.export_dismissed = Some(((), std::time::Instant::now()));
                     cx.notify();
                 }));
             for format in [Format::Json, Format::Xlsx, Format::Csv, Format::Tsv] {

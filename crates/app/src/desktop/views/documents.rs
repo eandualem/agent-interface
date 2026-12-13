@@ -978,10 +978,13 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         ui::column_strip(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s8))
-                .h(px(t.size.view_toolbar))
+                .gap_x(px(t.space.s8))
+                .gap_y(px(t.space.s4))
+                .min_h(px(t.size.view_toolbar))
+                .py(px(t.space.s6))
                 .bg(c.accent_soft)
                 .border_b(px(t.size.hairline))
                 .border_color(ui::rule())
@@ -993,6 +996,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 .child(ui::link(
                     div()
                         .id("document-newer")
+                        .flex_shrink_0()
                         .px(px(t.space.s8))
                         .child("Open newer revision →")
                         .on_click(cx.listener(move |pane, _, _, cx| {
@@ -1662,6 +1666,7 @@ mod tests {
             harness.finish();
         }
 
+        #[cfg(debug_assertions)]
         #[gpui::test]
         fn opened_document_elevates_controls_centers_bar_and_documents_tab_closes_reader(
             cx: &mut gpui::TestAppContext,
