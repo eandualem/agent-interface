@@ -167,6 +167,50 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
 }
 
 #[gpui::test]
+fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::TestAppContext) {
+    crate::desktop::tests::allow_external_wakes(cx);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = crate::desktop::tests::FakeCore::start("esc");
+    server.route(
+        "GET",
+        "/api/secrets",
+        crate::desktop::tests::FakeReply::ok(serde_json::json!({"secrets": []})),
+    );
+    let client = fake_show_cli(&root, &serving_profile_json(&server, "esc"));
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(
+            Some(client),
+            Some(root.clone()),
+            Some(server.profile_id().to_owned()),
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    server.wait_for_request(0, "GET", "/api/secrets");
+    cx.run_until_parked();
+
+    let backs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _back = cx.update({
+        let backs = backs.clone();
+        |_, cx| cx.subscribe(&pane, move |_, _: &Back, _| backs.set(backs.get() + 1))
+    });
+    let secrets = pane.read_with(cx, |view, _| view.secrets.clone().unwrap());
+    cx.update(|window, cx| secrets.update(cx, |section, cx| section.edit(None, window, cx)));
+    cx.run_until_parked();
+    assert!(secrets.read_with(cx, |section, _| section.editing()));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!secrets.read_with(cx, |section, _| section.editing()));
+    assert_eq!(backs.get(), 0);
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(backs.get(), 1);
+}
+
+#[gpui::test]
 fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui::TestAppContext) {
     crate::desktop::tests::allow_external_wakes(cx);
 

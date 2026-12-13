@@ -1127,21 +1127,29 @@ impl Render for Management {
             .overflow_y_scroll()
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape" || pane.choices.is_some() {
                     return;
                 }
-                // Escape closes an open folder field, focused or not, before
-                // it leaves the page.
-                match pane.terminals.clone() {
-                    Some(section)
-                        if matches!(pane.page, Page::Detail(_)) && section.read(cx).editing() =>
-                    {
-                        section.update(cx, |section, cx| section.close(cx))
-                    }
-                    _ => pane.back(cx),
-                }
                 cx.stop_propagation();
+                // Escape closes an open folder or secret field, focused or
+                // not, before it leaves the page; the page then takes focus
+                // back, so the next Escape leaves.
+                let detail = matches!(pane.page, Page::Detail(_));
+                let closed = match (pane.terminals.clone(), pane.secrets.clone()) {
+                    (Some(section), _) if detail && section.read(cx).editing() => {
+                        section.update(cx, |section, cx| section.close(cx));
+                        !section.read(cx).editing()
+                    }
+                    (_, Some(section)) if detail && section.read(cx).editing() => {
+                        section.update(cx, |section, cx| section.close(cx));
+                        true
+                    }
+                    _ => return pane.back(cx),
+                };
+                if closed {
+                    window.focus(&pane.focus, cx);
+                }
             }))
             .child(body)
     }

@@ -145,7 +145,12 @@ impl Section {
     }
 
     /// Type a value for `name`, or for a new secret when there is none.
-    fn edit(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit(
+        &mut self,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -187,8 +192,13 @@ impl Section {
         cx.notify();
     }
 
+    /// A value field is open, so Escape is its own.
+    pub(super) fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
     /// Close the field, wiping what was typed in it.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.edit = None;
         cx.notify();
     }
