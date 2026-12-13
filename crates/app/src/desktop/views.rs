@@ -1753,15 +1753,15 @@ impl ViewPane {
                         let result = worker.await;
                         let _ = this.update(cx, |pane, cx| match result {
                             Ok(page) => {
-                                if let Some(view) = &pane.interactions {
-                                    view.update(cx, |view, _| view.link_verified());
-                                }
                                 if pane.visible.get()
                                     && pane.shown == Shown::Interactions
                                     && pane.interactions.as_ref().is_some_and(|view| {
                                         view.read(cx).is_selected(&anchor, request)
                                     })
                                 {
+                                    if let Some(view) = &pane.interactions {
+                                        view.update(cx, |view, _| view.link_verified());
+                                    }
                                     pane.open_linked(page, true, cx);
                                 }
                             }
