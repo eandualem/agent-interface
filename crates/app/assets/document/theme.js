@@ -604,6 +604,26 @@
     };
   };
 
+  // Mark the wrappers near the top that hold the document's text and limit
+  // its width, as `main { max-width: 60rem; margin: 0 auto }` does, so the
+  // reader's column replaces them. An element set to one side is left alone.
+  const column = () => {
+    if (!document.body) return;
+    const near = [...document.body.children].flatMap((child) => [child, ...child.children]);
+    for (const element of near) {
+      if (element.hasAttribute('data-ai-column') || element.closest('svg')) continue;
+      const style = getComputedStyle(element);
+      if (style.maxWidth === 'none') continue;
+      if (Math.abs(parseFloat(style.marginLeft) - parseFloat(style.marginRight)) > 0.5) continue;
+      if (!element.querySelector('h1, h2, h3, p')) continue;
+      const paints =
+        !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(style.backgroundColor) ||
+        style.backgroundImage !== 'none' ||
+        ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(style[`border${side}Width`]) > 0);
+      element.setAttribute('data-ai-column', paints ? 'card' : 'bare');
+    }
+  };
+
   const apply = () => {
     if (!document.documentElement) return;
     S.observer?.disconnect();
@@ -635,6 +655,7 @@
       }${held}`;
       style.textContent = HOLD + css;
       readable(document);
+      column();
       // Releasing the hold after the new colours are in place animates nothing.
       settle();
       style.textContent = css;
