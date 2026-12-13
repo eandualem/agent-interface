@@ -274,6 +274,18 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
             );
         }
     }
+    if groups.is_empty() {
+        rows = rows.child(
+            ui::text(
+                div()
+                    .px(px(t.space.s8))
+                    .py(px(t.space.s14))
+                    .text_color(c.muted),
+                &t.text.status,
+            )
+            .child("No policy matches."),
+        );
+    }
     // Amendments that could not be read say so, as the pane does.
     if let Some(unread) = library
         .amendments_unread
@@ -294,18 +306,6 @@ fn quick(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) -
                 ui::text(div().px(px(t.space.s8)).text_color(c.muted), &t.text.status)
                     .child(unread),
             );
-    }
-    if groups.is_empty() {
-        rows = rows.child(
-            ui::text(
-                div()
-                    .px(px(t.space.s8))
-                    .py(px(t.space.s14))
-                    .text_color(c.muted),
-                &t.text.status,
-            )
-            .child("No policy matches."),
-        );
     }
     // The first policy is open until another is chosen.
     if pane.open.is_none()
@@ -1114,6 +1114,120 @@ mod tests {
             }),
             Some(content.to_owned())
         );
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn deleting_first_custom_policy_strips_it_and_emptied_category_before_refresh(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let artifact_id = "019a7a3c5d107c2e9b1f3e8d2c4a6b71";
+        let content = "# Custom rule\n\nKeep diffs tight.\n";
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let mut harness = BoundViewHarness::open(
+            "policies-delete-first",
+            View::of(ViewKind::Policies),
+            move |backbone| {
+                backbone.route(
+                    "GET",
+                    "/api/policies",
+                    FakeReply::ok(json!({
+                        "items": [{
+                            "name": "custom-rule",
+                            "artifact_id": artifact_id,
+                            "scopes": ["all"],
+                            "built_in": false,
+                            "has_default": false,
+                            "text": content
+                        }]
+                    })),
+                );
+                backbone.route(
+                    "GET",
+                    "/api/amendments",
+                    FakeReply::ok(json!({ "items": [] })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/policies/{artifact_id}/versions?limit=1"),
+                    FakeReply::ok(json!({ "items": [{ "revision_id": "1" }] })),
+                );
+                backbone.route(
+                    "GET",
+                    &format!("/api/policies/{artifact_id}/versions/1"),
+                    FakeReply::ok(json!({
+                        "revision_id": "1",
+                        "label": "rev 1",
+                        "created_at": "2026-11-10T10:00:00Z",
+                        "sha256": digest,
+                        "content": content
+                    })),
+                );
+                backbone.route(
+                    "DELETE",
+                    &format!("/api/policies/{artifact_id}"),
+                    FakeReply::raw(200, "null"),
+                );
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Policies(_))));
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(1200.0), px(700.0)));
+        harness.draw();
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.split_shown()));
+        harness.wait_until(|pane, _| {
+            pane.open
+                .as_ref()
+                .and_then(|o| o.bound.as_ref())
+                .is_some_and(|b| b.artifact.is_some())
+        });
+
+        // Gate the post-delete catalog refresh so we verify immediate local
+        // stripping removes both the retired policy and its emptied category
+        // before `/api/policies` responds, and drawing never reopens it.
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let refresh_gate = gate.clone();
+        harness.backbone.route_fn("GET", "/api/policies", move |_| {
+            let (lock, condvar) = &*refresh_gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (guard, timeout) = condvar
+                    .wait_timeout(released, std::time::Duration::from_secs(5))
+                    .unwrap();
+                released = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            FakeReply::ok(json!({ "items": [] }))
+        });
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.ask_removal(true, cx);
+            pane.remove_policy(cx);
+        });
+        harness.drive_until_request(since, "DELETE", &format!("/api/policies/{artifact_id}"));
+        harness.wait_until(|pane, _| pane.open.is_none());
+        harness.draw();
+        harness.visual.run_until_parked();
+
+        assert!(
+            harness.read(|pane, _| pane.open.is_none()),
+            "retired first custom policy must not be auto-reopened before refresh"
+        );
+        assert!(harness.read(|pane, _| {
+            matches!(&pane.data, Some(Data::Policies(library)) if library.categories.is_empty())
+        }));
+
+        // Release the gated refresh cleanly before tearing down the harness.
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
         harness.finish();
     }
 }

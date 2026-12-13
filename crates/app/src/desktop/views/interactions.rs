@@ -297,7 +297,7 @@ pub(super) struct Interactions {
     roster_at: Option<(TimeWindow, std::time::Instant)>,
     reuse_summary: bool,
     _poll: Task<()>,
-    _searched: Subscription,
+    _fields: Vec<Subscription>,
 }
 
 /// An answer the selected message links to, asked to be opened.
@@ -384,6 +384,7 @@ impl Interactions {
                 window,
                 cx,
             )
+            .without_cancel_on_blur()
         });
         let custom_end = cx.new(|cx| {
             NameField::new(
@@ -393,18 +394,40 @@ impl Interactions {
                 window,
                 cx,
             )
+            .without_cancel_on_blur()
         });
         let find = cx.new(|cx| NameField::bare_filter(window, cx));
         match previous {
             Some(previous) => window.focus(&previous, cx),
             None => window.blur(cx),
         }
-        let searched = cx.subscribe(&find, |_, _, event, cx| match event {
-            crate::desktop::name::NameEvent::Changed(_) => cx.notify(),
-            // Escape leaves the search: the keys go back to the view.
-            crate::desktop::name::NameEvent::Cancel => cx.emit(super::KeysBack),
-            _ => {}
-        });
+        let range_field = |field: &Entity<NameField>, cx: &mut Context<Self>| {
+            cx.subscribe(field, |view, _, event, cx| match event {
+                // Escape in a custom range field closes the popover and returns keys.
+                crate::desktop::name::NameEvent::Cancel => {
+                    view.custom = false;
+                    cx.emit(super::KeysBack);
+                    cx.notify();
+                }
+                crate::desktop::name::NameEvent::Save => {
+                    view.apply_custom(cx);
+                    if !view.custom {
+                        cx.emit(super::KeysBack);
+                    }
+                }
+                crate::desktop::name::NameEvent::Changed(_) => {}
+            })
+        };
+        let fields = vec![
+            cx.subscribe(&find, |_, _, event, cx| match event {
+                crate::desktop::name::NameEvent::Changed(_) => cx.notify(),
+                // Escape leaves the search: the keys go back to the view.
+                crate::desktop::name::NameEvent::Cancel => cx.emit(super::KeysBack),
+                _ => {}
+            }),
+            range_field(&custom_start, cx),
+            range_field(&custom_end, cx),
+        ];
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 if this
@@ -487,7 +510,7 @@ impl Interactions {
             roster_at: None,
             reuse_summary: false,
             _poll: poll,
-            _searched: searched,
+            _fields: fields,
         }
     }
 
@@ -2888,6 +2911,114 @@ mod tests {
                 && v.selected.as_ref().map(|s| s.id.as_str())
                     == Some("77777777777777777777777777777777")
         });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn find_guards_arrows_and_escape_in_find_or_custom_range_returns_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = open_interactions("inter-find-escape", |_| {}, cx);
+        let since = harness.backbone.requests().len();
+        harness.update(|pane, _, cx| {
+            pane.interactions.clone().unwrap().update(cx, |v, cx| {
+                v.open_agent("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), cx)
+            });
+        });
+        harness.drive_until_request_prefix(since, "GET", "/api/interactions?");
+        harness.wait_until(|pane, cx| {
+            let v = pane.interactions.as_ref().unwrap().read(cx);
+            !v.is_reading()
+                && v.snapshot
+                    .as_ref()
+                    .and_then(|s| s.history.as_ref())
+                    .is_some()
+        });
+        harness.draw();
+
+        let focus_events = Rc::new(Cell::new(0usize));
+        let counted = focus_events.clone();
+        let _sub = harness.update(|_, _, cx| {
+            cx.subscribe(
+                &cx.entity(),
+                move |_, _, event: &super::super::ViewEvent, _| {
+                    if matches!(event, super::super::ViewEvent::Focus) {
+                        counted.set(counted.get() + 1);
+                    }
+                },
+            )
+        });
+
+        // Focusing `find` blocks arrow navigation and Escape returns focus to the view.
+        let down = gpui::Keystroke::parse("down").unwrap();
+        let handled = harness.update(|pane, window, cx| {
+            let view = pane.interactions.clone().unwrap();
+            let focus = view.read(cx).find.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            view.update(cx, |v, cx| v.key(&down, window, cx))
+        });
+        assert!(
+            !handled,
+            "down arrow must not navigate while find is focused"
+        );
+        assert!(harness.read(|pane, cx| {
+            pane.interactions
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .selected
+                .is_none()
+        }));
+
+        harness.update(|pane, _, cx| {
+            let find = pane.interactions.as_ref().unwrap().read(cx).find.clone();
+            find.update(cx, |_, cx| cx.emit(crate::desktop::name::NameEvent::Cancel));
+        });
+        harness.visual.run_until_parked();
+        assert_eq!(focus_events.get(), 1);
+
+        // Moving focus between Start and End inside the custom range popover
+        // must keep the popover open; Escape closes it and returns focus.
+        // Activate the test window so GPUI actually fires on_blur callbacks.
+        harness.update(|pane, window, cx| {
+            window.activate_window();
+            let view = pane.interactions.clone().unwrap();
+            view.update(cx, |v, cx| {
+                v.custom = true;
+                cx.notify();
+            });
+            let start_focus = view.read(cx).custom_start.read(cx).focus.clone();
+            window.focus(&start_focus, cx);
+        });
+        harness.draw();
+        harness.visual.run_until_parked();
+        harness.update(|pane, window, cx| {
+            let view = pane.interactions.clone().unwrap();
+            let end_focus = view.read(cx).custom_end.read(cx).focus.clone();
+            window.focus(&end_focus, cx);
+        });
+        harness.draw();
+        harness.visual.run_until_parked();
+        assert!(
+            harness.read(|pane, cx| pane.interactions.as_ref().unwrap().read(cx).custom),
+            "moving focus from Start to End must not dismiss custom range popover"
+        );
+        assert_eq!(focus_events.get(), 1);
+
+        harness.update(|pane, _, cx| {
+            let end = pane
+                .interactions
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .custom_end
+                .clone();
+            end.update(cx, |_, cx| cx.emit(crate::desktop::name::NameEvent::Cancel));
+        });
+        harness.visual.run_until_parked();
+        assert!(harness.read(|pane, cx| !pane.interactions.as_ref().unwrap().read(cx).custom));
+        assert_eq!(focus_events.get(), 2);
+
         harness.finish();
     }
 }

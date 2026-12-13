@@ -361,6 +361,13 @@ impl NameField {
         self
     }
 
+    /// Keep edits open when focus moves to another control (such as a paired
+    /// field or Apply button), while still emitting [`NameEvent::Cancel`] on Escape.
+    pub fn without_cancel_on_blur(mut self) -> Self {
+        self.cancel_on_blur = false;
+        self
+    }
+
     /// The same field taking up to `limit` characters instead of 80.
     pub fn with_limit(mut self, limit: usize) -> Self {
         self.text.limit = Some(limit);

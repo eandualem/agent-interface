@@ -1046,6 +1046,7 @@ impl Browser {
                             div()
                                 .id("row-edit-views")
                                 .flex()
+                                .flex_1()
                                 .items_center()
                                 .gap(px(t.space.s2))
                                 .min_w_0()
@@ -1073,7 +1074,13 @@ impl Browser {
             side()
                 .justify_end()
                 // Only the row's groups give way; Done and Retry never do.
-                .when(!self.row_editing && !self.save_failed, |el| el.min_w_0())
+                .map(|el| {
+                    if self.row_editing || self.save_failed {
+                        el.flex_none()
+                    } else {
+                        el.min_w_0()
+                    }
+                })
                 .children(right),
         )
         .into_any_element()
