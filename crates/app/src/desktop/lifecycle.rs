@@ -47,6 +47,9 @@ impl Browser {
         if self.settings.is_some() {
             return self.dismiss_settings(cx);
         }
+        if self.onboarding.is_some() {
+            return;
+        }
         if self.quick.keyed() {
             return self.close_quick(cx);
         }
@@ -164,7 +167,12 @@ impl Browser {
 
     pub(super) fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A draft is what is selected: it has no session to detach.
-        if self.saving || self.save_failed || self.settings.is_some() || self.draft.is_some() {
+        if self.saving
+            || self.save_failed
+            || self.settings.is_some()
+            || self.onboarding.is_some()
+            || self.draft.is_some()
+        {
             return;
         }
         self.quick_keys_for_command(window, cx);
@@ -235,7 +243,7 @@ impl Browser {
     }
 
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.onboarding.is_some() {
             return;
         }
         self.quick_keys_for_command(window, cx);

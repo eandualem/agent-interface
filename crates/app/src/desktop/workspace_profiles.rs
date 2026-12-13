@@ -1226,21 +1226,20 @@ impl Browser {
     }
 
     /// Whether an overlay, popover, active profile flow, chooser, user-opened
-    /// draft (or focused automatic first-tab finder), pending picker, or inline
-    /// rename editor is currently active so delayed upgrade onboarding should wait.
+    /// draft, focused new-pane finder, pending picker, or inline rename editor
+    /// is currently active so delayed upgrade onboarding should wait.
     fn has_upgrade_blocking_overlay(&self, window: &Window, cx: &gpui::App) -> bool {
-        let blocking_draft = self.draft.as_ref().is_some_and(|draft| {
-            !self.first_tab()
-                || self
-                    .new_panes
-                    .get(&draft.leaf.id)
-                    .is_some_and(|(chooser, _)| chooser.read(cx).has_keys(window, cx))
-        });
+        let blocking_draft = self.draft.is_some() && !self.first_tab();
+        let focused_finder = self
+            .new_panes
+            .values()
+            .any(|(chooser, _)| chooser.read(cx).has_keys(window, cx));
         self.settings.is_some()
             || self.quick.keyed()
             || self.profile_flow.is_some()
             || self.chooser.is_some()
             || blocking_draft
+            || focused_finder
             || self.profile_picker.is_some()
             || self.profile_picker_requested
             || self.editing.is_some()
