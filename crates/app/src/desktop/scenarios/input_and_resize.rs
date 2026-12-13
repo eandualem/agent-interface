@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use agent_interface_core::{Attachment, Direction, Node};
+use agent_interface_model::{Attachment, Direction, Node};
 use agent_interface_test_support::TmuxServer;
 use gpui::{ClipboardItem, Modifiers, MouseButton, TestAppContext, point, px, size};
 

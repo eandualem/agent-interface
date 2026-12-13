@@ -6,8 +6,8 @@ use tar::EntryType;
 
 use super::*;
 
-/// The lowest Agent Backbone these tests pass to the commands. The app
-/// passes roster's `MINIMUM_BACKBONE`; these tests check the comparison
+/// The lowest Agent Interface Core these tests pass to the commands. The app
+/// passes roster's `MINIMUM_CORE`; these tests check the comparison
 /// with a minimum they are given, so this crate stays independent of
 /// roster.
 const TEST_MINIMUM: Version = Version::new(0, 2, 0);
@@ -28,8 +28,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let places = Places::new(
             &root.path().join("home"),
-            &root.path().join("config"),
-            &root.path().join("data"),
+            &root.path().join("data/agent-interface-core"),
         );
         let keys = KeyPair::generate_unencrypted_keypair().unwrap();
         let key = keys.pk.to_base64();
@@ -60,7 +59,7 @@ impl Fixture {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let manifest = format!(
-            "backbone-release-manifest 1\nversion {version}\nartifact {target} backbone-{version}-{target}.tar.gz {digest}\n"
+            "agent-interface-core-release-manifest 1\nversion {version}\nartifact {target} agent-interface-core-{version}-{target}.tar.gz {digest}\n"
         );
         let signature = minisign::sign(None, &self.keys.sk, manifest.as_bytes(), None, None)
             .unwrap()
@@ -73,7 +72,7 @@ impl Fixture {
         }
     }
 
-    /// Installs a release of `version`.
+    /// Installs a Linux release of `version`.
     fn installed(&self, version: &str) {
         let program = program(version);
         let release = self.release(version, &good(&program));
@@ -103,16 +102,17 @@ impl Fixture {
         execute(command, Some(&self.key), &TEST_MINIMUM, &self.places)
     }
 
-    /// The files of a release of `version` with the bundle.
-    fn bundle_release(&self, version: &str) -> Command {
-        let program = program(version);
-        self.release_for(APPLE, version, &raw_archive(&bundle_entries(&program)))
-    }
-
-    /// The files of a release of `version` with the launcher layout,
+    /// The files of a macOS release of `version` with the launcher layout,
     /// whose program is `program`.
     fn launcher_release(&self, version: &str, program: &[u8]) -> Command {
         self.release_for(APPLE, version, &raw_archive(&launcher_entries(program)))
+    }
+
+    /// Installs a macOS release of `version`.
+    fn install_launcher(&self, version: &str) {
+        let program = program(version);
+        let release = self.launcher_release(version, &program);
+        assert_eq!(self.run(&release), Ok(format!("{version}\n")));
     }
 
     /// Asserts that the launcher layout of `version` is in place,
@@ -122,7 +122,7 @@ impl Fixture {
         assert!(
             fs::read(places.launcher_program())
                 .unwrap()
-                .ends_with(format!("echo 'backbone {version}'\n").as_bytes())
+                .ends_with(format!("echo 'agent-interface {version}'\n").as_bytes())
         );
         assert_eq!(
             fs::metadata(places.launcher_program())
@@ -145,44 +145,14 @@ impl Fixture {
                 places.launcher_program().display()
             )
         );
-        assert_eq!(self.bin(), [MARKER, "backbone"]);
+        assert_eq!(self.bin(), [MARKER, PROGRAM]);
         assert_eq!(self.applications(), [BUNDLE]);
         assert_eq!(
             names(&places.bundle().join("Contents/MacOS")),
-            ["AgentBackbone"]
+            ["AgentInterfaceCore"]
         );
         assert_eq!(
-            installed(places, Layout::Bundle),
-            Ok(Some(Version::parse(version).unwrap()))
-        );
-    }
-
-    /// Installs a release of `version` with the bundle.
-    fn install_bundle(&self, version: &str) {
-        let release = self.bundle_release(version);
-        assert_eq!(self.run(&release), Ok(format!("{version}\n")));
-    }
-
-    /// Asserts that the bundle of `version` is in place, linked and
-    /// marked, with nothing else in `~/.local/bin`.
-    fn assert_bundle(&self, version: &str) {
-        let places = &self.places;
-        assert_eq!(fs::read(places.bundle_program()).unwrap(), program(version));
-        assert_eq!(
-            fs::read_link(places.program()).unwrap(),
-            places.bundle_program()
-        );
-        assert_eq!(
-            fs::read_to_string(places.marker()).unwrap(),
-            format!(
-                "{MARKER_HEADER}\nversion {version}\nlink {}\nbundle {}\n",
-                places.program().display(),
-                places.bundle().display()
-            )
-        );
-        assert_eq!(self.bin(), [MARKER, "backbone"]);
-        assert_eq!(
-            installed(places, Layout::Bundle),
+            installed(places, Layout::Launcher),
             Ok(Some(Version::parse(version).unwrap()))
         );
     }
@@ -197,12 +167,12 @@ impl Fixture {
         names(&self.places.applications)
     }
 
-    /// The names in the share folder.
+    /// The names in Core's data folder (`Places::share`).
     fn share(&self) -> Vec<String> {
         names(&self.places.share)
     }
 
-    /// Asserts that the share folder holds the fixture's texts.
+    /// Asserts that Core's data folder holds the fixture's texts.
     fn assert_texts(&self) {
         for (name, bytes) in TEXTS.iter().zip([&b"MIT"[..], NOTICES]) {
             let path = self.places.share.join(name);
@@ -240,9 +210,9 @@ fn make_dir(path: impl AsRef<Path>) -> io::Result<()> {
         .create(path)
 }
 
-/// A program that reports `version`, as Backbone's does.
+/// A program that reports `version`, as `agent-interface --version` does.
 fn program(version: &str) -> Vec<u8> {
-    format!("#!/bin/sh\necho 'backbone {version}'\n").into_bytes()
+    format!("#!/bin/sh\necho 'agent-interface {version}'\n").into_bytes()
 }
 
 fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -255,7 +225,7 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         if let Some(link) = name.strip_prefix("link:") {
             header.set_entry_type(tar::EntryType::Symlink);
             header.set_size(0);
-            builder.append_link(&mut header, link, "backbone").unwrap();
+            builder.append_link(&mut header, link, PROGRAM).unwrap();
             continue;
         }
         header.set_size(bytes.len() as u64);
@@ -269,8 +239,6 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 type Entry<'a> = (EntryType, &'a str, u32, &'a [u8]);
-
-const PROGRAM: &str = "Agent Backbone.app/Contents/MacOS/backbone";
 
 /// An archive of `(type, path, mode, bytes)` entries, the paths written
 /// as is; links lead to the program.
@@ -294,59 +262,37 @@ fn raw_archive(entries: &[Entry<'_>]) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-/// A bundle as macOS archives hold it. Its signature's folder has no
-/// entry of its own, and its signature file a setuid bit.
-fn bundle_entries(program: &[u8]) -> Vec<Entry<'_>> {
-    use EntryType::{Directory, Regular};
-    vec![
-        (Directory, "Agent Backbone.app/", 0o755, b""),
-        (Directory, "Agent Backbone.app/Contents/", 0o755, b""),
-        (
-            Regular,
-            "Agent Backbone.app/Contents/Info.plist",
-            0o644,
-            b"<plist/>",
-        ),
-        (Directory, "Agent Backbone.app/Contents/MacOS", 0o755, b""),
-        (Regular, PROGRAM, 0o755, program),
-        (
-            Regular,
-            "Agent Backbone.app/Contents/_CodeSignature/CodeResources",
-            0o4640,
-            b"signed",
-        ),
-        (Regular, "LICENSE", 0o644, b"MIT"),
-        (Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES),
-    ]
-}
-
-/// A launcher bundle and its program beside it, as macOS archives hold
-/// them from Agent Backbone 0.2.1.
+/// A launcher bundle and its program beside it, as macOS archives hold them.
 fn launcher_entries(program: &[u8]) -> Vec<Entry<'_>> {
     use EntryType::{Directory, Regular};
     vec![
-        (Directory, "Agent Backbone.app/", 0o755, b""),
-        (Directory, "Agent Backbone.app/Contents/", 0o755, b""),
+        (Directory, "Agent Interface Core.app/", 0o755, b""),
+        (Directory, "Agent Interface Core.app/Contents/", 0o755, b""),
         (
             Regular,
-            "Agent Backbone.app/Contents/Info.plist",
+            "Agent Interface Core.app/Contents/Info.plist",
             0o644,
             b"<plist/>",
         ),
-        (Directory, "Agent Backbone.app/Contents/MacOS/", 0o755, b""),
+        (
+            Directory,
+            "Agent Interface Core.app/Contents/MacOS/",
+            0o755,
+            b"",
+        ),
         (
             Regular,
-            "Agent Backbone.app/Contents/MacOS/AgentBackbone",
+            "Agent Interface Core.app/Contents/MacOS/AgentInterfaceCore",
             0o755,
             b"launcher",
         ),
         (
             Regular,
-            "Agent Backbone.app/Contents/_CodeSignature/CodeResources",
-            0o644,
+            "Agent Interface Core.app/Contents/_CodeSignature/CodeResources",
+            0o4640,
             b"signed",
         ),
-        (Regular, "backbone", 0o755, program),
+        (Regular, PROGRAM, 0o755, program),
         (Regular, "LICENSE", 0o644, b"MIT"),
         (Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES),
     ]
@@ -355,17 +301,17 @@ fn launcher_entries(program: &[u8]) -> Vec<Entry<'_>> {
 /// A program that reports `version` and, asked to install the login
 /// service, says so, and with the launcher and the link already in
 /// place, notes it in `service-installed` beside itself and exits with
-/// `status`. It lies in the fixture's `data/backbone/bin`.
+/// `status`. It lies in the fixture's `data/agent-interface-core/bin`.
 fn service_program(version: &str, status: u8) -> Vec<u8> {
     format!(
-        "#!/bin/sh\nif [ \"$1 $2\" = 'service install' ]; then\n  echo 'service installed'\n  h=\"${{0%/*}}/../../../home\"\n  [ -x \"$h/Applications/{BUNDLE}/{LAUNCHER}\" ] && [ \"$(readlink \"$h/.local/bin/backbone\")\" = \"$0\" ] || exit 9\n  echo {version} >> \"${{0%/*}}/service-installed\"; exit {status}\nfi\necho 'backbone {version}'\n"
+        "#!/bin/sh\nif [ \"$1 $2\" = 'service install' ]; then\n  echo 'service installed'\n  h=\"${{0%/*}}/../../../home\"\n  [ -x \"$h/Applications/{BUNDLE}/{LAUNCHER}\" ] && [ \"$(readlink \"$h/.local/bin/{PROGRAM}\")\" = \"$0\" ] || exit 9\n  echo {version} >> \"${{0%/*}}/service-installed\"; exit {status}\nfi\necho 'agent-interface {version}'\n"
     )
     .into_bytes()
 }
 
 fn good(program: &[u8]) -> Vec<(&str, &[u8])> {
     vec![
-        ("backbone", program),
+        (PROGRAM, program),
         ("LICENSE", b"MIT"),
         ("THIRD-PARTY-NOTICES", NOTICES),
     ]
@@ -411,7 +357,9 @@ fn a_release_is_put_in_place_by_a_rename() {
     let first = fixture.release("0.2.0", &good(&program("0.2.0")));
     assert_eq!(
         fixture.run(&manifest_only(&first)),
-        Ok(format!("0.2.0\nbackbone-0.2.0-{TARGET}.tar.gz\n"))
+        Ok(format!(
+            "0.2.0\nagent-interface-core-0.2.0-{TARGET}.tar.gz\n"
+        ))
     );
     assert_eq!(fixture.run(&first), Ok("0.2.0\n".into()));
     fixture.assert_texts();
@@ -421,7 +369,7 @@ fn a_release_is_put_in_place_by_a_rename() {
         fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
         0o755
     );
-    assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+    assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
 
     // The program open before the update keeps its bytes: the new one
     // replaced it by a rename, not by writing over it.
@@ -436,7 +384,24 @@ fn a_release_is_put_in_place_by_a_rename() {
         fs::read_to_string(fixture.places.marker()).unwrap(),
         format!("{MARKER_HEADER}\nversion 0.3.0\n")
     );
-    assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+    assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
+}
+
+#[test]
+fn an_unowned_installation_is_left_in_place() {
+    let fixture = Fixture::new();
+    make_dir(&fixture.places.bin).unwrap();
+    fs::write(fixture.places.program(), b"unowned").unwrap();
+    let release = fixture.release("0.2.0", &good(&program("0.2.0")));
+    for command in [
+        check(TARGET),
+        manifest_only(&release),
+        verify_only(&release),
+        release,
+    ] {
+        assert_eq!(fixture.run(&command), Err(Failure::Existing));
+    }
+    assert_eq!(fs::read(fixture.places.program()).unwrap(), b"unowned");
 }
 
 #[test]
@@ -458,22 +423,22 @@ fn an_unsafe_archive_is_refused_and_leaves_nothing_behind() {
         without("LICENSE"),
         without("THIRD-PARTY-NOTICES"),
         with(("extra", b"")),
-        with(("backbone", b"")),
+        with((PROGRAM, b"")),
         with(("LICENSE", b"MIT")),
         with(("THIRD-PARTY-NOTICES", NOTICES)),
         vec![
-            ("bin/backbone", program),
+            ("bin/agent-interface", program),
             ("LICENSE", b"MIT"),
             ("THIRD-PARTY-NOTICES", NOTICES),
         ],
         vec![
-            ("../backbone", program),
+            ("../agent-interface", program),
             ("LICENSE", b"MIT"),
             ("THIRD-PARTY-NOTICES", NOTICES),
         ],
         vec![
             ("link:LICENSE", b""),
-            ("backbone", program),
+            (PROGRAM, program),
             ("THIRD-PARTY-NOTICES", NOTICES),
         ],
     ] {
@@ -500,8 +465,12 @@ fn a_bad_or_missing_signature_asks_for_a_retry() {
         };
         (manifest, signature)
     };
-    let changed =
-        |manifest: &Path| fs::write(manifest, b"backbone-release-manifest 1\nversion 9.0.0\n");
+    let changed = |manifest: &Path| {
+        fs::write(
+            manifest,
+            b"agent-interface-core-release-manifest 1\nversion 9.0.0\n",
+        )
+    };
     let truncated = |signature: &Path| fs::write(signature, b"untrusted comment");
     let missing = |path: &Path| fs::remove_file(path);
     for (spoil, manifest_spoiled) in [
@@ -614,9 +583,10 @@ fn the_built_in_key_is_unset_or_a_key() {
     // A build without a key changes nothing, with either layout.
     for target in [TARGET, APPLE] {
         let fixture = Fixture::new();
+        let prog = program("0.2.0");
         let release = match target {
-            TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
-            _ => fixture.bundle_release("0.2.0"),
+            TARGET => fixture.release("0.2.0", &good(&prog)),
+            _ => fixture.launcher_release("0.2.0", &prog),
         };
         for command in [
             check(target),
@@ -647,9 +617,10 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
     for version in ["0.1.9".to_owned(), pre.to_string()] {
         for target in [TARGET, APPLE] {
             let fixture = Fixture::new();
+            let prog = program(&version);
             let release = match target {
-                TARGET => fixture.release(&version, &good(&program(&version))),
-                _ => fixture.bundle_release(&version),
+                TARGET => fixture.release(&version, &good(&prog)),
+                _ => fixture.launcher_release(&version, &prog),
             };
             for command in [manifest_only(&release), verify_only(&release), release] {
                 let failure = fixture.run(&command).unwrap_err();
@@ -670,18 +641,18 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
 }
 
 #[test]
-fn a_bundle_is_put_in_place_and_linked() {
+fn a_launcher_bundle_is_put_in_place_linked_and_reinstalls_service() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(&check(APPLE)), Ok(String::new()));
-    let first = fixture.bundle_release("0.2.0");
+    let first = fixture.launcher_release("0.2.0", &program("0.2.0"));
     assert_eq!(
         fixture.run(&manifest_only(&first)),
-        Ok(format!("0.2.0\nbackbone-0.2.0-{APPLE}.tar.gz\n"))
+        Ok(format!(
+            "0.2.0\nagent-interface-core-0.2.0-{APPLE}.tar.gz\n"
+        ))
     );
     assert_eq!(fixture.run(&first), Ok("0.2.0\n".into()));
-    fixture.assert_bundle("0.2.0");
-    assert_eq!(fixture.applications(), [BUNDLE]);
-    // The texts go in the share folder, never in the signed bundle.
+    fixture.assert_launcher("0.2.0");
     fixture.assert_texts();
     let bundle = fixture.places.bundle();
     assert_eq!(names(&bundle), ["Contents"]);
@@ -696,19 +667,37 @@ fn a_bundle_is_put_in_place_and_linked() {
             .mode()
             & 0o7777
     };
-    assert_eq!(mode("Contents/MacOS/backbone"), 0o755);
+    assert_eq!(mode("Contents/MacOS/AgentInterfaceCore"), 0o755);
     assert_eq!(mode("Contents/Info.plist"), 0o644);
     assert_eq!(mode("Contents/_CodeSignature/CodeResources"), 0o640);
 
-    // A file open in the bundle before the update keeps its bytes: the
-    // new bundle replaced the old one by a rename, not by writing in it.
-    let mut open = File::open(fixture.places.bundle_program()).unwrap();
-    fixture.install_bundle("0.3.0");
+    // An open binary keeps its bytes across an update.
+    let mut open = File::open(fixture.places.launcher_program()).unwrap();
+    let service = &fixture.places.service;
+    make_dir(service.parent().unwrap()).unwrap();
+    fs::write(service, b"<plist/>").unwrap();
+
+    let failing = fixture.launcher_release("0.2.1", &service_program("0.2.1", 1));
+    let failure = fixture.run(&failing).unwrap_err();
+    assert_eq!(failure.status(), status::FAILED, "{failure}");
+    assert!(
+        failure
+            .to_string()
+            .contains("agent-interface service install"),
+        "{failure}"
+    );
+    fixture.assert_launcher("0.2.1");
     let mut before = Vec::new();
     open.read_to_end(&mut before).unwrap();
     assert_eq!(before, program("0.2.0"));
-    fixture.assert_bundle("0.3.0");
-    assert_eq!(fixture.applications(), [BUNDLE]);
+
+    let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+    assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+    fixture.assert_launcher("0.2.1");
+    assert_eq!(
+        fs::read_to_string(fixture.places.programs.join("service-installed")).unwrap(),
+        "0.2.1\n0.2.1\n"
+    );
 }
 
 #[test]
@@ -716,7 +705,7 @@ fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
     use EntryType::{Directory, Regular};
     let fixture = Fixture::new();
     let program = program("0.2.0");
-    let good = bundle_entries(&program);
+    let good = launcher_entries(&program);
     let with = |entry: Entry<'static>| {
         let mut entries = good.clone();
         entries.push(entry);
@@ -727,49 +716,47 @@ fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
         entries.retain(|entry| entry.1 != path);
         entries
     };
-    let mut program_folder = without(PROGRAM);
-    program_folder.push((
-        Directory,
-        "Agent Backbone.app/Contents/MacOS/backbone/",
-        0o755,
-        b"",
-    ));
     // A PAX path record naming a path with a NUL byte in it.
-    let body = b" path=Agent Backbone.app/Contents/a\0b\n";
+    let body = b" path=Agent Interface Core.app/Contents/a\0b\n";
     let record = [(body.len() + 2).to_string().as_bytes(), body].concat();
     let mut nul = good.clone();
     nul.push((EntryType::XHeader, "PaxHeader", 0o644, &record));
-    nul.push((Regular, "Agent Backbone.app/Contents/c", 0o644, b""));
+    nul.push((Regular, "Agent Interface Core.app/Contents/c", 0o644, b""));
     for entries in [
         with((
             EntryType::Symlink,
-            "Agent Backbone.app/Contents/link",
+            "Agent Interface Core.app/Contents/link",
             0o755,
             b"",
         )),
         with((
             EntryType::Link,
-            "Agent Backbone.app/Contents/hard",
+            "Agent Interface Core.app/Contents/hard",
             0o755,
             b"",
         )),
         with((
             EntryType::Fifo,
-            "Agent Backbone.app/Contents/fifo",
+            "Agent Interface Core.app/Contents/fifo",
             0o644,
             b"",
         )),
-        with((Regular, "/Agent Backbone.app/Contents/extra", 0o644, b"")),
-        with((Regular, "Agent Backbone.app/../extra", 0o644, b"")),
-        with((Regular, "Agent Backbone.app/./extra", 0o644, b"")),
-        with((Regular, "Agent Backbone.app//extra", 0o644, b"")),
-        with((Regular, "Agent Backbone.app/extra/", 0o644, b"")),
+        with((
+            Regular,
+            "/Agent Interface Core.app/Contents/extra",
+            0o644,
+            b"",
+        )),
+        with((Regular, "Agent Interface Core.app/../extra", 0o644, b"")),
+        with((Regular, "Agent Interface Core.app/./extra", 0o644, b"")),
+        with((Regular, "Agent Interface Core.app//extra", 0o644, b"")),
+        with((Regular, "Agent Interface Core.app/extra/", 0o644, b"")),
         with((Regular, "extra", 0o644, b"")),
         with((Regular, "._LICENSE", 0o644, b"")),
         with((Directory, "Contents/", 0o755, b"")),
         with((
             Regular,
-            "Agent Backbone.app/Contents/Info.plist",
+            "Agent Interface Core.app/Contents/Info.plist",
             0o644,
             b"",
         )),
@@ -783,28 +770,30 @@ fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
         },
         with((
             Regular,
-            "Agent Backbone.app/Contents/Info.plist/extra",
+            "Agent Interface Core.app/Contents/Info.plist/extra",
             0o644,
             b"",
         )),
         with((
             Regular,
-            "Agent Backbone.app/Contents/Info.plist/a/extra",
+            "Agent Interface Core.app/Contents/Info.plist/a/extra",
             0o644,
             b"",
         )),
         vec![
-            (Regular, "Agent Backbone.app", 0o755, &program),
+            (Regular, "Agent Interface Core.app", 0o755, &program),
             (Regular, "LICENSE", 0o644, b"MIT"),
         ],
         vec![
-            (Regular, "backbone", 0o755, &program),
+            (Regular, PROGRAM, 0o755, &program),
             (Regular, "LICENSE", 0o644, b"MIT"),
         ],
         without(PROGRAM),
+        without("Agent Interface Core.app/Contents/MacOS/AgentInterfaceCore"),
+        without("Agent Interface Core.app/Contents/Info.plist"),
+        without("Agent Interface Core.app/Contents/_CodeSignature/CodeResources"),
         without("LICENSE"),
         without("THIRD-PARTY-NOTICES"),
-        program_folder,
         nul,
     ] {
         let release = fixture.release_for(APPLE, "0.2.0", &raw_archive(&entries));
@@ -816,37 +805,10 @@ fn an_unsafe_bundle_is_refused_and_leaves_nothing_behind() {
     }
 }
 
-#[test]
-fn a_launcher_bundle_replaces_a_bundle_that_held_the_program() {
-    let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
-    let service = &fixture.places.service;
-    make_dir(service.parent().unwrap()).unwrap();
-    fs::write(service, b"<plist/>").unwrap();
-
-    // The service runs the program that was inside the bundle, so the
-    // new program installs it again; until it has, a rerun does too.
-    let failing = fixture.launcher_release("0.2.1", &service_program("0.2.1", 1));
-    let failure = fixture.run(&failing).unwrap_err();
-    assert_eq!(failure.status(), status::FAILED, "{failure}");
-    assert!(
-        failure.to_string().contains("backbone service install"),
-        "{failure}"
-    );
-    fixture.assert_launcher("0.2.1");
-    let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
-    assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
-    fixture.assert_launcher("0.2.1");
-    assert_eq!(
-        fs::read_to_string(fixture.places.programs.join("service-installed")).unwrap(),
-        "0.2.1\n0.2.1\n"
-    );
-}
-
 /// A program that reports `version` and leaves `ran` behind if it runs.
 fn sentinel(ran: &Path, version: &str) -> Vec<u8> {
     format!(
-        "#!/bin/sh\ntouch '{}'\necho 'backbone {version}'\n",
+        "#!/bin/sh\ntouch '{}'\necho 'agent-interface {version}'\n",
         ran.display()
     )
     .into_bytes()
@@ -877,7 +839,7 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
         let program = sentinel(&ran, "0.2.0");
         let release = match target {
             TARGET => fixture.release("0.2.0", &good(&program)),
-            _ => fixture.release_for(APPLE, "0.2.0", &raw_archive(&bundle_entries(&program))),
+            _ => fixture.launcher_release("0.2.0", &program),
         };
         if accepted {
             assert_eq!(
@@ -885,7 +847,7 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
                 Ok("0.2.0\n".into()),
                 "{target} {mode:o}"
             );
-            assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+            assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
             continue;
         }
         for command in [verify_only(&release), release] {
@@ -928,7 +890,7 @@ fn a_folder_that_cannot_be_synced_keeps_the_installed_version() {
         fs::read(fixture.places.program()).unwrap(),
         program("0.2.0")
     );
-    assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+    assert_eq!(fixture.bin(), [MARKER, PROGRAM]);
 }
 
 #[test]
@@ -964,68 +926,26 @@ fn a_program_others_can_change_is_not_run() {
 }
 
 #[test]
-fn a_link_inside_the_bundle_is_not_followed() {
-    for part in ["Contents", "Contents/MacOS"] {
-        for linked in [true, false] {
-            let fixture = Fixture::new();
-            fixture.install_bundle("0.3.0");
-            if !linked {
-                fs::remove_file(fixture.places.program()).unwrap();
-            }
-            // The same program path, reached through a link to elsewhere.
-            let outside = fixture.root.path().join("outside");
-            let folder = match part {
-                "Contents" => outside.join("MacOS"),
-                _ => outside.clone(),
-            };
-            make_dir(&folder).unwrap();
-            let ran = fixture.root.path().join("ran");
-            fs::write(folder.join("backbone"), sentinel(&ran, "0.9.0")).unwrap();
-            fs::set_permissions(folder.join("backbone"), fs::Permissions::from_mode(0o755))
-                .unwrap();
-            let inside = fixture.places.bundle().join(part);
-            fs::remove_dir_all(&inside).unwrap();
-            symlink(&outside, &inside).unwrap();
-            let release = fixture.bundle_release("0.3.0");
-            // Verifying is allowed, as with any Backbone that is not the
-            // installer's; checking and installing are not.
-            assert!(fixture.run(&manifest_only(&release)).is_ok(), "{part}");
-            for command in [check(APPLE), release] {
-                assert_eq!(fixture.run(&command), Err(Failure::Earlier), "{part}");
-            }
-            assert!(!ran.exists(), "{part}, linked {linked}");
-            assert!(
-                fs::symlink_metadata(&inside).unwrap().is_symlink(),
-                "{part}"
-            );
-        }
-    }
-}
-
-#[test]
 fn an_applications_folder_replaced_during_the_install_changes_nothing() {
     for (verify, answers) in [(true, true), (false, true), (true, false), (false, false)] {
         let fixture = Fixture::new();
-        fixture.install_bundle("0.2.0");
+        fixture.install_launcher("0.2.0");
         let applications = &fixture.places.applications;
-        make_dir(applications.join(".agent-backbone.left/previous")).unwrap();
+        make_dir(applications.join(".agent-interface-core.left/previous")).unwrap();
         let marker = fs::read(fixture.places.marker()).unwrap();
-        // Run in its unpacking folder, the new program moves ~/Applications
-        // aside and makes another, with a folder of its own under the
-        // unpacking folder's name, then answers or fails.
+        // Run while staged, the new program moves ~/Applications aside and
+        // makes another with a folder of its own under the staging name,
+        // then answers or fails.
         let moving = format!(
-            "#!/bin/sh\ns=\"${{0%/*/*/*/*}}\"\na=\"${{s%/*}}\"\n[ -d \"$a.moved\" ] || {{ mv \"$a\" \"$a.moved\" && mkdir -p \"$a/${{s##*/}}\" && touch \"$a/${{s##*/}}/kept\"; }}\n{}\n",
+            "#!/bin/sh\na='{}'\ns=$(ls -d \"$a\"/.agent-interface-core.* | grep -v '\\.left$' | head -n 1)\n[ -d \"$a.moved\" ] || {{ mv \"$a\" \"$a.moved\" && mkdir -p \"$a/${{s##*/}}\" && touch \"$a/${{s##*/}}/kept\"; }}\n{}\n",
+            applications.display(),
             if answers {
-                "echo 'backbone 0.3.0'"
+                "echo 'agent-interface 0.3.0'"
             } else {
                 "exit 1"
             }
         );
-        let release = fixture.release_for(
-            APPLE,
-            "0.3.0",
-            &raw_archive(&bundle_entries(moving.as_bytes())),
-        );
+        let release = fixture.launcher_release("0.3.0", moving.as_bytes());
         let command = if verify {
             verify_only(&release)
         } else {
@@ -1048,17 +968,13 @@ fn an_applications_folder_replaced_during_the_install_changes_nothing() {
         assert_eq!(left.len(), 3, "{case}: {left:?}");
         let ours = left
             .iter()
-            .find(|name| name.starts_with(STAGING) && *name != ".agent-backbone.left")
+            .find(|name| name.starts_with(STAGING) && *name != ".agent-interface-core.left")
             .unwrap();
         assert!(
-            moved.join(".agent-backbone.left/previous").is_dir(),
+            moved.join(".agent-interface-core.left/previous").is_dir(),
             "{case}"
         );
-        assert_eq!(
-            fs::read(moved.join(BUNDLE).join(BUNDLE_PROGRAM)).unwrap(),
-            program("0.2.0"),
-            "{case}"
-        );
+        assert!(moved.join(BUNDLE).join(LAUNCHER).is_file(), "{case}");
         // The folder now there is not touched by its path: what it holds
         // under the same name stays, and no bundle went into it.
         assert_eq!(fixture.applications(), [ours.as_str()], "{case}");
@@ -1066,7 +982,7 @@ fn an_applications_folder_replaced_during_the_install_changes_nothing() {
         assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker, "{case}");
         assert_eq!(
             fs::read_link(fixture.places.program()).unwrap(),
-            fixture.places.bundle_program(),
+            fixture.places.launcher_program(),
             "{case}"
         );
     }
@@ -1076,16 +992,16 @@ fn an_applications_folder_replaced_during_the_install_changes_nothing() {
 fn a_linked_applications_folder_is_refused() {
     let fixture = Fixture::new();
     let elsewhere = fixture.root.path().join("elsewhere");
-    make_dir(elsewhere.join(".agent-backbone.kept")).unwrap();
+    make_dir(elsewhere.join(".agent-interface-core.kept")).unwrap();
     make_dir(fixture.places.applications.parent().unwrap()).unwrap();
     symlink(&elsewhere, &fixture.places.applications).unwrap();
-    let release = fixture.bundle_release("0.2.0");
+    let release = fixture.launcher_release("0.2.0", &program("0.2.0"));
     for command in [verify_only(&release), release] {
         let failure = fixture.run(&command).unwrap_err();
         assert_eq!(failure.status(), status::FAILED, "{failure}");
         assert!(failure.to_string().contains("is a link"), "{failure}");
     }
-    assert_eq!(names(&elsewhere), [".agent-backbone.kept"]);
+    assert_eq!(names(&elsewhere), [".agent-interface-core.kept"]);
     assert_eq!(fixture.bin(), Vec::<String>::new());
 
     // A file, or a link that leads nowhere, is refused the same way.
@@ -1100,7 +1016,7 @@ fn a_linked_applications_folder_is_refused() {
         let fixture = Fixture::new();
         make_dir(fixture.places.applications.parent().unwrap()).unwrap();
         setup(&fixture.places.applications);
-        let release = fixture.bundle_release("0.2.0");
+        let release = fixture.launcher_release("0.2.0", &program("0.2.0"));
         for command in [
             check(APPLE),
             manifest_only(&release),
@@ -1122,15 +1038,18 @@ fn a_linked_applications_folder_is_refused() {
     let fixture = Fixture::new();
     let elsewhere = fixture.root.path().join("elsewhere");
     let ran = fixture.root.path().join("ran");
-    let program = elsewhere.join(BUNDLE).join(BUNDLE_PROGRAM);
-    make_dir(program.parent().unwrap()).unwrap();
-    fs::write(&program, sentinel(&ran, "0.2.0")).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    make_dir(&fixture.places.programs).unwrap();
+    fs::write(fixture.places.launcher_program(), sentinel(&ran, "0.2.0")).unwrap();
+    fs::set_permissions(
+        fixture.places.launcher_program(),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     make_dir(&fixture.places.bin).unwrap();
-    write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Bundle).unwrap();
+    write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Launcher).unwrap();
     symlink(&elsewhere, &fixture.places.applications).unwrap();
-    symlink(fixture.places.bundle_program(), fixture.places.program()).unwrap();
-    let release = fixture.bundle_release("0.2.0");
+    symlink(fixture.places.launcher_program(), fixture.places.program()).unwrap();
+    let release = fixture.launcher_release("0.2.0", &program("0.2.0"));
     for command in [check(APPLE), manifest_only(&release)] {
         let failure = fixture.run(&command).unwrap_err();
         assert!(failure.to_string().contains("is a link"), "{failure}");
@@ -1159,23 +1078,14 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
     ] {
         let fixture = Fixture::new();
         let ran = fixture.root.path().join("ran");
-        // An owned install whose program would run for its version: with
-        // the bundle, the one in it, with the link missing; with the
-        // launcher layout, the program in Backbone's folder.
         let release = if target == TARGET {
             fixture.installed("0.2.0");
             fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
             fixture.release("0.3.0", &good(&program("0.3.0")))
-        } else if which == Folder::Programs {
-            let release = fixture.launcher_release("0.2.1", &program("0.2.1"));
-            assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        } else {
+            fixture.install_launcher("0.2.1");
             fs::write(fixture.places.launcher_program(), sentinel(&ran, "0.2.1")).unwrap();
             fixture.launcher_release("0.3.0", &program("0.3.0"))
-        } else {
-            fixture.install_bundle("0.2.0");
-            fs::remove_file(fixture.places.program()).unwrap();
-            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
-            fixture.bundle_release("0.3.0")
         };
         let folder = match which {
             Folder::Bin => &fixture.places.bin,
@@ -1206,51 +1116,8 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
 }
 
 #[test]
-fn a_bundle_others_can_change_is_not_run() {
-    for part in ["", "Contents", "Contents/MacOS", "Contents/MacOS/backbone"] {
-        for linked in [true, false] {
-            let fixture = Fixture::new();
-            let ran = fixture.root.path().join("ran");
-            fixture.install_bundle("0.2.0");
-            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
-            if !linked {
-                fs::remove_file(fixture.places.program()).unwrap();
-            }
-            let path = match part {
-                "" => fixture.places.bundle(),
-                part => fixture.places.bundle().join(part),
-            };
-            let mode = fs::metadata(&path).unwrap().mode() & 0o777;
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o020)).unwrap();
-            let release = fixture.bundle_release("0.3.0");
-            for command in [
-                check(APPLE),
-                manifest_only(&release),
-                verify_only(&release),
-                release,
-            ] {
-                let failure = fixture.run(&command).unwrap_err();
-                assert_eq!(
-                    failure.status(),
-                    status::FAILED,
-                    "{part} {linked}: {failure}"
-                );
-                assert!(
-                    failure
-                        .to_string()
-                        .contains(&format!("other accounts can change {}", path.display())),
-                    "{part} {linked}: {failure}"
-                );
-            }
-            assert!(!ran.exists(), "{part} {linked}");
-        }
-    }
-}
-
-#[test]
 fn a_program_folder_others_can_write_is_refused() {
     let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
     make_dir(&fixture.places.programs).unwrap();
     fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
     let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
@@ -1259,5 +1126,5 @@ fn a_program_folder_others_can_write_is_refused() {
         assert_eq!(failure.status(), status::FAILED, "{failure}");
         assert!(failure.to_string().contains("other accounts"), "{failure}");
     }
-    fixture.assert_bundle("0.2.0");
+    assert!(fixture.applications().is_empty());
 }

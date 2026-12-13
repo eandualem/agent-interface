@@ -5,7 +5,7 @@ mod restoration_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use agent_interface_core::{Layout, Workspace};
+use agent_interface_model::{Layout, Workspace};
 use agent_interface_roster::profiles::Connection;
 
 use super::{Browser, agent_status, profile_picker};
@@ -39,7 +39,7 @@ struct Entry {
 }
 
 pub(super) enum Route<'a> {
-    /// A workspace without a profile: no Agent Backbone; it holds terminals.
+    /// A workspace without a profile: no Agent Interface Core; it holds terminals.
     Standalone,
     Bound(&'a Connection),
     Unavailable,
@@ -424,7 +424,7 @@ impl Browser {
     /// Why the selected workspace has no connection. `None` while still connecting.
     pub(super) fn profile_failure(&self) -> Option<SharedString> {
         if matches!(self.profile_client, Some(Err(_))) {
-            return Some("Agent Backbone could not be found on this computer.".into());
+            return Some("Agent Interface Core could not be found on this computer.".into());
         }
         let space = self.layout.as_ref()?.model().workspace()?;
         self.workspace_profiles
@@ -470,7 +470,7 @@ impl Browser {
                 | Open::Shell { profile_id, .. } => profile_id.clone(),
             };
             let profile = client.show(&profile_id, &live).map_err(|_| unavailable)?;
-            // Agent Backbone serves no profile locked without Pro.
+            // Agent Interface Core serves no profile locked without Pro.
             if profile.item().state == agent_interface_roster::profiles::State::Locked {
                 return Err(agent_interface_roster::pro::Feature::InactiveProfile.needs_pro());
             }
@@ -530,7 +530,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn keyboard_pane(&self) -> Option<&agent_interface_core::Leaf> {
+    pub(super) fn keyboard_pane(&self) -> Option<&agent_interface_model::Leaf> {
         if self.profile_content_unavailable() {
             return None;
         }
@@ -881,10 +881,10 @@ impl Browser {
         let Ok(client) = client else {
             if change.is_some() {
                 self.save_notice =
-                    Some("Agent Backbone could not be found on this computer.".into());
+                    Some("Agent Interface Core could not be found on this computer.".into());
                 return;
             }
-            // Without Agent Backbone the name is typed in place, as it always was.
+            // Without Agent Interface Core the name is typed in place, as it always was.
             self.begin_workspace(window, cx);
             return;
         };
@@ -1093,7 +1093,7 @@ impl Browser {
     fn propose_binding(
         &mut self,
         base: agent_interface_store::Document,
-        mut proposed: agent_interface_core::Layout,
+        mut proposed: agent_interface_model::Layout,
         item: agent_interface_roster::profiles::Item,
         connection: Connection,
         name: &str,
@@ -1639,7 +1639,7 @@ mod tests {
         );
 
         // Switching the workspace to a profile without a connection makes it unavailable
-        // and hides keyboard_pane; profile_failure reports missing Backbone client first.
+        // and hides keyboard_pane; profile_failure reports missing Core client first.
         browser.layout.as_mut().unwrap().model_mut().workspaces[0].profile_id =
             Some("profile-a".into());
         assert!(browser.profile_content_unavailable());

@@ -22,12 +22,12 @@ pub struct Secret {
     pub name: String,
     /// Whether it has a value.
     pub set: bool,
-    /// Why what reads it cannot use it, when Backbone reports a reason.
+    /// Why what reads it cannot use it, when Core reports a reason.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub problem: Option<Problem>,
 }
 
-/// Why a secret cannot be used, as Backbone reports it on that secret, such
+/// Why a secret cannot be used, as Core reports it on that secret, such
 /// as a token GitHub refused, or none stored while an agent acts as the
 /// owner's account.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

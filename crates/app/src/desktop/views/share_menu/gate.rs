@@ -77,7 +77,7 @@ impl ShareMenu {
         cx.notify();
     }
 
-    /// Agent Backbone refused a share for want of Pro, which the plan read
+    /// Agent Interface Core refused a share for want of Pro, which the plan read
     /// had not said: it is held, and the menu opens on the card.
     pub(super) fn refused_for_pro(&mut self, cx: &mut Context<Self>) {
         let gate = self.share_gate(cx);
@@ -235,7 +235,7 @@ fn hook(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::tests::{FakeBackbone, write_test_script};
+    use crate::desktop::tests::{FakeCore, write_test_script};
 
     #[gpui::test]
     fn without_pro_sharing_offers_pro_and_opens_on_the_next_step_once_signed_in(
@@ -256,11 +256,11 @@ mod tests {
              \x20 *) exit 1 ;;\nesac\n"
         );
         let client = crate::profiles::Client::for_test(
-            write_test_script(dir.path(), "backbone", &script),
+            write_test_script(dir.path(), "core", &script),
             dir.path().to_path_buf(),
             vec![("PATH".into(), "/usr/bin:/bin".into())],
         );
-        let server = FakeBackbone::start("share-pro");
+        let server = FakeCore::start("share-pro");
         let (menu, cx) = cx.add_window_view(|_, cx| {
             pro::use_session(client, cx);
             let mut menu = ShareMenu::new(server.connection());

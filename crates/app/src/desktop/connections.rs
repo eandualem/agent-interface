@@ -4,7 +4,7 @@ use super::{
     Browser, Selection, creation_origin, peer_inbox, peer_inbox::Summary, views::peer_rows::Badge,
     workspace_profiles::Route,
 };
-use agent_interface_core::{Layout, View, ViewKind, Workspace};
+use agent_interface_model::{Layout, View, ViewKind, Workspace};
 use agent_interface_roster::profiles::ConnectionKey;
 use gpui::{App, AppContext, Context, Entity, Global, WeakEntity, Window};
 use std::{collections::HashMap, time::Duration};

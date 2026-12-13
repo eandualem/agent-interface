@@ -140,7 +140,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             wm = subprocess.Popen(['xfwm4', '--compositor=on', '--sm-client-disable'],
                                   env=env, stdout=wm_log, stderr=subprocess.STDOUT)
             wait_for(lambda: '_GTK_FRAME_EXTENTS' in command('xprop', '-root', '_NET_SUPPORTED'), 'window manager')
-            app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface'), '--data-dir', str(library)],
+            app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface-desktop'), '--data-dir', str(library)],
                                    env=env, stdout=app_log, stderr=subprocess.STDOUT)
             window = wait_for(lambda: command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid), check=False),
                               'app window').splitlines()[0]
@@ -224,7 +224,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 # An inherited escape hatch must fail closed in the native UI.
                 env['WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS'] = '1'
                 window = None
-                app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface'), '--data-dir', str(library)],
+                app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface-desktop'), '--data-dir', str(library)],
                                        env=env, stdout=app_log, stderr=subprocess.STDOUT)
                 window = wait_for(lambda: command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid), check=False),
                                   'override-check window').splitlines()[0]

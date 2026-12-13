@@ -577,7 +577,7 @@ impl Pane {
         let from = format!("From {profile}. They see it the next time they open Connections.");
         let sent = match rules::underway(r, chrono::Utc::now(), today) {
             Some(underway) => StepLine {
-                // Coral only for a refusal; otherwise Agent Backbone is at it.
+                // Coral only for a refusal; otherwise Agent Interface Core is at it.
                 step: if underway.refused {
                     ui::Step::Waits
                 } else {
@@ -1076,7 +1076,7 @@ impl Pane {
             .when(!actions, |el| {
                 el.child(
                     ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("Sending is paused until Agent Backbone answers."),
+                        .child("Sending is paused until Agent Interface Core answers."),
                 )
             })
     }
@@ -1159,7 +1159,7 @@ impl Pane {
             .gap(px(t.space.s12));
         // An open form stays usable while only a read is in flight: the
         // service checks each change, and the next read reconciles it.
-        // The preview's records never wait on Agent Backbone.
+        // The preview's records never wait on Agent Interface Core.
         let settled = self.preview.is_some()
             || self.live.stream_ok
                 && !self.live.sending
@@ -1338,7 +1338,7 @@ fn ending(peer: &api::Peer, name: &str) -> Option<(&'static str, String)> {
             (
                 "The disconnect didn\u{2019}t go through",
                 format!(
-                    "Agent Backbone refused it ({}), so {name} may not learn of it.",
+                    "Agent Interface Core refused it ({}), so {name} may not learn of it.",
                     failure.code
                 ),
             )

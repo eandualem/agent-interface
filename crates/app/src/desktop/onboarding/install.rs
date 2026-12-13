@@ -1,6 +1,6 @@
 //! What first run fixes: Git or tmux with the system's own installer and an
 //! agent tool with its official script, each on the person's click; and the
-//! agent service, which first run starts by itself with Agent Backbone's own
+//! agent service, which first run starts by itself with Agent Interface Core's own
 //! setup: it keeps a profile the computer has, or sets one up with this
 //! installation's login service. Every fix runs off the UI thread with a
 //! deadline, and a failure explains itself.
@@ -21,7 +21,7 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 /// How much of a failed command's output is kept to explain it.
 const TAIL: usize = 16 * 1024;
-/// Agent Backbone's own setup waits up to 30 s for its service; this leaves
+/// Agent Interface Core's own setup waits up to 30 s for its service; this leaves
 /// room for a slow first start.
 const SETUP_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How often one setup request is sent when what came of it isn't known.
@@ -112,15 +112,15 @@ pub fn tool(install: &str, path_env: &str) -> Outcome {
     ))
 }
 
-/// Set this computer up with Agent Backbone's own setup, `initialize`: it
+/// Set this computer up with Agent Interface Core's own setup, `initialize`: it
 /// keeps a profile the computer has, or makes the first one with the core
 /// starter and this installation's login service. The app restarts no
 /// service itself: it can't tell safely whose a login service is, and setup
 /// starts this installation's own. `request` is this run's request: it is
 /// kept while setup says the same request may follow, so Try again sends
 /// it again, and a new one is made otherwise.
-pub fn initialize_backbone(
-    backbone: &Path,
+pub fn initialize_core(
+    core: &Path,
     path_env: &str,
     request: &mut Option<String>,
     profile_name: &str,
@@ -130,7 +130,7 @@ pub fn initialize_backbone(
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
-    let result = initialize(backbone, path_env, &request_id, profile_name, reached);
+    let result = initialize(core, path_env, &request_id, profile_name, reached);
     if !result.as_ref().is_err_and(|stopped| stopped.again) {
         *request = None;
     }
@@ -157,7 +157,7 @@ struct Stopped {
 /// profile the person named.
 fn initialize_request(request_id: &str, profile_name: &str) -> serde_json::Value {
     serde_json::json!({
-        "schema_version": 3,
+        "schema_version": 4,
         "request_id": request_id,
         "action": "initialize",
         "profile_name": profile_name,
@@ -172,7 +172,7 @@ fn initialize_request(request_id: &str, profile_name: &str) -> serde_json::Value
 /// in setup's own words.
 /// The profile setup made or kept, as `data.profile` names it.
 fn initialize(
-    backbone: &Path,
+    core: &Path,
     path_env: &str,
     request_id: &str,
     profile_name: &str,
@@ -186,7 +186,7 @@ fn initialize(
     for _ in 0..SENDS {
         // What came of a send that ran out of time isn't known.
         let sent =
-            send(backbone, path_env, &request, request_id, deadline).map_err(|(said, ran)| {
+            send(core, path_env, &request, request_id, deadline).map_err(|(said, ran)| {
                 Stopped {
                     said,
                     again: reached || ran,
@@ -223,7 +223,8 @@ fn initialize(
     }
     // Lost every time: the same request finds out what came of it.
     Err(Stopped {
-        said: last.unwrap_or_else(|| "Agent Backbone's setup did not report a result.".into()),
+        said: last
+            .unwrap_or_else(|| "Agent Interface Core's setup did not report a result.".into()),
         again: true,
     })
 }
@@ -259,7 +260,7 @@ impl Answer {
     fn said(&self) -> String {
         let message = one_line(&self.message);
         format!(
-            "Agent Backbone's setup stopped: {}",
+            "Agent Interface Core's setup stopped: {}",
             if message.is_empty() {
                 &self.code
             } else {
@@ -269,11 +270,11 @@ impl Answer {
     }
 }
 
-/// Send `request` with `backbone setup --file F --jsonl` and read its
+/// Send `request` with `agent-interface setup --file F --jsonl` and read its
 /// answer. `None` when what it printed is not one. A failure says whether
 /// setup ran.
 fn send(
-    backbone: &Path,
+    core: &Path,
     path_env: &str,
     request: &str,
     request_id: &str,
@@ -286,7 +287,7 @@ fn send(
         .map_err(|_| local("Setup could not write its request."))?;
     let output =
         tempfile::tempfile().map_err(|_| local("Setup could not create a temporary file."))?;
-    let mut child = Command::new(backbone)
+    let mut child = Command::new(core)
         .args(["setup", "--file"])
         .arg(file.path())
         .arg("--jsonl")
@@ -301,7 +302,7 @@ fn send(
         .spawn()
         .map_err(|error| {
             (
-                format!("Agent Backbone's setup could not start: {error}."),
+                format!("Agent Interface Core's setup could not start: {error}."),
                 false,
             )
         })?;
@@ -313,7 +314,7 @@ fn send(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err((
-                    "Agent Backbone's setup took too long and was stopped.".into(),
+                    "Agent Interface Core's setup took too long and was stopped.".into(),
                     true,
                 ));
             }
@@ -380,7 +381,7 @@ fn answer(printed: &str, request_id: &str) -> Option<Answer> {
             return None;
         }
         let line: Line = serde_json::from_str(text).ok()?;
-        if line.schema_version != 3
+        if line.schema_version != 4
             || line.request_id != request_id
             || line.seq <= seq
             || line.seq > EVENT_LIMIT
@@ -547,7 +548,7 @@ mod tests {
     /// The request ID of the service's initialize fixture.
     const ID: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f70";
 
-    /// A fake `backbone`: it keeps each request it is given and prints the
+    /// A fake `agent-interface`: it keeps each request it is given and prints the
     /// next of `answers`, a result of `initialize` for [`ID`] each, or
     /// nothing for a lost answer, and exits as setup does for it.
     fn fake(answers: &[Option<(&str, &str, &str)>]) -> (tempfile::TempDir, PathBuf) {
@@ -575,7 +576,7 @@ mod tests {
             )
             .unwrap();
         }
-        let script = directory.path().join("backbone");
+        let script = directory.path().join("agent-interface");
         let root = directory.path().display();
         std::fs::write(
             &script,
@@ -599,7 +600,7 @@ mod tests {
                 Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
                     assert!(
                         Instant::now() < deadline,
-                        "the fake backbone stayed busy (ETXTBSY) for 5 s: {error}"
+                        "the fake core stayed busy (ETXTBSY) for 5 s: {error}"
                     );
                     std::thread::yield_now()
                 }
@@ -623,9 +624,9 @@ mod tests {
     #[test]
     fn an_answer_its_exit_contradicts_is_asked_for_again() {
         let initialized = Some(("completed", "initialized", "none"));
-        let (directory, backbone) = fake(&[initialized, initialized]);
+        let (directory, core) = fake(&[initialized, initialized]);
         std::fs::write(directory.path().join("exit-1"), "1").unwrap();
-        assert_eq!(run(&backbone, &mut Some(ID.into())), Ok(()));
+        assert_eq!(run(&core, &mut Some(ID.into())), Ok(()));
         assert_eq!(sent(&directory).len(), 2);
         let answer = |status: &str, code: &str| Answer {
             status: status.into(),
@@ -651,8 +652,8 @@ mod tests {
     }
 
     /// First run's setup of this computer, under the request `request` holds.
-    fn run(backbone: &Path, request: &mut Option<String>) -> Result<(), String> {
-        initialize_backbone(backbone, "/usr/bin:/bin", request, "Default").map(|_| ())
+    fn run(core: &Path, request: &mut Option<String>) -> Result<(), String> {
+        initialize_core(core, "/usr/bin:/bin", request, "Default").map(|_| ())
     }
 
     #[test]
@@ -666,28 +667,28 @@ mod tests {
             ("action_required", "outcome_unknown", "later"),
             ("paused", "new_code", "none"),
         ] {
-            let (directory, backbone) = fake(&[Some((status, code, retry))]);
-            let said = run(&backbone, &mut Some(ID.into())).unwrap_err();
+            let (directory, core) = fake(&[Some((status, code, retry))]);
+            let said = run(&core, &mut Some(ID.into())).unwrap_err();
             assert!(said.contains(&format!("the service says {code}")), "{said}");
             assert_eq!(sent(&directory).len(), 1, "{code}");
         }
         // Lost every time: sent a bounded number of times, then said so;
         // Try again asks with the same request.
-        let (directory, backbone) = fake(&[None, None, None]);
+        let (directory, core) = fake(&[None, None, None]);
         let mut request = Some(ID.to_owned());
         assert_eq!(
-            run(&backbone, &mut request),
-            Err("Agent Backbone's setup did not report a result.".into())
+            run(&core, &mut request),
+            Err("Agent Interface Core's setup did not report a result.".into())
         );
         assert_eq!(sent(&directory).len(), 3);
         assert_eq!(request.as_deref(), Some(ID));
         // Then setup that can't start keeps that request for the next Try.
-        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert!(run(Path::new("/nonexistent/agent-interface"), &mut request).is_err());
         assert_eq!(request.as_deref(), Some(ID));
         // Setup that never ran with a new request changed nothing: Try again
         // makes a new one.
         let mut request = None;
-        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert!(run(Path::new("/nonexistent/agent-interface"), &mut request).is_err());
         assert_eq!(request, None);
     }
 

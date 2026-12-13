@@ -1,4 +1,4 @@
-//! Durable Backbone document metadata and explicitly requested revision bodies.
+//! Durable Core document metadata and explicitly requested revision bodies.
 
 use std::sync::Arc;
 
@@ -10,16 +10,16 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 /// Maximum decoded UTF-8 document size, including inline assets.
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
 /// How long reading or publishing a Document waits. On a joined machine,
-/// Agent Backbone may take up to 90 s to carry a large one from the home.
+/// Agent Interface Core may take up to 90 s to carry a large one from the home.
 pub(crate) const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
 /// How long reading a page of the list waits.
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
 const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 /// Error wording shown when a document revision or its history is no longer
-/// available from Agent Backbone (HTTP 404 or empty revision list).
+/// available from Agent Interface Core (HTTP 404 or empty revision list).
 pub const DOCUMENT_NOT_FOUND: &str =
-    "This document revision is no longer available from Agent Backbone.";
+    "This document revision is no longer available from Agent Interface Core.";
 const NOT_FOUND: &str = DOCUMENT_NOT_FOUND;
 
 /// Server-owned identity and immutable publication metadata.
@@ -67,7 +67,7 @@ impl DocumentMetadata {
     }
 
     /// Whether this app can open it. A larger one is still listed, so a
-    /// limit raised by Agent Backbone never hides the rest of the list.
+    /// limit raised by Agent Interface Core never hides the rest of the list.
     pub fn openable(&self) -> bool {
         self.content_bytes <= DOCUMENT_HTML_LIMIT
     }
@@ -314,7 +314,7 @@ impl Newest {
 }
 
 /// Document `document_id`'s newest revision, from its history without
-/// HTML; `None` when Backbone has no such document.
+/// HTML; `None` when Core has no such document.
 pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<Newest>, &'static str> {
     if !crate::is_uuid(document_id) {
         return Err(UNREADABLE);

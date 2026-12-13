@@ -4,7 +4,7 @@
 fn diagnostics_run_without_terminal_or_library() {
     let directory = tempfile::tempdir().unwrap();
     for flag in ["--help", "--version", "--unknown"] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-interface"))
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-interface-desktop"))
             .arg(flag)
             .env_clear()
             .env("HOME", directory.path())
@@ -29,14 +29,14 @@ fn browser_without_a_display_exits_instead_of_polling_an_invisible_window() {
     // Opened from an agent's shell, the window starts once more without the
     // agent's session and then reaches the same check.
     for agent in [None, Some("agent")] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-interface"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-interface-desktop"));
         command
             .env_clear()
             .env("HOME", directory.path())
             .env("PATH", "")
             .stderr(Stdio::piped());
         if let Some(agent) = agent {
-            command.env("BACKBONE_AGENT", agent);
+            command.env("AGENT_INTERFACE_CORE_AGENT", agent);
         }
         let mut child = command.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

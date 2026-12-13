@@ -19,8 +19,8 @@ which one needs you, and read their answers and documents beside the work.
 
 ## One system for agent work
 
-Agent Interface and Agent Backbone
-work together. Agent Backbone turns agents across CLIs and projects into one team, with
+Agent Interface and Agent Interface Core
+work together. Agent Interface Core turns agents across CLIs and projects into one team, with
 names, safe messages, live state and continuity. Agent Interface is where you work
 with that team.
 
@@ -37,14 +37,14 @@ with that team.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
-Without Agent Backbone, Agent Interface is still a native workspace for tmux.
+Without Agent Interface Core, Agent Interface is still a native workspace for tmux.
 
 ```mermaid
 flowchart LR
   you([You]) --> app[Agent Interface]
   app -- terminals --> tmux[tmux]
-  app -- "team, answers, documents" --> backbone[Agent Backbone]
-  backbone -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode, Antigravity"]
+  app -- "team, answers, documents" --> core[Agent Interface Core]
+  core -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode, Antigravity"]
   tmux --- agents
 ```
 
@@ -55,9 +55,9 @@ On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites)
 
 **1. Install Agent Interface.** The installer downloads the compiled app from the
 [latest release](https://github.com/eandualem/agent-interface/releases) and checks
-its checksum. No Rust installation is required. It then installs Agent Backbone
+its checksum. No Rust installation is required. It then installs Agent Interface Core
 from its signed release, unless an earlier one is in the way or the release
-can't be downloaded; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
+can't be downloaded; see [connecting Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
@@ -66,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 **2. Open Agent Interface.** Accept the
 [Terms of Service](https://agentinterface.dev/terms/) and
 [Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
-Agent Backbone installed, native onboarding creates your first profile and
+Agent Interface Core installed, native onboarding creates your first profile and
 starts your first agent, its orchestrator (the agent's CLI may ask you to sign
 in). Without it, first run says so and **Continue with terminals** opens the
 workspace.
@@ -80,8 +80,8 @@ downloads, Windows 11 / WSL setup, updates and removal.
    running tmux session to attach it.
 2. Split the pane with **⌘D**, or **⌘⇧D** to split below (Ctrl+Shift+D and
    Ctrl+Shift+E on Linux).
-3. In a workspace with an Agent Backbone profile (see
-   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), open
+3. In a workspace with an Agent Interface Core profile (see
+   [Connect Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core)), open
    **Documents**, **Sheets**, an agent or **Connections** from an empty pane,
    or click **Decisions**, **Responses**, **Plans**, **Team** and the other
    quick views in the status row.
@@ -93,7 +93,7 @@ The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 ## Documentation
 
 - [User guide](docs/GUIDE.md): workspaces, sessions, agent views, answers and documents, shortcuts and libraries.
-- [Installation](docs/INSTALL.md): packages, prerequisites, Agent Backbone connection, updates and removal.
+- [Installation](docs/INSTALL.md): packages, prerequisites, Agent Interface Core connection, updates and removal.
 - [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.
 - [Themes](docs/THEMES.md): the theme file format and design tokens.
@@ -117,4 +117,4 @@ Agent Interface began as a Rust reimplementation of
 
 MIT. See [LICENSE](LICENSE).
 
-The Agent Backbone protocol contracts and fixtures under `crates/roster` are copied from Agent Backbone's `backbone-protocol` crate, MIT licensed, Copyright (c) 2026 the Agent Interface team.
+The Agent Interface Core protocol contracts and fixtures under `crates/roster` are copied from Agent Interface Core's `agent-interface-core-protocol` crate, MIT licensed, Copyright (c) 2026 the Agent Interface team.

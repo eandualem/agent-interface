@@ -1,4 +1,4 @@
-//! The system-webview boundary. No terminal, layout, storage or Backbone access.
+//! The system-webview boundary. No terminal, layout, storage or Core access.
 
 use gpui::{Bounds, Pixels, Window};
 

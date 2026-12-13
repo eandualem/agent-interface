@@ -381,7 +381,7 @@ impl Pane {
             .then(|| self.plan_card(new_id.as_deref(), window, cx))
             .flatten();
         let gated = offer.is_some() || plan.is_some();
-        // Opening what is already there needs no Agent Backbone.
+        // Opening what is already there needs no Agent Interface Core.
         let send = if valid && (actions || found.is_some()) {
             let send = self.live_button(
                 "live-submit",
@@ -450,7 +450,7 @@ impl Pane {
                         .into(),
                 ))
                 .when(!actions, |el| {
-                    el.child(meta("Sending is paused until Agent Backbone answers.".into()))
+                    el.child(meta("Sending is paused until Agent Interface Core answers.".into()))
                 }),
         };
         panel
@@ -873,7 +873,7 @@ impl Pane {
             }
         };
         let mut view = view.child(page).child(selection::events(cx));
-        // The preview's records never reach Agent Backbone; while updates
+        // The preview's records never reach Agent Interface Core; while updates
         // stop, or a read fails, the band says so.
         if preview {
             view = view.child(
@@ -897,7 +897,7 @@ impl Pane {
             // Not the person's failure: the band stays quiet.
             view = view.child(
                 band(
-                    "Agent Backbone isn\u{2019}t sending updates. Reconnecting…".into(),
+                    "Agent Interface Core isn\u{2019}t sending updates. Reconnecting…".into(),
                     true,
                     true,
                 )

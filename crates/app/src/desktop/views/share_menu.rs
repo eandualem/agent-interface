@@ -192,7 +192,7 @@ fn outcome(result: Result<(), AddError>) -> Outcome {
         // Every refusal of a share says why; a bare 404 is a service from
         // before shares, which has no route for them.
         Err(AddError::Connection(Error::Refused(404))) => Outcome::Refused(
-            "this Agent Backbone can\u{2019}t share Documents or Sheets yet".into(),
+            "this Agent Interface Core can\u{2019}t share Documents or Sheets yet".into(),
         ),
         Err(AddError::Connection(error)) if lost(&error) => Outcome::Unknown(failure(error)),
         Err(AddError::Connection(error)) => Outcome::Refused(failure(error)),

@@ -1,6 +1,6 @@
 //! Documents, Sheets and Responses the person pinned, kept beside the settings in
 //! `agent-interface/pins.json`. Pins belong to the profile the item came
-//! from and change nothing in Agent Backbone.
+//! from and change nothing in Agent Interface Core.
 //!
 //! A document's pin follows its stable `document_id`, through every
 //! revision, and keeps the metadata of its newest revision as last read, so
@@ -187,7 +187,7 @@ pub(super) fn keep_document(origin: &Identity, metadata: &DocumentMetadata, full
     }
 }
 
-/// Drop the pin of a document Backbone no longer has.
+/// Drop the pin of a document Core no longer has.
 pub(super) fn forget_document(origin: &Identity, document_id: &str, cx: &mut gpui::App) {
     if lock().documents.remove(&key(origin, document_id)).is_some() {
         changed(cx);

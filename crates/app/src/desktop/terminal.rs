@@ -14,7 +14,7 @@ use crate::{
     sessions,
     view::{Appearance, TerminalView},
 };
-use agent_interface_core::Leaf;
+use agent_interface_model::Leaf;
 use agent_interface_tmux::connection::SessionWindow;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*};
@@ -35,7 +35,7 @@ impl Target {
         self.leaf.attachment.as_ref()?.remote_profile.as_deref()
     }
 
-    fn profile_matches(&self, space: &agent_interface_core::Workspace) -> bool {
+    fn profile_matches(&self, space: &agent_interface_model::Workspace) -> bool {
         space.profile_id.as_deref()
             == self
                 .connection
@@ -81,7 +81,7 @@ impl Target {
     /// Remove this pane from whichever workspace of its profile holds it,
     /// keeping the workspace and tab in view; a pinned tab's last pane is
     /// emptied instead.
-    pub fn close_from(&self, layout: &mut agent_interface_core::Layout) -> bool {
+    pub fn close_from(&self, layout: &mut agent_interface_model::Layout) -> bool {
         let Some((space, tab)) = layout
             .workspaces
             .iter()
@@ -122,7 +122,7 @@ impl Target {
     }
 
     /// Clear only the pane contents the user acted on, in the selected tab.
-    pub fn detach_from(&self, layout: &mut agent_interface_core::Layout) -> bool {
+    pub fn detach_from(&self, layout: &mut agent_interface_model::Layout) -> bool {
         layout
             .workspace()
             .is_some_and(|space| self.profile_matches(space))
@@ -134,7 +134,7 @@ impl Target {
     }
 
     /// Whether `self` matches a pre-indexed `(workspace, leaf)` pair.
-    pub fn matches_entry(&self, workspace: &agent_interface_core::Workspace, leaf: &Leaf) -> bool {
+    pub fn matches_entry(&self, workspace: &agent_interface_model::Workspace, leaf: &Leaf) -> bool {
         self.profile_matches(workspace) && self.matches_leaf(leaf)
     }
 
@@ -545,7 +545,7 @@ impl LiveTerminal {
         }
     }
 
-    /// Ask Backbone once to resume or start this pane's agent. The saved
+    /// Ask Core once to resume or start this pane's agent. The saved
     /// attachment then connects through the automatic retry.
     fn launch_agent(&mut self, resume: bool, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.launching) else {
@@ -1568,7 +1568,7 @@ impl Render for LiveTerminal {
                         }),
                 )
                 .when(!remote && launching, |el| {
-                    el.child(line("Asking Agent Backbone…".into(), c.muted))
+                    el.child(line("Asking Agent Interface Core…".into(), c.muted))
                 })
                 .when_some(
                     self.launch_result.as_ref().filter(|_| !remote),
@@ -1639,7 +1639,7 @@ mod tests {
             );
         }
     }
-    use agent_interface_core::Attachment;
+    use agent_interface_model::Attachment;
     use agent_interface_term::Screen;
     use agent_interface_test_support::TmuxServer;
     use std::{
@@ -1688,7 +1688,7 @@ mod tests {
                 .collect(),
             Some(socket.clone()),
         );
-        let mut model = agent_interface_core::Layout::initial("/tmp".into());
+        let mut model = agent_interface_model::Layout::initial("/tmp".into());
         model.workspaces[0].profile_id = Some("profile-a".into());
         model.attach(Some(Attachment {
             remote_profile: None,
@@ -1739,7 +1739,7 @@ mod tests {
             ],
             Some(socket),
         );
-        let mut model = agent_interface_core::Layout::initial("/tmp".into());
+        let mut model = agent_interface_model::Layout::initial("/tmp".into());
         model.attach(Some(Attachment {
             remote_profile: None,
             session: "fixture".into(),

@@ -363,7 +363,7 @@ mod gpui_tests {
     use crate::desktop::{
         agent_status::LiveAgents,
         peer_inbox::Selection,
-        tests::{FakeBackbone, FakeReply},
+        tests::{FakeCore, FakeReply},
         views::peer_rows,
     };
 
@@ -373,7 +373,7 @@ mod gpui_tests {
         include_str!("../../../../roster/src/views/fixtures/sheet-description.json");
 
     struct Harness {
-        server: FakeBackbone,
+        server: FakeCore,
         agents: LiveAgents,
         window: gpui::WindowHandle<NewPane>,
         events: Rc<RefCell<Vec<NewPaneEvent>>>,
@@ -389,7 +389,7 @@ mod gpui_tests {
             // sheets; keeping parking allowed avoids advancing timers forever
             // during run_until_parked while still permitting cross-thread wakes.
             cx.executor().allow_parking();
-            let server = FakeBackbone::start(label);
+            let server = FakeCore::start(label);
             let doc_value: serde_json::Value = serde_json::from_str(DOCUMENT_FIXTURE).unwrap();
             let mut other_doc = doc_value.clone();
             other_doc["id"] = serde_json::json!(40);

@@ -7,7 +7,7 @@
 //! [`super::quick`] (Access is dropped on hide so its browser stream stays
 //! closed). Each view polls its data on an I/O worker only while visible
 //! (`source::Source`) and draws its data in its own module from the shared
-//! pieces in `components`, following the design boards. Backbone supplies
+//! pieces in `components`, following the design boards. Core supplies
 //! record reads; a separate native composer sends explicit feedback.
 
 use std::{
@@ -20,7 +20,7 @@ use std::{
 
 mod bound_agent;
 
-use agent_interface_core::{AgentSection, View, ViewKind};
+use agent_interface_model::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -83,7 +83,7 @@ mod skills;
 pub(super) mod source;
 mod team;
 #[cfg(test)]
-mod test_backbone;
+mod test_core;
 mod usage;
 
 /// How many of the newest responses on `page`, read through `identity`'s
@@ -156,7 +156,7 @@ pub(super) enum ViewEvent {
     RunView(String),
     /// An embedded document received a pointer press; select its owning pane.
     Focus,
-    /// Show a browser Agent Backbone runs in a Browser pane.
+    /// Show a browser Agent Interface Core runs in a Browser pane.
     WatchBrowser(WatchBrowser),
     /// Leave the view: its pane returns to the new-pane chooser.
     Leave,
@@ -170,7 +170,7 @@ pub(super) enum ViewEvent {
     Decide(Option<String>),
 }
 
-/// A browser Agent Backbone runs, to watch through the DevTools endpoint it
+/// A browser Agent Interface Core runs, to watch through the DevTools endpoint it
 /// gives the owner.
 #[derive(Clone, Debug)]
 pub(super) struct WatchBrowser {
@@ -253,7 +253,7 @@ pub(super) enum Shown {
 
 /// A section of the workspace pane a new pane opens on, which the pane saves
 /// as its feed.
-pub(super) use agent_interface_core::Feed as Section;
+pub(super) use agent_interface_model::Feed as Section;
 
 /// What a workspace view shows first: one of its sections, or what a link
 /// names open in its own.
@@ -271,7 +271,7 @@ pub(super) enum Target {
     /// A policy, by its listed path. In Policies, a catalog policy's text is read
     /// from its snapshot, an amendment's is read when it is opened, and the base
     /// or setup brief shows its listed text; an agent's brief shows the text
-    /// Backbone listed in it.
+    /// Core listed in it.
     Policy(String),
 }
 
@@ -390,7 +390,7 @@ pub(super) struct ViewPane {
     conversations: conversation::RetainedConversations,
     /// The open record's conversation, for its reader to place.
     conversation: Option<Entity<conversation::Conversation>>,
-    /// Whether this pane is visible; its conversations read Backbone only then.
+    /// Whether this pane is visible; its conversations read Core only then.
     visible: Rc<Cell<bool>>,
     documents: documents::State,
     sheets: Option<Entity<sheets::Sheets>>,
@@ -1342,7 +1342,7 @@ impl ViewPane {
                 }));
             pane.find = Some(field);
         }
-        // Backbone collects usage about once a minute, and a library gathers
+        // Core collects usage about once a minute, and a library gathers
         // many agents' previews and changes rarely; everything else is live.
         let every = Duration::from_secs(match pane.view.kind {
             ViewKind::Usage => 15,
@@ -1623,7 +1623,7 @@ impl ViewPane {
         self.refetch(true, cx);
     }
 
-    /// Plans read Backbone only while their section is selected.
+    /// Plans read Core only while their section is selected.
     fn plans_shown(&self, shown: bool, cx: &mut Context<Self>) {
         if let Some(plans) = &self.plans {
             plans.update(cx, |plans, cx| plans.set_shown(shown, cx));
@@ -1895,7 +1895,7 @@ impl ViewPane {
 
     /// Open `target` in the reader. A skill's SKILL.md and a catalog policy's
     /// text are read from their snapshots off the UI thread, and so is an
-    /// amendment's text in Policies; any other policy shows the text Backbone
+    /// amendment's text in Policies; any other policy shows the text Core
     /// listed with it.
     fn open(&mut self, target: Target, cx: &mut Context<Self>) {
         if let Target::Policy(path) = &target
@@ -2182,7 +2182,7 @@ impl ViewPane {
 
     /// Delete the open policy, or restore its default, off the UI thread.
     /// A retired policy closes; a restored one shows the default text
-    /// Backbone answered with. The list is read again either way.
+    /// Core answered with. The list is read again either way.
     fn remove_policy(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
@@ -2244,7 +2244,7 @@ impl ViewPane {
                             None => {}
                         }
                     }
-                    // The reply's text is the default, shown as Backbone
+                    // The reply's text is the default, shown as Core
                     // sent it; the snapshot it recorded anchors the
                     // discussion once read.
                     Ok(agent_interface_roster::library_snapshots::Deleted::Restored(text)) => {
@@ -2276,7 +2276,7 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Read the restored policy's latest snapshot, which Backbone recorded
+    /// Read the restored policy's latest snapshot, which Core recorded
     /// before it answered, for its discussion; take it only when it holds
     /// the default `text` the reader shows.
     fn anchor_restored(&mut self, text: String, cx: &mut Context<Self>) {
@@ -2805,7 +2805,7 @@ impl ViewPane {
             };
             self.conversation = Some(conversation);
         }
-        // Only the shown conversation reads Backbone.
+        // Only the shown conversation reads Core.
         if previous != self.conversation {
             for (conversation, active) in [(previous, false), (self.conversation.clone(), true)] {
                 if let Some(conversation) = conversation {
@@ -2840,7 +2840,7 @@ impl ViewPane {
                             ),
                             None => ui::empty_state(
                                 ui::empty_tile(about.icon, c.selected, c.muted),
-                                "Reading Agent Backbone…",
+                                "Reading Agent Interface Core…",
                                 "",
                             ),
                         };
@@ -3073,7 +3073,7 @@ fn read_keeping(
 
 /// A view's read that could not be made, unlike a refusal, which keeps
 /// [`views::UNAVAILABLE`].
-const NOT_ANSWERING: &str = "Agent Backbone is not answering.";
+const NOT_ANSWERING: &str = "Agent Interface Core is not answering.";
 
 /// What a view says over the last data it read when a newer read failed.
 fn stale_banner(error: &str, read_at: Option<std::time::Instant>) -> String {
@@ -3159,7 +3159,7 @@ mod tests {
 
     #[gpui::test]
     fn escape_in_reports_agent_search_always_returns_focus(cx: &mut gpui::TestAppContext) {
-        let mut harness = test_backbone::BoundViewHarness::open(
+        let mut harness = test_core::BoundViewHarness::open(
             "reports-search-escape",
             View::of(ViewKind::Reports),
             |_| {},

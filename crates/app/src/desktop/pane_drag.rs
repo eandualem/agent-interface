@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use agent_interface_core::{Direction, Layout, Node};
+use agent_interface_model::{Direction, Layout, Node};
 use agent_interface_store::Document;
 use gpui::{Bounds, Context, Pixels, Point, Window};
 
@@ -426,7 +426,7 @@ impl Browser {
 
     /// The panes the content area draws: the selected tab's, and a pane
     /// carried into it from another tab.
-    pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_core::Leaf> {
+    pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_model::Leaf> {
         // A draft's panes stand in place of the selected tab's.
         let mut leaves: Vec<_> = self
             .draft_tree()

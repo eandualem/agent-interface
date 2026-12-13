@@ -58,10 +58,10 @@ which nextest does not run.
 
 Scenario tests in `crates/app/src/desktop/scenarios/` follow a person through
 the real main window across several parts at once: the library on disk, tmux
-on private test servers, the terminal screen, and Agent Backbone's protocol
-through the shared fake Agent Backbone in `desktop/tests.rs`. Run only them with
+on private test servers, the terminal screen, and Agent Interface Core's protocol
+through the shared fake Agent Interface Core in `desktop/tests.rs`. Run only them with
 `cargo nextest run -E 'test(/scenarios::/)'`. A new scenario crosses at least
-two of those parts and checks what a person sees or what tmux and Agent Backbone
+two of those parts and checks what a person sees or what tmux and Agent Interface Core
 receive.
 
 The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
@@ -270,7 +270,7 @@ its digest differs, so `gh attestation verify` rejects it.
 
 The installer downloads the app from the repository's latest release, the one
 `releases/latest` points to. Mark each app release as the latest, and never
-an Agent Backbone release (`backbone-vX.Y.Z` or `backbone-latest`): the
+an Agent Interface Core release (`core-vX.Y.Z` or `core-latest`): the
 installer would then look for the app's archives in it and fail.
 
 Installer regression checks use inert payloads and temporary home directories:

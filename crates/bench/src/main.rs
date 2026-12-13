@@ -110,7 +110,7 @@ usage: agent-interface-bench agent-output [options]
 usage: agent-interface-bench document --out FILE [--bytes N] [--seed N] [options]
   a self-contained HTML Document of exactly N bytes (default 4193280; up to
   33554432 for served Documents) with tables, code and inline PNG images
-  --json-blocks N     embed N tagged <pre data-backbone-json=\"1\"> blocks (0)
+  --json-blocks N     embed N tagged <pre data-agent-interface-json=\"1\"> blocks (0)
   --json-bytes N      target bytes per tagged JSON block (65536)
   --plain-images      wrap inline images in <div> instead of <figure>
 
@@ -133,7 +133,7 @@ usage: agent-interface-bench stress run --root DIR [options]
   --sheets N (0)      Sheets served, a 10,000 x 256 workbook with two revisions
                       first; --sheet-case NAME moves one bound below, at or
                       above the app's limit (BENCHMARKING.md)
-  --protocol 1|2      the Agent Backbone protocol the served profile speaks (2)
+  --protocol 1|2      the Agent Interface Core protocol the served profile speaks (2)
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards
                       allow, at most --opencode-max N

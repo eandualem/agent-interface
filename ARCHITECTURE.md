@@ -15,9 +15,9 @@ An empty leaf starts no shell.
 An ordinary shell that is zsh, bash or fish also defines `claude`, `codex`,
 `opencode` and `agy` as shell functions, loaded after the person's own start-up files from
 `shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
-asks whether to start an Agent Backbone agent (`backbone agent start`) instead of an
-unmanaged session; inside an agent's session (`BACKBONE_AGENT`), from a script
-or pipe, or without the `backbone` program, it runs the program as typed. A
+asks whether to start an Agent Interface Core agent (`agent-interface agent start`) instead of an
+unmanaged session; inside an agent's session (`AGENT_INTERFACE_CORE_AGENT`), from a script
+or pipe, or without the `agent-interface` program, it runs the program as typed. A
 function of the same name from the person's own files is left in place. zsh
 reads the files through `ZDOTDIR`, which they unset again so the person's own
 files come from their home or the `ZDOTDIR` their `~/.zshenv` sets, and
@@ -29,7 +29,7 @@ files as `bash -l` would, because macOS's bash 3.2 ignores `ENV` in POSIX mode.
 The shell then reports itself as not a login shell and does not read
 `~/.bash_logout`, and where bash was built to read `/etc/bash.bashrc`, as on
 Debian and Ubuntu, that file runs a second time from `/etc/profile`. Other
-shells start unchanged. Profile workspaces' shells belong to the Backbone
+shells start unchanged. Profile workspaces' shells belong to the Agent Interface Core
 service.
 
 Local terminals connect on first display and retain their control-mode clients (`tmux -C`)
@@ -57,7 +57,7 @@ and the verified profile's local machine ID to select the transport. The layout
 retains the agent name and profile ID. On restore, the client verifies the selected
 service instance. The profile home resolves the agent's current machine.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
-HTTP request to `backbone-terminal-v1`. The service grants watch or type access.
+HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
 A reader decodes bounded newline-delimited JSON frames and preserves output bytes
 across frame boundaries. A separate worker owns one Ghostty engine and publishes
 screen updates to the same native grid used for local terminals.
@@ -78,12 +78,12 @@ refusal or ended stream leaves the reason and an explicit reopen action in the p
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
-| `roster` | Agent Backbone profile discovery and handshake, roster and SSE streaming, remote terminals, pane views, conversations, sheets, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane views, conversations, sheets, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
-| `install` | The installer's `backbone-install` commands: verify an Agent Backbone release and put Backbone in place; no app state |
-| `release` | Vendored from Agent Backbone: verifies a Backbone release's signed manifest, version and archive digest |
+| `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
+| `release` | Vendored from Agent Interface Core: verifies a Agent Interface Core release's signed manifest, version and archive digest |
 
 `app` connects the product crates. `store` also depends on `core`, and
 `install` on `release`; the other product libraries do not depend on one
@@ -173,7 +173,7 @@ refresh immediately on reveal, while a pane awaiting a deferred idle-resize
 capture updates once its capture finishes. The set-aside update is dropped once
 a fresh one is made; if the client exits first, it is handed over as the
 newest frame there is. A stopped
-Backbone agent's pane can ask Backbone to start or resume it (one authenticated
+Agent Interface Core agent's pane can ask Agent Interface Core to start or resume it (one authenticated
 local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
 agent's own restart from the roster list, and reads
@@ -188,20 +188,20 @@ client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
 When the desktop mode starts with one of an agent session's own markers,
-`BACKBONE_AGENT`, `BACKBONE_SOCKET`, `BACKBONE_STATE_DIR`,
-`BACKBONE_REGISTRATION_ID` or `BACKBONE_LAUNCH_ID`, it replaces itself with
+`AGENT_INTERFACE_CORE_AGENT`, `AGENT_INTERFACE_CORE_SOCKET`, `AGENT_INTERFACE_CORE_STATE_DIR`,
+`AGENT_INTERFACE_CORE_REGISTRATION_ID` or `AGENT_INTERFACE_CORE_LAUNCH_ID`, it replaces itself with
 the same program and arguments without the agent's session: every
-`BACKBONE_*` variable other than `BACKBONE_DIR`, `TMUX`,
+`AGENT_INTERFACE_CORE_*` variable other than `AGENT_INTERFACE_CORE_DIR`, `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
 `SSH_AUTH_SOCK`, `SSH_ASKPASS`, a profile's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `AGENT_BROWSER_*`.
-Otherwise the `backbone` program, Git, `agent-browser` and the login-shell
+Otherwise the `agent-interface` program, Git, `agent-browser` and the login-shell
 probe would see that agent's restricted identity and accounts, new shells
 would reach the agent's SSH keys, and attaching would use the agent's tmux
 server.
-`BACKBONE_DIR` and `TMUX_TMPDIR` stay, so a private test instance still uses
-its own Backbone and tmux server. A launch from the person's own shell, even
-one setting `BACKBONE_DATA_DIR` or `BACKBONE_PROFILE_ID`, and the
+`AGENT_INTERFACE_CORE_DIR` and `TMUX_TMPDIR` stay, so a private test instance still uses
+its own Agent Interface Core and tmux server. A launch from the person's own shell, even
+one setting `AGENT_INTERFACE_CORE_DATA_DIR` or `AGENT_INTERFACE_CORE_PROFILE_ID`, and the
 command-line modes, keep their environment.
 
 Before attaching, the app reads the selected session’s layout and then its
@@ -390,37 +390,37 @@ pure function of time, redrawn every frame, ending on the app icon. Its clock st
 frame, so a slow first frame cannot eat the laugh.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
-`tmux_binary` resolver. Git and the Backbone CLI are looked up after the user's
+`tmux_binary` resolver. Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including
 OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
 order. The shell has an eight-second deadline; its output goes to a temporary
-file instead of a pipe, with positional reads limited to 256 KiB. Backbone
+file instead of a pipe, with positional reads limited to 256 KiB. Agent Interface Core
 counts as answering when the first profile it serves (after setup, the one
 setup named) lists, shows, connects and returns its roster; these reads change
 nothing. While waiting for the check, the app shows the icon and
 “Getting things ready…” above the workspace.
 
 Nothing is set up before the person names the first profile. Its Continue
-runs Agent Backbone's own setup, `backbone setup --file REQUEST --jsonl` with
-a schema-3 `initialize` request (`profile_name` as typed, `service: user` and
+runs Agent Interface Core's own setup, `agent-interface setup --file REQUEST --jsonl` with
+a schema-4 `initialize` request (`profile_name` as typed, `service: user` and
 the `core-v1` starter), which decides what the computer is: it keeps a profile
 the computer has (`existing_preserved`), or makes the first one with that name
 and the login service (`initialized`), starting this installation's own login
 service. First run goes on with the profile setup names in
 `data.profile.profile_id`, and never asks the service for another profile, as
 a second one needs Pro. The service is not named on screen unless the person
-opens Details, or no `backbone` command is installed. The
+opens Details, or no `agent-interface` command is installed. The
 app restarts no service itself: it can't tell safely whose a login service is,
 and setup starts this installation's. The request lives in memory for the run:
 after lost output, an answer its exit code contradicts, or `outcome_unknown` or
 `setup_failed` with `same_request`, the same request is sent again under the
 same ID, up to three sends. Any other answer is shown in setup's own words,
 such as how to start the service (`service_unavailable`, which names
-`backbone up --detach`) or PostgreSQL; when setup says the same request may
+`agent-interface up --detach`) or PostgreSQL; when setup says the same request may
 follow, Try again sends it again, else a new one; setup that never ran, such
-as a `backbone` that can't start, changed nothing, so Try again makes a new
+as a `agent-interface` that can't start, changed nothing, so Try again makes a new
 request. First run saves the profile setup named, with any Git name and
 email typed for it, before giving it 30 seconds to answer; Try again then
 waits for that profile again rather than sending setup another request. An
@@ -435,8 +435,8 @@ seconds. First run uses only the local list to find the saved ID. Once that
 list shows the ID is gone, first run asks for a name and sends `initialize`
 with the person's choice. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
-Details shows the reason and the service log location. Without a `backbone` command nothing has failed: "Agent
-Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
+Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
+Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
@@ -485,7 +485,7 @@ orchestrator switch starts on for a profile's first agent. The
 orchestrator starts as `orchestrator`, working in `~/Agents/orchestrator`, which setup creates
 (`create_directory`); a folder the person chooses must already exist. Its brief
 is the coordinating `orchestrator-v1` template or the person's own
-instructions. The orchestrator starts through setup's schema-3 `first_agent`
+instructions. The orchestrator starts through setup's schema-4 `first_agent`
 request, saved in the profile's setup journal before it runs and retried or
 cancelled as that saved request. While it starts, setup's steps show as one
 status line under the button, and as soon as setup says its CLI runs
@@ -497,16 +497,16 @@ that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
 Add agent starts the agent with `POST /api/agents/start` on the profile
-socket, carrying `x-backbone-request-id` (a UUIDv7) so a repeat after a lost
+socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
-`backbone runtimes --json`. When `GET /api/profile/machines` lists another
+`agent-interface runtimes --json`. When `GET /api/profile/machines` lists another
 machine, the form offers a Machine choice, this machine first and offline
 machines shown but not choosable. On another machine the agent works in a
 repository (`owner/name`, sent as `repo`) or a folder there (sent as `dir`),
 checked as text only and never made on this machine; the start names the
 machine by its full ID, and its tools come from
 `GET /api/profile/machines/{id}/runtimes`. A service without that route, or a
-machine whose Backbone is too old to list its tools (a 503 `unavailable`
+machine whose Agent Interface Core is too old to list its tools (a 503 `unavailable`
 naming that machine), starts the profile's default tool. No pane opens here
 for an agent on another machine: it appears in the panel with that machine's
 tag.
@@ -615,9 +615,9 @@ The Appearance picker keeps each readable theme’s resolved colours and light
 or dark type together. It refreshes those previews on opening Settings and
 after a theme is created, imported or saved, without re-reading files on paint.
 
-Agent Backbone is reached only through a profile the service serves. The
-`roster::profiles` adapter reads `backbone profiles list --json` and
-`backbone profiles show --json`: one entry per profile, tagged `serving`,
+Agent Interface Core is reached only through a profile the service serves. The
+`roster::profiles` adapter reads `agent-interface profiles list --json` and
+`agent-interface profiles show --json`: one entry per profile, tagged `serving`,
 `failed` or `inactive`; an entry in a state the app does not know is not
 offered. A serving entry names the profile's API and tmux sockets. The
 owner-only socket is the credential, so no key is read or sent. The socket
@@ -626,33 +626,33 @@ owned by that user with mode 0700, and the connected peer's UID must match
 before any HTTP is sent. This authenticates the OS account, not an individual
 process within that account.
 There is no TCP fallback. Every request for a profile carries
-`X-Backbone-Profile-ID`, and a request that changes a record may carry
-`X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
+`X-Agent-Interface-Profile-ID`, and a request that changes a record may carry
+`X-Agent-Interface-Request-ID`, so a repeat after a lost reply gets the first
 result. A repeat counts only from the same caller, with the same method,
 target (query included) and body, and only for seven days after the ID's own time, so a retry resends
-the request unchanged. The app speaks Backbone protocol 2, in which this
+the request unchanged. The app speaks Agent Interface Core protocol 2, in which this
 header is the only place for a request ID: a request body never carries one.
 A profile served under another protocol version is refused as unsupported.
 Conversation messages, redelivery, sheet feedback and Document publication
 send a UUIDv7 here. Adding the same document again within six days reuses the
-ID of a recent publication that Backbone took or did not answer, so a lost
+ID of a recent publication that Agent Interface Core took or did not answer, so a lost
 reply cannot publish it twice. While one pane is adding a document, adding
 the same one from another pane is refused, since its ID is kept only once
-the first reply is in. When Backbone answers `409 request_conflict`,
+the first reply is in. When Agent Interface Core answers `409 request_conflict`,
 the ID was already used for a different request and nothing changed: a
 conversation message shows as not sent and takes a new ID for its next send,
 and a document addition starts a new request. A failed entry keeps the service's
 `reason`, a sentence for a person that the workspace shows as given.
 
 Connecting first reads the service's `GET /health`, which names no profile,
-and compares its `version` with `MINIMUM_BACKBONE` in `roster::profiles`, the
-lowest Agent Backbone the app works with, by semantic-version precedence. An
+and compares its `version` with `MINIMUM_CORE` in `roster::profiles`, the
+lowest Agent Interface Core the app works with, by semantic-version precedence. An
 older service, including a pre-release of the minimum, is refused with both
-versions and a request to run `backbone upgrade`; a missing or unreadable
+versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.0: Agent Backbone and Agent
+treated as compatible. The minimum is 0.5.0: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
-Backbone of its own release or newer.
+Interface Core of its own release or newer.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
@@ -663,7 +663,7 @@ profile ID. A create checkpoint records the profile and machine IDs. The shell r
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
 refresh must not present an old agent state as current. The core does not
-depend on Backbone. The `roster::views` adapter reads and decodes view data;
+depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes. `roster::profiles::access`
 reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
@@ -678,7 +678,7 @@ a revocation by grant ID, a capability, the target scope, confinement and its
 skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
 edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
-list omits: Backbone's sentence for each capability and the mode's warning.
+list omits: Core's sentence for each capability and the mode's warning.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
@@ -707,12 +707,12 @@ without marking the record incomplete, and a transport timeout reports that the
 change may not have been made without marking the record incomplete). A record that changed underneath
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
-agent). One function turns Backbone's refusal codes (`outside_authority` with
+agent). One function turns Core's refusal codes (`outside_authority` with
 its reason, `outside_workspace_root`, `invalid_request`, `secret_exists`,
 `machine_not_found`, `machine_unreachable`, `mode_incompatible`, a stale
-revision) into sentences; any other refusal shows Backbone's message. A secret's value is wiped from the
+revision) into sentences; any other refusal shows Core's message. A secret's value is wiped from the
 form once sent. `roster::profiles::browsers` reads and
-changes Backbone's named browsers (separate Chrome profiles the owner signs in
+changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows their `browser.changed` events, with `agent.access` and `resync`, on the push
@@ -721,14 +721,14 @@ column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
-drawn from as `expected_revision`. Backbone refuses a change to limits that
+drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a notice,
 naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. The pane applies each reply as Backbone returns
-it and reads again; it never changes anything ahead of Backbone's answer, leaves
-authority checks to Backbone rather than client-side role filters, renders
-Backbone-reported machine names or IDs instead of synthetic local host labels,
+leaves those limits waiting for a fresh read. The pane applies each reply as Agent Interface Core returns
+it and reads again; it never changes anything ahead of Core's answer, leaves
+authority checks to Agent Interface Core rather than client-side role filters, renders
+Core-reported machine names or IDs instead of synthetic local host labels,
 preserves failed form drafts with inline refusals until confirmed success, and
 fails closed across the whole access record when the record is incomplete, uses
 an unsupported schema version, has an unknown confinement mode or omits a
@@ -1048,7 +1048,7 @@ both team and agent views, and a brief past that limit ends the read. Excessive 
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
 The Activity timeline draws the last hour from `/api/agents/states`, the
-states Backbone observed. It reads from six hours before the hour, so a state
+states Agent Interface Core observed. It reads from six hours before the hour, so a state
 that began within those six hours is drawn from the hour's start; an older
 one is not known. It follows the `before_id` cursor for up to four pages of
 500, says so when that limit leaves the oldest observations unread, and stops
@@ -1180,7 +1180,7 @@ over a note. A note dragged from the list (a `NoteDrag`) onto an agent
 row in the Agents section is sent by `roster::feedback::tell` as
 `POST /api/messages` from `agent-interface-app` to that agent of the shown
 workspace's profile, the route feedback on a record already uses, so no
-Backbone contract changes. An accepted message marks the note sent to that
+Agent Interface Core contract changes. An accepted message marks the note sent to that
 agent, even when its window has closed; a refused or uncertain one is said
 under the list until the pad says something else, and the note is left as it
 was. Only the dragging window's agent rows take a note, and only where the
@@ -1223,7 +1223,7 @@ Workspace pane saved with a feed this version does not know, or none, opens as
 an empty pane rather than failing; a feed on another kind of view is ignored,
 and earlier versions ignore the key.
 
-Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
+Waiting on You reads Agent Interface Core's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
 `GET /api/decisions` for the open queue, whole, and
 `GET /api/decisions?state=closed` for the history, a page at a time on the
@@ -1250,11 +1250,11 @@ queue drops them, and one reworded since holds its answer until the person
 takes it again. The queue and each receipt are read up to 32 MiB, since the
 queue comes whole; the history reads 20 at a time. The queue is polled like the other feeds rather than followed on
 the stream's `decisions.changed`. The protocol fixtures under
-`crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
+`crates/roster/src/views/fixtures` are Agent Interface Core's, copied to test the
 decoding against.
 
-Answers come from Backbone's read-only `/api/responses` feed. The app reads no
-progress reports: Agent Backbone no longer keeps them, nor conversations about a
+Answers come from Core's read-only `/api/responses` feed. The app reads no
+progress reports: Agent Interface Core no longer keeps them, nor conversations about a
 report or a plan. Older Interactions records may still link to them (relation
 `from_report`, a record target of kind `report`, or a conversation target
 naming `report` or `plan`); such a link, like any link in a message that
@@ -1338,7 +1338,7 @@ ordinary feedback, without signed owner-confirmation provenance. The existing
 name-based API cannot make source lookup and recipient routing atomic. Each
 message is sent once; a refused message can be retried, and an unknown delivery
 is marked without automatic resubmission. That is the path for a record
-Backbone keeps no conversation for.
+Agent Interface Core keeps no conversation for.
 
 Otherwise `roster::conversations` reads and writes the record's conversation (`/api/conversations/{kind}/{id}`). A record names its
 conversation: a document by its stable document ID, an answer by the root of
@@ -1348,13 +1348,13 @@ Only the conversation shown in a visible pane polls, every 5 seconds while
 open and every 25 while closed, and re-reads the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
-Backbone first answers, a message waits rather than choosing a path, and a
+Agent Interface Core first answers, a message waits rather than choosing a path, and a
 retry always takes the path the message first took. Each message carries a
-client request ID in its `X-Backbone-Request-ID` header, so a send whose
+client request ID in its `X-Agent-Interface-Request-ID` header, so a send whose
 outcome is unknown is retried with the same ID and stored at most once. A
 stored message whose delivery failed is redelivered without a new entry. Each
 entry keeps its redelivery request ID while the outcome is unconfirmed.
-A refused replay shows Backbone's reason and retains the ID because the
+A refused replay shows Core's reason and retains the ID because the
 earlier attempt may have been queued. A refusal on the first attempt or a
 request conflict lets the next click start a new request.
 Opening the panel reveals the newest messages; later arrivals follow only
@@ -1379,10 +1379,10 @@ retrying an uncertain conversation send. Images in a Document's conversation
 go up first (`POST …/attachments`, the raw bytes with their type, each at most
 10 MiB, 90 seconds per transfer), one at a time on the send's worker, and the
 message then names their IDs; an image kept without its answer is one no
-message names, which Backbone removes after a day. The view keeps each image's
+message names, which Agent Interface Core removes after a day. The view keeps each image's
 ID once kept, so a retry names it instead of sending it again, and uploads it
-again only when Backbone no longer knows it, under a new request ID; since
-Backbone answers a repeated request ID as it first did, that refusal means
+again only when Agent Interface Core no longer knows it, under a new request ID; since
+Agent Interface Core answers a repeated request ID as it first did, that refusal means
 nothing was stored, even after an unknown outcome. Send waits while
 images are read or an earlier message's images go up, and Retry while an
 earlier message's images go up, so messages keep their order. That wait is
@@ -1402,8 +1402,8 @@ WebP, converting other formats the `image` crate reads to PNG a few kilobytes at
 a time, so one too large to send stops being encoded once it is, and decodes every
 image itself, within dimension and memory limits, to one still frame of bounded
 size, turned upright as its orientation says: GPUI never decodes an image from a
-file or from Backbone. The full view is decoded when opened, read again from
-Backbone if stored, one read at a time with only the latest choice waiting, and
+file or from Agent Interface Core. The full view is decoded when opened, read again from
+Agent Interface Core if stored, one read at a time with only the latest choice waiting, and
 released from the window's atlas when closed or when
 focus moves elsewhere. While it covers the window, the desktop hides native
 pages as it does for popovers. Feedback verifies the author and
@@ -1445,11 +1445,11 @@ actions are wired separately.
 The app's `profiles::Client` discovery methods (`list`/`show`) invoke only the
 provider's local `profiles list/show` commands using an explicit executable and
 captured operator environment; other methods and controllers on that client
-also invoke `backbone pro`, `backbone runtimes`, `backbone profiles create`,
-and `backbone setup` under the same captured executable and environment. It
+also invoke `agent-interface pro`, `agent-interface runtimes`, `agent-interface profiles create`,
+and `agent-interface setup` under the same captured executable and environment. It
 preserves managed-agent identity so the provider's operator boundary still
 applies. Short-lived commands through `Client::output` (`profiles
-list/show`, `backbone pro` and `backbone runtimes`) use a nonblocking pipe to
+list/show`, `agent-interface pro` and `agent-interface runtimes`) use a nonblocking pipe to
 bound retained output and supply backpressure, with bounded duration and
 cancellation, and own a process group cleaned before reaping its leader so
 wrappers cannot leave background writers behind. `profiles create` and `setup`
@@ -1466,12 +1466,12 @@ error prose is dropped. These models execute no command and grant no content
 authority: a made profile still needs the authenticated identity handshake.
 Bound first-agent setup remains a separate contract.
 
-Durable Documents use Backbone's metadata-only `/api/documents` list and exact
-`/api/documents/{revision_id}` JSON reads. Backbone owns immutable revisions,
+Durable Documents use Core's metadata-only `/api/documents` list and exact
+`/api/documents/{revision_id}` JSON reads. Agent Interface Core owns immutable revisions,
 stable document and author identities, publication authorization and retention;
 Interface owns native selection, filtering and rendering. The list is latest
 per document, not per author. The list filters by agent itself, over its whole
-read; **More from** asks Backbone for one stable author's documents instead,
+read; **More from** asks Agent Interface Core for one stable author's documents instead,
 until **All agents** returns to everyone's. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
 like the answer feed; a body is read on an explicit request, on reveal if a
@@ -1483,18 +1483,18 @@ While a Document is open and its pane visible, the reader reads
 without HTML; it offers any newer revision it finds, refreshes mutable
 `author_name` and `agent_name` when the head matches the open revision, and
 surfaces missing-document (404) and binding-refusal banners even on periodic
-polls. Backbone has no change stream for Documents or Sheets, so these poll.
+polls. Agent Interface Core has no change stream for Documents or Sheets, so these poll.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
 response's first answer (its number and publish time); they change
-nothing in Backbone. A pinned document keeps its newest revision's metadata as
+nothing in Agent Interface Core. A pinned document keeps its newest revision's metadata as
 last read. After each read of the list's first page, each pinned document not on
 it is checked through the same metadata-only history, which brings the kept
 revision, time and author names up to date without reading HTML. The history
 lists no title or size, so those stay as last read until the document is on a
 page read or opened; a size too large to open is not carried to a newer
-revision, whose own is checked when it is read. A document Backbone answers
+revision, whose own is checked when it is read. A document Agent Interface Core answers
 404 for loses its pin. The Documents list reads up to five pages of 100
 documents on each poll, so search, agent chips and sorting work on the whole
 set rather than one page. **Older documents** reads the next five pages from
@@ -1521,7 +1521,7 @@ list that could not be written still names files that are there. Past the
 cap the oldest picture goes, any unpinned document's before a pinned one's,
 the new one among them: a document that is not pinned puts out no pinned
 one's picture. None larger than 4 MiB is kept. A picture is a copy of what was on screen: it
-is never sent to Backbone, and a card whose document has a newer revision
+is never sent to Agent Interface Core, and a card whose document has a newer revision
 keeps it with a note saying so. The list reads a file name from the list only
 when it is a plain picture name, so an edited list cannot point elsewhere.
 
@@ -1537,7 +1537,7 @@ keyed the same way, with sets for documents, workbooks and responses, plus kept
 metadata for archived documents. An archived
 document's metadata is kept with it, so one older than the documents the list
 reads is still listed under Archived and can be restored. Archiving is
-only ever the person's act, never age; it changes nothing in Backbone and
+only ever the person's act, never age; it changes nothing in Agent Interface Core and
 leaves the pin as it was, so a restored item returns where it was. The shared
 list model (`desktop::views::listing`) filters and sorts entries from both
 lists the same way: pinned cards are never filtered by the search, agent counts
@@ -1555,10 +1555,10 @@ Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, coveri
 JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
 HTML to the same isolated system-webview surface. Reading a document and
-publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
+publishing one wait up to 95 seconds, since on a joined machine Agent Interface Core
 may take up to 90 seconds to carry a large one from the home; the list waits
 the usual 15. A listed document larger than the app's limit stays in the list,
-so a limit Agent Backbone raises later never hides the rest of a page; it is
+so a limit Agent Interface Core raises later never hides the rest of a page; it is
 not read, and the reader says to update the app. A revision learned to be too
 large only by reading it, such as a pinned document's newer revision, keeps
 its metadata, checked as strictly as an openable one's, and drops only its
@@ -1566,9 +1566,9 @@ HTML: the reader shows its size and revision links, its pin keeps the size,
 and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog.
 
 A Document carries no code of its own. To show a change or a passage of code
-it holds a pointer to Git: `<figure data-backbone-diff="1" data-repo="owner/name"
+it holds a pointer to Git: `<figure data-agent-interface-diff="1" data-repo="owner/name"
 data-base="…" data-head="…" data-paths='["src/a.rs"]'>` for `git diff BASE HEAD`
-of two commits' trees (`data-paths` optional), or `<figure data-backbone-code="1"
+of two commits' trees (`data-paths` optional), or `<figure data-agent-interface-code="1"
 data-repo="owner/name" data-commit="…" data-path="src/a.rs" data-lines="40-58">`
 for a file's lines (`data-lines` optional), with full 40-digit commit IDs and
 an optional `figcaption`. Before the reader serves a verified revision,
@@ -1583,8 +1583,8 @@ no folders, so its pointers stay as authored and no local checkout is read for
 it; its tagged JSON, which reads nothing here, is still shown.
 
 - **Finding pointers.** A fast `memchr`-accelerated ASCII case-insensitive scan
-  first checks for `data-backbone-code`, `data-backbone-diff`, or
-  `data-backbone-json` so ordinary Documents (including image `<figure>`s)
+  first checks for `data-agent-interface-code`, `data-agent-interface-diff`, or
+  `data-agent-interface-json` so ordinary Documents (including image `<figure>`s)
   bypass `html5ever` completely. When a marker is present, the `html5ever`
   tokenizer reads the page as a browser does, so markup in comments, attribute
   values, scripts, styles, text areas, titles, `noscript`, SVG and MathML is
@@ -1612,7 +1612,7 @@ it; its tagged JSON, which reads nothing here, is still shown.
   about 0.11 s. Such a page holds one background thread until the deadline,
   then it is served as stored; the reader is never blocked.
 - **Tagged JSON.** The same tokenizer pass collects decoded character tokens
-  for the first 16 HTML `pre` blocks tagged `data-backbone-json="1"`.
+  for the first 16 HTML `pre` blocks tagged `data-agent-interface-json="1"`.
   Comments and child elements disqualify a block. Each block is limited to
   1 MiB of source and decoded text. The worker reads object members in order
   and escapes raw JSON keys and scalar values, preserving duplicate names and
@@ -1815,7 +1815,7 @@ loading content, because CSP does not govern their sockets. On macOS this uses W
 private preference SPI; Linux uses its public settings API. Both are checked at runtime; if unavailable or ineffective, HTML
 rendering fails closed. The supplied configuration explicitly keeps an ephemeral
 data store. The sole JavaScript bridge reports pointer focus to select the owning
-pane; it exposes no terminal commands, filesystem access or Backbone API.
+pane; it exposes no terminal commands, filesystem access or Agent Interface Core API.
 This isolates the integration, but does not make arbitrary animations free:
 visible documents still consume WebKit CPU and memory according to their code.
 
@@ -1964,22 +1964,22 @@ build-time advisory exception are described below.
   and `phf_codegen` 0.13.1, `precomputed-hash` 0.1.1 and
   `new_debug_unreachable` 1.0.6 (MIT). On macOS `phf`, `phf_shared` and
   `phf_generator` 0.13.1 (MIT) are new to the build as well.
-- **`backbone-release` 0.1.0 (vendored):** Agent Backbone's release
-  verifier, from agent-backbone-rs `crates/release` at commit `0294cd55`,
+- **`agent-interface-core-release` 0.1.0 (vendored):** Agent Interface Core's release
+  verifier, from agent-interface-core `crates/release` at commit `0294cd55`,
   MIT. Its sources are unchanged; its manifest writes out the workspace
   fields. It uses `minisign-verify` 0.3.0 (MIT, no dependencies of its own),
   `semver` 1.0.28 and `sha2` 0.11.1 (MIT OR Apache-2.0), pinned exactly to
-  the versions Agent Backbone builds it with. `sha2` 0.11.1 brings its own
+  the versions Agent Interface Core builds it with. `sha2` 0.11.1 brings its own
   `digest` 0.11.3, `block-buffer` 0.12.1, `crypto-common` 0.2.2,
   `hybrid-array` 0.4.15, `const-oid` 0.10.3 and `cpufeatures` 0.3.1 (MIT OR
   Apache-2.0), beside the workspace's `sha2` 0.10.9.
 - **`semver` 1.0.28:** MIT OR Apache-2.0, pinned exactly as above. The
   `roster` crate also uses it to compare the version a service reports with
-  the lowest Backbone the app supports, and the `install` crate to read the
-  installed Backbone's version, the lowest a release may have, and to refuse
+  the lowest Agent Interface Core the app supports, and the `install` crate to read the
+  installed Core's version, the lowest a release may have, and to refuse
   a release below that same minimum.
 - **`tar` 0.4.46:** MIT OR Apache-2.0, pinned exactly with default features
-  off, as Agent Backbone pins it; reads Backbone's release archive in the
+  off, as Agent Interface Core pins it; reads Core's release archive in the
   `install` crate. It adds `filetime` 0.2.30 (MIT OR Apache-2.0). The existing
   **`flate2` 1.1.10** (MIT OR Apache-2.0), now pinned exactly there,
   decompresses the archive.
@@ -1989,7 +1989,7 @@ build-time advisory exception are described below.
   (MIT), `rpassword` 7.5.5 and `rtoolbox` 0.0.6 (Apache-2.0) are in test
   builds only.
 - **`base64` 0.23.1:** MIT OR Apache-2.0, pinned exactly. The roster sends a
-  skill folder's files to the Rust Backbone service in Base64 and carries a
+  skill folder's files to the Agent Interface Core service in Base64 and carries a
   remote terminal's data in Base64 frames, and the app reads the screencast
   frames of agents' browsers from Base64. The benchmark encodes the inline
   images of its stress-test Documents with it.
@@ -2025,7 +2025,7 @@ build-time advisory exception are described below.
   `png`, `tiff` and `webp` features. It decodes the screencast's frames off the UI
   thread, and a conversation's images, within limits, to their thumbnails and
   full views; it also turns an image added to a message into a format Agent
-  Backbone takes, such as a TIFF from the clipboard into PNG. It was already in the graph
+  Interface Core takes, such as a TIFF from the clipboard into PNG. It was already in the graph
   through GPUI, which enables those formats too.
 - **`png` 0.18.1:** MIT OR Apache-2.0, pinned exactly to the version `image`
   uses, with no features. It streams a converted image's PNG in small pieces,
@@ -2134,8 +2134,8 @@ notices and source/build metadata.
 macOS receives an ad-hoc-signed `Agent Interface.app` bundle; Linux receives a glibc
 binary linked to the system desktop libraries. Neither package includes a
 language runtime, build toolchain, tmux server or application daemon. The
-installer then installs Agent Backbone from its signed release, as described
-below; first run finds the `backbone` command and runs its own setup.
+installer then installs Agent Interface Core from its signed release, as described
+below; first run finds the `agent-interface` command and runs its own setup.
 
 Archive transfers use curl's progress bar; quiet commands emit elapsed-time
 updates from a shell helper that is stopped and reaped when the command
@@ -2159,7 +2159,7 @@ the release and the HTTPS connection for the app itself: the checksum detects
 corruption, not a replaced archive. The macOS `codesign --verify` check covers
 only the bundle's ad-hoc signature, which anyone can make. A person can check
 an archive's build provenance by hand with `gh attestation verify`, as
-`SECURITY.md` describes; the installer does not. Agent Backbone, by contrast,
+`SECURITY.md` describes; the installer does not. Agent Interface Core, by contrast,
 is trusted only through the release key's signature, as described below, but
 that check is made by the app binary just downloaded, with the key built into
 it: it is only as authentic as that app archive.
@@ -2204,7 +2204,7 @@ The Linux launcher uses the packaged Agent Interface icon.
 Under WSL, the installer installs missing Ubuntu runtime packages through apt
 and registers its desktop entry in `/usr/share/applications`, which
 WSLg scans for Windows Start integration. These steps require sudo; the app and
-Backbone still run as the invoking user. The system entry carries the installer
+Agent Interface Core still run as the invoking user. The system entry carries the installer
 marker and home directory, is checked before replacement, and participates in
 launcher rollback. An ordinary Linux desktop keeps its per-user XDG launcher.
 
@@ -2244,52 +2244,46 @@ The manual package workflow (`.github/workflows/packages.yml`) leaves
 v4.2.2 (MIT), all pinned to full commits, to attest `dist/*.tar.gz`. It does
 not publish releases.
 
-### Agent Backbone from its signed release
+### Agent Interface Core from its signed release
 
-Once the app is in place, the installer installs Agent Backbone from its own
-releases in this repository: `backbone-latest` holds only the current
-version's `backbone-release-manifest` and its minisign signature, and
-`backbone-vX.Y.Z` holds that version's archives. The shell downloads only
+Once the app is in place, the installer installs Agent Interface Core from its own
+releases in this repository: `core-latest` holds only the current
+version's `agent-interface-core-release-manifest` and its minisign signature, and
+`core-vX.Y.Z` holds that version's archives. The shell downloads only
 these fixed `releases/download/...` URLs, with curl, and makes no API calls.
-Every check is made by the new app binary's `backbone-install` commands, in
-the `install` crate, through `release`: Agent Backbone's `backbone-release`
+Every check is made by the new app binary's `core-install` commands, in
+the `install` crate, through `release`: Agent Interface Core's `agent-interface-core-release`
 crate, vendored from `crates/release` at commit `0294cd55` (MIT) with only
 its manifest changed.
 
-1. `check` refuses when the build has no release key or an earlier Backbone
-   is in the way, before anything is downloaded. It takes the target, like the
-   other two, because the target's archive decides the layout below.
+1. `check` refuses when the build has no release key or an unmanaged
+   installation is in the way, before anything is downloaded. It takes the
+   target, like the other two, because the target decides the layout below.
 2. `verify-manifest` verifies the manifest's signature against the release key
    built into the app, refuses a version older than the installed one or
-   than `MINIMUM_BACKBONE`, the lowest Agent Backbone the app works with,
+   than `MINIMUM_CORE`, the lowest Agent Interface Core the app works with,
    which the app passes to these commands (the same rule, by full
    semantic-version precedence, that it applies to a running service; the
    `install` crate does not depend on `roster`, and its tests pass a minimum
-   of their own), and
-   prints the version and this target's archive name. Given the archive as
-   well, it also checks the archive's SHA-256 and stages it where `install`
-   would, with the checks `install` makes, then removes what it staged: in
-   every layout the program must run where it is staged and report the
-   release for `--version`, and the launcher layout's program must be
-   placed in a folder that is this account's alone.
-   It allows an earlier Backbone still in place, which only `check` and
-   `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
-   installer records the earlier installation before asking (its places, its
-   tool folder and the contents of its program, receipt and service), and
-   removes it only if it is unchanged after the download. The two files of
-   `backbone-latest` are replaced one after the other, so a signature that does
-   not hold, or a missing file, gets one more download five seconds later.
+   of their own), and prints the version and this target's archive name. Given
+   the archive as well, it also checks the archive's SHA-256 and stages it
+   where `install` would, with the checks `install` makes, then removes what
+   it staged: in every layout the program must run where it is staged and
+   report the release for `--version`, and on macOS the program must be placed
+   in a folder that is this account's alone. The two files of `core-latest`
+   are replaced one after the other, so a signature that does not hold, or a
+   missing file, gets one more download five seconds later.
 3. `install` verifies the manifest again, checks the archive's SHA-256 against
-   it and puts Backbone in place, by the layout of the target's archive.
+   it and puts Agent Interface Core in place, by the target's layout.
 
 Every archive holds `LICENSE` and `THIRD-PARTY-NOTICES` at its top level, and
 `install` refuses one without both. Before it writes the marker, `install`
-puts each text in `agent-backbone` under `XDG_DATA_HOME` when that is an
-absolute path, else under `~/.local/share`, with mode 0644, by a rename over
-the earlier copy from a temporary file in that folder. It writes nothing else
-there and removes nothing from it: the earlier Python Backbone kept its data
-in the same folder. The texts are never written inside the program's folder or
-the bundle, whose signature would then no longer hold.
+puts each text in Core's data folder (`$AGENT_INTERFACE_CORE_DIR`, else
+`$XDG_DATA_HOME/agent-interface-core`, else
+`~/.local/share/agent-interface-core`, each only when absolute), with mode
+0644, by a rename over any earlier copy from a temporary file in that folder.
+The texts are never written inside the bundle, whose signature would then no
+longer hold.
 
 Every folder these commands write into is made if it is missing, and the
 folder that holds it is synced, as is the folder above each one made with it,
@@ -2299,187 +2293,89 @@ shell installer makes `~/Applications` and `~/.local/bin` before these
 commands run. A folder that cannot be opened to sync it fails the command
 before anything is replaced.
 
-On Linux the archive holds exactly `backbone` and the two texts, as regular
-files. `install` unpacks `backbone` into a new folder in `~/.local/bin` that
-only this account can open (mode 0700), with mode 0600 until it is made 0755,
-runs it there with `--version` and refuses it unless it reports the release's
-version, then renames that same file over `~/.local/bin/backbone`, so nothing
+On Linux the desktop binary lives privately at
+`~/.local/lib/agent-interface/bin/agent-interface-desktop` (launched by
+absolute `Exec` from `io.github.eandualem.agent-interface.desktop`), so Core
+exclusively owns `~/.local/bin/agent-interface`. On Linux the Core archive
+holds exactly `agent-interface` and the two texts, as regular files. `install`
+unpacks `agent-interface` into a new folder in `~/.local/bin` that only this
+account can open (mode 0700), with mode 0600 until it is made 0755, runs it
+there with `--version` and refuses it unless it reports the release's version,
+then renames that same file over `~/.local/bin/agent-interface`, so nothing
 partial, and no program that cannot run, is ever in place. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
-other accounts; the same rule holds for `~/.local/bin`, `~/Applications`
-and the launcher layout's `<Backbone folder>/bin` on macOS. Group write is
-refused on macOS and accepted on Linux, by design: Linux's default
-per-account groups and umask 002 leave `~/.local/bin` group writable when
-another tool creates it. That is safe because a new program is always staged
-and run in a folder the installer creates with mode 0700. An installed
-`~/.local/bin/backbone` is run for its version only when this account owns
-it and neither its group nor other accounts can write to it (the installer
-places it with mode 0755); otherwise every command refuses with the same
-message. Each folder the
-installer makes, and each folder `install.sh` makes for it (`~/Applications`
-and `~/.local/bin`), gets mode 0755 narrowed by the umask, never with group
-or other write, so the next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
-the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
-folder.
+other accounts; the same rule holds for `~/.local/bin`, `~/Applications`, and
+`<Core folder>/bin` on macOS. Group write is refused on macOS and accepted on
+Linux, by design: Linux's default per-account groups and umask 002 leave
+`~/.local/bin` group writable when another tool creates it. That is safe
+because a new program is always staged and run in a folder the installer
+creates with mode 0700. An installed `~/.local/bin/agent-interface` is run for
+its version only when this account owns it and neither its group nor other
+accounts can write to it (the installer places it with mode 0755); otherwise
+every command refuses with the same message. Each folder the installer makes,
+and each folder `install.sh` makes for it (`~/Applications` and
+`~/.local/bin`), gets mode 0755 narrowed by the umask, never with group or
+other write, so the next run accepts it whatever the umask.
 
-On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
-so that macOS keeps one named Local Network permission for it across upgrades.
-The archive holds `Agent Backbone.app/` and the two texts, and comes in one of
-two layouts. Up to 0.2.1-rc.1 the program is inside the bundle, as
-`Agent Backbone.app/Contents/MacOS/backbone`. From 0.2.1 the bundle holds only
-a launcher, which never changes, so the permission survives every upgrade
-without a certificate; the program is `backbone` at the archive's root, goes
-in `bin` under Backbone's folder (`$BACKBONE_DIR`, else
-`$XDG_DATA_HOME/backbone`, else `~/.local/share/backbone`, each only when
-absolute, as Backbone finds it), and `backbone upgrade` later replaces only
-that program. `install` accepts only the texts and the root `backbone` as
-regular files, and folders and regular files under `Agent Backbone.app/`, each
-once and by a plain relative path, and refuses links, other entry types,
-absolute paths, `.` or `..` components and anything else at the root. The
-archive holds either the program inside the bundle and no root `backbone`, or
-the root `backbone` with an owner-executable `Contents/MacOS/AgentBackbone`,
-`Contents/Info.plist` and `Contents/_CodeSignature/CodeResources`, and nothing
-else is accepted; bundle paths are matched without regard to case. A Backbone
-folder that would put the program on or under the link or the marker, inside
-the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
-with a line break is refused by the first check, before anything changes; the
-places are compared as the file system resolves them, through links and `..`,
-and without regard to case. Files keep the archive's permission bits, without
-setuid, setgid or sticky bits or group and other write, and folders get mode
-0755, so the program stays executable and the
-bundle's signature holds; the installer never writes inside a placed
-bundle and never signs it. In order, `install`:
+On macOS, a target ending in `-apple-darwin`, Agent Interface Core ships a
+signed helper bundle (`Agent Interface Core.app/` with
+`Contents/MacOS/AgentInterfaceCore`) alongside the root `agent-interface`
+executable and the two texts. The helper bundle launches the CLI from
+`<Core folder>/bin/agent-interface` so macOS keeps one named Local Network
+permission across upgrades, and `~/.local/bin/agent-interface` is a symbolic
+link to `<Core folder>/bin/agent-interface`. `install` accepts only the texts
+and the root `agent-interface` as regular files, and folders and regular files
+under `Agent Interface Core.app/`, each once and by a plain relative path, and
+refuses links, other entry types, absolute paths, `.` or `..` components, and
+anything else at the root. The archive must hold the root `agent-interface`,
+an owner-executable `Contents/MacOS/AgentInterfaceCore`,
+`Contents/Info.plist`, and `Contents/_CodeSignature/CodeResources`; bundle
+paths are matched without regard to case. A Core folder that would put the
+program on or under the link or the marker, inside the bundle or a
+`.agent-interface-core.*` folder in `~/Applications`, or on a path with a line
+break is refused before anything changes; the places are compared as the file
+system resolves them, through links and `..`, and without regard to case. In
+order, `install`:
 
 1. takes an exclusive lock on `~/Applications` itself, making it with mode
    0755 when it is missing, and holds it until it ends; `verify-manifest`
-   holds the same lock while it stages an archive. Another run then fails
-   with a plain message and leaves this one's folders alone, and the lock
-   ends with the process, so an interrupted run leaves none behind. An
-   `~/Applications` that is a link, even to a folder, or anything else but a
-   folder is refused with a plain message, by `check` and `verify-manifest`
-   too, before anything is run through it;
-2. checks that `~/Applications` is still the folder it locked, and refuses it
-   unless this account owns it and neither its group nor other accounts can
-   write to it (macOS accounts share the group `staff`); only then unpacks
-   the bundle, and the launcher layout's program, into a new folder named
-   `.agent-backbone.*` in it that only this account can open (mode 0700), so
-   a refused archive changes nothing more; `verify-manifest` stages the same
-   way; when the program is
-   inside the bundle, runs it there with `--version` and refuses it unless it
-   reports the release's version. `verify-manifest` then checks once more
-   that `~/Applications` is the folder it locked, so it never reports an
-   archive checked in a folder that has since been replaced; the unpacking
-   folder then stays in the folder that was moved, for a later run to
-   sweep, and nothing is removed by its path from the folder now there;
-3. copies the launcher layout's program to a temporary file beside its
-   destination, with mode 0755, after making that folder, if missing,
-   with mode 0755, and refusing it, before anything is made in it, when
-   another account owns it or its group or other write bits are set (access
-   control lists are not checked), runs it there with `--version` and refuses it
-   unless it reports the release's version, then opens the folders it will
-   sync, so one that cannot be synced changes nothing;
-4. checks again that `~/Applications` is still the folder it locked, as it
-   does before each rename in step 7 and before step 9, and stops with a
-   plain message, changing nothing more, if it was moved or replaced; then
-   puts the texts in place;
-5. writes the marker, and syncs its folder;
-6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
-7. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`; when the new bundle cannot be renamed
-   into place, the one set aside goes back, but only into the folder it
-   locked, and on a first install it removes the program it placed, then the
-   marker. When the previous bundle cannot go back, the run keeps its own
-   folder, which holds it, and says where it is and to move it back;
-8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
-9. removes the other folders named `.agent-backbone.*` in `~/Applications`,
-   which interrupted runs left, with a previous bundle one of them set aside;
-   only now, so a refused archive never removes it. Links and files with that
-   name are not the installer's and stay;
-10. with the launcher layout, when Backbone's login service is defined
-   (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
-   program's `backbone service install`, so the service runs through the new
-   bundle: after an upgrade from a bundle that held the program, the service
-   still names that program, which step 7 removed. If it fails, `install`
-   fails, and a rerun runs it again;
-11. removes its own folder, and the previous bundle with it.
-
-On every outcome, the run removes its own `.agent-backbone.*` folder only
-while `~/Applications` is still the folder it locked, and never while it holds
-the only copy of the previous bundle. Otherwise the folder
-stays where it was moved, for a later run's sweep, and nothing is removed by
-its path from the folder now there.
+   holds the same lock while it stages an archive;
+2. checks that `~/Applications` is still the folder it locked and is owned by
+   this account with no group or other write, then unpacks the bundle and
+   root `agent-interface` into a private `.agent-interface-core.*` staging
+   folder (mode 0700);
+3. copies `agent-interface` to a temporary file in `<Core folder>/bin` (mode
+   0755), verifies `<Core folder>/bin` ownership/permissions, runs it there
+   with `--version` to confirm it reports the release's version, and opens the
+   directories it will sync;
+4. rechecks `~/Applications` is still the locked folder, writes the licence
+   texts, writes the ownership marker, and renames the staged CLI to
+   `<Core folder>/bin/agent-interface`;
+5. renames any previous bundle aside, renames the new `Agent Interface Core.app`
+   into place (restoring the previous bundle if the rename fails), renames a
+   new symbolic link over `~/.local/bin/agent-interface`, syncs the
+   directories, sweeps stale `.agent-interface-core.*` staging folders, and if
+   `~/Library/LaunchAgents/dev.agent-interface-core.plist` exists runs
+   `agent-interface service install` so the login service points at the
+   current bundle.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
-the manifest is read before its signature holds, so neither GitHub nor the
-connection needs to be trusted. The key's public half is the constant
-`RELEASE_KEY` in the `install` crate (key ID `7BE270324422E708`). A build
-without it trusts no release: the commands change nothing, and the installer
-says Backbone is not published yet. The installer tests sign their fixture releases with a key they make,
-through an example program of the `install` crate that packaging never builds.
+the manifest is read before its signature holds. The key's public half is the
+constant `RELEASE_KEY` in the `install` crate (key ID `7BE270324422E708`). A
+build without it trusts no release: the commands change nothing, and the
+installer says Agent Interface Core is not published yet.
 
-The installer replaces `~/.local/bin/backbone` only while its marker
-`~/.local/bin/.agent-interface-backbone` exists. A marker is the installer's
-only when it is a regular file that starts with its header line,
-`agent-interface backbone 1`, and the version it placed; any other file of
-that name owns nothing. A marker another account owns, or its group or other
-accounts can write, is refused before it is read, since on Linux the folder
-around it may be group writable. The marker lies outside the
-app's installation, so app updates and rollbacks keep it, and `backbone
-upgrade` replacing the program or the bundle in place keeps it the
-installer's. On macOS the marker also names the link and the bundle, and with
-the launcher layout the program, and the installer owns them while
-`~/.local/bin/backbone` is missing or a link to exactly
-`~/Applications/Agent Backbone.app/Contents/MacOS/backbone` or the launcher
-layout's program, and the bundle, if present, is a folder. Either link is
-accepted with either macOS marker, since a launcher bundle replacing a bundle
-that held the program writes its marker before it moves the link. A file at
-the launcher layout's program path is the installer's only under the launcher
-layout's marker, and once it is there it is the installed version, whatever
-the link leads to. The link's target must itself be a regular file: a second
-link is never followed, and the bundle's program is reached with no link at
-any step inside the bundle. The bundle, `Contents`, `Contents/MacOS` and the
-program must each belong to this account, with no group or other write,
-before the program runs. A marker of the Linux layout owns nothing on macOS, and
-the reverse. The
-installed version, against which an older release is refused, is the one
-the owned program reports for `--version` within 10 seconds, for its exit
-and its output both, with at most 4 KiB of output, run directly on macOS: the launcher
-layout's program once it is placed, else the link's target, else, with the
-link missing, the program inside the bundle; a
-program the installer does not own is never run. Nor is one in a folder
-other accounts can change: before the marker is read or a program run,
-`check`, `verify-manifest` and `install` refuse `~/.local/bin`, and on macOS
-`~/Applications` and, before the launcher layout's program runs,
-`<Backbone folder>/bin`, under the rule for staging above, including group
-write on macOS. An owned program that
-cannot report its version, as one an earlier installer placed without
-running it, has the version its marker records, the lowest it can be, so a
-rerun can replace it with a release that is not older. That is the one way
-a release older than the version installed can be placed: when `backbone
-upgrade` updated a program that then cannot report its version, a signed
-release at or above the marker's version replaces it. The marker is written before
-the renames, so an interruption leaves either no program or an owned one. On
-macOS an owned link that leads to a missing program, or a missing link with no
-program in the bundle, counts as no installed version, which a rerun
-completes. A missing link beside an intact bundle does not: the bundle's
-program gives the installed version, so an older release is still refused. An unmanaged program, link or
-bundle, or an earlier Backbone login service, blocks the signed install.
-On that refusal the shell installer can recognize the 0.3.0 uv tool by
-its receipt and linked entry point. If its user service is present
-(`dev.agent-backbone.plist` or `agent-backbone.service`), the service's
-program must match the tool. With affirmative consent on the controlling
-terminal the installer first downloads the signed release and verifies its
-manifest and archive, so a failed download or refused release removes nothing.
-It then rechecks that the paths, the tool folder, its program, the uv receipt
-and the service definition are those the person agreed to remove, stops
-and removes the per-user service through launchd or systemd, uninstalls the
-uv tool by package name and reruns the app's ownership check before installing.
-The earlier data and profile registry stay in place.
-Each outcome has its own exit status for the installer to report. A refusal
-or failure leaves the app installed, and the installer still exits 0, since
-the app's installation succeeded. `--archive` installs only the given app
-archive, offline, and skips Backbone.
+The installer replaces `~/.local/bin/agent-interface` only while its marker
+`~/.local/bin/.agent-interface-core` exists as a regular file starting with
+`agent-interface core 1` and the version placed, owned by this account with no
+group or other write. On macOS the marker also records the link, bundle, and
+program paths, and the installer owns them only while the link (if present)
+points to `<Core folder>/bin/agent-interface` and the bundle (if present) is a
+directory. An unmanaged program, link, or bundle at any destination leaves it
+untouched and refuses the Core install with exit status 4 (`status::EXISTING`)
+while keeping the desktop app installed. `--archive` installs only the given
+app archive, offline, and skips Agent Interface Core.
 
 
 ### Retained Sheets
@@ -2490,7 +2386,7 @@ revision, tab, row and column identifiers are validated before constructing URLs
 Reads pin one immutable revision and never combine pages from different revisions.
 Range and metadata response-size refusals reduce page size without changing the
 revision or discovery/history cursor. Other failures do not trigger automatic retries.
-Agent Backbone owns canonical data, calculated results, engine versions, storage
+Agent Interface Core owns canonical data, calculated results, engine versions, storage
 admission and atomic updates. The app does not calculate formulas.
 
 An explicitly bound Sheets client retains its verified profile identity and
@@ -2500,7 +2396,7 @@ them. Binding refusals preserve drafts.
 
 `desktop::views::sheets` supplies a read-only native GPUI grid beside Documents
 in the workspace pane bar. Agents manage workbook creation, cell and structural
-edits, saved views and imports through Backbone. The native UI exposes inspection,
+edits, saved views and imports through Agent Interface Core. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
 under saved sort/filter views. The list reads up to 20 metadata pages, rejects
@@ -2512,7 +2408,7 @@ pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection. While
 the list is shown and visible, it reads its first page every three seconds and
 reads the whole list again when that page's workbooks or revisions differ
-from what it shows, since Backbone lists the most recently changed first, and
+from what it shows, since Agent Interface Core lists the most recently changed first, and
 at least once a minute, so a change that moves nothing on the first page,
 such as an author's new name, still shows. The
 check reads the whole list only if the list is still shown and visible. Pinned
@@ -2526,7 +2422,7 @@ Sheets shows the same `desktop::views::conversation::Conversation` entity as the
 record readers, beside the grid, with its native text field, draft preservation,
 focus restoration, delivery states and thread. A record's conversation sends
 through `roster::conversations` (falling back to `roster::feedback` when
-Backbone keeps no conversation for the record) and restores focus to its web
+Agent Interface Core keeps no conversation for the record) and restores focus to its web
 surface on close. Sheets creates the conversation in owner-delivered mode:
 it supplies the workbook's author and the selected cells as the anchor,
 receives each send and retry as an event, handles the provider's feedback
@@ -2541,7 +2437,7 @@ the workbook. Editing and sending the message again uses a new request ID and
 the current selection. Accepted feedback retains its receipt and distinguishes delivery
 states without claiming an agent answer. No agent workflow or service is started by
 the view. The typed adapter exposes only reads, export and feedback submission;
-agents change workbooks through Backbone.
+agents change workbooks through Agent Interface Core.
 
 JSON/XLSX exports preserve supported workbook features; CSV/TSV export one tab as
 values. Export warnings are bounded and displayed; malformed diagnostics fail
@@ -2552,7 +2448,7 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Agent Plans
 
-Plans reads Backbone's agent plans (`roster::views::agent_plans`) over the
+Plans reads Core's agent plans (`roster::views::agent_plans`) over the
 same authenticated local transport as Sheets, on a worker, every 20 seconds
 while the section is shown: `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
@@ -2860,7 +2756,7 @@ process and opens no connection, so without agent-browser it costs one failed
 directory read. A session named exactly as an agent on this machine belongs to
 that agent; other sessions are not shown.
 
-Agent Backbone also opens a clean browser for an agent and records it on the
+Agent Interface Core also opens a clean browser for an agent and records it on the
 agent: the agents list carries a short `browser` link (its session, whether it
 is open, whether it shows a window), and `agent.browser.changed` events update
 it in the roster by agent name. An agent with a link on record gets its row
@@ -2893,15 +2789,15 @@ WebSocket to `127.0.0.1:<port>/devtools/page/<target>`. Before each
 connection, and again once it opens and before anything is sent on it, it
 checks that the browser id in Chrome's `/json/version` is the one that file
 names, so a retry never watches another Chrome that took the port. A named
-browser Backbone runs, watched from the Access pane, and an agent's clean
-browser are watched through the browser endpoint Backbone gives the owner
-while that Chrome runs on this machine. Backbone's proxy serves only
+browser Agent Interface Core runs, watched from the Access pane, and an agent's clean
+browser are watched through the browser endpoint Agent Interface Core gives the owner
+while that Chrome runs on this machine. Core's proxy serves only
 `ws://127.0.0.1:<port>/devtools/browser/<token>`, with no `/json/*` listing
 and no page endpoint, so `stream::endpoint` accepts only that shape (loopback,
 a token of letters, digits and hyphens, as Chrome's browser id is), and the
 Access pane and the agents panel open a view only on an endpoint
 `stream::watchable` accepts. It lists pages with `Target.getTargets`, and attaches to
-the page Backbone names, else the holder session's tab, else the first page,
+the page Agent Interface Core names, else the holder session's tab, else the first page,
 with `Target.attachToTarget` in flat mode; only targets of type `page` are
 considered. Chrome then sends the page's
 answers and events on the same connection marked with the attachment's
@@ -2910,7 +2806,7 @@ are ignored, and the page's address and title are read with
 `Target.getTargetInfo` outside any session. Chrome refuses a request in a
 session it no longer holds without naming the session, so such a refusal is
 taken as the page's, and a refused listing as the page gone. The attachment
-ending, or the page closing, ends the connection, and the client tries again. Backbone sizes
+ending, or the page closing, ends the connection, and the client tries again. Agent Interface Core sizes
 and shows these browsers' windows, so their views set no viewport and have no
 Open in Chrome. The client sends six page methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
@@ -3106,30 +3002,30 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 ### Pro
 
-Agent Backbone holds the Pro licence and enforces every limit; the app has no
-gating logic and keeps no Pro state of its own. It speaks to Agent Backbone
-through the `backbone` command line, as for other machine-level work:
-`backbone pro status --json` for the plan, `pro login start`, `status`,
+Agent Interface Core holds the Pro licence and enforces every limit; the app has no
+gating logic and keeps no Pro state of its own. It speaks to Agent Interface Core
+through the `agent-interface` command line, as for other machine-level work:
+`agent-interface pro status --json` for the plan, `pro login start`, `status`,
 `complete` and `cancel` to sign in on the website, and `pro forget` for the
 account. The roster crate's `pro` module reads the status, login start and
 login status bodies and the refusal body (`{"detail": {"code", "feature",
 ...}}`, also a failed login's `error`) into types,
 and the screens key what they show off the refusal's code and feature. Only for
-a code the app does not know do they show Agent Backbone's own message. The
+a code the app does not know do they show Agent Interface Core's own message. The
 command runner in `crates/app/src/profiles.rs` reads stdout to the end on a
 non-zero exit, so a refused command's body reaches the app; every other
 caller still treats any non-zero exit as a failure.
 
-Agent Backbone owns the whole browser sign-in: the PKCE exchange, its loopback
+Agent Interface Core owns the whole browser sign-in: the PKCE exchange, its loopback
 listener and storing the licence. The app registers no URL scheme and holds no
 secret. One app-wide `pro::Session` (`crates/app/src/desktop/pro.rs`), made on
-first use, holds the plan Agent Backbone last reported, the one sign-in and
+first use, holds the plan Agent Interface Core last reported, the one sign-in and
 the action a person reached for before they had Pro; nothing of it is
 written to disk. It reads the plan when the app opens and every six hours in
 the background, when Settings › Pro is shown again, and after every sign-in. A sign-in
 runs `pro login start`, opens the returned page in the browser and asks `pro
 login status ID` once a second, on a task the session owns, until the login
-completes, fails, expires or is cancelled, or Agent Backbone refuses the poll.
+completes, fails, expires or is cancelled, or Agent Interface Core refuses the poll.
 A state it doesn't know, a body it can't read, or a poll that fails without a
 refusal, such as one that times out or finds the service unreachable, keeps it
 polling. Dropping the login, by **Cancel** or a new sign-in, stops polling and
@@ -3152,28 +3048,28 @@ holds through `pro::drop_held` on release, so the session never waits on an
 action nothing can carry on; a sign-in under way goes on. The profile picker
 and Settings › Profiles › Join a profile are the exceptions: dropped, they
 cancel the sign-in too through `pro::let_go`. A surface holds before asking when the plan's reported limit already allows no more
-(`pro::one_profile`, `pro::one_machine`), and otherwise when Agent Backbone
-refuses with `pro_required`; the app reads the limits Agent Backbone reports
+(`pro::one_profile`, `pro::one_machine`), and otherwise when Agent Interface Core
+refuses with `pro_required`; the app reads the limits Agent Interface Core reports
 and never works one out. A refusal over the profile's socket with that code
 reads as the feature's sentence (`AddError::NeedsPro(feature)` in the roster
 crate) instead of the service's own message. A sign-in under way does not
 keep Settings open, as it belongs to the session, not to a page.
 
-`backbone profiles list --json` lists a profile kept but not served without Pro
+`agent-interface profiles list --json` lists a profile kept but not served without Pro
 as `state: inactive` with code `pro_required`; the app shows it as
 `State::Locked`, not as failed or unknown, and choosing it in the picker opens
 its Pro card. The workspace banner (`pro/banner.rs`) shows in Pro's last 7
 days, when Pro ended while the app ran or ended today, and for a few seconds
 after Pro was kept or came back; closing it lasts until the phase or the day
 count moves. Its **Keep Pro** or **Renew Pro** signs in in place through the
-session. An Agent Backbone without the `pro` commands, or none, shows no banner
+session. An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
 adds this machine to a profile another machine is home to. The join itself runs
-as `backbone setup` requests, which the roster crate's `profiles::setup::join`
+as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
 module builds and reads: `discover_profiles` lists the profiles announced on the
 local network, `join_profile` names one by its profile, home and the addresses
 discovery listed (`"by": "headless"`), or by a join code, and
@@ -3191,9 +3087,9 @@ A join from discovery stops once for people. Setup answers
 shows while an approver on the profile checks it and decides; setup is asked
 again for the answer. The page follows the join on this machine's own service,
 reached through the roster crate's `joining` module at
-`<Backbone folder>/service.sock`, the folder found as Agent Backbone finds it
-(`BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
-`~/.local/share/backbone`). Its routes name no profile, since none is joined
+`<Core folder>/service.sock`, the folder found as Agent Interface Core finds it
+(`AGENT_INTERFACE_CORE_DIR`, else `XDG_DATA_HOME/agent-interface-core`, else
+`~/.local/share/agent-interface-core`). Its routes name no profile, since none is joined
 yet: its push stream's `join.progress` events, whose `waiting_for_approval`
 step carries the fingerprint. The service
 answers only its own user and refuses a caller inside an agent's terminal.
@@ -3237,7 +3133,7 @@ take an empty body and a request ID, and answer only the operator. A share
 whose reply was lost keeps its request ID, recorded before it is sent and
 kept while the app runs, so pressing it again, even on a page opened again,
 repeats it;
-a refusal shows Backbone's reason, such as a want of Pro. A success reply
+a refusal shows Core's reason, such as a want of Pro. A success reply
 that can't be read counts as lost. A code past its deadline is no longer
 shown, and the actions stay available when the list can't be read.
 
@@ -3249,7 +3145,7 @@ crate's `profiles::join_requests` module reads them on the profile socket
 /api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
 request ID, and follows the push stream's `join.request`,
 `join.request.closed` and `resync` frames, each a moment to read the list
-again; a closure frame also says how the request closed. Backbone lists
+again; a closure frame also says how the request closed. Agent Interface Core lists
 the requests to any authenticated caller and marks each with `can_approve`,
 true for the owner and for an agent with the Machines capability; the app
 says so when the list is refused. `crates/app/src/desktop/join_requests.rs` keeps one list per
@@ -3263,9 +3159,9 @@ and once its request is no longer listed it is sent again by itself, up to
 five times, to try to recover the first answer and its outcome (showing it as
 unknown if all five attempts fail). A success reply
 that can't be read counts as lost. The other answer takes a new ID. A
-refusal shows Backbone's reason under the request. Each request carries the
+refusal shows Core's reason under the request. Each request carries the
 asking machine's fingerprint, the agent that started the join, if one did,
-and `can_approve`: the app offers Approve and Deny only where Backbone says
+and `can_approve`: the app offers Approve and Deny only where Agent Interface Core says
 this caller may answer. Waiting on You draws the requests of its pane's
 profile above the decisions, from the same shared list, so an answer given
 in one window shows in all. The sidebar only marks a workspace's slot while
@@ -3352,12 +3248,12 @@ already running." A result and its time stay only while the section is open; not
 stored. A refusal shows the service's message; a lost connection or an unreadable answer
 shows a fixed sentence. GitHub needs no sign-in there. Its row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
-agents act as through Agent Backbone's credential gate (`GET /api/github/identity`): the
+agents act as through Agent Interface Core's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
 `GITHUB_TOKEN` is stored (never its value), whether the GitHub App is ready, and,
 from services that report them, the App-wide `app_state` (`none`, `connected`,
 `refused`, `uninstalled`, `suspended`, `unknown`), its verified `bot_login` and a
-`problem` `{code, message}` shown in the app's words for known codes, else Backbone's. The
+`problem` `{code, message}` shown in the app's words for known codes, else Core's. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
 whole read; anyone else sees it without the choice. While shown, the row follows
 `github.identity.changed` and `github.bot_setup.changed` on its own stream worker
@@ -3365,12 +3261,12 @@ whole read; anyone else sees it without the choice. While shown, the row follows
 profile-wide frame, a setup change or a reopened stream; each change it sees or
 makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
-`rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
+`rejected`), shown in Agent Interface Core's words under its row. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential (a present malformed field fails closed to `Unknown` and renders
 read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made
-elsewhere. Agent Backbone's GitHub identity fixtures were vendored
+elsewhere. Agent Interface Core's GitHub identity fixtures were vendored
 into `crates/roster/src/profiles/github_identity/fixtures/`; a test reads the
 profile default (`GET /api/github/identity`) from them. `roster::profiles::github_setup`
 holds the client for setting up the profile's GitHub App and the owner's device-flow
@@ -3380,18 +3276,18 @@ and cancel the one setup attempt (`GET`, `POST /api/github/bot-setup`, `DELETE
 (`PUT /api/github/bot-setup/{id}/installation`, refused 409 `preview_changed` with the
 fresh attempt), check one agent's reach (`POST /api/github/bot-setup/verify`), and start
 and read a sign-in (`POST /api/github/sign-in`, `GET /api/github/sign-in/{id}`).
-Refusals keep Backbone's `reason` and what to do next (`home_machine`, `current`,
+Refusals keep Core's `reason` and what to do next (`home_machine`, `current`,
 `existing`, `field`, `setting`, `sign_in_id`). A start leaves out the options its source
-doesn't take. Pages it may open are offered only as Backbone's own on loopback with a port
+doesn't take. Pages it may open are offered only as Core's own on loopback with a port
 or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
 Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
 Access's GitHub tab (`views/access/github.rs`, one home for setting the App up and
 signing in; the Settings row keeps its one-line state and points there): while the tab is shown the pane's three-second poll
 reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
 is followed without a stream. Changes go one at a time, and a read that started before
-a change's reply is dropped rather than shown over it. A start opens Backbone's page
+a change's reply is dropped rather than shown over it. A start opens Core's page
 itself; `credential_exists` turns into a replace confirmation naming the existing App
-or token, `attempt_conflict` and `preview_changed` adopt the attempt Backbone sent back,
+or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
 and `home_only` hides every action and names the home machine. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
@@ -3409,7 +3305,7 @@ copied for every agent in the profile and the folder stays in place, and a docum
 published under the reserved `operator` author. On the Rust service, a profile's
 management screen lists its secrets by name (`GET /api/secrets`) and adds, replaces or
 removes one (`PUT` and `DELETE /api/secrets/{name}`, each with a new
-`x-backbone-request-id`). A value is typed into a field that shows only dots and has no
+`x-agent-interface-request-id`). A value is typed into a field that shows only dots and has no
 copy, selection or accessible text, and it is never shown, logged or saved. What was
 typed is overwritten when the field closes, backspace overwrites what it removes, and
 the worker's copy is overwritten after its request; the request body that carries the
@@ -3418,8 +3314,8 @@ message, which never quotes a value, except a refusal because the profile's serv
 changed, which shows the app's own sentence for that. A change takes
 effect when the service next starts, so after one the section shows a paragraph for the
 system the app was built for, with each command it names and Copy. On macOS it covers an
-installed login service (`backbone service restart`) and a service started with
-`backbone up --detach` (`backbone down`, then `backbone up --detach`); elsewhere it gives
+installed login service (`agent-interface service restart`) and a service started with
+`agent-interface up --detach` (`agent-interface down`, then `agent-interface up --detach`); elsewhere it gives
 only the second pair and says those commands don't apply to an installed login service.
 The app runs none of them. Native create and setup controls use the captured
 operator client and durable recovery controllers; unavailable provider
@@ -3527,7 +3423,7 @@ are dropped when another library opens, and once a layout or profile change
 leaves the pane gone, showing something else, moved or rebound, unless its
 save is still out.
 
-Profile first-agent setup uses setup schema 3's request model. Preparation
+Profile first-agent setup uses setup schema 4's request model. Preparation
 captures a served profile's ID and immutable agent choices, each checked as the
 setup contract words it: a UUIDv7 request ID, the name, folder, runtime, model
 and brief, and at most 32,768 bytes, or 32,775 for the cancellation, whose body
@@ -3541,12 +3437,12 @@ preserves the original operation. The service's setup fixtures are copied byte
 for byte into `crates/roster/src/profiles/setup/fixtures/`. These models invoke
 no process.
 
-Profile runtime catalogs come from `backbone runtimes --json` (schema 1), run
+Profile runtime catalogs come from `agent-interface runtimes --json` (schema 1), run
 with the captured discovery executable and caller context. It names no profile:
 what it lists is this machine's. For another machine in a multi-machine
 profile, Add agent reads `GET /api/profile/machines/{machine}/runtimes`,
 falling back to the profile's default tool when an older service does not serve
-that route or the remote machine runs an older Agent Backbone. For both catalog
+that route or the remote machine runs an older Agent Interface Core. For both catalog
 sources, Add agent offers installed runtimes with `launch_supported` and excludes
 `shell`. When older catalogs omit that flag, only `claude`, `codex`, `opencode`,
 `antigravity` and `shell` default to true. An explicit false always wins.
@@ -3574,7 +3470,7 @@ selection. The output sink is an anonymous regular file, so inherited service
 writers do not receive SIGPIPE when the consumer finishes or exits; output above
 the limit is refused during invocation.
 
-Profile setup execution owns immutable schema-3 requests and the captured provider
+Profile setup execution owns immutable schema-4 requests and the captured provider
 client. It emits only validated progress steps before exit; terminal readiness or
 cancellation is returned only when the result matches the process exit contract;
 a status the app doesn't know has no exit code to match. Timeouts and loss of observation terminate and reap only the direct
@@ -3598,7 +3494,7 @@ restored record supplies expectations only; durable storage and verification
 of the original operator context are required before a restored request may
 execute.
 
-Setup request checkpoints retain both generated schema-3 bodies byte for byte,
+Setup request checkpoints retain both generated schema-4 bodies byte for byte,
 including cancellation's original ID, profile ID, project and brief. A record
 the app cannot read is invalid: it holds back every new first-agent request until it is forgotten.
 Restoration validates all choices and rejects changed or noncanonical bodies
@@ -3664,7 +3560,7 @@ fields, including the launch ID, when one was named, for confirmed readiness.
 Normalization keeps setup's message as one line of plain text, at most 600
 characters, with control and direction-changing characters removed, and drops
 other provider prose and unneeded result details; restoration
-revalidates the result through the schema-3 stream rules and requires
+revalidates the result through the schema-4 stream rules and requires
 canonical encoding for the original prepared request and explicit action.
 Progress is never reconstructed as terminal authority. The executor must still
 verify the matching process exit before a controller durably saves an outcome;
@@ -3683,7 +3579,7 @@ Native recovery controls retain the original record key and revision while invok
 this controller off the UI thread.
 
 New workspace is one popover: a name, the profiles to bind it to, and New
-profile. Without Agent Backbone the name is typed in place. Choosing a profile runs
+profile. Without Agent Interface Core the name is typed in place. Choosing a profile runs
 the authenticated selection before the workspace is saved; the workspace takes the
 typed name, or the profile's when none was typed.
 
@@ -3761,7 +3657,7 @@ journal rule does not replace the provider's own request serialization.
 
 First run makes the person's first profile with New profile's steps and binds a
 workspace to it through the same handshake as any profile. A first profile
-this computer already has is kept rather than made again. tmux-only use, with no Backbone, stays
+this computer already has is kept rather than made again. tmux-only use, with no Agent Interface Core, stays
 unbound.
 
 A profile workspace separates connecting from a failed connection (showing the
@@ -3776,7 +3672,7 @@ journal, whose open requests hold back a new one, before loading the runtime
 catalog; Add agent loads the catalog without opening that journal.
 An explicit project folder, name, brief, runtime and optional catalog model are
 frozen with the greeting choice into one original request. Antigravity CLI can't
-take a brief silently, so Agent Backbone sends it as its first turn; with the
+take a brief silently, so Agent Interface Core sends it as its first turn; with the
 default brief, which asks the agent to greet, the request asks for no separate
 greeting. Confirmation hands the retained controller and prepared
 request to recovery with its original key established before admission or I/O.

@@ -4,7 +4,7 @@
 use semver::Version;
 
 /// The first line of every manifest of this format.
-const HEADER: &str = "backbone-release-manifest 1";
+const HEADER: &str = "agent-interface-core-release-manifest 1";
 
 /// A manifest, as read once its signature held.
 #[derive(Clone, Debug, PartialEq, Eq)]

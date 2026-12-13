@@ -24,16 +24,16 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    TwoProfileBrowser, close_browser, focus_terminal_pane, open_bound_browser,
-    route_default_backbone, terminal_screen_text, type_terminal_command, wait_for_request,
-    wait_for_save, wait_for_sh_prompt_ready, wait_for_terminal_text, wait_until,
+    TwoProfileBrowser, close_browser, focus_terminal_pane, open_bound_browser, route_default_core,
+    terminal_screen_text, type_terminal_command, wait_for_request, wait_for_save,
+    wait_for_sh_prompt_ready, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     agent_status::AgentState,
     join_requests,
     quick::Quick,
     settings_window::SettingsWindow,
-    tests::{FakeBackbone, FakeReply, write_test_script},
+    tests::{FakeCore, FakeReply, write_test_script},
     workspace_profiles::Route,
 };
 
@@ -69,20 +69,20 @@ fn submit_shortcut_text() -> &'static str {
 }
 
 /// Scenario 13:
-/// `FakeBackbone` serves pending machine join requests (from `join-requests.json`
+/// `FakeCore` serves pending machine join requests (from `join-requests.json`
 /// fixture) -> Browser marks bound workspace slot as needing attention ->
 /// the Waiting on You quick view renders join-request cards via
 /// `join_requests::card_summary` (shared with `join_requests::card()`) showing
 /// machine name, expiry, and SHA256 fingerprint -> Approve and Deny send matching
-/// POSTs with distinct `X-Backbone-Request-ID` headers, remove cards atomically,
+/// POSTs with distinct `X-Agent-Interface-Request-ID` headers, remove cards atomically,
 /// and clear sidebar attention.
 #[gpui::test]
 fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut TestAppContext) {
     let tmux_dir = tempfile::tempdir().expect("dummy tmux dir");
     let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("jr-flow", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("jr-flow", Some(tmux_socket));
+    route_default_core(&core);
 
     let reqs_json: Value =
         serde_json::from_str(JOIN_REQUESTS_FIXTURE).expect("parse join-requests fixture");
@@ -115,7 +115,7 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     let pending = Arc::new(Mutex::new(vec![first, second]));
     {
         let pending = Arc::clone(&pending);
-        backbone.route_fn("GET", "/api/profile/join-requests", move |_| {
+        core.route_fn("GET", "/api/profile/join-requests", move |_| {
             let items = pending.lock().unwrap().clone();
             FakeReply::ok(json!({ "requests": items }))
         });
@@ -124,12 +124,12 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
         let pending = Arc::clone(&pending);
         let id = approve_id.clone();
         let reply = approved_reply.clone();
-        backbone.route_fn("POST", &approve_path, move |req| {
+        core.route_fn("POST", &approve_path, move |req| {
             if !req
-                .header("x-backbone-request-id")
+                .header("x-agent-interface-request-id")
                 .is_some_and(|v| !v.is_empty())
             {
-                return FakeReply::raw(400, "missing X-Backbone-Request-ID");
+                return FakeReply::raw(400, "missing X-Agent-Interface-Request-ID");
             }
             pending.lock().unwrap().retain(|item| item["id"] != id);
             FakeReply::ok(&reply)
@@ -139,19 +139,19 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
         let pending = Arc::clone(&pending);
         let id = deny_id.clone();
         let reply = denied_reply.clone();
-        backbone.route_fn("POST", &deny_path, move |req| {
+        core.route_fn("POST", &deny_path, move |req| {
             if !req
-                .header("x-backbone-request-id")
+                .header("x-agent-interface-request-id")
                 .is_some_and(|v| !v.is_empty())
             {
-                return FakeReply::raw(400, "missing X-Backbone-Request-ID");
+                return FakeReply::raw(400, "missing X-Agent-Interface-Request-ID");
             }
             pending.lock().unwrap().retain(|item| item["id"] != id);
             FakeReply::ok(&reply)
         });
     }
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     let ws_id = window
         .read_with(&vcx, |browser, _| {
@@ -209,17 +209,17 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
         })
         .expect("verify pending join request card formatting");
 
-    // Approve first request -> POST .../approve with X-Backbone-Request-ID removes
+    // Approve first request -> POST .../approve with X-Agent-Interface-Request-ID removes
     // only the approved card atomically inside the POST handler.
-    let cursor = backbone.request_cursor();
+    let cursor = core.request_cursor();
     requests_entity.update(&mut vcx, |reqs, cx| {
         reqs.answer(&approve_id, true, cx);
     });
-    let approve_req = wait_for_request(&backbone, &mut vcx, cursor, "POST", &approve_path);
+    let approve_req = wait_for_request(&core, &mut vcx, cursor, "POST", &approve_path);
     let approve_rid = approve_req
-        .header("x-backbone-request-id")
+        .header("x-agent-interface-request-id")
         .filter(|v| !v.is_empty())
-        .expect("Approve POST must include non-empty X-Backbone-Request-ID")
+        .expect("Approve POST must include non-empty X-Agent-Interface-Request-ID")
         .to_owned();
     wait_until(&mut vcx, window, |browser, cx| {
         let waiting = &requests_entity.read(cx).waiting;
@@ -228,21 +228,21 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
             && browser.workspace_slot_needs_you_for_test(&ws_id, cx)
     });
 
-    // Deny second request -> POST .../deny with a distinct X-Backbone-Request-ID,
+    // Deny second request -> POST .../deny with a distinct X-Agent-Interface-Request-ID,
     // clearing the queue atomically and removing sidebar attention.
-    let cursor = backbone.request_cursor();
+    let cursor = core.request_cursor();
     requests_entity.update(&mut vcx, |reqs, cx| {
         reqs.answer(&deny_id, false, cx);
     });
-    let deny_req = wait_for_request(&backbone, &mut vcx, cursor, "POST", &deny_path);
+    let deny_req = wait_for_request(&core, &mut vcx, cursor, "POST", &deny_path);
     let deny_rid = deny_req
-        .header("x-backbone-request-id")
+        .header("x-agent-interface-request-id")
         .filter(|v| !v.is_empty())
-        .expect("Deny POST must include non-empty X-Backbone-Request-ID")
+        .expect("Deny POST must include non-empty X-Agent-Interface-Request-ID")
         .to_owned();
     assert_ne!(
         approve_rid, deny_rid,
-        "Approve and Deny must send distinct X-Backbone-Request-ID headers"
+        "Approve and Deny must send distinct X-Agent-Interface-Request-ID headers"
     );
     wait_until(&mut vcx, window, |browser, cx| {
         requests_entity.read(cx).waiting.is_empty()
@@ -250,7 +250,7 @@ fn machine_join_request_marks_workspace_and_approve_deny_send_requests(cx: &mut 
     });
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
@@ -267,8 +267,8 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     let tmux_dir = tempfile::tempdir().expect("dummy tmux dir");
     let tmux_socket = tmux_dir.path().join("tmux.sock");
 
-    let backbone = FakeBackbone::start_with_tmux("dec-nav", Some(tmux_socket));
-    route_default_backbone(&backbone);
+    let core = FakeCore::start_with_tmux("dec-nav", Some(tmux_socket));
+    route_default_core(&core);
 
     let actions: Value =
         serde_json::from_str(DECISION_ACTIONS_FIXTURE).expect("parse decision actions");
@@ -285,7 +285,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     {
         let answered = Arc::clone(&answered);
         let after = remaining.clone();
-        backbone.route_fn("GET", "/api/decisions", move |_| {
+        core.route_fn("GET", "/api/decisions", move |_| {
             if answered.load(Ordering::Acquire) {
                 FakeReply::ok(&after)
             } else {
@@ -296,7 +296,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     {
         let answered = Arc::clone(&answered);
         let accepted = accepted.clone();
-        backbone.route_fn("POST", "/api/decisions/answers", move |req| {
+        core.route_fn("POST", "/api/decisions/answers", move |req| {
             let expected = json!({
                 "answers": [{
                     "decision_id": DECISION_BUILDS,
@@ -315,7 +315,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     let doc_summary: Value =
         serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document summary");
     let rev_path = format!("/api/documents/{LINKED_DOC_ID}/revisions?limit=1");
-    backbone.route(
+    core.route(
         "GET",
         &rev_path,
         FakeReply::ok(json!({
@@ -328,13 +328,13 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
             }]
         })),
     );
-    backbone.route(
+    core.route(
         "GET",
         "/api/documents/41",
         FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
     );
 
-    let (dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
 
     let pane_id = window
         .read_with(&vcx, |browser, _| {
@@ -396,12 +396,12 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         doc_link.target
     );
 
-    let doc_cursor = backbone.request_cursor();
+    let doc_cursor = core.request_cursor();
     view_pane.update_in(&mut vcx, |pane, window, cx| {
         pane.open_decision_link_for_test(&doc_link, window, cx);
     });
-    wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", &rev_path);
-    wait_for_request(&backbone, &mut vcx, doc_cursor, "GET", "/api/documents/41");
+    wait_for_request(&core, &mut vcx, doc_cursor, "GET", &rev_path);
+    wait_for_request(&core, &mut vcx, doc_cursor, "GET", "/api/documents/41");
 
     // The linked Document opens in the empty pane, and the quick view closes.
     wait_for_save(window, &mut vcx);
@@ -449,10 +449,10 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
         .expect("focus Browser navigation for shortcut");
     vcx.refresh().expect("draw focused Waiting on You");
 
-    let submit_cursor = backbone.request_cursor();
+    let submit_cursor = core.request_cursor();
     vcx.simulate_keystrokes(submit_shortcut_text());
     let post = wait_for_request(
-        &backbone,
+        &core,
         &mut vcx,
         submit_cursor,
         "POST",
@@ -478,7 +478,7 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
     });
 
     close_browser(window, &mut vcx);
-    drop(backbone);
+    drop(core);
     drop(tmux_dir);
     drop(dir);
 }
@@ -486,13 +486,13 @@ fn waiting_on_you_keeps_decision_draft_across_source_navigation_then_submits(
 /// Scenario 15:
 /// Open Settings in a standalone test window (`Settings -> Profiles`), click `Join a profile`,
 /// wait for initial discovery to settle, open the join-code field, type a valid
-/// join code via `simulate_input` against a fake `backbone` CLI script serving the
+/// join code via `simulate_input` against a fake `agent-interface` CLI script serving the
 /// `setup-event-joined.json` fixture, verify join completes as `Joined`, and
 /// returning to `Profiles` lists the joined profile.
 #[gpui::test]
 fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let dir = tempfile::tempdir().expect("fake backbone cli dir");
+    let dir = tempfile::tempdir().expect("fake core cli dir");
     let state_file = dir.path().join("joined.flag");
     let capture_file = dir.path().join("captured-setup-requests.jsonl");
 
@@ -504,7 +504,7 @@ fn settings_profiles_join_with_code_completes_and_refreshes_profiles(cx: &mut Te
     let mut joined_payload: Value =
         serde_json::from_str(SETUP_EVENT_JOINED_FIXTURE).expect("parse setup-event-joined fixture");
     joined_payload["request_id"] = json!("__REQ_ID__");
-    joined_payload["data"]["backbone_dir"] = json!(dir.path());
+    joined_payload["data"]["core_dir"] = json!(dir.path());
     joined_payload["data"]["profile"]["socket"] = json!(dir.path().join("team.sock"));
     joined_payload["data"]["profile"]["tmux_socket"] = json!(dir.path().join("team-tmux.sock"));
 
@@ -559,9 +559,9 @@ exit 2
         flag = state_file.display(),
         capture = capture_file.display(),
     );
-    let executable = write_test_script(dir.path(), "backbone", &script);
+    let executable = write_test_script(dir.path(), "core", &script);
     let client = crate::profiles::Client::new(executable, "/usr/bin:/bin".into())
-        .expect("fake backbone CLI client");
+        .expect("fake core CLI client");
 
     // Open Settings in a standalone test window and switch to Settings -> Profiles.
     let window: WindowHandle<SettingsWindow> = cx.add_window(SettingsWindow::for_test);
@@ -609,7 +609,7 @@ exit 2
         "join completion screen must report Joined"
     );
 
-    // Verify the exact JSON request passed to `backbone setup --file ...` carried
+    // Verify the exact JSON request passed to `agent-interface setup --file ...` carried
     // `action == "join_profile"` and the exact typed join code.
     let captured: Vec<Value> = std::fs::read_to_string(&capture_file)
         .expect("read captured setup requests")
@@ -690,21 +690,21 @@ fn two_profiles_in_one_window_isolate_rosters_terminals_and_instance_restart(
         cx,
     );
 
-    // Install a fake `backbone profiles show --json -- <id>` CLI client that reports
+    // Install a fake `agent-interface profiles show --json -- <id>` CLI client that reports
     // Profile A's original `instance_id` so reconciling against a restarted `/api/profile`
     // fails handshake with `BindingMismatch`.
     let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
     let show_a_path = cli_dir
         .path()
-        .join(format!("{}.json", two.backbone_a.profile_id()));
+        .join(format!("{}.json", two.core_a.profile_id()));
     let mut show_a = json!({
         "state": "serving",
         "protocol_version": 2,
-        "profile_id": two.backbone_a.profile_id(),
+        "profile_id": two.core_a.profile_id(),
         "display_name": "iso-a",
-        "instance_id": two.backbone_a.identity_json()["instance_id"],
-        "machine": {"id": two.backbone_a.connection().identity().installation_id},
-        "socket": two.backbone_a.socket_path(),
+        "instance_id": two.core_a.identity_json()["instance_id"],
+        "machine": {"id": two.core_a.connection().identity().installation_id},
+        "socket": two.core_a.socket_path(),
         "tmux_socket": two.tmux_a.as_ref().unwrap().socket().unwrap(),
         "credential_reference": {"type": "socket"},
     });
@@ -720,7 +720,7 @@ exit 9
 "#,
         base = cli_dir.path().display()
     );
-    let cli_exec = write_test_script(cli_dir.path(), "backbone", &cli_script);
+    let cli_exec = write_test_script(cli_dir.path(), "core", &cli_script);
     let profile_client = crate::profiles::Client::new(cli_exec, "/usr/bin:/bin".into())
         .expect("profile discovery client");
     two.window
@@ -845,10 +845,10 @@ exit 9
 
     // Profile A restarts: derive `/api/profile` directly from baseline identity
     // overriding ONLY `instance_id`, while keeping `/api/agents` returning 200.
-    let mut restarted_identity = two.backbone_a.identity_json();
+    let mut restarted_identity = two.core_a.identity_json();
     restarted_identity["instance_id"] = json!("instance-iso-a-restarted");
-    let profile_cursor = two.backbone_a.request_cursor();
-    two.backbone_a
+    let profile_cursor = two.core_a.request_cursor();
+    two.core_a
         .route("GET", "/api/profile", FakeReply::ok(&restarted_identity));
 
     // Switch to Workspace A and open a remote-machine agent on Profile A.
@@ -864,7 +864,7 @@ exit 9
                 .expect("Profile A remote-probe target");
             assert_eq!(
                 target.remote_profile.as_deref(),
-                Some(two.backbone_a.profile_id())
+                Some(two.core_a.profile_id())
             );
             browser.go_to_agent_target(&target, window, cx);
         })
@@ -872,7 +872,7 @@ exit 9
     wait_for_save(two.window, &mut two.vcx);
 
     wait_for_request(
-        &two.backbone_a,
+        &two.core_a,
         &mut two.vcx,
         profile_cursor,
         "GET",
@@ -934,7 +934,7 @@ exit 9
     wait_for_terminal_text(two.window, &mut two.vcx, &pane_b, "STILL_ALIVE_B_333");
     assert!(terminal_screen_text(two.window, &two.vcx, &pane_b).contains("STILL_ALIVE_B_333"));
 
-    // Update the fake `backbone profiles show` CLI to report the restarted instance_id,
+    // Update the fake `agent-interface profiles show` CLI to report the restarted instance_id,
     // click Retry connection (`retry_profile`) on Workspace A, and verify Workspace A
     // rebinds to `Route::Bound` with a NEW `connection_key` while Workspace B still
     // keeps its original `conn_b_key` unchanged.
@@ -942,7 +942,7 @@ exit 9
     std::fs::write(&show_a_path, show_a.to_string()).unwrap();
 
     two.select_workspace(&ws_a);
-    let retry_cursor = two.backbone_a.request_cursor();
+    let retry_cursor = two.core_a.request_cursor();
     two.window
         .update(&mut two.vcx, |browser, _, cx| {
             let origin = browser.selected_navigation_origin();
@@ -950,7 +950,7 @@ exit 9
         })
         .expect("retry Profile A connection");
     wait_for_request(
-        &two.backbone_a,
+        &two.core_a,
         &mut two.vcx,
         retry_cursor,
         "GET",
@@ -1063,8 +1063,8 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
         Some(PresenceState::Active)
     );
 
-    let cursor_a = two.backbone_a.request_cursor();
-    let cursor_b = two.backbone_b.request_cursor();
+    let cursor_a = two.core_a.request_cursor();
+    let cursor_b = two.core_b.request_cursor();
 
     // Open status-bar presence menu via Browser's own `status_bar_presence()` resolution
     // and choose Do not disturb (never hand-passing a Connection).
@@ -1078,13 +1078,7 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
         })
         .expect("switch Workspace A presence to Dnd");
 
-    let put_req = wait_for_request(
-        &two.backbone_a,
-        &mut two.vcx,
-        cursor_a,
-        "PUT",
-        "/api/presence",
-    );
+    let put_req = wait_for_request(&two.core_a, &mut two.vcx, cursor_a, "PUT", "/api/presence");
     assert_eq!(put_req.json(), json!({ "state": "dnd" }));
     assert_eq!(presence_a.lock().unwrap()["state"], "dnd");
 
@@ -1095,7 +1089,7 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
 
     // Verify Profile B received ZERO PUT /api/presence requests and retains its independent Reachable state.
     let puts_on_b: Vec<_> = two
-        .backbone_b
+        .core_b
         .requests()
         .into_iter()
         .skip(cursor_b)
@@ -1122,7 +1116,7 @@ fn presence_switcher_updates_only_active_profile(cx: &mut TestAppContext) {
 
 /// Switching to a workspace on another profile parks Waiting on You while it
 /// holds unsent answers or an unconfirmed submission, restoring both the draft
-/// and the original submission `X-Backbone-Request-ID` when returning. Once the
+/// and the original submission `X-Agent-Interface-Request-ID` when returning. Once the
 /// retry succeeds and no unsent work remains, leaving again drops the view.
 #[gpui::test]
 fn switching_profiles_retains_decisions_answers_and_unconfirmed_retry(cx: &mut TestAppContext) {
@@ -1224,18 +1218,18 @@ fn switching_profiles_retains_decisions_answers_and_unconfirmed_retry(cx: &mut T
     two.vcx.refresh().expect("draw focused Waiting on You");
 
     // First submission returns 500 -> becomes an unconfirmed retry batch.
-    let first_cursor = two.backbone_a.request_cursor();
+    let first_cursor = two.core_a.request_cursor();
     two.vcx.simulate_keystrokes(submit_shortcut_text());
     let first_post = wait_for_request(
-        &two.backbone_a,
+        &two.core_a,
         &mut two.vcx,
         first_cursor,
         "POST",
         "/api/decisions/answers",
     );
     let first_request_id = first_post
-        .header("x-backbone-request-id")
-        .expect("X-Backbone-Request-ID header on first try")
+        .header("x-agent-interface-request-id")
+        .expect("X-Agent-Interface-Request-ID header on first try")
         .to_owned();
     wait_until(&mut two.vcx, two.window, |_, cx| {
         let p = decisions_pane.read(cx);
@@ -1263,18 +1257,18 @@ fn switching_profiles_retains_decisions_answers_and_unconfirmed_retry(cx: &mut T
         .expect("reopen Waiting on You for retry");
     two.vcx.refresh().expect("draw unconfirmed Waiting on You");
 
-    // Retry submission sends the exact same X-Backbone-Request-ID and payload.
-    let retry_cursor = two.backbone_a.request_cursor();
+    // Retry submission sends the exact same X-Agent-Interface-Request-ID and payload.
+    let retry_cursor = two.core_a.request_cursor();
     two.vcx.simulate_keystrokes(submit_shortcut_text());
     let retry_post = wait_for_request(
-        &two.backbone_a,
+        &two.core_a,
         &mut two.vcx,
         retry_cursor,
         "POST",
         "/api/decisions/answers",
     );
     assert_eq!(
-        retry_post.header("x-backbone-request-id"),
+        retry_post.header("x-agent-interface-request-id"),
         Some(first_request_id.as_str()),
         "retrying after switching profiles must keep the original request ID"
     );

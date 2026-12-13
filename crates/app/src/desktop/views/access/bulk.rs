@@ -441,7 +441,7 @@ impl Pane {
     }
 }
 
-/// Backbone's name for a kind of grant.
+/// Core's name for a kind of grant.
 fn kind_key(kind: Kind) -> &'static str {
     match kind {
         Kind::Repository => "repository",

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use agent_interface_core::{
+use agent_interface_model::{
     Attachment, Direction, Layout, Leaf, Node, Tab, View, ViewKind, Workspace,
 };
 use agent_interface_store::Store;
@@ -126,7 +126,7 @@ pub fn plan(
                     agent: None,
                     section: None,
                     registration_id: None,
-                    feed: Some(agent_interface_core::Feed::Documents),
+                    feed: Some(agent_interface_model::Feed::Documents),
                 }),
             });
             let focus = leaves[0].id.clone();

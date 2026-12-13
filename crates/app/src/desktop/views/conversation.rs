@@ -2,12 +2,12 @@
 //! component: a "Chat" button in its reader's toolbar that opens and closes a
 //! card with a thread and a message box.
 //!
-//! When Agent Backbone keeps the record's conversation, the thread is the
+//! When Agent Interface Core keeps the record's conversation, the thread is the
 //! stored one: the owner's and agents' messages and the record's own events,
 //! read every few seconds while the panel is shown. Messages go through
 //! `roster::conversations` with a key that makes a retry safe.
 //!
-//! A record Backbone keeps no conversation for gets one-way messages: the
+//! A record Core keeps no conversation for gets one-way messages: the
 //! thread holds the messages sent from this pane, and a record's conversation
 //! sends each once through `roster::feedback` with a reference to the record. A view
 //! with its own delivery, such as Sheets, receives [`ConversationEvent`]s and
@@ -58,14 +58,14 @@ enum Delivery {
     Unconfirmed(String),
     /// Not sent, and moved back into the composer to edit.
     Moved,
-    /// Backbone stored it; the thread shows the stored entry instead.
+    /// Core stored it; the thread shows the stored entry instead.
     Stored,
 }
 
 /// How a message went out; a retry goes the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Via {
-    /// Backbone's conversation, which stores a request ID at most once.
+    /// Core's conversation, which stores a request ID at most once.
     Stored,
     /// One-way feedback about the record.
     Feedback,
@@ -74,11 +74,11 @@ enum Via {
 }
 
 struct Message {
-    /// Makes sending it again safe where Backbone keeps the conversation.
+    /// Makes sending it again safe where Core keeps the conversation.
     request_id: String,
-    /// `None` while waiting to learn whether Backbone keeps the conversation.
+    /// `None` while waiting to learn whether Core keeps the conversation.
     via: Option<Via>,
-    /// The agent chosen when it first went to Backbone; a retry keeps it.
+    /// The agent chosen when it first went to Core; a retry keeps it.
     recipient: Option<String>,
     text: String,
     /// What it referred to when it was written.
@@ -235,9 +235,9 @@ pub(super) struct Conversation {
     /// Retains the reader's position; new replies follow only at the bottom.
     scroll: ScrollHandle,
     return_focus: Option<FocusHandle>,
-    /// The conversation Backbone keeps, for a record that has one.
+    /// The conversation Core keeps, for a record that has one.
     stored: Option<Stored>,
-    /// The view shows this conversation, so it reads Backbone.
+    /// The view shows this conversation, so it reads Core.
     active: bool,
     /// Who the person chose to ask when no agent is responsible, and whom
     /// they may choose from besides the conversation's participants.
@@ -397,7 +397,7 @@ impl ReadCover {
 #[derive(Default)]
 struct ImageSends(HashMap<Thread, usize>);
 
-/// A conversation on its Backbone, as [`stored::Client::thread`] names it.
+/// A conversation on its Core, as [`stored::Client::thread`] names it.
 type Thread = (Identity, Kind, String);
 
 impl gpui::Global for ImageSends {}
@@ -426,16 +426,16 @@ impl ImageSends {
 const SHOWN_IMAGES: usize = 48;
 const REQUESTED_IMAGES: usize = 8;
 
-/// A conversation as Backbone keeps it.
+/// A conversation as Core keeps it.
 struct Stored {
     /// The profile the record came from; requests go nowhere else.
     bound: stored::Client,
     kind: Kind,
-    /// `None` until Backbone first answers; `Some(false)` when it keeps none.
+    /// `None` until Core first answers; `Some(false)` when it keeps none.
     supported: Option<bool>,
     /// The newest page, read again on each poll, plus entries a send returned.
     page: Option<stored::Conversation>,
-    /// The entries Backbone itself last returned for the newest page.
+    /// The entries Core itself last returned for the newest page.
     fetched: Vec<u64>,
     /// Older entries loaded on request, oldest first, and where to continue.
     earlier: Vec<stored::Entry>,
@@ -513,7 +513,7 @@ impl Stored {
 enum Redelivery {
     /// Asked; no answer yet.
     Asking,
-    /// Backbone queued it at this time; a read from before then may still
+    /// Core queued it at this time; a read from before then may still
     /// say failed, so only a later one settles it.
     Queued(std::time::Instant),
     /// No confirmed answer. A retry repeats this entry's exact request.
@@ -522,7 +522,7 @@ enum Redelivery {
         since: std::time::Instant,
         refusal: Option<String>,
     },
-    /// What Backbone said when it did not queue it.
+    /// What Core said when it did not queue it.
     Note(String),
 }
 
@@ -552,7 +552,7 @@ impl Redelivery {
             }
             stored::Outcome::Conflict => {
                 return (
-                    Self::Note("Agent Backbone did not take the retry. Try again.".into()),
+                    Self::Note("Agent Interface Core did not take the retry. Try again.".into()),
                     None,
                 );
             }
@@ -847,7 +847,7 @@ impl Conversation {
     /// Whether LRU eviction must retain this conversation: an unfinished
     /// draft/send, an active or unconfirmed stored-message redelivery (whose
     /// request ID must be replayed on retry), or accepted pane-local messages
-    /// (`Delivery::Sent`) that Backbone does not store and cannot reconstruct.
+    /// (`Delivery::Sent`) that Core does not store and cannot reconstruct.
     pub(super) fn keep_for_eviction(&self, cx: &App) -> bool {
         self.unfinished(cx)
             || self.stored.as_ref().is_some_and(|stored| {
@@ -874,7 +874,7 @@ impl Conversation {
         })
     }
 
-    /// Nobody answers unless the person names someone: Backbone names no
+    /// Nobody answers unless the person names someone: Core names no
     /// maintainer, or the one it names has retired.
     fn needs_recipient(&self) -> bool {
         if self
@@ -1124,7 +1124,7 @@ impl Conversation {
     }
 
     /// Whether the person can see this conversation; only a seen one reads
-    /// Backbone or moves its read marker.
+    /// Core or moves its read marker.
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         let was = self.active;
         self.active = active;
@@ -1161,7 +1161,7 @@ impl Conversation {
 
     /// Read again if shown, and say when to look next; `None` stops polling
     /// while the conversation is inactive or hidden, until it is shown again,
-    /// and once Backbone turns out to keep no conversations.
+    /// and once Core turns out to keep no conversations.
     /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
     /// or revealing restarts the timer immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
@@ -1255,12 +1255,12 @@ impl Conversation {
                         text_changed.extend(older_text_changed);
                         changed |= stored.settle(started, &returned);
                     }
-                    // A record Backbone has no conversation for keeps the
+                    // A record Core has no conversation for keeps the
                     // one-way messages.
                     Err(stored::Error::UnknownArtifact) => {
                         stored.supported = Some(false);
                     }
-                    // Keep the last page while Backbone is briefly unavailable.
+                    // Keep the last page while Core is briefly unavailable.
                     Err(error) => failure = Some(error),
                 }
                 let after_supported = stored.supported;
@@ -1341,7 +1341,7 @@ impl Conversation {
         });
     }
 
-    /// Send the messages written before Backbone first answered, now that it
+    /// Send the messages written before Core first answered, now that it
     /// has; with no answer they are not sent, and Retry asks again.
     /// Returns whether any message's drawn delivery state changed.
     fn route_waiting(&mut self, failure: Option<stored::Error>, cx: &mut Context<Self>) -> bool {
@@ -1487,7 +1487,7 @@ impl Conversation {
         .detach();
     }
 
-    /// Store message `index` in Backbone's conversation, on an I/O worker.
+    /// Store message `index` in Core's conversation, on an I/O worker.
     fn post(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(target) = self.target() else {
             return;
@@ -1610,11 +1610,11 @@ impl Conversation {
                         conversation.messages[index].request_id =
                             uuid::Uuid::now_v7().simple().to_string();
                         Delivery::NotSent(
-                            "Agent Backbone did not take it. Nothing was sent.".into(),
+                            "Agent Interface Core did not take it. Nothing was sent.".into(),
                         )
                     }
                     stored::Outcome::AlreadyPending | stored::Outcome::Unknown => {
-                        Delivery::Unconfirmed("Agent Backbone did not confirm it.".into())
+                        Delivery::Unconfirmed("Agent Interface Core did not confirm it.".into())
                     }
                 };
                 conversation.redraw(cx);
@@ -1656,7 +1656,7 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Put an entry Backbone returned in its place, replacing the shown copy.
+    /// Put an entry Core returned in its place, replacing the shown copy.
     fn add_entry(&mut self, entry: stored::Entry) {
         let id = entry.id;
         let Some(stored) = self.stored.as_mut() else {
@@ -1795,7 +1795,7 @@ impl Conversation {
 
     fn can_send(&self, cx: &gpui::App) -> bool {
         let field = self.field.read(cx);
-        // A skill or policy sends only once Backbone has its conversation.
+        // A skill or policy sends only once Core has its conversation.
         let ready = self.stored.as_ref().is_none_or(|stored| {
             (self.record.is_some() && stored.kind != Kind::Interaction) || stored.live()
         });
@@ -1840,7 +1840,7 @@ impl Conversation {
         self.route(index, cx);
     }
 
-    /// Send message `index` the way this conversation sends; until Backbone
+    /// Send message `index` the way this conversation sends; until Core
     /// first answers it waits, so a message is never sent both ways.
     fn route(&mut self, index: usize, cx: &mut Context<Self>) {
         match self.stored.as_ref().map(|stored| stored.supported) {
@@ -1859,7 +1859,7 @@ impl Conversation {
                     _ => "conversation",
                 };
                 self.messages[index].delivery = Delivery::NotSent(format!(
-                    "Agent Backbone could not open this {what}. Nothing was sent."
+                    "Agent Interface Core could not open this {what}. Nothing was sent."
                 ));
                 self.redraw(cx);
             }
@@ -1871,7 +1871,7 @@ impl Conversation {
         }
     }
 
-    /// Send message `index` again the way it first went: through Backbone's
+    /// Send message `index` again the way it first went: through Core's
     /// conversation with the same key, which it stores at most once; as
     /// feedback when nothing was accepted; or as an owning view's same saved
     /// request when the outcome was unknown. An owning view's refused message
@@ -1929,7 +1929,8 @@ impl Conversation {
         message.via = Some(Via::Feedback);
         if !message.images.is_empty() {
             message.delivery = Delivery::NotSent(
-                "Images go only into a conversation Agent Backbone keeps. Nothing was sent.".into(),
+                "Images go only into a conversation Agent Interface Core keeps. Nothing was sent."
+                    .into(),
             );
             self.redraw(cx);
             return;
@@ -1977,9 +1978,9 @@ impl Conversation {
     }
 }
 
-/// What Backbone's refusal of `message` means for it. An image no longer
+/// What Core's refusal of `message` means for it. An image no longer
 /// kept goes up again on a retry, which is then a new request: the refused
-/// one named the old. Backbone answers a repeated request as it first did,
+/// one named the old. Core answers a repeated request as it first did,
 /// so that refusal says the message was never stored, even after an
 /// unknown outcome (`uncertain`), which any other refusal leaves unknown.
 fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> Delivery {
@@ -1993,7 +1994,7 @@ fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> 
     }
 }
 
-/// After Backbone refused `message` for naming an image it no longer
+/// After Core refused `message` for naming an image it no longer
 /// keeps: upload its images again, under a new request, since the refused
 /// one named the old IDs.
 fn upload_again(message: &mut Message) {
@@ -2087,12 +2088,12 @@ fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) 
     height > px(0.) && offset + maximum <= px(1.)
 }
 
-/// What becomes of a message written before Backbone first answered.
+/// What becomes of a message written before Core first answered.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
     /// Into the record's stored conversation.
     Post,
-    /// One-way, for a record Backbone keeps no conversation for.
+    /// One-way, for a record Core keeps no conversation for.
     Route,
     /// Not sent, for this reason; Retry asks again.
     NotSent(String),
@@ -2109,7 +2110,9 @@ fn waiting_send(supported: Option<bool>, failure: Option<stored::Error>) -> Wait
         (Some(true), _) => Waiting::Post,
         (Some(false), _) => Waiting::Route,
         (None, Some(error)) => Waiting::NotSent(format!("{} Nothing was sent.", error.message())),
-        (None, None) => Waiting::NotSent("Agent Backbone did not answer. Nothing was sent.".into()),
+        (None, None) => {
+            Waiting::NotSent("Agent Interface Core did not answer. Nothing was sent.".into())
+        }
     }
 }
 

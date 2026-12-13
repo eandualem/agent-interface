@@ -187,7 +187,7 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
         Section {
             title: "Shared skills",
             note: format!(
-                "One copy in {}; Agent Backbone links each to the agents whose tags it names.",
+                "One copy in {}; Agent Interface Core links each to the agents whose tags it names.",
                 library
                     .store
                     .store
@@ -626,7 +626,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     }
     column = column.child(ui::group_title(
         "Plugin skills",
-        "Come with each CLI's plugins; Agent Backbone does not list them.",
+        "Come with each CLI's plugins; Agent Interface Core does not list them.",
     ));
     if library.previewed < library.agents.len() {
         column = column.child(ui::group_note(format!(
@@ -739,9 +739,9 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
@@ -753,8 +753,8 @@ mod tests {
         let mut harness = BoundViewHarness::open(
             "skills-reader",
             View::of(ViewKind::Skills),
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     "/api/skills",
                     // As the service answers: no folders, so no paths.
@@ -777,12 +777,12 @@ mod tests {
                         }]
                     })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/skills/{skill_id}/versions?limit=1"),
                     FakeReply::ok(json!({ "items": [{ "revision_id": "3" }] })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     &format!("/api/skills/{skill_id}/versions/3"),
                     FakeReply::ok(json!({
@@ -806,7 +806,7 @@ mod tests {
             targets(pane, library)[1].clone()
         });
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| pane.open(target, cx));
         harness.drive_until_request(since, "GET", &format!("/api/skills/{skill_id}/versions/3"));
         harness.wait_until(|pane, _| {
@@ -835,15 +835,15 @@ mod tests {
         let mut harness = BoundViewHarness::open(
             "skills-narrow-shelves",
             View::of(ViewKind::Skills),
-            move |backbone| {
-                backbone.route(
+            move |core| {
+                core.route(
                     "GET",
                     "/api/agents",
                     FakeReply::ok(json!({
                         "items": [{ "name": "builder", "runtime": "codex", "repo": "example-repo" }]
                     })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     "/api/skills",
                     FakeReply::ok(json!({
@@ -857,7 +857,7 @@ mod tests {
                         }]
                     })),
                 );
-                backbone.route(
+                core.route(
                     "GET",
                     "/api/skills/preview/builder",
                     FakeReply::ok(json!({

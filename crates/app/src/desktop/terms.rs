@@ -17,7 +17,7 @@ use super::{
 
 /// The version of the Terms of Service and Privacy Policy, as the website
 /// shows it. Changing it asks everyone to accept again at their next start.
-pub use agent_interface_core::TERMS_VERSION as VERSION;
+pub use agent_interface_model::TERMS_VERSION as VERSION;
 pub const TERMS_URL: &str = "https://agentinterface.dev/terms/";
 pub const PRIVACY_URL: &str = "https://agentinterface.dev/privacy/";
 

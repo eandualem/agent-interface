@@ -1,6 +1,6 @@
 # GitHub identity fixtures
 
-Agent Backbone's own fixtures for who agents act as on GitHub, from its
+Agent Interface Core's own fixtures for who agents act as on GitHub, from its
 protocol crate (`crates/protocol/fixtures`). These are copied byte for byte:
 the profile's default (`github-identity*.json`, the App's state in
 `github-identity-{connected,suspended,uninstalled,unknown}.json`) and the body that sets it

@@ -198,7 +198,7 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<Item>, Error> {
     struct Catalog {
         profiles: Vec<Entry>,
     }
-    /// What the earlier Agent Backbone's `profiles list` writes.
+    /// What the earlier Agent Interface Core's `profiles list` writes.
     #[derive(Deserialize)]
     struct Earlier {
         #[serde(rename = "schema_version")]
@@ -427,7 +427,7 @@ mod tests {
         json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": "0.3.0",
+            "core_version": "0.3.0",
             "profile_id": profile_id,
             "display_name": "Work",
             "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",

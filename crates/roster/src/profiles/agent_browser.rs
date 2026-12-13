@@ -1,5 +1,5 @@
 //! An agent's clean browser: a headless Chrome on a fresh, empty profile
-//! that Agent Backbone opens for the agent itself, for public websites. It
+//! that Agent Interface Core opens for the agent itself, for public websites. It
 //! holds none of the owner's sign-ins and is removed once it is closed.
 //!
 //! It is read with `GET /api/agents/{name}/browser` and closed, by the
@@ -65,7 +65,7 @@ fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
 
 impl Connection {
     /// Read `agent`'s clean browser, open or not. A refusal carries
-    /// Backbone's reason. Runs on an I/O worker.
+    /// Core's reason. Runs on an I/O worker.
     pub fn agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
         let response = self.response(&path(agent)?, None, RESPONSE_LIMIT)?;
         refusal(&response)?;
@@ -73,7 +73,7 @@ impl Connection {
     }
 
     /// Close `agent`'s clean browser and answer it as it is now. A browser
-    /// that is not open is refused with Backbone's `conflict`. Runs on an
+    /// that is not open is refused with Core's `conflict`. Runs on an
     /// I/O worker.
     pub fn close_agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
         let response = self.write("DELETE", &path(agent)?, None, None)?;

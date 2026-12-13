@@ -1,6 +1,6 @@
 //! Documents, Sheets and Responses the person archived, kept beside the pins in
 //! `agent-interface/archive.json`. An archived item leaves its list until it
-//! is restored; nothing in Agent Backbone changes, and nothing is ever
+//! is restored; nothing in Agent Interface Core changes, and nothing is ever
 //! archived because of its age.
 //!
 //! A document's archive follows its stable `document_id`, through every

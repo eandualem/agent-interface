@@ -364,17 +364,17 @@ fn outcome(changed: Result<Change, AddError>) -> String {
 /// What a change needs to take effect on macOS: the paragraph, and the
 /// commands it names, each shown with Copy.
 const MACOS_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If Agent Backbone runs as an installed login service, run \"backbone service restart\": running agents keep running. If you started it with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running.",
+    "The change takes effect when the service next starts. If Agent Interface Core runs as an installed login service, run \"agent-interface service restart\": running agents keep running. If you started it with \"agent-interface up --detach\", run \"agent-interface down\", then \"agent-interface up --detach\": running agents keep running.",
     &[
-        "backbone service restart",
-        "backbone down",
-        "backbone up --detach",
+        "agent-interface service restart",
+        "agent-interface down",
+        "agent-interface up --detach",
     ],
 );
 /// The same on every other system, where only a stop and a start apply.
 const OTHER_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If you started Agent Backbone with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running. If Agent Backbone runs as an installed login service, those commands do not apply, and restarting it may stop the running agents on this machine.",
-    &["backbone down", "backbone up --detach"],
+    "The change takes effect when the service next starts. If you started Agent Interface Core with \"agent-interface up --detach\", run \"agent-interface down\", then \"agent-interface up --detach\": running agents keep running. If Agent Interface Core runs as an installed login service, those commands do not apply, and restarting it may stop the running agents on this machine.",
+    &["agent-interface down", "agent-interface up --detach"],
 );
 /// The notice this build shows. Both are compiled in, so tests read both.
 const RESTART: (&str, &[&str]) = if cfg!(target_os = "macos") {
@@ -414,7 +414,7 @@ fn restart_notice() -> gpui::Div {
     notice
 }
 
-/// Why what reads a secret cannot use it, in Backbone's words, under its
+/// Why what reads a secret cannot use it, in Core's words, under its
 /// row.
 fn problem_line(message: &str) -> gpui::Div {
     let (t, c) = (tokens(), colors());

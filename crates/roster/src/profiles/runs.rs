@@ -93,7 +93,7 @@ pub struct Run {
 /// Who asked for a run to stop, as the service wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Requester {
-    /// The owner, an agent, Agent Backbone itself, or one this version
+    /// The owner, an agent, Agent Interface Core itself, or one this version
     /// doesn't know.
     #[serde(default, deserialize_with = "requester_kind")]
     pub kind: RequesterKind,
@@ -110,7 +110,7 @@ pub enum RequesterKind {
     Owner,
     /// An agent, named.
     Agent,
-    /// Agent Backbone itself.
+    /// Agent Interface Core itself.
     System,
     /// A kind this version doesn't know.
     #[default]

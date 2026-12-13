@@ -21,9 +21,9 @@ fn file_drop_retries_the_same_bytes_and_key_only_on_transient_failures() {
             assert!(
                 request.starts_with("post /api/agents/worker/files?name=a%2bb%20%23%c3%a9.png ")
             );
-            assert!(request.contains("x-backbone-profile-id: 0a1b2c3d4e5f"));
+            assert!(request.contains("x-agent-interface-profile-id: 0a1b2c3d4e5f"));
             assert!(request.contains(&format!(
-                "x-backbone-request-id: {}\r\n",
+                "x-agent-interface-request-id: {}\r\n",
                 request_key(status)
             )));
             assert!(request.contains("content-type: image/png"));
@@ -77,7 +77,7 @@ fn file_drop_stops_after_one_retry_or_when_the_terminal_closes() {
     );
     let sent = server.join().unwrap();
     assert_eq!(sent[0], sent[1]);
-    assert!(sent[2].contains(&format!("x-backbone-request-id: {}", request_key(2))));
+    assert!(sent[2].contains(&format!("x-agent-interface-request-id: {}", request_key(2))));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! A profile's first agent under the Rust service: `POST /api/agents/start`
-//! on the profile's socket, the request `backbone agent start` sends.
+//! on the profile's socket, the request `agent-interface agent start` sends.
 
 use crate::profiles::{
     AddError, Connection, Error, added, runtime_catalog::Catalog, successful, valid_id,
@@ -153,7 +153,7 @@ fn outcome_unknown(response: &crate::transport::local::Response) -> bool {
         .is_ok_and(|refusal| refusal["detail"]["code"] == "outcome_unknown")
 }
 
-/// A start the machine's checks refused, as one line: Backbone's message,
+/// A start the machine's checks refused, as one line: Core's message,
 /// then each failed check's.
 fn refused_start(response: &crate::transport::local::Response) -> Option<String> {
     if (200..300).contains(&response.status) {
@@ -256,7 +256,7 @@ impl Connection {
 }
 
 /// Whether the service has no such route: one older than the route for
-/// another machine's tools. Agent Backbone answers every unknown route with
+/// another machine's tools. Agent Interface Core answers every unknown route with
 /// this refusal (`Failure::no_such_route` in its daemon), while that route's
 /// own 404 names the machine it doesn't know.
 fn no_such_route(response: &crate::transport::local::Response) -> bool {
@@ -267,11 +267,11 @@ fn no_such_route(response: &crate::transport::local::Response) -> bool {
         })
 }
 
-/// Backbone's reason when `machine` is reachable but runs a Backbone too old
-/// to list its tools: a 503 `unavailable` that names that machine. Backbone
+/// Core's reason when `machine` is reachable but runs a Core too old
+/// to list its tools: a 503 `unavailable` that names that machine. Core
 /// answers other 503s `unavailable` too, without naming the machine asked
 /// about, so those stay refusals.
-fn older_backbone(response: &crate::transport::local::Response, machine: &str) -> Option<String> {
+fn older_core(response: &crate::transport::local::Response, machine: &str) -> Option<String> {
     if response.status != 503 {
         return None;
     }
@@ -293,8 +293,8 @@ pub enum Tools {
         /// When the machine was checked, RFC 3339.
         checked_at: Option<String>,
     },
-    /// Their list isn't served: by this service, or, with Backbone's reason,
-    /// by that machine's older Backbone.
+    /// Their list isn't served: by this service, or, with Core's reason,
+    /// by that machine's older Core.
     NotListed(Option<String>),
 }
 
@@ -335,7 +335,7 @@ impl Connection {
         if no_such_route(&response) {
             return Ok(Tools::NotListed(None));
         }
-        if let Some(reason) = older_backbone(&response, machine) {
+        if let Some(reason) = older_core(&response, machine) {
             return Ok(Tools::NotListed(Some(reason)));
         }
         added(&response)?;
@@ -491,7 +491,7 @@ mod tests {
             // 7. machine_tools -> 503 unavailable naming same machine -> NotListed(Some(reason))
             (
                 503,
-                json!({"detail": {"code": "unavailable", "machine": "m1", "message": "Upgrade Backbone on m1"}}),
+                json!({"detail": {"code": "unavailable", "machine": "m1", "message": "Upgrade Core on m1"}}),
             ),
             // 8. machine_tools -> 503 unavailable naming ANOTHER machine stays Refused
             (
@@ -547,7 +547,7 @@ mod tests {
         ));
         assert!(matches!(
             connection.machine_tools("m1").unwrap(),
-            Tools::NotListed(Some(reason)) if reason == "Upgrade Backbone on m1"
+            Tools::NotListed(Some(reason)) if reason == "Upgrade Core on m1"
         ));
         assert!(matches!(
             connection.machine_tools("m1").unwrap_err(),
@@ -567,7 +567,7 @@ mod tests {
         assert!(
             requests[1]
                 .to_ascii_lowercase()
-                .contains(&format!("x-backbone-request-id: {req_id}\r\n"))
+                .contains(&format!("x-agent-interface-request-id: {req_id}\r\n"))
         );
         let start_body: serde_json::Value =
             serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();

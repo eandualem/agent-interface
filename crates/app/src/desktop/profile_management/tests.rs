@@ -54,7 +54,7 @@ fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Clien
     let show_file = root.join("show.json");
     std::fs::write(&show_file, show_json.to_string()).unwrap();
     let script = "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ]; then\n    /bin/cat \"$SHOW_FILE\"\n    exit 0\nfi\nexit 1\n";
-    let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+    let executable = crate::desktop::tests::write_test_script(root, "agent-interface", script);
     Client::for_test(
         executable,
         root.to_path_buf(),
@@ -66,7 +66,7 @@ fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Clien
 }
 
 fn serving_profile_json(
-    server: &crate::desktop::tests::FakeBackbone,
+    server: &crate::desktop::tests::FakeCore,
     label: &str,
 ) -> serde_json::Value {
     let tmux = server.connection().tmux_socket().to_path_buf();
@@ -74,7 +74,7 @@ fn serving_profile_json(
     serde_json::json!({
         "state": "serving",
         "protocol_version": 2,
-        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
         "profile_id": server.profile_id(),
         "display_name": label,
         "instance_id": format!("instance-{label}"),
@@ -96,7 +96,7 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let ready_server = crate::desktop::tests::FakeBackbone::start("mgmt");
+    let ready_server = crate::desktop::tests::FakeCore::start("mgmt");
     ready_server.route(
         "GET",
         "/api/secrets",
@@ -132,7 +132,7 @@ fn detail_page_queries_service_only_for_ready_profile_and_fails_closed_for_faile
     // A Failed profile must fail closed without opening any connection or sending requests.
     let failed_dir = tempfile::tempdir().unwrap();
     let failed_root = failed_dir.path().canonicalize().unwrap();
-    let failed_server = crate::desktop::tests::FakeBackbone::start("mgmt-down");
+    let failed_server = crate::desktop::tests::FakeCore::start("mgmt-down");
     let mut failed = serving_profile_json(&failed_server, "mgmt-down");
     failed["state"] = serde_json::json!("failed");
     failed["reason"] = serde_json::json!("Database server did not answer");
@@ -165,7 +165,7 @@ fn sign_in_ended_rechecks_account_status_only_for_matching_profile(cx: &mut gpui
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("mgmt-signin");
+    let server = crate::desktop::tests::FakeCore::start("mgmt-signin");
     let status_path = "/api/profile/accounts/status?runtime=claude";
     server.enqueue(
         "GET",

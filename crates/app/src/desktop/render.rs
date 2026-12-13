@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use agent_interface_core::{Attachment, Direction, View};
+use agent_interface_model::{Attachment, Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
@@ -188,7 +188,7 @@ impl Render for Browser {
                                 &space.id,
                                 profiles.route(space).owner().as_ref(),
                                 leaf.view.as_ref().is_some_and(|view| {
-                                    view.kind == agent_interface_core::ViewKind::Reports
+                                    view.kind == agent_interface_model::ViewKind::Reports
                                 }),
                             )
                         })
@@ -477,7 +477,7 @@ impl Render for Browser {
                 .detach();
                 self.terminals.insert(leaf.id.clone(), terminal);
             }
-            // A stopped Backbone agent's pane offers Resume and Start new.
+            // A stopped Core agent's pane offers Resume and Start new.
             // A remote agent of the bound profile offers them too. Either
             // agent's pane also says when it restarts, whatever its state.
             let status = connection
@@ -521,7 +521,7 @@ impl Render for Browser {
         }
         let mut views_mutated = false;
         for (id, view) in shown.clone() {
-            let connections = view.kind == agent_interface_core::ViewKind::Connections;
+            let connections = view.kind == agent_interface_model::ViewKind::Connections;
             if connections
                 && self
                     .views
@@ -536,7 +536,7 @@ impl Render for Browser {
                     continue;
                 };
                 let agents = active_roster.clone().unwrap_or_default();
-                let reports = view.kind == agent_interface_core::ViewKind::Reports;
+                let reports = view.kind == agent_interface_model::ViewKind::Reports;
                 let feed = view.feed;
                 let browser = cx.entity().downgrade();
                 let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
@@ -601,7 +601,7 @@ impl Render for Browser {
                 && pane
                     .view
                     .as_ref()
-                    .is_some_and(|view| view.kind == agent_interface_core::ViewKind::Connections)
+                    .is_some_and(|view| view.kind == agent_interface_model::ViewKind::Connections)
                 && let Some((view, _)) = self.views.get(&pane.id)
             {
                 match opening {
@@ -1580,7 +1580,7 @@ impl Render for Browser {
 // Navigation changes this window's selection only. An unavailable terminal keeps
 // focus on navigation; no keys are queued for a future connection.
 pub(super) fn navigate_key(
-    model: &mut agent_interface_core::Layout,
+    model: &mut agent_interface_model::Layout,
     key: &gpui::Keystroke,
 ) -> bool {
     // Numbered selection stays fixed; other navigation comes from settings.

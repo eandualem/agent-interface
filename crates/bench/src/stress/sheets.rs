@@ -1,5 +1,5 @@
 //! Sheets the stress test's served profile answers with, in Agent
-//! Backbone's Sheets shapes: a catalog of workbooks paged by an opaque
+//! Core's Sheets shapes: a catalog of workbooks paged by an opaque
 //! cursor, one large workbook with two immutable revisions, and bounded range
 //! pages in canonical or saved-view order.
 //!
@@ -13,14 +13,14 @@
 //! A [`Case`] changes one bound at a time to one unit below, exactly at or
 //! one unit above the app's limit, so a run can check which replies the app
 //! accepts. These are deliberately shaped replies from a stand-in, not a test
-//! of what Agent Backbone itself admits.
+//! of what Agent Interface Core itself admits.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// Agent Backbone's page size when none is asked for, and its largest.
+/// Agent Interface Core's page size when none is asked for, and its largest.
 pub const PAGE_DEFAULT: usize = 50;
 pub const PAGE_MAX: usize = 100;
 /// The app's per-tab bounds.
@@ -210,7 +210,7 @@ impl Spec {
     }
 }
 
-/// A 32-digit hexadecimal identity, as Agent Backbone's UUIDs are written
+/// A 32-digit hexadecimal identity, as Agent Interface Core's UUIDs are written
 /// without hyphens.
 fn id(kind: u8, n: u64) -> String {
     format!("{kind:02x}{n:030x}")
@@ -611,7 +611,7 @@ impl Sheets {
         if !view || workbook != 0 || tab != 0 {
             return (1..=rows).collect();
         }
-        // As Agent Backbone sorts: the header first, then the other rows by
+        // As Agent Interface Core sorts: the header first, then the other rows by
         // column A, blanks before numbers, the whole order reversed for a
         // descending sort, ties kept in canonical order.
         let key = |row: usize| {

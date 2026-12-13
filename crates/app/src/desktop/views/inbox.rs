@@ -270,7 +270,7 @@ fn entries(origin: Option<String>, page: &ReportPage) -> Vec<Entry<'_>> {
         .collect()
 }
 
-/// The key the pane's Backbone keeps app-local marks under.
+/// The key the pane's Core keeps app-local marks under.
 fn origin(pane: &ViewPane) -> Option<String> {
     pane.connection
         .as_ref()
@@ -388,7 +388,7 @@ fn current<'a>(
 }
 
 /// Whether `key` names a pinned response, and whether an archived one, for
-/// `pane`'s Backbone.
+/// `pane`'s Core.
 fn marks_in(pane: &ViewPane) -> impl Fn(&str) -> (bool, bool) + '_ {
     move |key| marks(pane, key)
 }
@@ -1605,13 +1605,13 @@ mod tests {
         agent_status::{LiveAgents, start_bound},
         views::{
             Data, Section, ViewPane,
-            test_backbone::{
-                FakeBackbone, FakeReply, TEST_TIMEOUT, close_window, draw_window,
-                drive_until_request, open_window, test_folders, wait_until,
+            test_core::{
+                FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
+                open_window, test_folders, wait_until,
             },
         },
     };
-    use agent_interface_core::{View, ViewKind};
+    use agent_interface_model::{View, ViewKind};
     use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
@@ -1756,7 +1756,7 @@ mod tests {
     }
 
     struct InboxHarness {
-        backbone: FakeBackbone,
+        core: FakeCore,
         agents: LiveAgents,
         window: WindowHandle<ViewPane>,
         visual: VisualTestContext,
@@ -1766,18 +1766,18 @@ mod tests {
         fn open(cx: &mut gpui::TestAppContext, label: &str) -> Self {
             let page = initial_responses_page();
             let head = json!({ "items": [page["items"][0].clone()], "has_more": true });
-            let backbone = FakeBackbone::start(label);
-            backbone.route("GET", "/api/responses?limit=50", FakeReply::ok(&page));
-            backbone.route("GET", "/api/responses?limit=1", FakeReply::ok(&head));
-            backbone.route(
+            let core = FakeCore::start(label);
+            core.route("GET", "/api/responses?limit=50", FakeReply::ok(&page));
+            core.route("GET", "/api/responses?limit=1", FakeReply::ok(&head));
+            core.route(
                 "GET",
                 "/api/agents",
                 FakeReply::ok(json!({ "items": [{ "name": "worker", "runtime": "codex" }] })),
             );
-            backbone.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
+            core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
 
             cx.executor().allow_parking();
-            let connection = backbone.connection();
+            let connection = core.connection();
             let agents = cx
                 .update(|cx| start_bound(connection.clone(), cx))
                 .expect("start bound live agents");
@@ -1795,7 +1795,7 @@ mod tests {
                 pane
             });
 
-            let cursor = backbone.request_cursor();
+            let cursor = core.request_cursor();
             window
                 .update(&mut visual, |pane, window, cx| {
                     pane.open_section(Section::Responses, window, cx);
@@ -1804,7 +1804,7 @@ mod tests {
                 .unwrap();
 
             drive_until_request(
-                &backbone,
+                &core,
                 &mut visual,
                 cursor,
                 "GET",
@@ -1820,7 +1820,7 @@ mod tests {
             draw_window(&mut visual);
 
             Self {
-                backbone,
+                core,
                 agents,
                 window,
                 visual,
@@ -1853,7 +1853,7 @@ mod tests {
             close_window(&mut self.visual, self.window);
             drop(self.agents);
             self.visual.run_until_parked();
-            drop(self.backbone);
+            drop(self.core);
         }
     }
 
@@ -2035,25 +2035,25 @@ mod tests {
             ],
             "has_more": false
         });
-        h.backbone.route(
+        h.core.route(
             "GET",
             "/api/responses?limit=1",
             FakeReply::ok(json!({ "items": [correction_13], "has_more": true })),
         );
-        h.backbone.route(
+        h.core.route(
             "GET",
             "/api/responses?limit=50",
             FakeReply::ok(&updated_page),
         );
 
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
                 pane.refetch(false, cx);
             })
             .unwrap();
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "GET",
@@ -2165,7 +2165,7 @@ mod tests {
     ) {
         use agent_interface_roster::views::decisions::{Link, Target};
         let mut h = InboxHarness::open(cx, "inbox-response-link");
-        h.backbone.route(
+        h.core.route(
             "GET",
             "/api/responses/404",
             FakeReply::ok(response_record(
@@ -2177,7 +2177,7 @@ mod tests {
                 None,
             )),
         );
-        let cursor = h.backbone.request_cursor();
+        let cursor = h.core.request_cursor();
         let link = Link {
             title: "Did the build pass?".into(),
             target: Target::Response {
@@ -2191,7 +2191,7 @@ mod tests {
             })
             .unwrap();
         drive_until_request(
-            &h.backbone,
+            &h.core,
             &mut h.visual,
             cursor,
             "GET",

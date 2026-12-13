@@ -1,4 +1,4 @@
-//! Who agents act as on GitHub through Backbone's credential gate:
+//! Who agents act as on GitHub through Core's credential gate:
 //! `GET` and `PUT /api/github/identity` for the profile's default, an
 //! agent's `github` field in `GET /api/agents`, `PUT` and
 //! `DELETE /api/agents/{name}/github-identity` for one agent set apart from
@@ -7,7 +7,7 @@
 //!
 //! In bot mode an agent acts as the profile's GitHub App, whose tokens GitHub
 //! narrows to the agent's repositories. In personal mode it acts as the
-//! owner's own account, with `GITHUB_TOKEN`. Backbone judges who may change
+//! owner's own account, with `GITHUB_TOKEN`. Core judges who may change
 //! either and refuses with a message written for the person; the token is
 //! never served.
 
@@ -112,7 +112,7 @@ pub enum AppState {
     Unknown,
 }
 
-/// Who one agent acts as on GitHub. Backbone leaves it out while the
+/// Who one agent acts as on GitHub. Core leaves it out while the
 /// profile has no GitHub credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct AgentGitHub {
@@ -145,7 +145,7 @@ impl Connection {
     }
 
     /// Set the profile's default, the owner's alone, and read it back as
-    /// Backbone holds it now. Runs on an I/O worker.
+    /// Core holds it now. Runs on an I/O worker.
     pub fn set_github_default(&self, choice: Choice) -> Result<Identity, Failure> {
         if choice == Choice::Unknown {
             return Err(Error::Invalid.into());

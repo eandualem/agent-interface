@@ -1,4 +1,4 @@
-//! The stress test's served profile: a stand-in for Agent Backbone that
+//! The stress test's served profile: a stand-in for Agent Interface Core that
 //! answers the app's reads over a private Unix socket, so the app can list
 //! and open the fixture's records without publishing anything anywhere.
 //!
@@ -37,7 +37,7 @@ pub struct Profile {
     pub instance: String,
     /// 16 hexadecimal digits.
     pub machine: String,
-    /// The Backbone protocol version it reports: 1, or 2 since the app moved
+    /// The Core protocol version it reports: 1, or 2 since the app moved
     /// request IDs into a header.
     pub protocol: u32,
 }
@@ -53,7 +53,7 @@ impl Profile {
         })
     }
 
-    /// The profile as `backbone profiles list --json` lists it.
+    /// The profile as `agent-interface profiles list --json` lists it.
     pub fn entry(&self, socket: &Path, tmux_socket: &Path) -> Value {
         let mut entry = self.served();
         let fields = entry.as_object_mut().expect("an object");
@@ -402,7 +402,7 @@ const ROUTES: &[Route] = &[
 ];
 
 /// A page of revisions, newest first: at most `limit` (100 at most, as
-/// Agent Backbone allows) before `before_id`.
+/// Agent Interface Core allows) before `before_id`.
 fn document_list(served: &Served, _: &[&str], query: &Query) -> (u16, Value) {
     let limit = query
         .get("limit")
@@ -1127,7 +1127,7 @@ fn exchange(served: &Served, stream: UnixStream, record: &mut Value) -> io::Resu
         if let Some((name, value)) = header.split_once(':') {
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap_or(0);
-            } else if name.eq_ignore_ascii_case("x-backbone-request-id") {
+            } else if name.eq_ignore_ascii_case("x-agent-interface-request-id") {
                 record["request_id"] = json!(value.trim());
             } else if name.eq_ignore_ascii_case("accept") && value.contains("text/event-stream") {
                 wants_sse = true;
@@ -1163,7 +1163,7 @@ fn exchange(served: &Served, stream: UnixStream, record: &mut Value) -> io::Resu
     stream.flush()
 }
 
-/// Writes the `backbone` command the app runs to find the profile: it
+/// Writes the `agent-interface` command the app runs to find the profile: it
 /// answers only `profiles list --json` and `profiles show --json -- ID`.
 pub fn write_cli(directory: &Path, profile: &Profile, entry: &Value) -> io::Result<()> {
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
@@ -1180,7 +1180,7 @@ pub fn write_cli(directory: &Path, profile: &Profile, entry: &Value) -> io::Resu
          exit 2\n",
         profile.id
     );
-    let path = directory.join("backbone");
+    let path = directory.join("agent-interface");
     fs::write(&path, script)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
 }

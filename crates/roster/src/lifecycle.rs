@@ -1,11 +1,11 @@
-//! Starting or resuming a registered agent through Backbone, on request only.
+//! Starting or resuming a registered agent through Core, on request only.
 
 use serde::Deserialize;
 
 /// One request's result. An ambiguous reply must never cause automatic resubmission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Accepted by Backbone; the terminal connects once the session exists.
+    /// Accepted by Core; the terminal connects once the session exists.
     Accepted(String),
     /// A running session was left untouched.
     AlreadyRunning,
@@ -44,7 +44,7 @@ impl Outcome {
 /// never cause automatic resubmission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionOutcome {
-    /// Accepted or completed by Backbone.
+    /// Accepted or completed by Core.
     Done(String),
     /// Refused locally or by the provider, carrying the provider's reason when available.
     Refused(String),
@@ -72,7 +72,7 @@ pub fn start_reason(reason: Option<&str>) -> Option<String> {
         .filter(|line| !line.is_empty())
 }
 
-/// Extract a sanitized one-line reason from a Backbone error response body.
+/// Extract a sanitized one-line reason from a Core error response body.
 pub(crate) fn service_reason(body: &[u8]) -> Option<String> {
     if body.is_empty() || body.len() > crate::RESPONSE_LIMIT || !crate::within_depth(body) {
         return None;
@@ -143,11 +143,11 @@ pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> Ac
         reply,
         || format!("Stopped {name}."),
         |status| match status {
-            401 | 403 => "Agent Backbone refused access to stop this agent.".into(),
+            401 | 403 => "Agent Interface Core refused access to stop this agent.".into(),
             404 => format!("{name} is not registered or not running."),
             409 => "This agent's registration changed. Refresh and try again.".into(),
             503 => "The agent's machine could not be reached.".into(),
-            _ => format!("Agent Backbone could not stop {name} ({status})."),
+            _ => format!("Agent Interface Core could not stop {name} ({status})."),
         },
     )
 }
@@ -159,12 +159,12 @@ pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) ->
         reply,
         || format!("Restarting {name}…"),
         |status| match status {
-            401 | 403 => "Agent Backbone refused access to restart this agent.".into(),
+            401 | 403 => "Agent Interface Core refused access to restart this agent.".into(),
             404 => format!("{name} is not a registered agent."),
             409 => format!("{name} already has a restart in progress."),
-            422 => "Agent Backbone refused the restart request.".into(),
+            422 => "Agent Interface Core refused the restart request.".into(),
             503 => "The agent's machine could not be reached.".into(),
-            _ => format!("Agent Backbone could not restart {name} ({status})."),
+            _ => format!("Agent Interface Core could not restart {name} ({status})."),
         },
     )
 }
@@ -176,19 +176,19 @@ pub(crate) fn start_outcome(
     reply: Result<Vec<u8>, Option<u16>>,
 ) -> Outcome {
     let refused = |message: &str| Outcome::Refused(message.into());
-    // Backbone reports a missing saved conversation like any other refusal.
-    let not_resumed = "Agent Backbone could not resume this agent. If it has no saved conversation, \
+    // Core reports a missing saved conversation like any other refusal.
+    let not_resumed = "Agent Interface Core could not resume this agent. If it has no saved conversation, \
         Start new opens a new one; otherwise check its saved folder, runtime and model.";
     let reply = match reply {
         Ok(reply) => reply,
         Err(Some(401 | 403)) => {
-            return refused("Agent Backbone refused access to start this agent.");
+            return refused("Agent Interface Core refused access to start this agent.");
         }
         Err(Some(400 | 404 | 409 | 422)) => {
             return refused(if resume {
                 not_resumed
             } else {
-                "Agent Backbone refused the launch. Check the agent's saved folder, runtime and model."
+                "Agent Interface Core refused the launch. Check the agent's saved folder, runtime and model."
             });
         }
         Err(Some(503)) => return refused("The agent's machine could not be reached."),
@@ -215,7 +215,7 @@ pub(crate) fn start_outcome(
         return refused(if resume {
             not_resumed
         } else {
-            "The agent could not start. Check its saved configuration in Agent Backbone."
+            "The agent could not start. Check its saved configuration in Agent Interface Core."
         });
     }
     if reply.already_existed {

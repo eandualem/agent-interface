@@ -175,8 +175,8 @@ jobs:
           DESKTOP: ${{ matrix.shard.desktop }}
           DOCUMENTS: ${{ matrix.shard.documents }}
         run: |
-          chmod +x target/debug/agent-interface
-          ldd target/debug/agent-interface | grep 'not found' && exit 1
+          chmod +x target/debug/agent-interface-desktop
+          ldd target/debug/agent-interface-desktop | grep 'not found' && exit 1
           if [ "$DESKTOP" = true ]; then
             xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py
           fi

@@ -5,7 +5,7 @@
   "step": "failed",
   "fingerprint": null,
   "expires_at": null,
-  "message": "sharing a profile with more machines needs Agent Backbone Pro: nothing changed",
+  "message": "sharing a profile with more machines needs Agent Interface Pro: nothing changed",
   "reason": "pro_required",
   "feature": "machines"
 }

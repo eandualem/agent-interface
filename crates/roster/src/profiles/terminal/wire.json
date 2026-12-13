@@ -1,17 +1,17 @@
 {
-  "carrier": "backbone-terminal-v1",
+  "carrier": "agent-interface-terminal-v1",
   "format": "Each wire string is the exact ASCII octet sequence after JSON string unescaping. Empty wire means EOF. TCP or Unix read boundaries may vary.",
   "cases": {
     "type_and_close": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
-        "octets": 254,
-        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
+        "octets": 261,
+        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
       },
       {
         "direction": "client",
@@ -42,13 +42,13 @@
     "watch_pause_overrun_resume": [
       {
         "direction": "client",
-        "octets": 234,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 39\r\n\r\n{\"agent\":\"worker\",\"cols\":120,\"rows\":40}"
+        "octets": 248,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 39\r\n\r\n{\"agent\":\"worker\",\"cols\":120,\"rows\":40}"
       },
       {
         "direction": "service",
-        "octets": 255,
-        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"watch\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
+        "octets": 262,
+        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"watch\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
       },
       {
         "direction": "client",
@@ -79,13 +79,13 @@
     "ended_while_paused": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
-        "octets": 254,
-        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
+        "octets": 261,
+        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
       },
       {
         "direction": "client",
@@ -106,13 +106,13 @@
     "abrupt_eof": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
-        "octets": 254,
-        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
+        "octets": 261,
+        "wire": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"type\",\"cols\":80,\"rows\":24}\n{\"type\":\"output\",\"data_b64\":\"G2MbWz8xMDQ5aBtbMkobW0hyZWFkeRtbMTs2SA==\"}\n{\"type\":\"repaint_end\"}\n"
       },
       {
         "direction": "service",
@@ -123,8 +123,8 @@
     "refused_not_found": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
@@ -140,8 +140,8 @@
     "refused_machine_unreachable": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
@@ -157,8 +157,8 @@
     "refused_home_unreachable": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
@@ -174,8 +174,8 @@
     "refused_unavailable": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
@@ -191,8 +191,8 @@
     "refused_forbidden": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",
@@ -208,8 +208,8 @@
     "refused_outside_authority": [
       {
         "direction": "client",
-        "octets": 233,
-        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-backbone-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: backbone-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
+        "octets": 247,
+        "wire": "POST /api/terminals/open HTTP/1.1\r\nHost: localhost\r\nx-agent-interface-profile-id: 0a1b2c3d4e5f\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{\"agent\":\"worker\",\"cols\":80,\"rows\":24}"
       },
       {
         "direction": "service",

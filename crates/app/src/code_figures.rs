@@ -167,20 +167,20 @@ static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default
 struct Markers {
     json: bool,
     pointer: bool,
-    /// Byte offset immediately after the last `data-backbone-{json,code,diff}`
+    /// Byte offset immediately after the last `data-agent-interface-{json,code,diff}`
     /// marker, so `pointer::scan` can stop once all open blocks close past it.
     last_end: usize,
 }
 
 /// Single-pass `memchr`-accelerated ASCII case-insensitive precheck for
-/// `data-backbone-json`, `data-backbone-code`, and `data-backbone-diff`.
+/// `data-agent-interface-json`, `data-agent-interface-code`, and `data-agent-interface-diff`.
 /// Ordinary `<figure>` elements without a pointer attribute bypass `html5ever`.
 fn scan_markers(html: &str, until: &Until) -> Markers {
     const CHUNK: usize = 256 * 1024;
-    const PREFIX: &[u8] = b"data-backbone-"; // 'k'/'K' is at index 8.
-    const K_OFFSET: usize = 8;
-    const KIND_OFFSET: usize = PREFIX.len() - K_OFFSET; // 6
-    const TAIL_NEEDED: usize = KIND_OFFSET + 4; // 10
+    const PREFIX: &[u8] = b"data-agent-interface-"; // 'f'/'F' is at index 16.
+    const F_OFFSET: usize = 16;
+    const KIND_OFFSET: usize = PREFIX.len() - F_OFFSET; // 5
+    const TAIL_NEEDED: usize = KIND_OFFSET + 4; // 9
 
     let bytes = html.as_bytes();
     let mut markers = Markers::default();
@@ -189,12 +189,12 @@ fn scan_markers(html: &str, until: &Until) -> Markers {
             return Markers::default();
         }
         let base = index * CHUNK;
-        for offset in memchr::memchr2_iter(b'k', b'K', chunk) {
+        for offset in memchr::memchr2_iter(b'f', b'F', chunk) {
             let pos = base + offset;
-            if pos < K_OFFSET || pos + TAIL_NEEDED > bytes.len() {
+            if pos < F_OFFSET || pos + TAIL_NEEDED > bytes.len() {
                 continue;
             }
-            if !bytes[pos - K_OFFSET..pos + KIND_OFFSET].eq_ignore_ascii_case(PREFIX) {
+            if !bytes[pos - F_OFFSET..pos + KIND_OFFSET].eq_ignore_ascii_case(PREFIX) {
                 continue;
             }
             let kind = &bytes[pos + KIND_OFFSET..pos + TAIL_NEEDED];
@@ -369,7 +369,7 @@ mod tests {
         let (first, second) = repository(&dir, "https://github.com/Owner/Name.git");
         let before = "<!doctype html><script>let a = 1;</script><p>Intro</p>";
         let html = format!(
-            r#"{before}<figure data-backbone-diff="1" data-repo="owner/name" data-base="{first}" data-head="{second}" data-paths='["a.txt"]'><figcaption>The <b>fix</b></figcaption></figure><figure data-backbone-code="1" data-repo="owner/name" data-commit="{second}" data-path="a.txt" data-lines="2"></figure><p>End</p>"#
+            r#"{before}<figure data-agent-interface-diff="1" data-repo="owner/name" data-base="{first}" data-head="{second}" data-paths='["a.txt"]'><figcaption>The <b>fix</b></figcaption></figure><figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{second}" data-path="a.txt" data-lines="2"></figure><p>End</p>"#
         );
         let folders = [
             root.path().join("missing"),
@@ -377,7 +377,7 @@ mod tests {
             dir.clone(),
         ];
         let out = transform(&html, &folders, &later()).unwrap();
-        assert!(out.starts_with(&format!("{before}<figure data-backbone-diff=")));
+        assert!(out.starts_with(&format!("{before}<figure data-agent-interface-diff=")));
         assert!(out.ends_with("</figure><p>End</p>"));
         assert!(out.contains(
             r#"<details open dir="ltr" class="ai-git"><summary class="ai-git-caption" dir="auto">The <b>fix</b></summary><div class="ai-git-head">a.txt</div><div class="ai-git-scroll">"#
@@ -387,7 +387,7 @@ mod tests {
         assert!(!out.contains("<figcaption>"));
         // No script is added: the page's own is still the only one.
         assert_eq!(out.matches("<script").count(), 1);
-        let block = "<pre data-backbone-json=1>[123]</pre>";
+        let block = "<pre data-agent-interface-json=1>[123]</pre>";
         let json = transform(block, &[], &later()).unwrap();
         assert_eq!(
             transform(&format!("{block}{html}{block}"), &folders, &later()),
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn json_tree_decodes_html_and_preserves_keys_numbers_and_depth() {
-        let start = "<p>é</p><PRE title='a>b' DATA-BACKBONE-JSON=&#49;>";
+        let start = "<p>é</p><PRE title='a>b' DATA-AGENT-INTERFACE-JSON=&#49;>";
         let end = "</PRE ><p>after</p>";
         let content = r#"{"z":1.2300E+004,"a":[{"&lt;x&gt;":"&amp;lt;"}],"z":-0,"\u0061":123456789012345678901234567890}"#;
         let html = transform(&format!("{start}{content}{end}"), &[], &later()).unwrap();
@@ -476,7 +476,7 @@ mod tests {
         );
         let pointer = |repo: &str, commit: &str| {
             format!(
-                r#"<figure data-backbone-code="1" data-repo="{repo}" data-commit="{commit}" data-path="a.txt"></figure>"#
+                r#"<figure data-agent-interface-code="1" data-repo="{repo}" data-commit="{commit}" data-path="a.txt"></figure>"#
             )
         };
         let folders = [dir.clone()];

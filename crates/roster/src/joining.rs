@@ -2,7 +2,7 @@
 //! changes of a join, followed on this machine's own service socket. That
 //! socket names no profile, since none is joined yet; the service answers
 //! only its own user, and only outside an agent's terminal. Starting, retrying and cancelling a join go through
-//! `backbone setup` instead.
+//! `agent-interface setup` instead.
 
 use std::{
     ffi::OsString,
@@ -90,29 +90,31 @@ pub enum Error {
     Unavailable,
 }
 
-/// This machine's service: its socket, under the Backbone folder.
+/// This machine's service: its socket, under the Core folder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Machine {
     socket: PathBuf,
 }
 
 impl Machine {
-    /// The service of the Backbone folder `env` names, as Backbone finds it:
-    /// `BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
-    /// `HOME/.local/share/backbone`. A relative value counts as unset.
+    /// The service of the Core folder `env` names, as Core finds it:
+    /// `AGENT_INTERFACE_CORE_DIR`, else `XDG_DATA_HOME/agent-interface-core`, else
+    /// `HOME/.local/share/agent-interface-core`. A relative value counts as unset.
     pub fn from_env(env: &dyn Fn(&str) -> Option<OsString>) -> Option<Self> {
         let absolute = |name: &str| {
             env(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let folder = absolute("BACKBONE_DIR")
-            .or_else(|| absolute("XDG_DATA_HOME").map(|data| data.join("backbone")))
-            .or_else(|| absolute("HOME").map(|home| home.join(".local/share/backbone")))?;
+        let folder = absolute("AGENT_INTERFACE_CORE_DIR")
+            .or_else(|| absolute("XDG_DATA_HOME").map(|data| data.join("agent-interface-core")))
+            .or_else(|| {
+                absolute("HOME").map(|home| home.join(".local/share/agent-interface-core"))
+            })?;
         Some(Self::at(&folder))
     }
 
-    /// The service of the Backbone folder `folder`.
+    /// The service of the Core folder `folder`.
     fn at(folder: &Path) -> Self {
         Self {
             socket: folder.join("service.sock"),

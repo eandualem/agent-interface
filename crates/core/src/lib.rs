@@ -41,7 +41,7 @@ pub struct Workspace {
     /// Optional named native icon, which takes precedence over `icon`.
     pub symbol: Option<String>,
     /// Optional stable provider profile ID. None is a workspace without a profile:
-    /// terminals only, no Agent Backbone.
+    /// terminals only, no Agent Interface Core.
     /// This is a lookup key, never an authenticated connection or credential.
     pub profile_id: Option<String>,
     /// Tabs in saved order.
@@ -127,7 +127,7 @@ pub struct Leaf {
     pub cwd: Option<String>,
     /// Show the new-pane chooser instead of an ordinary shell.
     pub empty: bool,
-    /// Show an Agent Backbone view instead of a terminal.
+    /// Show an Agent Interface Core view instead of a terminal.
     pub view: Option<View>,
 }
 
@@ -223,7 +223,7 @@ impl View {
     }
 }
 
-/// The Backbone views the app renders: Agent, Connections and Reports
+/// The Core views the app renders: Agent, Connections and Reports
 /// (Documents/Sheets) open in panes; the rest open only as status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewKind {
@@ -242,7 +242,7 @@ pub enum ViewKind {
     /// Waiting on You, Responses, Plans and Interactions as quick views;
     /// Documents and Sheets as a pane too.
     Reports,
-    /// Conversations with other Backbone profiles.
+    /// Conversations with other Core profiles.
     Connections,
     /// What each agent and browser may reach.
     Access,

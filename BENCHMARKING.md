@@ -183,7 +183,7 @@ URIs:
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
 4 MiB (4,194,304 bytes) of UTF-8 HTML, inline images included; served Documents
 accept up to 32 MiB (33,554,432 bytes). Optional
-`--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-backbone-json="1">`
+`--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-agent-interface-json="1">`
 blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
 tokenizer control. Use a different `--seed` for each Document that must differ.
 Each Document tells an observation build when it has loaded and drawn (see
@@ -242,7 +242,7 @@ With `--opencode PATH`, shell panes become OpenCode sessions one at a time
 while the guards allow. Each session has a private home, no model provider, no
 account, and proxies that refuse every connection, so it never calls a model.
 
-The fixture also serves a profile, a stand-in for Agent Backbone, on a private
+The fixture also serves a profile, a stand-in for Agent Interface Core, on a private
 socket. It answers the app's reads with one large Document per tab (up to 32 MiB,
 with optional `--document-json-blocks` and `--document-json-bytes`), generated
 on request, and optional synthetic roster, swarm, run, SSE and conversation
@@ -253,9 +253,9 @@ agents of its own, so `--swarms` is at most a sixth of `--agents`, and the
 agents carry the swarm roles the Access view groups by. Every other
 conversation message is the owner's, with up to four images, so
 `--conversation-images` is at most four for each owner message. `--history-limit` sets the
-private tmux server's scrollback lines (default `100000`). A `backbone` command
+private tmux server's scrollback lines (default `100000`). A `agent-interface` command
 in the fixture lets the app find the profile.
-The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app
+The profile speaks Agent Interface Core protocol 2 by default; `--protocol 1` serves app
 builds from before protocol 2. Such a build is older than the shell registry's
 move under `TMUX_TMPDIR`, so the limits under [Isolation](#isolation) apply to it.
 
@@ -278,7 +278,7 @@ own process, without starting `ps`, `sysctl` or similar programs.
 
 ### Served Sheets
 
-`--sheets N` adds N workbooks to the served profile, in Agent Backbone's Sheets
+`--sheets N` adds N workbooks to the served profile, in Agent Interface Core's Sheets
 shapes: a catalog paged by an opaque cursor, 50 to a page by default and 100
 at most, revision history, and range pages in canonical or saved-view order.
 The first workbook is the large one. Its first tab is a sparse 10,000 by 256
@@ -287,14 +287,14 @@ grid with `top-left` and `bottom-right` in opposite corners, a dense range of
 with their results in column U, and a blank that carries only a number format
 at row 3, column 30. Its two immutable revisions hold the same cells. Their
 saved view pins row 1 as the header and sorts the other rows by column A as
-Agent Backbone does: blanks before numbers, ascending in the first revision
+Agent Interface Core does: blanks before numbers, ascending in the first revision
 and the whole order reversed in the second, the current one, with ties in
 canonical order. So the older revision opens on blank rows and the current
 one on the largest numbers. Row and column identities depend only on the
 canonical index, so they can be compared across sorting and revisions. Every
 other workbook is a small one. A range reply over 4 MiB is refused as
 `range_too_large` and a catalog page over 1 MiB as `response_too_large`, as
-Agent Backbone does, so the app shrinks its request.
+Agent Interface Core does, so the app shrinks its request.
 
 `--sheet-case NAME` changes one bound to one unit below (`-below`), exactly at
 (`-at`) or one unit above (`-above`) the app's limit, so a run checks which
@@ -327,7 +327,7 @@ cursor the app has already followed. `cursor`, `metadata-shrink` and
 `repeat-cursor` act on a second catalog page, so they need more than 50
 `--sheets`.
 
-These replies come from a stand-in shaped on purpose. What Agent Backbone
+These replies come from a stand-in shaped on purpose. What Agent Interface Core
 itself admits, such as its 50,000-cell and storage limits, is tested in its own
 repository.
 
@@ -426,7 +426,7 @@ window may still come forward. Without `--app`, it supervises the
 guard alone, for a run of tmux load with no app. The bundle
 runs the build with only the fixture's environment variables: a private home
 (`HOME` and `CFFIXED_USER_HOME`), private XDG directories, temporary folder
-and `TMUX_TMPDIR`, the fixture's `backbone` command, settings with logging off
+and `TMUX_TMPDIR`, the fixture's `agent-interface` command, settings with logging off
 and setup done, and the fixture's library. `stress launch` records the
 build's SHA-256 and the commit it was built from, given with `--commit`, in
 `app.json`, with the checkout's own commit and state at launch for context.

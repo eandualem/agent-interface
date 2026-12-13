@@ -1,7 +1,7 @@
 //! A native divider gesture previews a detached tree and saves only on release.
 
 use crate::library::WindowLayout;
-use agent_interface_core::{Direction, Layout, Node};
+use agent_interface_model::{Direction, Layout, Node};
 use agent_interface_store::Document;
 use gpui::{Bounds, Pixels, Point};
 

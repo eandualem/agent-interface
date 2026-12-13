@@ -13,7 +13,7 @@ pub use reconcile::Reconciliation;
 mod save;
 mod schema;
 
-use agent_interface_core::Layout;
+use agent_interface_model::Layout;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, limits::Limit,
     types::ValueRef,

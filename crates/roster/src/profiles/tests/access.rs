@@ -79,7 +79,7 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     assert_eq!(overview.swarms[0].name, "app-squad");
     assert_eq!(overview.swarms[0].initiator, "builder");
     assert_eq!(overview.swarms[0].members.len(), 3);
-    // Every role Backbone places an agent in, as its placing reply says it.
+    // Every role Core places an agent in, as its placing reply says it.
     let placed = [
         (
             include_str!("../access/fixtures/agent-role-orchestrator.json"),

@@ -3,7 +3,7 @@ use crate::{
     library::{Update, WindowLayout},
     roster::content::tests::provider_joined,
 };
-use agent_interface_core::{Attachment, Direction, Layout};
+use agent_interface_model::{Attachment, Direction, Layout};
 use agent_interface_roster::profiles::Connection;
 use agent_interface_store::Document;
 

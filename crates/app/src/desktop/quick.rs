@@ -8,7 +8,7 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
-use agent_interface_core::{View, ViewKind};
+use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::{
     profiles::{Connection, ConnectionKey, Identity},
     views::{

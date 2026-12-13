@@ -69,7 +69,7 @@ enum Stalled {
     NotStarted,
     /// Nothing usable was made: a new request is safe.
     Failed,
-    /// Agent Backbone refused it for want of Pro: sign up, then try again.
+    /// Agent Interface Core refused it for want of Pro: sign up, then try again.
     NeedsPro,
     /// A profile made before couldn't be read: read it again.
     Lookup(String),
@@ -173,7 +173,7 @@ pub(in crate::desktop) struct Flow {
     pro: pro_gate::Gate,
     /// The catalog read as the flow opened has a profile, so this one is
     /// another and may wait for Pro. Unread or unreadable, it doesn't:
-    /// Agent Backbone's refusal still holds it.
+    /// Agent Interface Core's refusal still holds it.
     has_profiles: bool,
 }
 impl EventEmitter<Event> for Flow {}
@@ -1349,7 +1349,7 @@ fn global_value(mut git: std::process::Command, key: &str) -> Option<String> {
 
 /// Set a Git name and email typed for a new profile inside it: a shell in
 /// the profile, with its own home, runs `git config --global` and exits.
-/// Agent Backbone copies none into a profile, so this is how one is set,
+/// Agent Interface Core copies none into a profile, so this is how one is set,
 /// this computer's own or one typed here. A shell whose `GIT_CONFIG_GLOBAL`
 /// is not in the profile's own folder shares this computer's settings, which
 /// are left alone. Best effort: a failure is logged, and the
@@ -2051,7 +2051,7 @@ if [ "$1" = "runtimes" ]; then
 fi
 exit 2
 "#;
-        let executable = crate::desktop::tests::write_test_script(root, "backbone", script);
+        let executable = crate::desktop::tests::write_test_script(root, "agent-interface", script);
         Client::for_test(
             executable,
             root.to_path_buf(),
@@ -2068,7 +2068,7 @@ exit 2
 
     fn noop_cli(root: &std::path::Path) -> Client {
         let executable =
-            crate::desktop::tests::write_test_script(root, "backbone", "#!/bin/sh\nexit 1\n");
+            crate::desktop::tests::write_test_script(root, "core", "#!/bin/sh\nexit 1\n");
         Client::for_test(
             executable,
             root.to_path_buf(),
@@ -2142,14 +2142,14 @@ exit 2
     ) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let server = crate::desktop::tests::FakeBackbone::start("flow-new");
+        let server = crate::desktop::tests::FakeCore::start("flow-new");
         let expected_identity = server.connection().identity().clone();
         let tmux = server.connection().tmux_socket().to_path_buf();
         let api_sock = tmux.parent().unwrap().join("api.sock");
         let entry = serde_json::json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
             "profile_id": server.profile_id(),
             "display_name": "Work",
             "instance_id": "instance-flow-new",
@@ -2160,13 +2160,13 @@ exit 2
             "credential_reference": {"type": "socket"},
             "accounts": "own"
         });
-        // Route /api/profile explicitly so FakeBackbone records the verification handshake.
+        // Route /api/profile explicitly so FakeCore records the verification handshake.
         server.route(
             "GET",
             "/api/profile",
             crate::desktop::tests::FakeReply::ok(serde_json::json!({
                 "protocol_version": 2,
-                "backbone_version": entry["backbone_version"],
+                "core_version": entry["core_version"],
                 "profile_id": server.profile_id(),
                 "display_name": "Work",
                 "instance_id": "instance-flow-new",
@@ -2224,13 +2224,13 @@ exit 2
     ) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let server = crate::desktop::tests::FakeBackbone::start("flow-retry");
+        let server = crate::desktop::tests::FakeCore::start("flow-retry");
         let tmux = server.connection().tmux_socket().to_path_buf();
         let api_sock = tmux.parent().unwrap().join("api.sock");
         let entry = serde_json::json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
             "profile_id": server.profile_id(),
             "display_name": "Staging",
             "instance_id": "instance-flow-retry",
@@ -2313,12 +2313,12 @@ exit 2
         use crate::desktop::pro;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let server = crate::desktop::tests::FakeBackbone::start("flow-pro");
+        let server = crate::desktop::tests::FakeCore::start("flow-pro");
         let tmux = server.connection().tmux_socket().to_path_buf();
         let entry = serde_json::json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+            "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
             "profile_id": server.profile_id(),
             "display_name": "Work",
             "instance_id": "instance-flow-pro",

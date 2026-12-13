@@ -1,4 +1,4 @@
-//! Joining a profile another machine is home to, through `backbone setup`:
+//! Joining a profile another machine is home to, through `agent-interface setup`:
 //! the profiles open for joining on the local network (`discover_profiles`),
 //! the join itself (`join_profile`), sent again unchanged until it ends, and
 //! its cancellation (`cancel_join_profile`). The join's ID on this machine is
@@ -206,7 +206,7 @@ pub enum Outcome {
     },
     /// The join was given up.
     Cancelled,
-    /// Agent Backbone Pro is needed: `machines` for the home to add a
+    /// Agent Interface Pro is needed: `machines` for the home to add a
     /// machine, `second_profile` for this machine to serve another profile.
     ProRequired {
         /// What needed Pro.
@@ -282,11 +282,11 @@ struct FailedData {
     reason: String,
 }
 
-/// What a join's success reports: the Backbone folder and the profile it
+/// What a join's success reports: the Core folder and the profile it
 /// serves here, which is null when this machine joined without serving it.
 #[derive(Deserialize)]
 struct JoinedData {
-    backbone_dir: String,
+    core_dir: String,
     profile: Value,
     #[allow(dead_code)]
     service_state: String,
@@ -470,7 +470,7 @@ impl Decoder {
                             .profile_id
                             .as_ref()
                             .is_some_and(|chosen| named != Some(chosen.as_str())));
-                if joined.backbone_dir.is_empty()
+                if joined.core_dir.is_empty()
                     || other
                     || !(joined.profile.is_null() || joined.profile.is_object())
                 {

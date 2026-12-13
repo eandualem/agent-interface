@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use agent_interface_core::Layout;
+use agent_interface_model::Layout;
 use agent_interface_store::{Document, Error, Reconciliation};
 
 /// One window's local model and the shared document on which its edits are based.
@@ -98,7 +98,7 @@ impl WindowLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_core::Attachment;
+    use agent_interface_model::Attachment;
 
     #[test]
     fn save_completion_keeps_new_navigation_and_advances_the_edit_base() {
@@ -202,7 +202,11 @@ mod tests {
             .unwrap();
         assert!(result.conflict && !result.active_tree_changed);
 
-        peer.split(agent_interface_core::Direction::Right, "/tmp".into(), false);
+        peer.split(
+            agent_interface_model::Direction::Right,
+            "/tmp".into(),
+            false,
+        );
         let second = peer.pane().unwrap().id.clone();
         let result = window
             .refresh(base.with_model(&peer, path).unwrap(), path)

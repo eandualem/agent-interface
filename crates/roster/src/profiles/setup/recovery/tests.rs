@@ -39,7 +39,7 @@ fn unsupported_malformed_and_normalized_checkpoints_cannot_be_replayed() {
         checkpoint["first"]
             .as_str()
             .unwrap()
-            .replace("\"schema_version\":3", "\"schema_version\":4"),
+            .replace("\"schema_version\":4", "\"schema_version\":5"),
     ] {
         let mut invalid = checkpoint.clone();
         invalid["first"] = json!(body);

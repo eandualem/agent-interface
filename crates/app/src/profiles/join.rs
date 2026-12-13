@@ -1,5 +1,5 @@
 //! Joining a profile another machine is home to, from this machine: the
-//! `backbone setup` requests in the operator context the client captured,
+//! `agent-interface setup` requests in the operator context the client captured,
 //! and this machine's service, where the join is followed.
 
 use super::{Client, Error, setup::execute};
@@ -64,7 +64,7 @@ impl Join {
 }
 
 impl Client {
-    /// This machine's own Backbone service, as its environment names it.
+    /// This machine's own Core service, as its environment names it.
     pub fn machine(&self) -> Option<Machine> {
         Machine::from_env(&|name| {
             // The last value is the one a command gets.

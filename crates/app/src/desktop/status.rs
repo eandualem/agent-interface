@@ -41,7 +41,7 @@ pub(super) struct GripPress {
 /// How far a press on a divider travels before it is a drag.
 const GRIP_DRAG: f32 = 6.0;
 
-/// A presence's name, and what it tells Agent Backbone, as the picker says it.
+/// A presence's name, and what it tells Agent Interface Core, as the picker says it.
 fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
     match state {
         PresenceState::Active => ("Active", "At the desk, in Agent Interface"),
@@ -1286,7 +1286,9 @@ impl Browser {
                         let why = match error {
                             AddError::Refused(reason) => reason,
                             AddError::NeedsPro(feature) => feature.needs_pro().to_owned(),
-                            AddError::Connection(_) => "Agent Backbone did not answer.".to_owned(),
+                            AddError::Connection(_) => {
+                                "Agent Interface Core did not answer.".to_owned()
+                            }
                         };
                         browser.presence_notice = Some(PresenceNotice {
                             workspace,

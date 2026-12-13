@@ -26,7 +26,7 @@ fn entry_text(entry: &stored::Entry) -> Option<&str> {
 }
 
 impl Stored {
-    /// The newest entry Backbone returned; one a send added may be newer
+    /// The newest entry Core returned; one a send added may be newer
     /// than replies not yet read.
     pub(super) fn last(&self) -> Option<u64> {
         self.fetched.iter().copied().max()
@@ -57,7 +57,7 @@ impl Stored {
         if let Some(old) = old_page.as_ref()
             && !page.entries.is_empty()
         {
-            // Only what Backbone returned shows continuity, not entries a
+            // Only what Core returned shows continuity, not entries a
             // send added since.
             let overlap = page
                 .entries

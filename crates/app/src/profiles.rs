@@ -27,7 +27,7 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
-/// Signing in waits on the website, through Agent Backbone.
+/// Signing in waits on the website, through Agent Interface Core.
 const PRO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Fixed diagnostics; command output, credentials and provider prose stay private.
@@ -49,16 +49,16 @@ pub enum Error {
     Profile(profiles::Error),
 }
 
-/// Why a `backbone pro` command did not succeed.
+/// Why a `agent-interface pro` command did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProFailure {
-    /// Agent Backbone refused it, and said why.
+    /// Agent Interface Core refused it, and said why.
     Refused(pro::Refusal),
-    /// Agent Backbone's service could not be reached: nothing changed.
+    /// Agent Interface Core's service could not be reached: nothing changed.
     Unreachable,
     /// Whether it happened is not known.
     Unknown,
-    /// It failed otherwise, as on an Agent Backbone without `pro`.
+    /// It failed otherwise, as on an Agent Interface Core without `pro`.
     Failed(Error),
 }
 
@@ -92,7 +92,7 @@ impl Client {
     }
 
     /// Build a client with an explicit isolated environment (never inheriting
-    /// host `HOME`, `BACKBONE_DIR`, `XDG_DATA_HOME`, or `TMUX`).
+    /// host `HOME`, `AGENT_INTERFACE_CORE_DIR`, `XDG_DATA_HOME`, or `TMUX`).
     #[cfg(test)]
     pub(crate) fn for_test(
         executable: PathBuf,
@@ -159,7 +159,7 @@ impl Client {
         Ok(profile)
     }
 
-    /// Agent Backbone's Pro status. An Agent Backbone without the `pro`
+    /// Agent Interface Core's Pro status. An Agent Interface Core without the `pro`
     /// commands fails with [`ProFailure::Failed`].
     pub fn pro_status(&self, live: &dyn Fn() -> bool) -> Result<pro::Status, ProFailure> {
         let bytes = self.pro_output(&["status", "--json"], None, live, TIMEOUT)?;
@@ -168,7 +168,7 @@ impl Client {
         )))
     }
 
-    /// Runs `backbone pro ARGUMENTS`, such as `forget --json`, with `input`
+    /// Runs `agent-interface pro ARGUMENTS`, such as `forget --json`, with `input`
     /// on its stdin, and returns its body when it succeeds.
     pub fn pro(
         &self,
@@ -195,7 +195,7 @@ impl Client {
         if code == Some(0) {
             return Ok(bytes);
         }
-        // Agent Backbone prints a refusal on stdout and exits 1; it exits 3
+        // Agent Interface Core prints a refusal on stdout and exits 1; it exits 3
         // when its service can't be reached, and 4 when the outcome is unknown.
         if let Some(refusal) = pro::Refusal::parse(&bytes) {
             return Err(ProFailure::Refused(refusal));

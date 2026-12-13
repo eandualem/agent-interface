@@ -1,4 +1,4 @@
-//! Explicit user feedback on an authored record, through Backbone's message API.
+//! Explicit user feedback on an authored record, through Core's message API.
 
 use serde::Deserialize;
 
@@ -125,7 +125,7 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         }
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(
-                "The Agent Backbone profile binding was refused. Your feedback has not been sent.",
+                "The Agent Interface Core profile binding was refused. Your feedback has not been sent.",
             );
         }
         _ => return refused("Could not verify the author. Your feedback has not been sent."),
@@ -180,17 +180,17 @@ fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> 
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
             return refused(format!(
-                "Agent Backbone refused this app's access. Your {what} has not been sent."
+                "Agent Interface Core refused this app's access. Your {what} has not been sent."
             ));
         }
         Err(Error::Refused(404 | 413 | 422)) => {
             return refused(format!(
-                "Agent Backbone refused this {what}. Your text is kept here."
+                "Agent Interface Core refused this {what}. Your text is kept here."
             ));
         }
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(format!(
-                "The Agent Backbone profile binding was refused. Your {what} has not been sent."
+                "The Agent Interface Core profile binding was refused. Your {what} has not been sent."
             ));
         }
         Err(_) => return unknown(),

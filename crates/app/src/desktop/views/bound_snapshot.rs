@@ -95,7 +95,7 @@ impl Open {
         }
     }
 
-    /// A policy whose default was restored: its text is Backbone's own, and
+    /// A policy whose default was restored: its text is Core's own, and
     /// neither the snapshot read before then nor one still being read is
     /// taken, so no discussion is tied to the edited text.
     pub fn restored(&mut self) {

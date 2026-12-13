@@ -1,6 +1,6 @@
 use super::*;
 use crate::roster::content::tests::{Reply, provider};
-use agent_interface_core::AgentSection;
+use agent_interface_model::AgentSection;
 use serde_json::{Value, json};
 
 const REG: &str = "1234567890abcdef1234567890abcdef";
@@ -102,7 +102,7 @@ mod view_tests {
     use super::*;
     use crate::desktop::views::{
         Target as ViewTarget,
-        test_backbone::{BoundViewHarness, FakeReply},
+        test_core::{BoundViewHarness, FakeReply},
     };
     use serde_json::json;
 
@@ -138,9 +138,9 @@ mod view_tests {
         let mut harness = BoundViewHarness::open(
             "bound-agent-sections",
             bound_agent_view(),
-            move |backbone| {
-                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
-                backbone.route(
+            move |core| {
+                core.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                core.route(
                     "GET",
                     "/api/agents/builder/instructions",
                     FakeReply::ok(instructions_fixture()),
@@ -157,14 +157,14 @@ mod view_tests {
 
         assert!(
             !harness
-                .backbone
+                .core
                 .requests()
                 .iter()
                 .any(|req| req.path == "/api/agents/builder/instructions"),
             "overview section must not fetch instructions before switching to Policies"
         );
 
-        let since = harness.backbone.requests().len();
+        let since = harness.core.requests().len();
         harness.update(|pane, _, cx| {
             pane.bound_agent
                 .clone()
@@ -210,9 +210,9 @@ mod view_tests {
         let mut harness = BoundViewHarness::open(
             "bound-agent-open-reader",
             bound_agent_view(),
-            move |backbone| {
-                backbone.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
-                backbone.route(
+            move |core| {
+                core.route("GET", &inspect_path, FakeReply::ok(inspect_builder()));
+                core.route(
                     "GET",
                     "/api/agents/builder/instructions",
                     FakeReply::ok(instructions_fixture()),

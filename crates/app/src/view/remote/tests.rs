@@ -30,7 +30,7 @@ fn receive(listener: &UnixListener, route: &str) -> BufReader<UnixStream> {
             break;
         }
         let header = line.trim_end().to_ascii_lowercase();
-        profile |= header == "x-backbone-profile-id: fixture-profile";
+        profile |= header == "x-agent-interface-profile-id: fixture-profile";
         if let Some(n) = header.strip_prefix("content-length: ") {
             length = n.parse().unwrap();
         }
@@ -75,12 +75,12 @@ fn fixture(
     let info = json!({"state":"serving","protocol_version":2,"profile_id":"fixture-profile","display_name":"Fixture","instance_id":"instance-a","machine":{"id":"local","name":"Mac"},"home":true,"socket":socket,"tmux_socket":dir.path().join("unused.sock"),"credential_reference":{"type":"socket"}});
     let profile = Profile::parse(&serde_json::to_vec(&info).unwrap()).unwrap();
     let server = thread::spawn(move || {
-        let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+        let version = agent_interface_roster::profiles::MINIMUM_CORE.to_string();
         reply(&listener, "GET /health", &json!({ "version": version }));
         reply(&listener, "GET /api/profile", &info);
         reply(&listener, "GET /api/profile", &info);
         let mut stream = receive(&listener, "POST /api/terminals/open");
-        write!(stream.get_mut(),"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: backbone-terminal-v1\r\n\r\n{{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"{grant}\",\"cols\":80,\"rows\":24}}\n").unwrap();
+        write!(stream.get_mut(),"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{{\"type\":\"opened\",\"agent\":\"worker\",\"access\":\"{grant}\",\"cols\":80,\"rows\":24}}\n").unwrap();
         reply(&listener, "GET /api/profile", &info);
         serve(stream);
     });
@@ -118,7 +118,7 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
         let mut model = doc.model().clone();
         model.workspaces[0].profile_id = Some("fixture-profile".into());
         assert!(model.add_tab(Some("worker".into()), "/".into(), true));
-        assert!(model.attach(Some(agent_interface_core::Attachment {
+        assert!(model.attach(Some(agent_interface_model::Attachment {
             session: "worker".into(),
             source_socket: None,
             remote_profile: Some("fixture-profile".into())

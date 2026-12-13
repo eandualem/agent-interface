@@ -30,9 +30,9 @@ const SHOWN: Duration = Duration::from_secs(12);
 const REPLAYS: u32 = 5;
 /// How many machine names are kept for closures still to come.
 const NAMES: usize = 64;
-const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
-/// Backbone refused this caller the list.
-const REFUSED: &str = "Agent Backbone doesn\u{2019}t let this app read join requests.";
+const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
+/// Core refused this caller the list.
+const REFUSED: &str = "Agent Interface Core doesn\u{2019}t let this app read join requests.";
 
 #[derive(Default)]
 struct Sources(HashMap<ConnectionKey, WeakEntity<Requests>>);
@@ -270,7 +270,7 @@ impl Requests {
             self.answering.remove(id);
             self.names.remove(id);
             self.show_closed(
-                format!("{machine}: Agent Backbone didn\u{2019}t say how the answer went."),
+                format!("{machine}: Agent Interface Core didn\u{2019}t say how the answer went."),
                 cx,
             );
             cx.notify();
@@ -285,7 +285,7 @@ impl Requests {
         self.answering.get(id).is_some_and(|a| a.sending)
     }
 
-    /// Approve or deny request `id`, if Backbone lets this app answer it.
+    /// Approve or deny request `id`, if Core lets this app answer it.
     /// An answer whose reply was lost is sent again under the same request
     /// ID, so it is never applied twice.
     pub fn answer(&mut self, id: &str, approve: bool, cx: &mut Context<Self>) {
@@ -431,7 +431,7 @@ fn failure(error: AddError) -> String {
         AddError::NeedsPro(feature) => feature.needs_pro().into(),
         error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone refused the answer (status {status}).")
+            format!("Agent Interface Core refused the answer (status {status}).")
         }
         AddError::Connection(_) => "The answer or its reply wasn\u{2019}t valid.".into(),
     }
@@ -439,7 +439,7 @@ fn failure(error: AddError) -> String {
 
 /// A machine's request to join: who asks, until when, the fingerprint to
 /// compare, the agent that started it, why the last answer failed, and
-/// Approve and Deny when Backbone lets this app answer it.
+/// Approve and Deny when Core lets this app answer it.
 pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Div {
     let (t, c) = (tokens(), colors());
     let requests = entity.read(cx);

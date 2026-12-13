@@ -186,7 +186,7 @@ const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 /// How often the shown shelf is read whole, whatever its first page says.
 const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether the first shelf page Backbone lists, most recently changed
+/// Whether the first shelf page Core lists, most recently changed
 /// first, shows the workbooks and revisions already on the shelf.
 fn same_shelf(shelf: &[Record], first: &Page) -> bool {
     first.items.len() <= shelf.len()
@@ -1365,7 +1365,7 @@ mod tests {
         use super::*;
         use crate::desktop::views::{
             Section, pins, seen,
-            test_backbone::{BoundViewHarness, FakeReply},
+            test_core::{BoundViewHarness, FakeReply},
         };
         use gpui::{Keystroke, Modifiers};
         use serde_json::{Value, json};
@@ -1434,7 +1434,7 @@ mod tests {
 
         fn open_sheets_shelf(
             label: &str,
-            setup: impl FnOnce(&crate::desktop::views::test_backbone::FakeBackbone),
+            setup: impl FnOnce(&crate::desktop::views::test_core::FakeCore),
             cx: &mut gpui::TestAppContext,
         ) -> BoundViewHarness {
             let mut harness = BoundViewHarness::open_section(label, Section::Sheets, setup, cx);
@@ -1488,14 +1488,14 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-pin-preview",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &preview_path, FakeReply::ok(preview));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &preview_path, FakeReply::ok(preview));
                 },
                 cx,
             );
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1567,13 +1567,13 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-open-workbook",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
                 },
                 cx,
             );
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             open_first_workbook(&mut harness);
             harness.drive_until_request(since, "GET", &expected_path);
 
@@ -1612,16 +1612,16 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-switch-tab",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &path1, FakeReply::ok(range1));
-                    backbone.route("GET", &path2, FakeReply::ok(range2));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &path1, FakeReply::ok(range1));
+                    core.route("GET", &path2, FakeReply::ok(range2));
                 },
                 cx,
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1678,9 +1678,9 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-select-copy",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
                 },
                 cx,
             );
@@ -1729,16 +1729,16 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-accept",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
                 },
                 cx,
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1756,7 +1756,7 @@ mod tests {
                 body["anchor"]["row_ids"],
                 json!(["754a529cad9b5ddcbf68287f2fc35f14"])
             );
-            assert!(req.header("x-backbone-request-id").is_some());
+            assert!(req.header("x-agent-interface-request-id").is_some());
 
             harness.wait_until(|pane, cx| {
                 let s = pane.sheets.as_ref().unwrap().read(cx);
@@ -1787,10 +1787,10 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-refused",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route(
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route(
                         "POST",
                         &feedback_path,
                         FakeReply::json(422, json!({ "detail": { "code": "invalid" } })),
@@ -1800,7 +1800,7 @@ mod tests {
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
@@ -1840,10 +1840,10 @@ mod tests {
 
             let mut harness = open_sheets_shelf(
                 "sheets-feedback-unknown",
-                move |backbone| {
-                    backbone.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
-                    backbone.route("GET", &range_path, FakeReply::ok(range));
-                    backbone.route(
+                move |core| {
+                    core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &range_path, FakeReply::ok(range));
+                    core.route(
                         "POST",
                         &feedback_path,
                         FakeReply::json(500, json!({ "detail": "internal" })),
@@ -1853,7 +1853,7 @@ mod tests {
             );
             open_first_workbook(&mut harness);
 
-            let since = harness.backbone.requests().len();
+            let since = harness.core.requests().len();
             harness.update(|pane, _, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {

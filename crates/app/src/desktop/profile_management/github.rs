@@ -1,8 +1,8 @@
 //! The GitHub row of a profile's Sign-in section: who agents act as on
-//! GitHub through Backbone's credential gate, unless an agent is set apart
+//! GitHub through Core's credential gate, unless an agent is set apart
 //! in Access. Bot mode is the profile's GitHub App; personal mode is the
 //! owner's own account, with `GITHUB_TOKEN`. The owner picks Automatic, Bot
-//! or You; Backbone keeps the choice, judges who may change it, and never
+//! or You; Core keeps the choice, judges who may change it, and never
 //! serves the token. The row follows `github.identity.changed` while it is
 //! shown, so a change made elsewhere shows here too.
 
@@ -27,7 +27,7 @@ use gpui::{Context, EventEmitter, SharedString, Task, Window, div, prelude::*, p
 pub(in crate::desktop) const PERSONAL: [&str; 4] = [
     "What agents write on GitHub appears as yours.",
     "Their searches, notifications and granted repositories read with your token, so they read what it reads.",
-    "Agent Backbone refuses writes to repositories granted Read or not granted, pushes to those granted Read + issues, and writes naming no repository.",
+    "Agent Interface Core refuses writes to repositories granted Read or not granted, pushes to those granted Read + issues, and writes naming no repository.",
     "Other writes carry your token, so Read + issues doesn't stop code changes through GitHub's API: your token's own scope is the only limit there.",
 ];
 /// What bot mode is.
@@ -40,7 +40,7 @@ const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row
 const UNREACHABLE: &str =
     "The profile can't be reached, so who agents act as on GitHub can't be shown.";
 /// A service from before agents could act as the owner's account.
-const OLDER: &str = "This profile's Agent Backbone doesn't let you choose who agents act as on GitHub. Update it to choose.";
+const OLDER: &str = "This profile's Agent Interface Core doesn't let you choose who agents act as on GitHub. Update it to choose.";
 const UNREADABLE: &str = "Couldn't read who agents act as on GitHub.";
 
 /// The profile's default changed, or what it comes to: the secrets' problems
@@ -153,7 +153,7 @@ impl Section {
         .detach();
     }
 
-    /// Choose who agents act as, then show what Backbone holds now.
+    /// Choose who agents act as, then show what Core holds now.
     fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
@@ -251,7 +251,7 @@ fn unread(error: Error) -> String {
     }
 }
 
-/// Why a choice or a read did not come through: Backbone's own words when it
+/// Why a choice or a read did not come through: Core's own words when it
 /// gave them, else a sentence of the app's.
 fn failed(failure: Failure) -> String {
     match failure {
@@ -263,10 +263,10 @@ fn failed(failure: Failure) -> String {
             super::secrets::CHANGED.into()
         }
         Failure::Connection(Error::Refused(status)) => {
-            format!("Agent Backbone did not make the change (HTTP {status}).")
+            format!("Agent Interface Core did not make the change (HTTP {status}).")
         }
         Failure::Connection(Error::Unavailable) => {
-            "Agent Backbone did not answer, so the change may not have been made.".into()
+            "Agent Interface Core did not answer, so the change may not have been made.".into()
         }
         Failure::Connection(Error::Invalid) => UNREADABLE.into(),
         Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
@@ -365,7 +365,7 @@ pub(in crate::desktop) fn app_words(identity: &Identity) -> String {
     }
 }
 
-/// The app's words for a problem with GitHub setup, or Backbone's own for a
+/// The app's words for a problem with GitHub setup, or Core's own for a
 /// code the app doesn't know.
 pub(in crate::desktop) fn problem_words(problem: &Problem) -> Option<String> {
     let words = match problem.code.as_str() {
@@ -523,7 +523,7 @@ mod tests {
                 None => assert_eq!(warning, None),
             }
         }
-        // A code the app doesn't know shows Backbone's own message.
+        // A code the app doesn't know shows Core's own message.
         let unknown = Problem {
             code: "rate_limited".into(),
             message: "GitHub is rate limiting. Try later.".into(),

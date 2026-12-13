@@ -184,7 +184,7 @@ fn an_outcome_of_another_schema_under_this_request_fails_closed() {
     let first = envelope.first.as_ref().unwrap();
     let mut outcome: Value = serde_json::from_str(first).unwrap();
     let mut result: Value = serde_json::from_str(outcome["result"].as_str().unwrap()).unwrap();
-    result["schema_version"] = 4.into();
+    result["schema_version"] = 5.into();
     outcome["result"] = result.to_string().into();
     envelope.first = Some(outcome.to_string());
     journal

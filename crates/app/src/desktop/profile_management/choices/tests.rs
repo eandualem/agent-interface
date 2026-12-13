@@ -2,10 +2,10 @@ use super::*;
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
-/// A profile the Rust service serves: the only kind setup schema 3 takes.
+/// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
     let entry = json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
@@ -14,7 +14,7 @@ fn profile() -> Profile {
     });
     Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap()
 }
-/// What `backbone runtimes --json` lists for it.
+/// What `agent-interface runtimes --json` lists for it.
 fn runtimes() -> Value {
     json!({"schema_version": 1, "items": [{"id": "codex", "display_name": "Codex",
         "available": true, "setup_supported": true, "models": [], "efforts": [],
@@ -54,7 +54,7 @@ fn explicit_choices_freeze_the_profile_and_identical_cancel_body() {
     let first: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
     let mut cancel: Value =
         serde_json::from_slice(prepared.bytes(Action::CancelFirstAgent)).unwrap();
-    assert_eq!(first["schema_version"], 3);
+    assert_eq!(first["schema_version"], 4);
     assert_eq!(first["profile_id"], "0a1b2c3d4e5f");
     assert_eq!(first["agent"]["model"], "model-a");
     assert_eq!(first["agent"]["directory"], "/example/project");
@@ -371,7 +371,7 @@ if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
 fi
 exit 2
 "#;
-    let executable = crate::desktop::tests::write_test_script(dir, "backbone", script);
+    let executable = crate::desktop::tests::write_test_script(dir, "agent-interface", script);
     Client::for_test(
         executable,
         dir.to_path_buf(),
@@ -389,7 +389,7 @@ fn choose_folder_auto_fills_agent_name_from_folder_basename(cx: &mut gpui::TestA
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("my-project");
     std::fs::create_dir(&project).unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-autofill");
+    let server = crate::desktop::tests::FakeCore::start("choices-autofill");
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
 
     let (form, cx) = cx.add_window_view(|window, cx| {
@@ -423,7 +423,7 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("my-project");
     std::fs::create_dir(&project).unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices");
+    let server = crate::desktop::tests::FakeCore::start("choices");
     server.route(
         "GET",
         "/api/profile/machines",
@@ -503,7 +503,7 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
     assert_eq!(body["dir"], project.display().to_string());
 }
 
-fn setup_remote_machine_routes(server: &crate::desktop::tests::FakeBackbone, remote_id: &str) {
+fn setup_remote_machine_routes(server: &crate::desktop::tests::FakeCore, remote_id: &str) {
     let home_id = server.connection().identity().installation_id.clone();
     server.route(
         "GET",
@@ -547,7 +547,7 @@ fn setup_remote_machine_routes(server: &crate::desktop::tests::FakeBackbone, rem
 #[gpui::test]
 fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-remote");
+    let server = crate::desktop::tests::FakeCore::start("choices-remote");
     let remote_id = "remotedesk01";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
@@ -584,7 +584,7 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
 #[gpui::test]
 fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let server = crate::desktop::tests::FakeBackbone::start("choices-taken");
+    let server = crate::desktop::tests::FakeCore::start("choices-taken");
     let remote_id = "remotedesk02";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
@@ -650,19 +650,14 @@ fn setup_guide_fixture(
     label: &str,
     root: &std::path::Path,
     ready_event: Option<(i32, &Value)>,
-) -> (
-    crate::desktop::tests::FakeBackbone,
-    Profile,
-    Connection,
-    Client,
-) {
-    let server = crate::desktop::tests::FakeBackbone::start(label);
+) -> (crate::desktop::tests::FakeCore, Profile, Connection, Client) {
+    let server = crate::desktop::tests::FakeCore::start(label);
     let profile_id = "0a1b2c3d4e5f";
     let tmux = server.connection().tmux_socket().to_path_buf();
     let api_sock = tmux.parent().unwrap().join("api.sock");
     let identity = json!({
         "protocol_version": 2,
-        "backbone_version": agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string(),
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
         "profile_id": profile_id,
         "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -678,7 +673,7 @@ fn setup_guide_fixture(
         &serde_json::to_vec(&json!({
             "state": "serving",
             "protocol_version": 2,
-            "backbone_version": identity["backbone_version"],
+            "core_version": identity["core_version"],
             "profile_id": profile_id,
             "display_name": "Work",
             "instance_id": identity["instance_id"],
@@ -772,7 +767,7 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
     let project = root.join("guide-home");
     std::fs::create_dir(&project).unwrap();
     let ready_event = json!({
-        "schema_version": 3,
+        "schema_version": 4,
         "request_id": "__REQ_ID__",
         "seq": 2,
         "type": "result",

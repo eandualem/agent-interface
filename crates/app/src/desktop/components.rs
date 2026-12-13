@@ -921,7 +921,7 @@ pub fn tree_line(line: &super::agent_groups::Row) -> Option<(Div, Div)> {
 // the header note saying when their records were read, and the guard that
 // keeps a press outside a menu from opening it again on its own button.
 
-/// A "● live from Agent Backbone · read 10:31" note for the right of a
+/// A "● live from Agent Interface Core · read 10:31" note for the right of a
 /// view's header, for records read at `at`.
 pub fn live_read_note(at: &str) -> Div {
     let (t, c) = (tokens(), colors());
@@ -939,7 +939,7 @@ pub fn live_read_note(at: &str) -> Div {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(format!("live from Agent Backbone · read {at}")),
+                    .child(format!("live from Agent Interface Core · read {at}")),
             ),
         &t.text.meta,
     )

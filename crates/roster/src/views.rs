@@ -1,4 +1,4 @@
-//! Read-only data for the Backbone views (pane views and status-row quick views).
+//! Read-only data for the Core views (pane views and status-row quick views).
 //!
 //! Each [`Request`] is a few GETs of fixed paths of the profile's API, on its
 //! verified connection, as the roster's reads are. Decoding keeps only the
@@ -54,15 +54,15 @@ fn bounded_groups(entries: impl Iterator<Item = (usize, usize)>) -> bool {
     true
 }
 
-/// Why a view has no data: Backbone could not be reached, or did not answer
+/// Why a view has no data: Core could not be reached, or did not answer
 /// with it. The text is fixed and contains no response content.
-pub const UNAVAILABLE: &str = "Agent Backbone could not provide this view.";
+pub const UNAVAILABLE: &str = "Agent Interface Core could not provide this view.";
 /// A response this version cannot read.
-pub const UNREADABLE: &str = "Agent Backbone answered with data this version cannot read.";
+pub const UNREADABLE: &str = "Agent Interface Core answered with data this version cannot read.";
 
-const POLICY_LIMIT: &str = "Agent Backbone's policies exceed this view's limits.";
+const POLICY_LIMIT: &str = "Agent Interface Core's policies exceed this view's limits.";
 
-/// What a view asks Backbone for.
+/// What a view asks Core for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Every agent and the active swarms.
@@ -307,7 +307,7 @@ fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
 /// Agents and the swarms they work in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Team {
-    /// Configured agents in Backbone's order.
+    /// Configured agents in Core's order.
     pub members: Vec<Member>,
     /// Swarms that are still running.
     pub swarms: Vec<Swarm>,
@@ -346,7 +346,7 @@ pub struct Member {
     pub current_issue: Option<u64>,
     /// When the state began, in seconds since the Unix epoch.
     pub state_since: Option<f64>,
-    /// False for a tmux session Backbone lists but does not manage.
+    /// False for a tmux session Core lists but does not manage.
     pub configured: Option<bool>,
 }
 
@@ -417,7 +417,7 @@ pub(crate) fn member_name(raw: &RawValue) -> Option<String> {
         .filter(|name| valid_agent(name))
 }
 
-/// Token counts, kept disjoint as Backbone reports them.
+/// Token counts, kept disjoint as Core reports them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Tokens {
@@ -452,7 +452,7 @@ impl std::ops::AddAssign for Tokens {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Session {
-    /// Backbone's identity for the session record.
+    /// Core's identity for the session record.
     pub id: String,
     /// The agent it belongs to.
     #[serde(rename = "agent_name")]
@@ -468,7 +468,7 @@ pub struct Session {
     pub coverage: String,
     /// Whether it is the agent's current session.
     pub current: bool,
-    /// When Backbone first saw it, as UTC text.
+    /// When Core first saw it, as UTC text.
     pub first_seen: String,
     /// Estimated cost in US dollars, when priced.
     pub estimated_usd: Option<String>,
@@ -486,7 +486,7 @@ pub struct Unmeasured {
     pub agent: String,
     /// The CLI.
     pub runtime: String,
-    /// Backbone's reason.
+    /// Core's reason.
     pub reason: String,
 }
 
@@ -654,7 +654,7 @@ pub struct Entry {
     pub kind: String,
     /// Where it came from and went.
     pub route: String,
-    /// What Backbone did with it.
+    /// What Core did with it.
     pub outcome: String,
     /// A short preview.
     pub preview: String,
@@ -665,14 +665,14 @@ pub struct Entry {
 }
 
 /// Recent deliveries and events, newest first, each agent's state now, and
-/// the state changes Backbone observed in the last hour.
+/// the state changes Core observed in the last hour.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// The records.
     pub entries: Vec<Entry>,
     /// The configured agents with their current states.
     pub members: Vec<Member>,
-    /// The state changes Backbone observed.
+    /// The state changes Core observed.
     pub history: History,
 }
 
@@ -702,15 +702,15 @@ impl Default for History {
     }
 }
 
-/// A state Backbone observed for an agent. `at` is when it was observed, not
+/// A state Core observed for an agent. `at` is when it was observed, not
 /// the exact moment it changed; changes between observations can be missed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
-    /// Backbone's order of observations: a later one has a larger id.
+    /// Core's order of observations: a later one has a larger id.
     pub id: i64,
     /// Agent name.
     pub agent: String,
-    /// Its state, as Backbone reports it.
+    /// Its state, as Core reports it.
     pub state: String,
     /// Why it is waiting or blocked, when reported.
     pub reason: Option<String>,
@@ -758,7 +758,7 @@ const HISTORY_PAGES: usize = 4;
 /// is drawn from the hour's start.
 const HISTORY_LOOKBACK: u64 = 6 * 3_600;
 
-/// State changes observed since `since`, oldest first, following Backbone's
+/// State changes observed since `since`, oldest first, following Core's
 /// cursor and stopping when the read is no longer wanted.
 fn history(api: &Api<'_>, since: u64) -> History {
     let mut changes = Vec::new();
@@ -899,7 +899,7 @@ pub struct Skill {
     pub artifact_id: Option<String>,
     /// Skill name.
     pub name: String,
-    /// Its folder in the store, as Backbone reports it. A skill the
+    /// Its folder in the store, as Core reports it. A skill the
     /// service keeps without a folder carries its name.
     pub path: String,
     /// When to use it.
@@ -917,7 +917,7 @@ pub struct Skill {
 pub struct Skills {
     /// The store's directory, or none when the store is disabled.
     pub store: Option<String>,
-    /// Its entries in Backbone's order.
+    /// Its entries in Core's order.
     pub items: Vec<Skill>,
 }
 
@@ -1033,7 +1033,7 @@ pub struct Agent {
     /// `state_age_seconds` and the time of its read.
     #[serde(skip)]
     pub state_began: Option<f64>,
-    /// Its last reply, clipped by Backbone.
+    /// Its last reply, clipped by Core.
     pub last_message: Option<String>,
     /// Sources it is subscribed to.
     pub subscriptions: Vec<Subscription>,
@@ -1120,10 +1120,10 @@ pub struct Source {
     /// Shared catalog identity attached by a bound library read, never a path lookup at open.
     #[serde(skip)]
     pub artifact_id: Option<String>,
-    /// Whether the library says it is Backbone's own text, not the owner's.
+    /// Whether the library says it is Core's own text, not the owner's.
     #[serde(skip)]
     pub built_in: bool,
-    /// Whether Backbone ships a default of a policy's name: deleting it then
+    /// Whether Core ships a default of a policy's name: deleting it then
     /// restores that default, unless the default is already in effect.
     #[serde(skip)]
     pub has_default: bool,
@@ -1141,7 +1141,7 @@ pub struct Source {
     pub scope: std::sync::Arc<str>,
     /// Whether it is applied at the next start.
     pub applied: bool,
-    /// The file's text, when Backbone could read it.
+    /// The file's text, when Core could read it.
     pub text: Option<std::sync::Arc<str>>,
     /// How large its text is; nothing for one that is not applied.
     pub size: Size,
@@ -1207,7 +1207,7 @@ pub struct Instructions {
     /// The sources, in the order the agent receives them.
     #[serde(deserialize_with = "policy_sources")]
     pub sources: Vec<Source>,
-    /// Backbone's notes about this preview.
+    /// Core's notes about this preview.
     pub notices: Vec<String>,
     /// How large the whole brief is.
     pub size: Size,

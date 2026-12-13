@@ -27,7 +27,7 @@ pub const DEFAULT_JSON_BYTES: usize = 65_536;
 /// Extra Document content options beyond the default prose/table/code/image mix.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
-    /// Number of `<pre data-backbone-json="1">` blocks to embed.
+    /// Number of `<pre data-agent-interface-json="1">` blocks to embed.
     pub json_blocks: usize,
     /// Target byte size per tagged JSON block.
     pub json_bytes: usize,
@@ -115,11 +115,11 @@ pub fn generate_with(seed: u64, bytes: usize, spec: Spec) -> Result<String, Stri
     Ok(html)
 }
 
-/// One deterministic `<pre data-backbone-json="1">` block with flat and nested
+/// One deterministic `<pre data-agent-interface-json="1">` block with flat and nested
 /// containers, duplicate keys, literal escapes and arbitrary-precision numbers.
 fn json_block(rng: &mut Rng, index: usize, target_bytes: usize, budget: usize) -> String {
     let head = format!(
-        "<h2>JSON payload {index}</h2>\n<pre data-backbone-json=\"1\">\
+        "<h2>JSON payload {index}</h2>\n<pre data-agent-interface-json=\"1\">\
          {{\"block\":{index},\"dup\":1,\"dup\":2,\
          \"escapes\":\"line\\n\\\"quoted\\\"\\u003cscript\\u003e\\\\slash\",\
          \"big_int\":90071992547409931234567890,\"big_exp\":1.234567890123456789e+42,\
