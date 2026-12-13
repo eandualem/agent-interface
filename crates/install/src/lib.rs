@@ -637,17 +637,18 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
     }
     if layout == Layout::Launcher {
         separate(places)?;
-    } else {
-        places.resolved_share()?;
     }
+    places.resolved_share()?;
     let program = places.program();
     let found = exists(&program)?;
     match layout {
         Layout::Program => {
             let owned = marked(places, own)?;
             let Some(metadata) = found else {
-                if !matches!(owned, Some(Some((Layout::Program, _)))) {
-                    check_unmanaged_texts(places)?;
+                match owned {
+                    None => check_unmanaged_texts(places)?,
+                    Some(Some((Layout::Program, _))) => {}
+                    _ => return Err(Failure::Existing),
                 }
                 return Ok(None);
             };
@@ -983,9 +984,7 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Program)?;
         if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
-            if cleaned {
-                let _ = fs::remove_file(places.marker());
-            }
+            rollback_first_install(places, cleaned);
             return Err(failure);
         }
     } else {
@@ -994,8 +993,8 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
     }
     // The file that ran, from a folder only this account can change.
     if let Err(error) = fs::rename(staged.path().join(PROGRAM), places.program()) {
-        if !owned && remove_texts(places) {
-            let _ = fs::remove_file(places.marker());
+        if !owned {
+            rollback_first_install(places, remove_texts(places));
         }
         return Err(Failure::failed(error));
     }
@@ -1148,9 +1147,7 @@ fn place_bundle(
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Launcher)?;
         if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
-            if cleaned {
-                let _ = fs::remove_file(places.marker());
-            }
+            rollback_first_install(places, cleaned);
             return Err(failure);
         }
     } else {
@@ -1158,8 +1155,8 @@ fn place_bundle(
         write_marker(places, version, Layout::Launcher)?;
     }
     if let Err(error) = program.persist(places.launcher_program()) {
-        if !owned && remove_texts(places) {
-            let _ = fs::remove_file(places.marker());
+        if !owned {
+            rollback_first_install(places, remove_texts(places));
         }
         return Err(Failure::failed(error.error));
     }
@@ -1197,8 +1194,8 @@ fn place_bundle(
     };
     if let Err(failure) = renamed {
         // The marker goes only with the program and texts it owns.
-        if !owned && fs::remove_file(places.launcher_program()).is_ok() && remove_texts(places) {
-            let _ = fs::remove_file(places.marker());
+        if !owned && fs::remove_file(places.launcher_program()).is_ok() {
+            rollback_first_install(places, remove_texts(places));
         }
         return Err(failure);
     }
@@ -1534,6 +1531,14 @@ fn check_unmanaged_texts(places: &Places) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Removes the ownership marker after a failed first installation only when
+/// every licence file created during the attempt was cleanly removed.
+fn rollback_first_install(places: &Places, texts_removed: bool) {
+    if texts_removed {
+        let _ = fs::remove_file(places.marker());
+    }
 }
 
 /// Removes each of [`TEXTS`] from Core's data folder. Returns `true` only

@@ -1301,10 +1301,24 @@ fn failed_rollback_cleanup_preserves_marker_so_retry_recovers() {
     let license = fixture.places.share.join("LICENSE");
     fs::write(&license, b"partial").unwrap();
     fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o555)).unwrap();
-    assert!(!remove_texts(&fixture.places));
-    // Caller preserves marker when remove_texts returns false, so once the folder
-    // is writable again a retry completes cleanly instead of returning Failure::Existing.
+    rollback_first_install(&fixture.places, remove_texts(&fixture.places));
+    // Rollback preserves the marker when licence cleanup failed, so once the
+    // folder is writable again a retry completes cleanly instead of returning
+    // Failure::Existing.
     assert!(fixture.places.marker().exists());
+    // Retrying with a different, empty Core directory must not discard that
+    // recovery marker.
+    let other_dir = fixture.root.path().join("other-empty");
+    let other_places = Places::new(&fixture.places.home, &other_dir);
+    assert_eq!(
+        execute(
+            &check(TARGET),
+            Some(&fixture.key),
+            &TEST_MINIMUM,
+            &other_places
+        ),
+        Err(Failure::Existing)
+    );
     fs::set_permissions(&fixture.places.share, fs::Permissions::from_mode(0o755)).unwrap();
     let retry = fixture.release("0.2.0", &good(&program("0.2.0")));
     assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));

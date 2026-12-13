@@ -417,8 +417,12 @@ marker="$HOME/.local/bin/.agent-interface-core"
 if [ -f "$marker" ] && [ ! -L "$marker" ]; then
   share=$(sed -n 's/^share //p' "$marker" | head -n 1)
   case "$share" in
-    /*) rm -f "$share/LICENSE" "$share/THIRD-PARTY-NOTICES" ;;
-  esac && rm -f "$marker"
+    /*)
+      if [ -d "$share" ] && [ ! -L "$share" ] && [ "$(cd "$share" && pwd -P)" = "$share" ]; then
+        rm -f "$share/LICENSE" "$share/THIRD-PARTY-NOTICES" && rm -f "$marker"
+      fi
+      ;;
+  esac
 fi
 ```
 
