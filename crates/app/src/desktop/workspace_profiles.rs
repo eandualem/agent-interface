@@ -1138,9 +1138,14 @@ impl Browser {
     }
 
     /// Show first run over this window: the scene, what this computer needs,
-    /// then the first profile and its guide.
+    /// then the first profile and its guide. Only one default-library window
+    /// may run onboarding at a time so concurrent flows cannot clobber global
+    /// setup progress.
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
+            return;
+        }
+        if self.directory.is_none() && focus_existing_default_onboarding(window, cx) {
             return;
         }
         let directory = self.directory.clone();
@@ -1185,7 +1190,9 @@ impl Browser {
                                     // a keyed quick view, or an open popover; recheck
                                     // Core readiness once they close.
                                     browser.deferred_upgrade_onboarding = Some(generation);
-                                } else {
+                                } else if !(browser.directory.is_none()
+                                    && has_other_default_onboarding(window, cx))
+                                {
                                     let directory = browser.directory.clone();
                                     let onboarding = cx.new(|cx| {
                                         super::onboarding::Onboarding::new_from_probe(
@@ -1204,11 +1211,14 @@ impl Browser {
         .detach();
     }
 
-    /// Whether an overlay, popover, pending picker, or inline rename editor is
-    /// currently active so delayed upgrade onboarding should wait.
+    /// Whether an overlay, popover, active profile flow, pending picker, or
+    /// inline rename editor is currently active so delayed upgrade onboarding
+    /// should wait.
     fn has_upgrade_blocking_overlay(&self) -> bool {
         self.settings.is_some()
             || self.quick.keyed()
+            || self.profile_flow.is_some()
+            || self.draft.is_some()
             || self.profile_picker.is_some()
             || self.profile_picker_requested
             || self.editing.is_some()
@@ -1301,22 +1311,27 @@ impl Browser {
                 }
                 Event::Done => {
                     browser.onboarding = None;
-                    let deferred_terminal = browser.terminal_to_focus.take();
-                    // A guide's terminal that took focus as it opened keeps it.
-                    if window.focused(cx).is_none() {
-                        let focused = deferred_terminal
-                            .filter(|id| {
-                                !browser.has_upgrade_blocking_overlay()
-                                    && browser.keyboard_pane().is_some_and(|leaf| leaf.id == *id)
-                            })
-                            .and_then(|id| browser.terminals.get(&id).cloned())
-                            .is_some_and(|terminal| {
-                                terminal
-                                    .update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
-                            });
-                        if !focused && let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
+                    let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                    // Drop stale terminal focus requests for panes no longer selected,
+                    // while retaining a still-connecting selected terminal so its
+                    // Connected handler focuses it once ready.
+                    if let Some(id) = browser.terminal_to_focus.clone() {
+                        if selected_id.as_deref() != Some(id.as_str()) {
+                            browser.terminal_to_focus = None;
+                        } else if !browser.has_upgrade_blocking_overlay()
+                            && window.focused(cx).is_none()
+                            && let Some(terminal) = browser.terminals.get(&id).cloned()
+                            && terminal
+                                .update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                        {
+                            browser.terminal_to_focus = None;
                         }
+                    }
+                    // A guide's terminal that took focus as it opened keeps it.
+                    if window.focused(cx).is_none()
+                        && let Some(focus) = &browser.navigation
+                    {
+                        window.focus(focus, cx);
                     }
                 }
             }
@@ -1519,6 +1534,44 @@ fn rebind<'a>(
         space.profile_id = Some(profile_id.to_owned());
     }
     Some(space)
+}
+
+/// Whether another default-library `Browser` window is already running onboarding.
+fn has_other_default_onboarding(window: &Window, cx: &gpui::App) -> bool {
+    let current = window.window_handle().window_id();
+    cx.windows()
+        .into_iter()
+        .filter(|handle| handle.window_id() != current)
+        .filter_map(|handle| handle.downcast::<Browser>())
+        .any(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|browser| browser.directory.is_none() && browser.onboarding.is_some())
+        })
+}
+
+/// If another default-library `Browser` window is already running onboarding,
+/// activate it on the next tick and return `true` so a second concurrent flow
+/// is never started.
+fn focus_existing_default_onboarding(window: &Window, cx: &mut Context<Browser>) -> bool {
+    let current = window.window_handle().window_id();
+    let existing = cx
+        .windows()
+        .into_iter()
+        .filter(|handle| handle.window_id() != current)
+        .filter_map(|handle| handle.downcast::<Browser>())
+        .find(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|browser| browser.directory.is_none() && browser.onboarding.is_some())
+        });
+    if let Some(handle) = existing {
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        });
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
