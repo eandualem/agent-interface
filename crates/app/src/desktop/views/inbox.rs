@@ -5,14 +5,18 @@
 //! again. Nothing leaves the list but by the person's hand.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    rc::Rc,
 };
 
-use agent_interface_roster::views::{ReportContent, ReportItem, ReportPage, decisions::Block};
+use agent_interface_roster::views::{
+    ReportContent, ReportItem, ReportPage, ReportQuery, decisions::Block,
+};
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ListAlignment, ListOffset,
+    ListState, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::{
@@ -58,6 +62,10 @@ pub(super) struct State {
     undo_serial: u64,
     /// Keeps the row the keyboard reached, or the search, in sight.
     reveal: listing::Reveal,
+    /// Virtualized list state for the responses column (variable-height rows).
+    list_state: RefCell<Option<ListState>>,
+    list_keys: RefCell<Vec<SharedString>>,
+    reveal_list: Cell<bool>,
     /// The width the list and reader share, to show one at a time when
     /// both do not fit.
     width: listing::Width,
@@ -97,6 +105,14 @@ impl State {
     pub(super) fn leave_page(&mut self) {
         self.undo = None;
         self.close();
+        self.to_top();
+    }
+
+    pub(super) fn to_top(&self) {
+        self.reveal.to_top();
+        if let Some(list) = self.list_state.borrow().as_ref() {
+            list.scroll_to(ListOffset::default());
+        }
     }
 
     /// What tab and response are currently selected in the inbox.
@@ -716,6 +732,7 @@ pub(super) fn key(
             };
             if let Some(next) = next.cloned() {
                 pane.reports.inbox.reveal.request();
+                pane.reports.inbox.reveal_list.set(true);
                 select(pane, Some(next), cx);
             }
             true
@@ -770,6 +787,15 @@ pub(super) fn body(
     let t = tokens();
     let state = &pane.reports.inbox;
     let entries = entries(origin(pane), page);
+    // Register age-label redraw deadlines during render, before ViewPane::render
+    // calls Clock::end (the virtualized list renders its rows later during layout).
+    for entry in &entries {
+        if let Some(at) = agent_interface_roster::views::epoch_seconds(&entry.item.created_at)
+            && at > 0.0
+        {
+            super::clock::track_since(Some(at));
+        }
+    }
     let unread = unread_of(&entries);
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
@@ -858,6 +884,7 @@ fn list(
                     pane.reports.waiting.drop_links();
                     pane.reports.inbox.tab = which;
                     pane.reports.inbox.close();
+                    pane.reports.inbox.to_top();
                 }
                 cx.notify();
             }))
@@ -904,25 +931,43 @@ fn list(
             cx,
         ));
     }
-    let mut rows = div()
-        .flex()
-        .flex_col()
-        .gap(px(t.size.hairline))
-        .pr(px(t.space.s8));
+    enum ListRow {
+        Header(&'static str),
+        Response {
+            key: String,
+            question: String,
+            author: String,
+            created_at: String,
+            unread: bool,
+        },
+        Note(String),
+        Older(ReportQuery),
+        Newer,
+    }
+
     let count: usize = groups.iter().map(|(_, group)| group.len()).sum();
+    let mut items = Vec::with_capacity(count + groups.len() + 3);
+    let mut keys = Vec::with_capacity(count + groups.len() + 3);
+    let mut selected_ix = None;
     for (label, group) in groups {
         if let Some(label) = label
             && !group.is_empty()
         {
-            rows = rows.child(
-                ui::reader_label(*label)
-                    .px(px(t.space.s10))
-                    .pt(px(t.space.s10))
-                    .pb(px(t.space.s4)),
-            );
+            items.push(ListRow::Header(label));
+            keys.push(SharedString::from(format!("h:{label}")));
         }
         for entry in group {
-            rows = rows.child(row(pane, entry, cx));
+            if state.selected.as_deref() == Some(entry.key.as_str()) {
+                selected_ix = Some(items.len());
+            }
+            keys.push(SharedString::from(format!("r:{}", entry.key)));
+            items.push(ListRow::Response {
+                key: entry.key.clone(),
+                question: entry.question.to_owned(),
+                author: entry.item.author.clone(),
+                created_at: entry.item.created_at.clone(),
+                unread: entry.unread,
+            });
         }
     }
     let note = match state.tab {
@@ -941,34 +986,123 @@ fn list(
         Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
         Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
     };
-    rows = rows.child(ui::group_note(note).px(px(t.space.s10)).pt(px(t.space.s14)));
+    items.push(ListRow::Note(note));
+    keys.push(SharedString::from("note"));
     if let Some(next) = page.next.clone() {
-        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
-            ui::chip("responses-older", "Older responses", false).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.reports.previous.push(pane.reports.query.clone());
-                    pane.reports.query = next.clone();
-                    pane.reports.inbox.leave_page();
-                    pane.reports.inbox.reveal.to_top();
-                    pane.refetch(true, cx);
-                },
-            )),
-        ));
+        items.push(ListRow::Older(next));
+        keys.push(SharedString::from("older"));
     }
     if !pane.reports.previous.is_empty() {
-        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
-            ui::chip("responses-newer", "Newer responses", false).on_click(cx.listener(
-                |pane, _, _, cx| {
-                    if let Some(query) = pane.reports.previous.pop() {
-                        pane.reports.query = query;
-                        pane.reports.inbox.leave_page();
-                        pane.reports.inbox.reveal.to_top();
-                        pane.refetch(true, cx);
-                    }
-                },
-            )),
-        ));
+        items.push(ListRow::Newer);
+        keys.push(SharedString::from("newer"));
     }
+
+    let list_state = {
+        let mut guard = state.list_state.borrow_mut();
+        let mut prev_keys = state.list_keys.borrow_mut();
+        let list_state = match guard.as_ref() {
+            Some(existing) => {
+                let old_len = existing.item_count();
+                let new_len = items.len();
+                if old_len < new_len {
+                    existing.splice(old_len..old_len, new_len - old_len);
+                } else if old_len > new_len {
+                    existing.splice(new_len..old_len, 0);
+                }
+                if *prev_keys != keys {
+                    existing.remeasure();
+                }
+                existing.clone()
+            }
+            None => {
+                let created = ListState::new(items.len(), ListAlignment::Top, px(240.0))
+                    .with_uniform_item_height(px(56.0));
+                *guard = Some(created.clone());
+                created
+            }
+        };
+        *prev_keys = keys;
+        if state.reveal_list.replace(false)
+            && let Some(ix) = selected_ix
+        {
+            list_state.scroll_to_reveal_item(ix);
+        }
+        list_state
+    };
+
+    let items = Rc::new(items);
+    let item_count = items.len();
+    let pane_entity = cx.entity();
+    let rows = gpui::list(list_state, move |ix, _window, cx| {
+        let items = Rc::clone(&items);
+        pane_entity.update(cx, |pane, cx| {
+            let t = tokens();
+            let Some(item) = items.get(ix) else {
+                return div().into_any_element();
+            };
+            let el = match item {
+                ListRow::Header(label) => ui::reader_label(*label)
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s10))
+                    .pb(px(t.space.s4))
+                    .into_any_element(),
+                ListRow::Response {
+                    key,
+                    question,
+                    author,
+                    created_at,
+                    unread,
+                } => row(pane, key, question, author, created_at, *unread, cx).into_any_element(),
+                ListRow::Note(note) => ui::group_note(note.clone())
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s14))
+                    .into_any_element(),
+                ListRow::Older(next) => {
+                    let next = next.clone();
+                    div()
+                        .flex()
+                        .justify_center()
+                        .pt(px(t.space.s8))
+                        .child(
+                            ui::chip("responses-older", "Older responses", false).on_click(
+                                cx.listener(move |pane, _, _, cx| {
+                                    pane.reports.previous.push(pane.reports.query.clone());
+                                    pane.reports.query = next.clone();
+                                    pane.reports.inbox.leave_page();
+                                    pane.refetch(true, cx);
+                                }),
+                            ),
+                        )
+                        .into_any_element()
+                }
+                ListRow::Newer => div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(t.space.s8))
+                    .child(
+                        ui::chip("responses-newer", "Newer responses", false).on_click(
+                            cx.listener(|pane, _, _, cx| {
+                                if let Some(query) = pane.reports.previous.pop() {
+                                    pane.reports.query = query;
+                                    pane.reports.inbox.leave_page();
+                                    pane.refetch(true, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            };
+            if ix + 1 < item_count {
+                div().pb(px(t.size.hairline)).child(el).into_any_element()
+            } else {
+                el
+            }
+        })
+    })
+    .flex_1()
+    .min_h_0()
+    .w_full()
+    .pr(px(t.space.s8));
     div()
         .id("responses-list")
         .when(alone, |el| el.flex_1().min_w_0())
@@ -987,8 +1121,6 @@ fn list(
         .ml(px(-t.space.s10))
         .pt(px(t.space.s10))
         .pb(px(t.space.s12))
-        .overflow_y_scroll()
-        .track_scroll(state.reveal.handle())
         .child(head)
         .child(rows)
 }
@@ -1004,18 +1136,26 @@ fn asked(created_at: &str) -> String {
 
 /// One response in the list: a dot while unread, its question, who answered
 /// and when.
-fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::Stateful<Div> {
+fn row(
+    pane: &ViewPane,
+    entry_key: &str,
+    question: &str,
+    author: &str,
+    created_at: &str,
+    unread: bool,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
-    let selected = state.selected.as_deref() == Some(entry.key.as_str());
-    let mut meta = format!("{} · {}", entry.item.author, asked(&entry.item.created_at));
+    let selected = state.selected.as_deref() == Some(entry_key);
+    let mut meta = format!("{author} · {}", asked(created_at));
     if selected {
         meta.push_str(" · reading now");
     }
-    let key = entry.key.clone();
+    let key = entry_key.to_owned();
     ui::text(
         div()
-            .id(SharedString::from(format!("response-{}", entry.key)))
+            .id(SharedString::from(format!("response-{entry_key}")))
             .relative()
             .w_full()
             .flex()
@@ -1024,7 +1164,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
             .py(px(t.space.s8))
             .rounded(px(t.radius.row))
             .cursor_pointer()
-            .when(selected, |el| el.bg(c.selected).child(state.reveal.mark()))
+            .when(selected, |el| el.bg(c.selected))
             .when(!selected, |el| el.hover(|el| el.bg(colors().hover))),
         &t.text.row,
     )
@@ -1037,7 +1177,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
                 div()
                     .size(px(t.space.s6))
                     .rounded_full()
-                    .when(entry.unread, |el| el.bg(c.accent)),
+                    .when(unread, |el| el.bg(c.accent)),
             ),
     )
     .child(
@@ -1056,7 +1196,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
                     // A question cut at two lines ends in an ellipsis.
                     .line_clamp(2)
                     .text_ellipsis()
-                    .child(line(entry.question)),
+                    .child(line(question)),
             )
             .child(ui::text(div().text_color(c.muted), &t.text.meta).child(meta)),
     )

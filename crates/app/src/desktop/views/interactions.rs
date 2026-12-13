@@ -284,7 +284,7 @@ pub(super) struct Interactions {
     hovered: Option<String>,
     ask_after_read: Option<String>,
     selection: RefCell<Selection>,
-    conversations: HashMap<String, Entity<Conversation>>,
+    conversations: super::conversation::RetainedConversations,
     conversation: Option<Entity<Conversation>>,
     /// Redraws the view when a time or day label it shows changes.
     clock: super::Clock,
@@ -297,7 +297,7 @@ pub(super) struct Interactions {
     roster_at: Option<(TimeWindow, std::time::Instant)>,
     reuse_summary: bool,
     _poll: Task<()>,
-    subscriptions: Vec<Subscription>,
+    _searched: Subscription,
 }
 
 /// An answer the selected message links to, asked to be opened.
@@ -477,7 +477,9 @@ impl Interactions {
             hovered: None,
             ask_after_read: None,
             selection: RefCell::default(),
-            conversations: HashMap::new(),
+            conversations: super::conversation::RetainedConversations::new(
+                super::conversation::RETAINED_CONVERSATION_CAP,
+            ),
             conversation: None,
             clock: super::Clock::default(),
             find,
@@ -485,7 +487,7 @@ impl Interactions {
             roster_at: None,
             reuse_summary: false,
             _poll: poll,
-            subscriptions: vec![searched],
+            _searched: searched,
         }
     }
 
@@ -1863,12 +1865,13 @@ impl Interactions {
         cx: &mut Context<Self>,
     ) {
         let conversation = if let Some(c) = self.conversations.get(&key) {
-            c.clone()
+            c
         } else {
             let c = cx.new(|cx| build(self.source.connection(), window, cx));
-            self.subscriptions
-                .push(cx.observe(&c, |_, _, cx| cx.notify()));
-            self.conversations.insert(key, c.clone());
+            let sub = cx.observe(&c, |_, _, cx| cx.notify());
+            let keep = c.clone();
+            self.conversations
+                .insert(key, c.clone(), Some(sub), |entity| *entity == keep, cx);
             c
         };
         self.close_conversation(cx);

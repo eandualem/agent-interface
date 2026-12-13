@@ -722,7 +722,7 @@ fn card(id: impl Into<SharedString>) -> Stateful<Div> {
 }
 
 /// Who waits on whom across the fleet, and what waits on you.
-fn between(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Stateful<Div>> {
+pub(super) fn between(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Option<Stateful<Div>> {
     let (t, c) = (tokens(), colors());
     let (ties, on_you) = plan_words::ties(tree.fleet, &tree.at_work);
     if ties.is_empty() && on_you == 0 {
@@ -839,7 +839,7 @@ fn agent_status(tree: &Tree<'_>, plan: &Plan) -> Option<(String, gpui::Rgba)> {
 
 /// One agent in a quick view's fleet: its name, current direction and state,
 /// the strip, and what it is on now.
-fn agent_row(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> Stateful<Div> {
+pub(super) fn agent_row(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let author = plan.author_id.clone();
     let working = tree.working(&author);
