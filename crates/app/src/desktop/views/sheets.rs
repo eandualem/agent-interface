@@ -2053,6 +2053,27 @@ mod tests {
                 "opened sheet column width should match ui::column_inner(): column={column:?}"
             );
 
+            // Clicking an elevated header action (Copy) must keep Sheet keyboard
+            // focus so grid arrow navigation keeps working immediately.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
+            });
+            harness.draw();
+            harness
+                .visual
+                .simulate_click(copy.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Right arrow should still move selection after clicking Copy"
+            );
+
             let since = harness.core.requests().len();
             harness
                 .visual

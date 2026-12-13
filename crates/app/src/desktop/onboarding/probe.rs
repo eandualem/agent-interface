@@ -76,7 +76,7 @@ impl Probe {
         // Drop a login-shell `agent-interface` hit that resolves to this desktop
         // binary itself so `path_lookup` can supply a valid Core CLI later on PATH.
         found.retain(|(name, path)| {
-            *name != "agent-interface" || not_self(path, self_exe.as_deref())
+            *name != "agent-interface" || not_desktop(path, self_exe.as_deref())
         });
         let (fallback, path_env) = path_lookup(&path_env, home.as_deref(), self_exe.as_deref());
         for (name, path) in fallback {
@@ -143,11 +143,17 @@ fn is_executable_file(path: &Path) -> bool {
         .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
 }
 
-fn not_self(candidate: &Path, self_exe: Option<&Path>) -> bool {
-    let Some(self_exe) = self_exe else {
-        return true;
+fn not_desktop(candidate: &Path, self_exe: Option<&Path>) -> bool {
+    let Ok(resolved) = std::fs::canonicalize(candidate) else {
+        return false;
     };
-    std::fs::canonicalize(candidate).is_ok_and(|resolved| resolved != self_exe)
+    if resolved
+        .file_name()
+        .is_some_and(|name| name == "agent-interface-desktop")
+    {
+        return false;
+    }
+    self_exe.is_none_or(|self_exe| resolved != self_exe)
 }
 
 /// Prefer the managed Core CLI (`~/.local/bin/agent-interface`, or Core's
@@ -197,7 +203,7 @@ fn resolve_core_cli_with(
         managed.push(core_dir.join("bin/agent-interface"));
     }
     for candidate in managed {
-        if is_executable_file(&candidate) && not_self(&candidate, self_exe) {
+        if is_executable_file(&candidate) && not_desktop(&candidate, self_exe) {
             return Some(candidate);
         }
     }
@@ -205,7 +211,7 @@ fn resolve_core_cli_with(
         .iter()
         .filter(|(name, _)| *name == "agent-interface")
         .map(|(_, path)| path)
-        .find(|path| is_executable_file(path) && not_self(path, self_exe))
+        .find(|path| is_executable_file(path) && not_desktop(path, self_exe))
         .cloned()
 }
 
@@ -331,7 +337,7 @@ fn path_lookup(
                 .map(|directory| directory.join(command))
                 .find(|path| {
                     is_executable_file(path)
-                        && (*command != "agent-interface" || not_self(path, self_exe))
+                        && (*command != "agent-interface" || not_desktop(path, self_exe))
                 })
                 .map(|path| (*command, path))
         })
@@ -534,6 +540,23 @@ mod tests {
         assert_eq!(cli, Some(core_cli.clone()));
         assert_eq!(
             resolve_core_cli_with(None, None, None, &found, Some(&self_canon)),
+            Some(core_cli.clone())
+        );
+
+        // Even when a symlink points to a *different* agent-interface-desktop
+        // binary (not self_exe), both managed and PATH discovery reject it.
+        let home = root.path().join("home");
+        let managed = home.join(".local/bin/agent-interface");
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&desktop_bin, &managed).unwrap();
+        let other_self = root.path().join("other-self/agent-interface-desktop");
+        let (found_other, _) = path_lookup(&path_env, None, Some(&other_self));
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found_other, Some(&other_self)),
+            Some(core_cli.clone())
+        );
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found_other, None),
             Some(core_cli)
         );
     }

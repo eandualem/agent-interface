@@ -11,6 +11,7 @@ fn snapshot() -> Snapshot {
         request_id: "request-a".into(),
         first_result: None,
         cancellation_result: None,
+        legacy: false,
     }
 }
 fn event(s: &Snapshot) -> Event {

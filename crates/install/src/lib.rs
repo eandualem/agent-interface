@@ -561,12 +561,10 @@ fn unpacks(
     release: &Version,
 ) -> Result<(), Failure> {
     let own = own()?;
+    create_synced(places, &places.bin)?;
+    yours(&places.bin, own, layout)?;
+    create_core_root(places)?;
     for folder in [&places.bin, &places.share] {
-        create_synced(places, folder)?;
-        // Checked before anything is made in it.
-        if folder == &places.bin {
-            yours(folder, own, layout)?;
-        }
         File::open(folder)
             .and_then(|_| tempfile::Builder::new().prefix(STAGING).tempfile_in(folder))
             .map_err(Failure::failed)?;
@@ -758,6 +756,23 @@ fn marked(places: &Places, own: u32) -> Result<Marked, Failure> {
 /// now or not: the shell installer makes `~/Applications` and `~/.local/bin`
 /// before these commands run.
 fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
+    create_synced_mode(places, folder, 0o755)
+}
+
+/// Ensures Core's data root (`places.share`) exists with mode `0700` when newly
+/// created so local `service.sock` connections pass parent-directory checks,
+/// while preserving permissions on an already-existing directory and creating
+/// missing parents with `0755`.
+fn create_core_root(places: &Places) -> Result<(), Failure> {
+    if let Some(parent) = places.share.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_synced_mode(places, parent, 0o755)?;
+    }
+    create_synced_mode(places, &places.share, 0o700)
+}
+
+fn create_synced_mode(places: &Places, folder: &Path, mode: u32) -> Result<(), Failure> {
     let mut made = Vec::new();
     let mut missing = Some(folder);
     while let Some(path) = missing
@@ -768,7 +783,7 @@ fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
     }
     fs::DirBuilder::new()
         .recursive(true)
-        .mode(0o755)
+        .mode(mode)
         .create(folder)
         .map_err(Failure::failed)?;
     for path in folder.ancestors() {
@@ -980,7 +995,7 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         // and record ownership before creating the first texts so an interruption
         // mid-write remains repairable by rerunning the installer.
         check_unmanaged_texts(places)?;
-        create_synced(places, &places.share)?;
+        create_core_root(places)?;
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Program)?;
         if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
@@ -1143,7 +1158,7 @@ fn place_bundle(
     let replaced = exists(&bundle)?.is_some();
     if !owned {
         check_unmanaged_texts(places)?;
-        create_synced(places, &places.share)?;
+        create_core_root(places)?;
         let _ = File::open(&places.share).map_err(Failure::failed)?;
         write_marker(places, version, Layout::Launcher)?;
         if let Err((failure, cleaned)) = write_texts(places, &texts, false) {
@@ -1305,6 +1320,7 @@ fn stage_program(
     unpacked: &Path,
     release: &Version,
 ) -> Result<tempfile::TempPath, Failure> {
+    create_core_root(places)?;
     create_synced(places, &places.programs)?;
     // Checked before anything is made in it.
     programs_yours(places, own()?)?;
@@ -1570,7 +1586,7 @@ fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<()
     if !allow_replace {
         check_unmanaged_texts(places).map_err(|failure| (failure, true))?;
     }
-    create_synced(places, &places.share).map_err(|failure| (failure, true))?;
+    create_core_root(places).map_err(|failure| (failure, true))?;
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(|error| (Failure::failed(error), true))?;
     let mut created = Vec::new();

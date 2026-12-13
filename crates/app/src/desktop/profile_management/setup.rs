@@ -71,6 +71,8 @@ fn status(s: &Snapshot) -> &'static str {
         "Safely cancelled"
     } else if started(s) {
         "Agent started"
+    } else if s.legacy {
+        "Saved in an earlier version"
     } else if s.phase == Phase::Prepared {
         "Saved, not submitted"
     } else if s.phase == Phase::CancelPending && s.cancellation_result.is_none() {

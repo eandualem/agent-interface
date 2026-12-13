@@ -24,7 +24,8 @@ impl Sheets {
         let mut export = ui::action("sheet-export", "download", "Export")
             .debug_selector(|| "sheet-export".into())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, window, cx| {
+                window.focus(&s.focus, cx);
                 // A press on the button of the menu it just closed only closes it.
                 let dismissed = ui::just_dismissed(&mut s.export_dismissed, ());
                 s.export_open = !s.export_open && !dismissed;
@@ -50,8 +51,9 @@ impl Sheets {
                         format.name(),
                         None,
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, window, cx| {
                         cx.stop_propagation();
+                        window.focus(&s.focus, cx);
                         s.export_open = false;
                         s.export(format, cx);
                         cx.notify();
@@ -67,12 +69,17 @@ impl Sheets {
                 .debug_selector(|| "sheet-header-controls".into())
                 .min_w_0()
                 .child(ui::revision_stepper(
-                    ui::revision_step("sheet-older", "chevron-left", true)
-                        .on_click(cx.listener(|s, _, _, cx| s.load_history(None, cx))),
+                    ui::revision_step("sheet-older", "chevron-left", true).on_click(cx.listener(
+                        |s, _, window, cx| {
+                            window.focus(&s.focus, cx);
+                            s.load_history(None, cx);
+                        },
+                    )),
                     label,
                     latest,
                     ui::revision_step("sheet-newer", "chevron-right", !latest).on_click(
-                        cx.listener(move |s, _, _, cx| {
+                        cx.listener(move |s, _, window, cx| {
+                            window.focus(&s.focus, cx);
                             if !latest {
                                 s.latest(cx);
                             }
@@ -93,7 +100,10 @@ impl Sheets {
                         },
                     )
                     .debug_selector(|| "sheet-copy".into())
-                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        window.focus(&s.focus, cx);
+                        s.copy(cx);
+                    })),
                 )
                 .child(self.share.clone())
                 .child(export)
