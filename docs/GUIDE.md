@@ -285,8 +285,13 @@ application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
 rows for Claude Code, Codex and Antigravity (showing login status with **Sign
 in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
-shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
-secrets, whose values are never shown back), **Machines**, and **Add agent**
+shell** for signing in manually), **Terminals** (the profile's workspace
+root and, for a Flexible profile, the folder a new profile terminal starts in:
+**Change** sets it, **Use automatic** lets Agent Interface Core pick the common
+agent folder in your home folder, or your home folder; a split usually keeps
+the folder of the pane it splits), **Secrets**
+(`GITHUB_TOKEN` and custom secrets, whose values are never shown back),
+**Machines**, and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**

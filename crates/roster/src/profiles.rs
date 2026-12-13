@@ -31,6 +31,7 @@ pub mod setup;
 pub mod sharing;
 pub(crate) mod stream;
 pub mod terminal;
+pub mod workspace;
 
 pub use stream::Change;
 
