@@ -1744,7 +1744,14 @@ mod tests {
             "provider",
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
         );
-        Client::new(provider, "/usr/bin:/bin".into()).unwrap()
+        Client::for_test(
+            provider,
+            root.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), root.as_os_str().to_os_string()),
+            ],
+        )
     }
     fn made(root: &std::path::Path) {
         std::fs::write(

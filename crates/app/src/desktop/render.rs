@@ -113,6 +113,7 @@ impl Render for Browser {
         self.sync_quick(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
+        self.maybe_start_deferred_upgrade_onboarding(window, cx);
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }

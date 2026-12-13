@@ -1180,13 +1180,19 @@ impl Browser {
                                 && browser.directory == expected_directory
                                 && browser.onboarding.is_none()
                             {
-                                let directory = browser.directory.clone();
-                                let onboarding = cx.new(|cx| {
-                                    super::onboarding::Onboarding::new_from_probe(
-                                        directory, probe, window, cx,
-                                    )
-                                });
-                                browser.attach_onboarding(onboarding, window, cx);
+                                if browser.settings.is_some() {
+                                    // Do not steal keyboard focus from an open Settings
+                                    // overlay; attach once Settings closes if still needed.
+                                    browser.deferred_upgrade_onboarding = Some((generation, probe));
+                                } else {
+                                    let directory = browser.directory.clone();
+                                    let onboarding = cx.new(|cx| {
+                                        super::onboarding::Onboarding::new_from_probe(
+                                            directory, probe, window, cx,
+                                        )
+                                    });
+                                    browser.attach_onboarding(onboarding, window, cx);
+                                }
                             }
                         });
                     });
@@ -1195,6 +1201,30 @@ impl Browser {
             }
         })
         .detach();
+    }
+
+    /// Attach a delayed upgrade setup check once Settings has closed, after
+    /// revalidating the current setup preferences and library generation.
+    pub(super) fn maybe_start_deferred_upgrade_onboarding(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.is_some() {
+            return;
+        }
+        let Some((generation, probe)) = self.deferred_upgrade_onboarding.take() else {
+            return;
+        };
+        if self.library_generation == generation
+            && self.directory.is_none()
+            && self.onboarding.is_none()
+            && super::onboarding::needs_core_setup(&super::settings::Settings::current())
+        {
+            let onboarding =
+                cx.new(|cx| super::onboarding::Onboarding::new_from_probe(None, probe, window, cx));
+            self.attach_onboarding(onboarding, window, cx);
+        }
     }
 
     #[cfg(test)]

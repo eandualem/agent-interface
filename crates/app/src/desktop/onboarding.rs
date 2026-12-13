@@ -328,7 +328,10 @@ impl Onboarding {
         directory: Option<PathBuf>,
         focus: FocusHandle,
     ) -> Self {
-        let resume = preferences.setup_profile.clone();
+        let resume = directory
+            .is_none()
+            .then(|| preferences.setup_profile.clone())
+            .flatten();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         Self {
             stage,
@@ -357,7 +360,7 @@ impl Onboarding {
         let preferences = Settings::current();
         // A profile made before is carried on with straight away, no scene.
         let stage = opening_stage(&preferences, reduce_motion);
-        if stage != Stage::Scene {
+        if stage != Stage::Scene && directory.is_none() {
             // Record now that first run began, so an interrupted one resumes
             // without the scene after other settings create the file.
             remember(|settings| settings.intro_seen = true);
@@ -380,7 +383,7 @@ impl Onboarding {
     ) -> Self {
         let preferences = Settings::current();
         let stage = opening_stage(&preferences, reduce_motion);
-        if stage != Stage::Scene {
+        if stage != Stage::Scene && directory.is_none() {
             remember(|settings| settings.intro_seen = true);
         }
         let focus = cx.focus_handle();
@@ -406,7 +409,7 @@ impl Onboarding {
     ) -> Self {
         let preferences = Settings::current();
         let stage = opening_stage(&preferences, || reduce_motion);
-        if stage != Stage::Scene {
+        if stage != Stage::Scene && directory.is_none() {
             remember(|settings| settings.intro_seen = true);
         }
         let focus = cx.focus_handle();
@@ -485,12 +488,17 @@ impl Onboarding {
         if self.leaving.is_some() {
             return;
         }
-        remember(|settings| {
-            settings.setup_done = true;
-            settings.setup_core = true;
-            settings.setup_profile = None;
-            settings.setup_identity = None;
-        });
+        // Global first-run setup progress belongs only to the default library;
+        // recovery started inside an explicit `--data-dir` library must not
+        // overwrite default-library resumption state.
+        if self.directory.is_none() {
+            remember(|settings| {
+                settings.setup_done = true;
+                settings.setup_core = true;
+                settings.setup_profile = None;
+                settings.setup_identity = None;
+            });
+        }
         let now = Instant::now();
         self.leaving = Some(if reduce_motion() {
             now.checked_sub(Duration::from_secs(1)).unwrap_or(now)
@@ -691,7 +699,9 @@ impl Onboarding {
                             && let Some(id) = view.resume.take()
                         {
                             view.resume_identity = None;
-                            remember(|settings| forget_profile(settings, &id));
+                            if view.directory.is_none() {
+                                remember(|settings| forget_profile(settings, &id));
+                            }
                         }
                         view.service = Service::Ready;
                         view.start_service(cx);
@@ -751,20 +761,26 @@ impl Onboarding {
                 return;
             }
             match event {
-                // Setup made or kept it: carry on with it after a restart.
+                // Setup made or kept it: carry on with it after a restart
+                // (default library only; explicit `--data-dir` launches never
+                // resume global setup state).
                 flow::Event::Adopted(id, typed) => {
-                    let (id, typed) = (id.clone(), typed.clone());
-                    remember(|settings| {
-                        settings.setup_profile = Some(id);
-                        settings.setup_identity = typed;
-                    });
+                    if view.directory.is_none() {
+                        let (id, typed) = (id.clone(), typed.clone());
+                        remember(|settings| {
+                            settings.setup_profile = Some(id);
+                            settings.setup_identity = typed;
+                        });
+                    }
                 }
                 flow::Event::Bind(selected) => {
-                    let id = selected.item().profile_id.clone();
-                    remember(|settings| {
-                        settings.setup_profile = Some(id);
-                        settings.setup_identity = None;
-                    });
+                    if view.directory.is_none() {
+                        let id = selected.item().profile_id.clone();
+                        remember(|settings| {
+                            settings.setup_profile = Some(id);
+                            settings.setup_identity = None;
+                        });
+                    }
                     cx.emit(Event::Bind(Box::new(FirstBind {
                         item: selected.item().clone(),
                         connection: selected.connection().clone(),
@@ -781,8 +797,10 @@ impl Onboarding {
                 }
                 // A restart doesn't carry on with a profile that is gone.
                 flow::Event::Gone(id) => {
-                    let id = id.clone();
-                    remember(|settings| forget_profile(settings, &id));
+                    if view.directory.is_none() {
+                        let id = id.clone();
+                        remember(|settings| forget_profile(settings, &id));
+                    }
                 }
                 flow::Event::Close => {}
             }
@@ -1142,7 +1160,9 @@ impl Onboarding {
             && let Some(next) = next
         {
             self.stage = next;
-            remember(|settings| settings.intro_seen = true);
+            if self.directory.is_none() {
+                remember(|settings| settings.intro_seen = true);
+            }
             if let Some((flow, _)) = &self.flow {
                 window.focus(&flow.read(cx).focus_handle(cx), cx);
             }
