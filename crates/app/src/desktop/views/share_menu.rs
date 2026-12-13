@@ -210,6 +210,9 @@ pub(in crate::desktop) struct ShareMenu {
     last: Option<(Sending, Outcome)>,
     /// Sharing without Pro: the card beside the menu.
     gate: gate::ShareGate,
+    /// Optional focus handle restored on Share button and menu clicks so an
+    /// elevated Sheet control does not drop grid keyboard focus.
+    return_focus: Option<gpui::FocusHandle>,
 }
 
 impl EventEmitter<Connect> for ShareMenu {}
@@ -224,6 +227,18 @@ impl ShareMenu {
             dismissed: None,
             last: None,
             gate: gate::ShareGate::default(),
+            return_focus: None,
+        }
+    }
+
+    pub fn with_focus(mut self, focus: gpui::FocusHandle) -> Self {
+        self.return_focus = Some(focus);
+        self
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = &self.return_focus {
+            window.focus(focus, cx);
         }
     }
 
@@ -386,18 +401,24 @@ impl Render for ShareMenu {
             );
             if matches!(outcome, Outcome::Unknown(_)) {
                 let again = sending.clone();
-                row = row
-                    .child(ui::text_action("share-retry", "Retry").on_click(
-                        cx.listener(move |menu, _, _, cx| menu.share(again.clone(), cx)),
-                    ));
+                row = row.child(
+                    ui::text_action("share-retry", "Retry").on_click(cx.listener(
+                        move |menu, _, window, cx| {
+                            menu.restore_focus(window, cx);
+                            menu.share(again.clone(), cx);
+                        },
+                    )),
+                );
             }
         }
         let busy = self.sending();
         let mut button = ui::action("share-open", "share-2", "Share")
+            .debug_selector(|| "share-open".into())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .when(busy, |el| el.opacity(0.5).cursor_default())
             .when(!busy, |el| {
-                el.on_click(cx.listener(|menu, _, _, cx| {
+                el.on_click(cx.listener(|menu, _, window, cx| {
+                    menu.restore_focus(window, cx);
                     // A press on the button of the menu it just closed only
                     // closes it.
                     let dismissed = ui::just_dismissed(&mut menu.dismissed, ());
@@ -501,8 +522,9 @@ impl ShareMenu {
             let id = SharedString::from(format!("share-with-{generation}"));
             let (label, shown) = (name.clone(), shown.clone());
             menu = menu.child(ui::menu_item(id, None, label, None).on_click(cx.listener(
-                move |menu, _, _, cx| {
+                move |menu, _, window, cx| {
                     cx.stop_propagation();
+                    menu.restore_focus(window, cx);
                     // A new share gets a new key; Retry keeps its own.
                     let sending = Sending {
                         generation: generation.clone(),

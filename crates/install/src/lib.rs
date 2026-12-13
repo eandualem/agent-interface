@@ -766,6 +766,7 @@ fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
 fn create_core_root(places: &Places) -> Result<(), Failure> {
     if let Some(parent) = places.share.parent()
         && !parent.as_os_str().is_empty()
+        && exists(parent)?.is_none()
     {
         create_synced_mode(places, parent, 0o755)?;
     }

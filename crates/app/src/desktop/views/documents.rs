@@ -1682,7 +1682,8 @@ mod tests {
             let rev_id = doc["id"].as_u64().unwrap();
             let doc_id = doc["document_id"].as_str().unwrap().to_owned();
             let author_id = doc["author_id"].as_str().unwrap().to_owned();
-            let filtered_path = format!("/api/documents?limit=100&author_id={author_id}");
+            let filtered_path =
+                format!("/api/documents?limit=100&before_id=42&author_id={author_id}");
             let list_doc = doc.clone();
             let filtered_doc = doc.clone();
             let filtered_route = filtered_path.clone();
@@ -1744,10 +1745,10 @@ mod tests {
                 _ => panic!("expected reports"),
             });
             harness.update(|pane, _, cx| {
-                pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
+                pane.reports.query = ReportQuery::Documents(Some(42), Some(author_id.clone()));
                 pane.reports
                     .previous
-                    .push(ReportQuery::Documents(None, None));
+                    .push(ReportQuery::Documents(None, Some(author_id.clone())));
                 pane.occlude_web(true, cx);
                 open(pane, meta, cx);
             });
@@ -1812,8 +1813,8 @@ mod tests {
             assert_eq!(
                 harness.read(|pane, _| (pane.reports.query.clone(), pane.reports.previous.clone())),
                 (
-                    ReportQuery::Documents(None, Some(author_id)),
-                    vec![ReportQuery::Documents(None, None)]
+                    ReportQuery::Documents(Some(42), Some(author_id.clone())),
+                    vec![ReportQuery::Documents(None, Some(author_id))]
                 ),
                 "clicking Documents while reading must preserve originating author filter and page history"
             );
