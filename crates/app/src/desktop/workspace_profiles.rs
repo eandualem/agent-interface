@@ -1122,6 +1122,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.onboarding.is_some() {
+            return;
+        }
         let Some(Ok(client)) = &self.profile_client else {
             return;
         };
@@ -1211,14 +1214,16 @@ impl Browser {
         .detach();
     }
 
-    /// Whether an overlay, popover, active profile flow, pending picker, or
-    /// inline rename editor is currently active so delayed upgrade onboarding
-    /// should wait.
+    /// Whether an overlay, popover, active profile flow, chooser, user-opened
+    /// draft, pending picker, or inline rename editor is currently active so
+    /// delayed upgrade onboarding should wait. The automatic first-tab draft of
+    /// a tabless workspace does not block upgrade onboarding.
     fn has_upgrade_blocking_overlay(&self) -> bool {
         self.settings.is_some()
             || self.quick.keyed()
             || self.profile_flow.is_some()
-            || self.draft.is_some()
+            || self.chooser.is_some()
+            || (self.draft.is_some() && !self.first_tab())
             || self.profile_picker.is_some()
             || self.profile_picker_requested
             || self.editing.is_some()
@@ -1312,27 +1317,38 @@ impl Browser {
                 Event::Done => {
                     browser.onboarding = None;
                     let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
-                    // Drop stale terminal focus requests for panes no longer selected,
-                    // while retaining a still-connecting selected terminal so its
-                    // Connected handler focuses it once ready.
-                    if let Some(id) = browser.terminal_to_focus.clone() {
-                        if selected_id.as_deref() != Some(id.as_str()) {
-                            browser.terminal_to_focus = None;
-                        } else if !browser.has_upgrade_blocking_overlay()
-                            && window.focused(cx).is_none()
-                            && let Some(terminal) = browser.terminals.get(&id).cloned()
-                            && terminal
-                                .update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
-                        {
-                            browser.terminal_to_focus = None;
-                        }
-                    }
-                    // A guide's terminal that took focus as it opened keeps it.
-                    if window.focused(cx).is_none()
-                        && let Some(focus) = &browser.navigation
+                    // Drop stale terminal focus requests for panes no longer selected.
+                    if let Some(id) = browser.terminal_to_focus.as_deref()
+                        && selected_id.as_deref() != Some(id)
                     {
-                        window.focus(focus, cx);
+                        browser.terminal_to_focus = None;
                     }
+                    // Defer focus restoration until the emitting onboarding entity has
+                    // been dropped so `window.focused(cx)` reflects any surviving focus
+                    // (e.g. a guide terminal) rather than the closing onboarding form.
+                    cx.defer_in(window, |browser, window, cx| {
+                        if window.focused(cx).is_none() {
+                            let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
+                            let focused = browser
+                                .terminal_to_focus
+                                .as_ref()
+                                .filter(|id| {
+                                    !browser.has_upgrade_blocking_overlay()
+                                        && selected_id.as_deref() == Some(id.as_str())
+                                })
+                                .and_then(|id| browser.terminals.get(id).cloned())
+                                .is_some_and(|terminal| {
+                                    terminal.update(cx, |terminal, cx| {
+                                        terminal.focus_terminal(window, cx)
+                                    })
+                                });
+                            if focused {
+                                browser.terminal_to_focus = None;
+                            } else if let Some(focus) = &browser.navigation {
+                                window.focus(focus, cx);
+                            }
+                        }
+                    });
                 }
             }
             cx.notify();
