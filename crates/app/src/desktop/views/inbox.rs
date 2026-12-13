@@ -1025,7 +1025,10 @@ fn list(
         if state.reveal_list.replace(false)
             && let Some(ix) = selected_ix
         {
-            if list_state.bounds_for_item(ix).is_some() {
+            let top = list_state.logical_scroll_top().item_ix;
+            let contiguous =
+                (top.min(ix)..=top.max(ix)).all(|i| list_state.bounds_for_item(i).is_some());
+            if contiguous {
                 list_state.scroll_to_reveal_item(ix);
             } else {
                 list_state.scroll_to(ListOffset {

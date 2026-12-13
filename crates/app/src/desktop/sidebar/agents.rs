@@ -274,19 +274,10 @@ impl Browser {
                         let creation = self.creation_target();
                         let browser_entity = cx.entity();
                         let row_count = tree.len();
-                        let scroll_tree = Rc::clone(&tree);
                         let scroll_browser = browser_entity.downgrade();
-                        list_state.set_scroll_handler(move |event, _window, cx| {
+                        list_state.set_scroll_handler(move |_event, _window, cx| {
                             let _ = scroll_browser.update(cx, |browser, cx| {
-                                let Some(target) = browser.note_over_agent() else {
-                                    return;
-                                };
-                                let visible = event.visible_range.clone().any(|ix| {
-                                    scroll_tree.get(ix).and_then(row_agent_name) == Some(target)
-                                });
-                                if !visible {
-                                    browser.clear_note_agent(cx);
-                                }
+                                browser.clear_note_agent(cx);
                             });
                         });
                         let drag_tree = Rc::clone(&tree);
