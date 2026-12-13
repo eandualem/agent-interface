@@ -773,19 +773,28 @@ fn valid_rfc3339(text: &str) -> bool {
     if !(1..=max_day).contains(&day) {
         return false;
     }
-    let time = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
-        time
+    let (time, offset_minutes) = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
+        (time, 0i32)
     } else if rest.len() > 6 && matches!(rest.as_bytes()[rest.len() - 6], b'+' | b'-') {
+        let sign = if rest.as_bytes()[rest.len() - 6] == b'-' {
+            -1i32
+        } else {
+            1i32
+        };
         let offset = &rest[rest.len() - 5..];
-        if offset.as_bytes()[2] != b':'
-            || !digits(&offset[0..2])
-            || !digits(&offset[3..5])
-            || offset[0..2].parse::<u8>().is_ok_and(|h| h > 23)
-            || offset[3..5].parse::<u8>().is_ok_and(|m| m > 59)
-        {
+        if offset.as_bytes()[2] != b':' || !digits(&offset[0..2]) || !digits(&offset[3..5]) {
             return false;
         }
-        &rest[..rest.len() - 6]
+        let (Some(oh), Some(om)) = (
+            offset[0..2].parse::<u8>().ok().filter(|&h| h <= 23),
+            offset[3..5].parse::<u8>().ok().filter(|&m| m <= 59),
+        ) else {
+            return false;
+        };
+        (
+            &rest[..rest.len() - 6],
+            sign * (i32::from(oh) * 60 + i32::from(om)),
+        )
     } else {
         return false;
     };
@@ -800,12 +809,23 @@ fn valid_rfc3339(text: &str) -> bool {
     if hms_bytes.len() != 8 || hms_bytes[2] != b':' || hms_bytes[5] != b':' {
         return false;
     }
-    digits(&hms[0..2])
-        && digits(&hms[3..5])
-        && digits(&hms[6..8])
-        && hms[0..2].parse::<u8>().is_ok_and(|h| h <= 23)
-        && hms[3..5].parse::<u8>().is_ok_and(|m| m <= 59)
-        && hms[6..8].parse::<u8>().is_ok_and(|s| s <= 60)
+    if !digits(&hms[0..2]) || !digits(&hms[3..5]) || !digits(&hms[6..8]) {
+        return false;
+    }
+    let (Some(hour), Some(minute), Some(second)) = (
+        hms[0..2].parse::<u8>().ok().filter(|&h| h <= 23),
+        hms[3..5].parse::<u8>().ok().filter(|&m| m <= 59),
+        hms[6..8].parse::<u8>().ok().filter(|&s| s <= 60),
+    ) else {
+        return false;
+    };
+    // RFC 3339 §5.7: leap second 60 can only occur at 23:59 UTC.
+    if second == 60 {
+        let utc_minute =
+            (i32::from(hour) * 60 + i32::from(minute) - offset_minutes).rem_euclid(24 * 60);
+        return utc_minute == 23 * 60 + 59;
+    }
+    true
 }
 
 /// Below this active-run count, a linear scan avoids allocating and hashing a

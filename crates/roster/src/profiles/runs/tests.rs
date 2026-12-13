@@ -376,6 +376,8 @@ fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() 
     missing_request_at["stop_requested_at"] = json!(null);
     let mut invalid_request_at = fixture("run-stop-pending");
     invalid_request_at["stop_requested_at"] = json!("invalid");
+    let mut impossible_leap_request_at = fixture("run-stop-pending");
+    impossible_leap_request_at["stop_requested_at"] = json!("2026-11-10T10:16:60Z");
     let mut invalid_confirm_at = fixture("run-stop-confirmed");
     invalid_confirm_at["stop_confirmed_at"] = json!("invalid");
     let mut ended_still_running = fixture("error-run-ended");
@@ -389,6 +391,7 @@ fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() 
         (200, fixture("run-stop-unconfirmed")),
         (200, missing_request_at),
         (200, invalid_request_at),
+        (200, impossible_leap_request_at),
         (200, invalid_confirm_at),
         (409, ended_still_running),
     ]);
@@ -408,9 +411,10 @@ fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() 
     assert_eq!(lost.state, "lost");
 
     // Mismatched registration, unknown state, unconfirmed cancellation,
-    // missing/invalid RFC 3339 timestamps, and 409 run_ended carrying an
-    // active state all fail closed as Error::Invalid so retry stays available.
-    for _ in 0..7 {
+    // missing/invalid RFC 3339 timestamps (including impossible leap seconds),
+    // and 409 run_ended carrying an active state all fail closed as
+    // Error::Invalid so retry stays available.
+    for _ in 0..8 {
         assert_eq!(
             connection.stop_run("builder", AGENT, BUILD),
             Err(Failure::Connection(Error::Invalid))
@@ -423,27 +427,40 @@ fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() 
 fn roster_and_run_reads_drop_non_rfc3339_stop_timestamps() {
     let mut bad_active = fixture("run-stop-pending");
     bad_active["stop_requested_at"] = json!("invalid");
+    let mut bad_leap = fixture("run-stop-pending");
+    bad_leap["stop_requested_at"] = json!("2026-11-10T10:16:60Z");
     let mut bad_confirmed = fixture("run-stop-confirmed");
     bad_confirmed["stop_confirmed_at"] = json!("not-a-timestamp");
 
     let (connection, server) = served(vec![
         (
             200,
-            json!({"items": [bad_active.clone(), bad_confirmed.clone()]}),
+            json!({"items": [bad_active.clone(), bad_leap.clone(), bad_confirmed.clone()]}),
         ),
         (200, bad_active),
+        (200, bad_leap),
     ]);
 
     let listed = connection.runs().unwrap();
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 3);
     assert_eq!(listed[0].stop_requested_at, None);
+    assert_eq!(listed[1].stop_requested_at, None);
     assert_eq!(
-        listed[1].stop_requested_at.as_deref(),
+        listed[2].stop_requested_at.as_deref(),
         Some("2026-11-10T10:16:00Z")
     );
-    assert_eq!(listed[1].stop_confirmed_at, None);
+    assert_eq!(listed[2].stop_confirmed_at, None);
 
     let single = connection.run(BUILD).unwrap();
     assert_eq!(single.stop_requested_at, None);
+    let single_leap = connection.run(BUILD).unwrap();
+    assert_eq!(single_leap.stop_requested_at, None);
     let _ = server.join().unwrap();
+
+    // Leap second 60 is valid only at 23:59 UTC (including equivalent offsets).
+    assert!(valid_rfc3339("2026-12-31T23:59:60Z"));
+    assert!(valid_rfc3339("2027-01-01T01:59:60+02:00"));
+    assert!(valid_rfc3339("2026-12-31T18:59:60-05:00"));
+    assert!(!valid_rfc3339("2026-11-10T10:16:60Z"));
+    assert!(!valid_rfc3339("2026-12-31T23:59:60+01:00"));
 }

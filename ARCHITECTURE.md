@@ -1064,10 +1064,15 @@ the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
 a view the file does not name shows after those it does, so a new
 view appears without a migration. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
-it is never saved in the layout. Opened
-views are kept per profile connection, so reopening one keeps its place, and
-are dropped when the shown workspace's profile changes; Access is dropped
-whenever it is hidden, so its browser stream ends. The panel is not modal:
+it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
+When the shown workspace's profile changes, views without unfinished work are
+dropped, while non-Access views holding unfinished user work (unsent Decisions
+answers or unconfirmed retry batches, unsent conversation drafts, unconfirmed
+sends/redeliveries, or pane-local messages) are parked hidden in
+`QuickViews::parked` keyed by their `ConnectionKey` so returning to that
+workspace restores them cleanly; parked entries are pruned once their unfinished
+work clears or their connection is no longer bound to any workspace. Access is
+dropped whenever it is hidden, so its browser stream ends. The panel is not modal:
 its layer takes no presses, so the panes and sidebar beside it stay usable,
 and it stays open across workspace and tab changes until its own close, its
 status-row item or Escape closes it, or the profile changes. Switched off in
