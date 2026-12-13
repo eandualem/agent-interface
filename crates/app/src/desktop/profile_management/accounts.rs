@@ -164,6 +164,9 @@ pub(super) struct Section {
     opening: Option<Owed>,
     /// In the order of [`TOOLS`].
     rows: [Row; TOOLS.len()],
+    /// How many sign-in panes have ended, so that a refusal because a
+    /// sign-in was running that arrives after one ended is dropped.
+    sign_ins_ended: u64,
 }
 impl EventEmitter<Open> for Section {}
 
@@ -203,6 +206,7 @@ impl Section {
             connection: None,
             opening: Some(Owed::default()),
             rows: Default::default(),
+            sign_ins_ended: 0,
         }
     }
 
@@ -213,9 +217,9 @@ impl Section {
             return;
         };
         let row = &mut self.rows[index];
-        // A switch needs the service's current word that the login may be
-        // replaced.
-        if row.starting || (replace && !row.replaceable) {
+        // A switch needs the person's confirmation, still standing, and the
+        // service's current word that the login may be replaced.
+        if row.starting || (replace && !(row.confirming && row.replaceable)) {
             return;
         }
         row.starting = true;
@@ -224,6 +228,7 @@ impl Section {
         row.confirming = false;
         let tool = &TOOLS[index];
         let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
+        let ended = self.sign_ins_ended;
         let work = cx
             .background_executor()
             .spawn(async move { opened(&connection, runtime, sandboxed, replace) });
@@ -234,6 +239,12 @@ impl Section {
                 match opened {
                     Ok(open) => cx.emit(open),
                     Err(failure) => {
+                        let running = matches!(failure, Failure::Declined(Declined::SignInRunning));
+                        if running && section.sign_ins_ended != ended {
+                            // The sign-in it waited on may have ended since.
+                            cx.notify();
+                            return;
+                        }
                         // Another client stored or removed the login since
                         // the row read it: read it again, so its buttons match.
                         let stale = matches!(
@@ -241,8 +252,7 @@ impl Section {
                             Failure::Declined(Declined::LoginExists | Declined::LoginMissing)
                         );
                         let row = &mut section.rows[index];
-                        row.refused_running =
-                            matches!(failure, Failure::Declined(Declined::SignInRunning));
+                        row.refused_running = running;
                         row.refused = Some(failed(failure));
                         if stale {
                             section.read(index, cx);
@@ -301,6 +311,7 @@ impl Section {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
+        self.sign_ins_ended += 1;
         for (other, (tool, row)) in TOOLS.iter().zip(&mut self.rows).enumerate() {
             if other == index || (tool.runtime == TOOLS[index].runtime && row.refused_running) {
                 row.refused = None;

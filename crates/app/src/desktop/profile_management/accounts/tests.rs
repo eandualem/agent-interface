@@ -93,6 +93,9 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         section.sign_in(1, true, cx);
         assert!(!section.rows[1].starting);
         section.rows[1].finish_read(cursor, (("Signed in (login stored)".into(), None), true));
+        // Nor does its answer bring the switch back before it is confirmed again.
+        section.sign_in(1, true, cx);
+        assert!(!section.rows[1].starting);
         section.confirm(1, true, cx);
     });
     let cursor = server.request_cursor();
