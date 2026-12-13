@@ -415,7 +415,10 @@ Interface Core's data.
 ```sh
 marker="$HOME/.local/bin/.agent-interface-core"
 if [ -f "$marker" ] && [ ! -L "$marker" ]; then
-  share=$(sed -n 's/^share //p' "$marker" | head -n 1)
+  share=$(awk 'NR==1 { if ($0 != "agent-interface core 1") exit 1; next }
+               NR==2 { if ($0 !~ /^version [0-9]+\.[0-9]+\.[0-9]+/) exit 1; next }
+               /^share / { if (found++) exit 1; sub(/^share /, ""); s=$0 }
+               END { if (found == 1) print s; else exit 1 }' "$marker")
   case "$share" in
     /*)
       if [ -d "$share" ] && [ ! -L "$share" ] && [ "$(cd "$share" && pwd -P)" = "$share" ]; then
