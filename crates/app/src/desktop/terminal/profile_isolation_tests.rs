@@ -180,10 +180,14 @@ fn equal_terminal_ids_keep_streams_and_input_isolated_when_one_profile_stops() {
 fn bound_shell_attaches_to_the_provider_session_and_never_creates_one() {
     let server = TmuxServer::start().unwrap();
     let socket = server.socket().unwrap();
+    let started = tempfile::tempdir().unwrap();
+    let started = started.path().canonicalize().unwrap();
     server
         .run(&[
             "respawn-pane",
             "-k",
+            "-c",
+            started.to_str().unwrap(),
             "-t",
             "=fixture:",
             "sh",
@@ -221,8 +225,11 @@ fn bound_shell_attaches_to_the_provider_session_and_never_creates_one() {
         Reply::post("/api/profile/shells", 200, shell),
         Reply::ok("/api/profile", identity.clone()),
     ]);
+    server.wait_for_pane_path("=fixture:", &started).unwrap();
     let ready = connect(opened).unwrap();
     provider.join().unwrap();
+    // The pane shows the folder the provider started the shell in.
+    assert_eq!(ready.started_in.as_deref(), started.to_str());
     wait_for_text(&ready, "provider-shell-ready", "foreign");
     let sessions = server.run(&["list-sessions", "-F", "#S"]).unwrap();
     assert_eq!(sessions.trim(), "fixture");

@@ -697,10 +697,16 @@ impl Browser {
                     .as_deref()
                     .filter(|_| !new)
                     .map(|path| {
+                        // A profile's new shell saves "/" for the provider
+                        // to choose its folder: show the one it chose.
+                        let started = (path == "/")
+                            .then(|| cards.terminals.get(&leaf.id))
+                            .flatten()
+                            .and_then(|terminal| terminal.read(cx).started_in.clone());
                         static HOME: std::sync::OnceLock<Option<String>> =
                             std::sync::OnceLock::new();
                         let home = HOME.get_or_init(|| std::env::var("HOME").ok());
-                        home_relative(path, home.as_deref())
+                        home_relative(started.as_deref().unwrap_or(path), home.as_deref())
                     })
                     .unwrap_or_default();
                 row = row
