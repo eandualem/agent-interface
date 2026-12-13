@@ -39,11 +39,51 @@ const WATCH: Duration = Duration::from_secs(4);
 const SERVICE_WAIT: Duration = Duration::from_secs(30);
 const SERVICE_POLL: Duration = Duration::from_secs(1);
 
-/// Whether this launch opens with first run: only a completed setup skips it.
-/// Existing libraries and preferences may predate first run and do not
-/// establish that it was completed.
+/// Whether this launch opens with first run: only a completed setup with no
+/// unfinished resumed profile skips it.
 pub fn first_run(preferences: &Settings) -> bool {
-    !preferences.setup_done
+    !preferences.setup_done || preferences.setup_profile.is_some()
+}
+
+/// Whether an existing user upgraded from a pre-0.5.0 release (`setup_done` is
+/// already true, no unfinished setup profile is pending, and Agent Interface
+/// Core setup has not yet completed or been verified running).
+pub fn needs_core_setup(preferences: &Settings) -> bool {
+    preferences.setup_done && !preferences.setup_core && preferences.setup_profile.is_none()
+}
+
+/// What a pre-0.5.0 upgrade check should do once [`Probe::run`] finishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CoreUpgradeAction {
+    /// Agent Interface Core is already serving a profile: record completion silently.
+    AlreadyRunning,
+    /// Agent Interface Core CLI is installed and usable, or setup is already in
+    /// progress, so open the setup flow.
+    StartSetup,
+    /// No usable Core CLI installed (e.g. terminal-only or `--archive` install):
+    /// leave the workspace alone.
+    Skip,
+}
+
+pub(super) fn core_upgrade_action(probe: &Probe, has_pending_setup: bool) -> CoreUpgradeAction {
+    if has_pending_setup {
+        return CoreUpgradeAction::StartSetup;
+    }
+    if probe.core == Core::Running {
+        CoreUpgradeAction::AlreadyRunning
+    } else if probe.client().is_some() {
+        CoreUpgradeAction::StartSetup
+    } else {
+        CoreUpgradeAction::Skip
+    }
+}
+
+/// Record that Agent Interface Core is already running for an upgraded user,
+/// preserving all existing preferences and layouts.
+pub(super) fn mark_core_ready() {
+    remember(|settings| {
+        settings.setup_core = true;
+    });
 }
 
 /// The window is drawn by a software renderer, such as lavapipe on WSL.
@@ -184,7 +224,11 @@ enum Stage {
 /// Which stage first run opens on: the opening scene only on a fresh first
 /// run without reduced motion.
 fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -> Stage {
-    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion() {
+    if !preferences.intro_seen
+        && !preferences.setup_done
+        && preferences.setup_profile.is_none()
+        && !reduce_motion()
+    {
         Stage::Scene
     } else {
         Stage::Needs
@@ -284,7 +328,10 @@ impl Onboarding {
         directory: Option<PathBuf>,
         focus: FocusHandle,
     ) -> Self {
-        let resume = preferences.setup_profile.clone();
+        let resume = directory
+            .is_none()
+            .then(|| preferences.setup_profile.clone())
+            .flatten();
         let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         Self {
             stage,
@@ -313,7 +360,7 @@ impl Onboarding {
         let preferences = Settings::current();
         // A profile made before is carried on with straight away, no scene.
         let stage = opening_stage(&preferences, reduce_motion);
-        if stage != Stage::Scene {
+        if stage != Stage::Scene && directory.is_none() {
             // Record now that first run began, so an interrupted one resumes
             // without the scene after other settings create the file.
             remember(|settings| settings.intro_seen = true);
@@ -323,6 +370,26 @@ impl Onboarding {
         let mut view = Self::build(&preferences, stage, directory, focus);
         // The scene covers the check, so what follows it is known.
         view.check(cx);
+        view
+    }
+
+    /// Open onboarding with a pre-computed [`Probe`] (for example after an
+    /// upgrade check found an installed but uninitialized Agent Interface Core).
+    pub fn new_from_probe(
+        directory: Option<PathBuf>,
+        probe: Probe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let preferences = Settings::current();
+        let stage = opening_stage(&preferences, reduce_motion);
+        if stage != Stage::Scene && directory.is_none() {
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
+        view.apply_probe(probe, cx);
         view
     }
 
@@ -342,7 +409,7 @@ impl Onboarding {
     ) -> Self {
         let preferences = Settings::current();
         let stage = opening_stage(&preferences, || reduce_motion);
-        if stage != Stage::Scene {
+        if stage != Stage::Scene && directory.is_none() {
             remember(|settings| settings.intro_seen = true);
         }
         let focus = cx.focus_handle();
@@ -421,11 +488,17 @@ impl Onboarding {
         if self.leaving.is_some() {
             return;
         }
-        remember(|settings| {
-            settings.setup_done = true;
-            settings.setup_profile = None;
-            settings.setup_identity = None;
-        });
+        // Global first-run setup progress belongs only to the default library;
+        // recovery started inside an explicit `--data-dir` library must not
+        // overwrite default-library resumption state.
+        if self.directory.is_none() {
+            remember(|settings| {
+                settings.setup_done = true;
+                settings.setup_core = true;
+                settings.setup_profile = None;
+                settings.setup_identity = None;
+            });
+        }
         let now = Instant::now();
         self.leaving = Some(if reduce_motion() {
             now.checked_sub(Duration::from_secs(1)).unwrap_or(now)
@@ -513,9 +586,9 @@ impl Onboarding {
         let Service::Failed(reason) = &self.service else {
             return None;
         };
-        // Nothing failed without Agent Interface Core: terminals are the way on,
-        // and checking again finds it once it is installed.
-        if probe.path("agent-interface").is_none() {
+        // Nothing failed without a usable Agent Interface Core CLI: terminals
+        // are the way on, and checking again finds it once it is installed.
+        if probe.client().is_none() {
             return Some(NeedsScreen::CoreMissing);
         }
         let outdated = match &probe.core {
@@ -573,7 +646,7 @@ impl Onboarding {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if probe.path("agent-interface").is_none() {
+        if probe.client().is_none() {
             self.service =
                 Service::Failed("Agent Interface Core isn't installed on this computer.".into());
             return;
@@ -626,7 +699,9 @@ impl Onboarding {
                             && let Some(id) = view.resume.take()
                         {
                             view.resume_identity = None;
-                            remember(|settings| forget_profile(settings, &id));
+                            if view.directory.is_none() {
+                                remember(|settings| forget_profile(settings, &id));
+                            }
                         }
                         view.service = Service::Ready;
                         view.start_service(cx);
@@ -678,41 +753,57 @@ impl Onboarding {
         } else {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
-        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| match event {
-            // Setup made or kept it: carry on with it after a restart.
-            flow::Event::Adopted(id, typed) => {
-                let (id, typed) = (id.clone(), typed.clone());
-                remember(|settings| {
-                    settings.setup_profile = Some(id);
-                    settings.setup_identity = typed;
-                });
+        let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
+            // Once the person chose to leave (e.g. Continue with terminals),
+            // ignore any late setup completion arriving during the fade-out so
+            // it never re-records setup_profile.
+            if view.leaving.is_some() {
+                return;
             }
-            flow::Event::Bind(selected) => {
-                let id = selected.item().profile_id.clone();
-                remember(|settings| {
-                    settings.setup_profile = Some(id);
-                    settings.setup_identity = None;
-                });
-                cx.emit(Event::Bind(Box::new(FirstBind {
-                    item: selected.item().clone(),
-                    connection: selected.connection().clone(),
-                    client: client.clone(),
-                })));
+            match event {
+                // Setup made or kept it: carry on with it after a restart
+                // (default library only; explicit `--data-dir` launches never
+                // resume global setup state).
+                flow::Event::Adopted(id, typed) => {
+                    if view.directory.is_none() {
+                        let (id, typed) = (id.clone(), typed.clone());
+                        remember(|settings| {
+                            settings.setup_profile = Some(id);
+                            settings.setup_identity = typed;
+                        });
+                    }
+                }
+                flow::Event::Bind(selected) => {
+                    if view.directory.is_none() {
+                        let id = selected.item().profile_id.clone();
+                        remember(|settings| {
+                            settings.setup_profile = Some(id);
+                            settings.setup_identity = None;
+                        });
+                    }
+                    cx.emit(Event::Bind(Box::new(FirstBind {
+                        item: selected.item().clone(),
+                        connection: selected.connection().clone(),
+                        client: client.clone(),
+                    })));
+                }
+                flow::Event::Open(open) => {
+                    view.opening = Some((open.clone(), None));
+                    cx.emit(Event::Open(open.clone()));
+                }
+                flow::Event::Terminal => {
+                    cx.emit(Event::Terminal);
+                    view.leave(cx);
+                }
+                // A restart doesn't carry on with a profile that is gone.
+                flow::Event::Gone(id) => {
+                    if view.directory.is_none() {
+                        let id = id.clone();
+                        remember(|settings| forget_profile(settings, &id));
+                    }
+                }
+                flow::Event::Close => {}
             }
-            flow::Event::Open(open) => {
-                view.opening = Some((open.clone(), None));
-                cx.emit(Event::Open(open.clone()));
-            }
-            flow::Event::Terminal => {
-                cx.emit(Event::Terminal);
-                view.leave(cx);
-            }
-            // A restart doesn't carry on with a profile that is gone.
-            flow::Event::Gone(id) => {
-                let id = id.clone();
-                remember(|settings| forget_profile(settings, &id));
-            }
-            flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
             let typed = self.resume_identity.take();
@@ -1069,7 +1160,9 @@ impl Onboarding {
             && let Some(next) = next
         {
             self.stage = next;
-            remember(|settings| settings.intro_seen = true);
+            if self.directory.is_none() {
+                remember(|settings| settings.intro_seen = true);
+            }
             if let Some((flow, _)) = &self.flow {
                 window.focus(&flow.read(cx).focus_handle(cx), cx);
             }
@@ -1450,10 +1543,91 @@ mod tests {
     fn only_completed_setup_skips_onboarding() {
         let mut preferences = Settings::parse("theme = \"light\"\nfont_size = 14\n");
         assert!(first_run(&preferences));
+        assert!(!needs_core_setup(&preferences));
         preferences.intro_seen = true;
         assert!(first_run(&preferences));
-        preferences.setup_done = true;
+        assert!(!needs_core_setup(&preferences));
+        // Pre-0.5.0 settings file: done = true without core = true triggers Core upgrade check.
+        preferences = Settings::parse("[setup]\nintro_seen = true\ndone = true\n");
         assert!(!first_run(&preferences));
+        assert!(needs_core_setup(&preferences));
+        // Opening stage skips the intro animation for an upgraded user.
+        assert_eq!(
+            opening_stage(&preferences, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
+        preferences.setup_core = true;
+        assert!(!needs_core_setup(&preferences));
+        // An interrupted upgrade setup with a saved setup_profile must resume
+        // via first_run rather than being silently marked complete.
+        preferences.setup_core = false;
+        preferences.setup_profile = Some("prof-interrupted".into());
+        assert!(first_run(&preferences));
+        assert!(!needs_core_setup(&preferences));
+    }
+
+    #[test]
+    fn core_upgrade_action_distinguishes_running_uninitialized_and_absent_core() {
+        let running = Probe::for_test(
+            "/usr/bin",
+            vec![(
+                "agent-interface",
+                PathBuf::from("/usr/local/bin/agent-interface"),
+            )],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::Running,
+        );
+        assert_eq!(
+            core_upgrade_action(&running, false),
+            CoreUpgradeAction::AlreadyRunning
+        );
+        // Pending setup takes precedence even when Core is already running.
+        assert_eq!(
+            core_upgrade_action(&running, true),
+            CoreUpgradeAction::StartSetup
+        );
+
+        for unready in [
+            Core::NotSetUp,
+            Core::ListUnavailable,
+            Core::Unreachable("not answering"),
+            Core::Failed("stopped".into()),
+            Core::Outdated("old".into()),
+        ] {
+            let probe = Probe::for_test(
+                "/usr/bin",
+                vec![(
+                    "agent-interface",
+                    PathBuf::from("/usr/local/bin/agent-interface"),
+                )],
+                Some(PathBuf::from("/usr/bin/tmux")),
+                unready,
+            );
+            assert_eq!(
+                core_upgrade_action(&probe, false),
+                CoreUpgradeAction::StartSetup
+            );
+        }
+
+        // A relative Core path cannot build a Client and must not trap onboarding.
+        let relative = Probe::for_test(
+            ".",
+            vec![("agent-interface", PathBuf::from("./agent-interface"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::NotSetUp,
+        );
+        assert_eq!(
+            core_upgrade_action(&relative, false),
+            CoreUpgradeAction::Skip
+        );
+
+        let absent = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::NotSetUp,
+        );
+        assert_eq!(core_upgrade_action(&absent, false), CoreUpgradeAction::Skip);
     }
 
     #[gpui::test]

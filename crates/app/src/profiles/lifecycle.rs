@@ -65,6 +65,10 @@ impl Operation {
         })
     }
 
+    pub(super) fn bind_client(&mut self, client: Client) {
+        self.client = Some(client);
+    }
+
     /// The name the owner entered in this create request.
     pub fn display_name(&self) -> Option<String> {
         self.prepared.display_name()

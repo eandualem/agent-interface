@@ -70,6 +70,8 @@ pub struct Client {
     executable: PathBuf,
     directory: PathBuf,
     environment: Vec<(OsString, OsString)>,
+    #[cfg(test)]
+    test_machine_id: Option<String>,
 }
 
 impl Client {
@@ -88,6 +90,8 @@ impl Client {
             executable,
             directory: std::env::current_dir().map_err(|_| Error::Unavailable)?,
             environment,
+            #[cfg(test)]
+            test_machine_id: Some("test-machine-default".into()),
         })
     }
 
@@ -103,7 +107,16 @@ impl Client {
             executable,
             directory,
             environment,
+            test_machine_id: Some("test-machine-default".into()),
         }
+    }
+
+    /// Override (or disable with `None`) the test-only fallback machine identity
+    /// used when no real `service.sock` is listening in unit tests.
+    #[cfg(test)]
+    pub(crate) fn with_test_machine_id(mut self, id: Option<String>) -> Self {
+        self.test_machine_id = id;
+        self
     }
 
     /// The same provider with a new PATH, such as after an agent tool was
@@ -120,6 +133,69 @@ impl Client {
             environment,
             ..self.clone()
         }
+    }
+
+    /// The same provider pinned to an already verified physical Core directory.
+    pub(crate) fn with_core_dir(&self, core_dir: &std::path::Path) -> Self {
+        let mut environment: Vec<_> = self
+            .environment
+            .iter()
+            .filter(|(key, _)| key != "AGENT_INTERFACE_CORE_DIR")
+            .cloned()
+            .collect();
+        environment.push((
+            "AGENT_INTERFACE_CORE_DIR".into(),
+            core_dir.as_os_str().to_os_string(),
+        ));
+        Self {
+            environment,
+            ..self.clone()
+        }
+    }
+
+    /// Resolve the physical Agent Interface Core data root and compute its
+    /// installation digest bound to Core's persistent `machine.id` from
+    /// `GET /api/machine` on `service.sock`. Fails closed on ambiguous/non-plain
+    /// paths or when Core's persistent identity cannot be verified.
+    pub(crate) fn core_installation(&self) -> Option<(PathBuf, String)> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::ffi::OsStrExt;
+        let abs = |name: &str| {
+            self.environment
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| PathBuf::from(value))
+                .filter(|path| path.is_absolute())
+        };
+        let core_dir = abs("AGENT_INTERFACE_CORE_DIR")
+            .or_else(|| abs("XDG_DATA_HOME").map(|dir| dir.join("agent-interface-core")))
+            .or_else(|| abs("HOME").map(|dir| dir.join(".local/share/agent-interface-core")))?;
+        let canonical = resolve_core_dir(&core_dir)?;
+        let machine_id = match agent_interface_roster::joining::Machine::at(&canonical).machine_id()
+        {
+            Ok(id) => id,
+            #[cfg(test)]
+            Err(_) if !canonical.join("service.sock").exists() => self.test_machine_id.clone()?,
+            Err(_) => return None,
+        };
+        let mut digest = Sha256::new();
+        digest.update(b"agent-interface-core\0");
+        digest.update(canonical.as_os_str().as_bytes());
+        digest.update(b"\0");
+        digest.update(machine_id.as_bytes());
+        let id = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Some((canonical, id))
+    }
+
+    /// Stable digest identifying both the physical Core data root and its
+    /// persistent `machine.id`, without storing raw paths in checkpoints.
+    pub(crate) fn core_installation_id(&self) -> Option<String> {
+        self.core_installation().map(|(_, id)| id)
     }
 
     /// Every invocation uses the executable, effective environment and directory
@@ -373,6 +449,39 @@ impl Drop for Invocation {
             let _ = self.0.wait();
         }
     }
+}
+
+/// Resolve `path` to its physical location without collapsing `..` before
+/// symlink resolution: walk upward only across missing plain `Normal`
+/// components, canonicalize the nearest existing ancestor, then append the
+/// missing tail. Any ambiguous path (such as `..` in a missing tail) returns `None`.
+fn resolve_core_dir(path: &std::path::Path) -> Option<PathBuf> {
+    use std::{io, path::Component};
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut rest = Vec::new();
+    let mut existing = path;
+    let resolved = loop {
+        match std::fs::canonicalize(existing) {
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.components().next_back()) {
+                    (Some(parent), Some(Component::Normal(name))) => {
+                        rest.push(name);
+                        existing = parent;
+                    }
+                    _ => return None,
+                }
+            }
+            Err(_) => return None,
+        }
+    };
+    Some(
+        rest.into_iter()
+            .rev()
+            .fold(resolved, |acc, name| acc.join(name)),
+    )
 }
 
 fn controller_key(domain: &str, request_id: &str) -> String {

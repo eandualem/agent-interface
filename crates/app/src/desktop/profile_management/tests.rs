@@ -32,12 +32,18 @@ fn unknown_storage_and_submission_never_enable_replacement_submission() {
         request_id: "request-a".into(),
         identity: None,
         terminal: None,
+        historical: false,
     };
     assert!(Command::Submit.allowed(Some(&snapshot)));
     assert!(!Command::Retry.allowed(Some(&snapshot)));
     snapshot.phase = Phase::Submitted;
     assert!(!Command::Submit.allowed(Some(&snapshot)));
     assert!(Command::Retry.allowed(Some(&snapshot)));
+    snapshot.historical = true;
+    assert!(!Command::Submit.allowed(Some(&snapshot)));
+    assert!(!Command::Retry.allowed(Some(&snapshot)));
+    assert!(Command::Read.allowed(Some(&snapshot)));
+    snapshot.historical = false;
     snapshot.terminal = Some(Receipt {
         request_id: snapshot.request_id.clone(),
         identity: None,
@@ -60,6 +66,7 @@ fn fake_show_cli(root: &std::path::Path, show_json: &serde_json::Value) -> Clien
         root.to_path_buf(),
         vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
+            ("HOME".into(), root.as_os_str().to_os_string()),
             ("SHOW_FILE".into(), show_file.into_os_string()),
         ],
     )
@@ -305,5 +312,57 @@ fn history_opens_unreadable_operation_record_and_forgetting_removes_only_that_re
             assert_eq!(rows[0].0, readable_key);
         }
         _ => panic!("expected Page::History with remaining readable record"),
+    });
+}
+
+#[gpui::test]
+fn history_shows_legacy_v042_request_as_historical_and_forgets_it_without_replay(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let journal_dir = root.join("profile-operations");
+    let legacy_key = crate::profiles::controller::tests::save_legacy_v1(
+        &journal_dir,
+        "019a8f3f1a2b7c3d8e4f5a6b7c8d9e99",
+        "LegacyProfile",
+        Phase::Submitted,
+    );
+
+    let (pane, cx) = cx.add_window_view(|_, cx| Management::new(None, Some(root), None, cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.open_record(&legacy_key, &ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| {
+        let Page::Operation {
+            snapshot: Some(snapshot),
+            ..
+        } = &view.page
+        else {
+            panic!("expected Page::Operation with historical snapshot");
+        };
+        assert!(snapshot.historical);
+        assert!(!Command::Submit.allowed(Some(snapshot)));
+        assert!(!Command::Retry.allowed(Some(snapshot)));
+        assert_eq!(status(snapshot), "Saved in an earlier installation");
+    });
+
+    pane.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.forget(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    pane.read_with(cx, |view, _| match &view.page {
+        Page::History { rows, .. } => assert!(rows.is_empty()),
+        _ => panic!("expected empty Page::History after forgetting historical record"),
     });
 }

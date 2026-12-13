@@ -32,6 +32,8 @@ pub enum Error {
     WrongPhase,
     /// A terminal receipt is already durable; no further command is needed.
     Completed,
+    /// Saved by a pre-cutover or different Core installation; read or forget only.
+    Historical,
     /// Storage failed or a concurrent observation won. Reread before retrying.
     Storage(journal::Error),
     /// Original caller context or provider invocation could not be validated.
@@ -65,6 +67,9 @@ pub struct Snapshot {
     pub identity: Option<Identity>,
     /// Validated terminal receipt, returned only after durable storage.
     pub terminal: Option<Receipt>,
+    /// True when the record predates Core installation binding (v0.4.x) or
+    /// belongs to a different Core installation and must never be replayed here.
+    pub historical: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -74,14 +79,24 @@ struct Envelope {
     kind: String,
     phase: Phase,
     capsule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<String>,
 }
 struct Stored {
     record: journal::Record,
     phase: Phase,
     operation: Operation,
+    installation: Option<String>,
 }
 impl Stored {
-    fn snapshot(&self) -> Snapshot {
+    fn is_historical(&self, current_installation: Option<&str>) -> bool {
+        match &self.installation {
+            None => true,
+            Some(saved) => current_installation.is_some_and(|current| current != saved),
+        }
+    }
+
+    fn snapshot(&self, current_installation: Option<&str>) -> Snapshot {
         Snapshot {
             key: self.record.id().into(),
             revision: self.record.revision(),
@@ -90,6 +105,7 @@ impl Stored {
             display_name: self.operation.display_name(),
             identity: self.operation.identity().cloned(),
             terminal: self.operation.terminal().cloned(),
+            historical: self.is_historical(current_installation),
         }
     }
 }
@@ -139,21 +155,24 @@ impl Controller {
         if prepared.terminal().is_some() {
             return Err(Error::Completed);
         }
-        let operation = Operation::new(
-            self.client
-                .get()
-                .ok_or(Error::Client(super::Error::Unavailable))?,
-            prepared,
-        );
+        let client = self
+            .client
+            .get()
+            .ok_or(Error::Client(super::Error::Unavailable))?;
+        let installation = client
+            .core_installation_id()
+            .ok_or(Error::Client(super::Error::Unavailable))?;
+        let operation = Operation::new(client, prepared);
         let key = Self::key(operation.request_id());
-        let bytes = encode(Phase::Prepared, &operation)?;
+        let bytes = encode(Phase::Prepared, &operation, &installation)?;
         let record = self.journal.save(&key, None, &bytes)?;
         Ok(Stored {
             record,
             phase: Phase::Prepared,
             operation,
+            installation: Some(installation.clone()),
         }
-        .snapshot())
+        .snapshot(Some(&installation)))
     }
 
     /// Enumerate bounded opaque record IDs without loading recovery payloads.
@@ -164,7 +183,39 @@ impl Controller {
 
     /// Restore validated state without issuing an action or allocating a new ID.
     pub fn read(&self, key: &str) -> Result<Snapshot, Error> {
-        Ok(self.load(key)?.snapshot())
+        let current = self.current_installation();
+        self.read_in(key, current.as_deref())
+    }
+
+    /// Restore validated state against an already resolved installation ID
+    /// (used for multi-record history pages so Core is queried at most once).
+    pub fn read_in(
+        &self,
+        key: &str,
+        current_installation: Option<&str>,
+    ) -> Result<Snapshot, Error> {
+        Ok(self.load(key)?.snapshot(current_installation))
+    }
+
+    /// Resolve the current client's installation digest once for a history scan.
+    pub fn current_installation(&self) -> Option<String> {
+        self.client.get().and_then(Client::core_installation_id)
+    }
+
+    /// Forget a historical record (pre-cutover or from another installation)
+    /// without running any provider command. Active records for the current
+    /// installation are never forgotten this way.
+    pub fn forget_historical(&self, key: &str, revision: u64) -> Result<(), Error> {
+        let stored = self.load(key)?;
+        if stored.record.revision() != revision {
+            return Err(Error::Storage(journal::Error::Conflict));
+        }
+        if !stored.is_historical(self.current_installation().as_deref()) {
+            return Err(Error::WrongPhase);
+        }
+        self.journal
+            .delete(key, Some(revision))
+            .map_err(Error::Storage)
     }
 
     /// Forget a record that can't be read, without running any command: no
@@ -202,7 +253,15 @@ impl Controller {
         let record = self.journal.read_durable(key)?.ok_or(Error::Missing)?;
         let envelope: Envelope =
             serde_json::from_slice(record.payload()).map_err(|_| Error::Invalid)?;
-        if envelope.format != 1
+        let valid_format = match envelope.format {
+            1 => envelope.installation.is_none(),
+            2 => envelope
+                .installation
+                .as_deref()
+                .is_some_and(valid_installation),
+            _ => false,
+        };
+        if !valid_format
             || envelope.kind != "lifecycle"
             || serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)? != record.payload()
         {
@@ -221,6 +280,7 @@ impl Controller {
             record,
             phase: envelope.phase,
             operation,
+            installation: envelope.installation,
         })
     }
 
@@ -230,10 +290,17 @@ impl Controller {
         invocation: Invocation,
         live: &dyn Fn() -> bool,
     ) -> Result<Receipt, Error> {
-        if self.client.get().is_none() {
-            return Err(Error::Client(super::Error::Unavailable));
-        }
+        let client = self
+            .client
+            .get()
+            .ok_or(Error::Client(super::Error::Unavailable))?;
+        let (verified_dir, current) = client
+            .core_installation()
+            .ok_or(Error::Client(super::Error::Unavailable))?;
         let mut stored = self.load(key)?;
+        if stored.installation.as_deref() != Some(current.as_str()) {
+            return Err(Error::Historical);
+        }
         if stored.operation.terminal().is_some() {
             return Err(Error::Completed);
         }
@@ -247,9 +314,14 @@ impl Controller {
         if !live() {
             return Err(Error::Client(super::Error::Cancelled));
         }
+        // Pin the CLI invocation to the verified physical Core directory so a
+        // symlink swap after verification cannot redirect the submission.
+        stored
+            .operation
+            .bind_client(client.with_core_dir(&verified_dir));
         // Claim a new revision for every invocation. A concurrent result can
         // never overwrite another claim or terminal observation.
-        let bytes = encode(Phase::Submitted, &stored.operation)?;
+        let bytes = encode(Phase::Submitted, &stored.operation, &current)?;
         let claimed = self
             .journal
             .save(key, Some(stored.record.revision()), &bytes)?;
@@ -257,7 +329,7 @@ impl Controller {
             Invocation::Submit => stored.operation.apply(live),
             Invocation::Retry => stored.operation.retry(live),
         }?;
-        let bytes = encode(Phase::Submitted, &stored.operation)?;
+        let bytes = encode(Phase::Submitted, &stored.operation, &current)?;
         self.journal.save(key, Some(claimed.revision()), &bytes)?;
         // No provider receipt escapes before its retained progress is durable.
         Ok(receipt)
@@ -269,13 +341,24 @@ enum Invocation {
     Retry,
 }
 
-fn encode(phase: Phase, operation: &Operation) -> Result<Vec<u8>, Error> {
+fn valid_installation(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn encode(phase: Phase, operation: &Operation, installation: &str) -> Result<Vec<u8>, Error> {
+    if !valid_installation(installation) {
+        return Err(Error::Invalid);
+    }
     let capsule = String::from_utf8(operation.checkpoint()?).map_err(|_| Error::Invalid)?;
     let envelope = Envelope {
-        format: 1,
+        format: 2,
         kind: "lifecycle".into(),
         phase,
         capsule,
+        installation: Some(installation.to_owned()),
     };
     let bytes = serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)?;
     if bytes.len() > LIMIT {

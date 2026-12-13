@@ -503,4 +503,127 @@ fn shell_guards_skip_desktop_symlink_and_find_later_core_cli() {
             );
         }
     }
+
+    // Legacy v0.4.2 Linux launcher: ~/.local/bin/agent-interface -> ~/.local/lib/agent-interface/bin/agent-interface
+    let legacy_home = root.0.join("legacy-home");
+    let legacy_root = legacy_home.join(".local/lib/agent-interface");
+    let legacy_bin = legacy_root.join("bin/agent-interface");
+    let legacy_link = legacy_home.join(".local/bin/agent-interface");
+    let core_dir = root.0.join("core-dir");
+    let managed_core_cli = core_dir.join("bin/agent-interface");
+    for path in [&legacy_bin, &managed_core_cli] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        legacy_root.join("INSTALLER"),
+        "io.github.eandualem.agent-interface\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(legacy_link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&legacy_bin, &legacy_link).unwrap();
+
+    let legacy_path = format!("{}:/usr/bin:/bin", legacy_link.parent().unwrap().display());
+    // Directory symlink pointing to the legacy desktop `bin/` directory on PATH
+    // ahead of a valid Core CLI (tests physical parent directory resolution).
+    let dir_symlink = root.0.join("tools");
+    std::os::unix::fs::symlink(legacy_root.join("bin"), &dir_symlink).unwrap();
+    let dir_symlink_path = format!(
+        "{}:{}:/usr/bin:/bin",
+        dir_symlink.display(),
+        second_dir.display()
+    );
+    for shell_name in ["bash", "zsh"] {
+        let Some(shell) = find_shell(shell_name) else {
+            continue;
+        };
+        let found = Command::new(&shell)
+            .env_clear()
+            .env("HOME", &legacy_home)
+            .env("AGENT_INTERFACE_CORE_DIR", &core_dir)
+            .env("PATH", &legacy_path)
+            .args([
+                "-c",
+                &format!(". '{}' && __agent_interface_find_core", guard_sh.display()),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            found.status.success(),
+            "{shell_name} failed on legacy launcher: {}",
+            String::from_utf8_lossy(&found.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&found.stdout).trim(),
+            managed_core_cli.to_string_lossy(),
+            "{shell_name} should skip v0.4.2 Linux desktop launcher and pick Core CLI"
+        );
+        let via_dir_link = Command::new(&shell)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &dir_symlink_path)
+            .args([
+                "-c",
+                &format!(
+                    "cd() {{ printf 'NOISE\\n'; builtin cd \"$@\"; }}; chpwd() {{ printf 'CHPWD\\n'; }}; . '{}' && __agent_interface_find_core",
+                    guard_sh.display()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(via_dir_link.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&via_dir_link.stdout).trim(),
+            core_cli.to_string_lossy(),
+            "{shell_name} should resolve physical parent directory symlinks when filtering legacy desktop"
+        );
+    }
+    if let Some(fish) = find_shell("fish") {
+        let found = Command::new(&fish)
+            .env_clear()
+            .env("HOME", &legacy_home)
+            .env("AGENT_INTERFACE_CORE_DIR", &core_dir)
+            .env("PATH", &legacy_path)
+            .args([
+                "--no-config",
+                "-c",
+                &format!(
+                    "source '{}'; __agent_interface_find_core",
+                    guard_fish.display()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            found.status.success(),
+            "fish failed on legacy launcher: {}",
+            String::from_utf8_lossy(&found.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&found.stdout).trim(),
+            managed_core_cli.to_string_lossy(),
+            "fish should skip v0.4.2 Linux desktop launcher and pick Core CLI"
+        );
+        let via_dir_link = Command::new(&fish)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &dir_symlink_path)
+            .args([
+                "--no-config",
+                "-c",
+                &format!(
+                    "source '{}'; __agent_interface_find_core",
+                    guard_fish.display()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(via_dir_link.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&via_dir_link.stdout).trim(),
+            core_cli.to_string_lossy(),
+            "fish should resolve physical parent directory symlinks when filtering legacy desktop"
+        );
+    }
 }

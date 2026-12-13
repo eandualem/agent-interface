@@ -4,8 +4,18 @@
 # and zsh.
 # `${1+"$@"}` because bash before 4.4 calls an empty "$@" unbound under `set -u`.
 
+function __agent_interface_has_desktop_marker {
+  local marker=$1 line extra
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  {
+    IFS= read -r line || [ -n "$line" ]
+    [ "$line" = io.github.eandualem.agent-interface ] || return 1
+    ! IFS= read -r extra && [ -z "$extra" ]
+  } < "$marker" 2>/dev/null
+}
+
 function __agent_interface_is_desktop {
-  local p=$1 target depth=0
+  local p=$1 target depth=0 dir
   while [ -L "$p" ]; do
     if [ "$depth" -ge 16 ]; then
       return 0
@@ -19,6 +29,27 @@ function __agent_interface_is_desktop {
   done
   case ${p##*/} in
     agent-interface-desktop) return 0 ;;
+    agent-interface)
+      dir=${p%/*}
+      if [ "$dir" = "$p" ]; then
+        dir=.
+      elif [ -z "$dir" ]; then
+        dir=/
+      fi
+      dir=$(CDPATH= builtin cd -P -- "$dir" >/dev/null 2>&1 && builtin pwd -P 2>/dev/null) || return 0
+      case ${dir##*/} in
+        bin)
+          __agent_interface_has_desktop_marker "$dir/../INSTALLER" && return 0
+          ;;
+        MacOS)
+          case $dir in
+            */Contents/MacOS)
+              __agent_interface_has_desktop_marker "$dir/../Resources/INSTALLER" && return 0
+              ;;
+          esac
+          ;;
+      esac
+      ;;
   esac
   return 1
 }

@@ -69,9 +69,10 @@ fn person_environment(
     })
 }
 
-/// What only an agent's session carries. A person may set other Core
-/// variables, such as `AGENT_INTERFACE_CORE_DATA_DIR`, in their own shell.
-/// Each is also dropped, so the second start never finds a session to drop.
+/// What only an agent's session carries, including surviving pre-0.5.0 agent
+/// shells during upgrade. A person may set other Core variables, such as
+/// `AGENT_INTERFACE_CORE_DATA_DIR`, in their own shell. Each marker is also
+/// dropped, so the second start never finds a session to drop.
 fn core_session(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
         matches!(
@@ -81,6 +82,11 @@ fn core_session(name: &OsStr) -> bool {
                 | "AGENT_INTERFACE_CORE_STATE_DIR"
                 | "AGENT_INTERFACE_CORE_REGISTRATION_ID"
                 | "AGENT_INTERFACE_CORE_LAUNCH_ID"
+                | "BACKBONE_AGENT"
+                | "BACKBONE_SOCKET"
+                | "BACKBONE_STATE_DIR"
+                | "BACKBONE_REGISTRATION_ID"
+                | "BACKBONE_LAUNCH_ID"
         )
     })
 }
@@ -90,6 +96,7 @@ fn agent_session(name: &OsStr) -> bool {
         return false;
     };
     (name.starts_with("AGENT_INTERFACE_CORE_") && name != "AGENT_INTERFACE_CORE_DIR")
+        || name.starts_with("BACKBONE_")
         || name.starts_with("GIT_CONFIG")
         || name.starts_with("AGENT_BROWSER_")
         || matches!(
@@ -243,6 +250,53 @@ mod tests {
             "GH_TOKEN",
             "HOME",
         ]);
+        assert_eq!(person_environment(person.into_iter()), None);
+    }
+
+    #[test]
+    fn a_window_drops_surviving_legacy_v042_agent_session_markers() {
+        let variables = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (OsString::from(name), OsString::from("value")))
+                .collect::<Vec<_>>()
+        };
+        let kept = ["AGENT_INTERFACE_CORE_DIR", "TMUX_TMPDIR", "HOME", "PATH"];
+        let dropped = [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_STATE_DIR",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_LAUNCH_ID",
+            "BACKBONE_PROFILE_ID",
+            "BACKBONE_DIR",
+            "GIT_CONFIG_GLOBAL",
+            "GH_TOKEN",
+            "TMUX",
+            "TMUX_PANE",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+        ];
+        let from_legacy_agent = variables(&[&kept[..], &dropped[..]].concat());
+        let cleaned = person_environment(from_legacy_agent.into_iter());
+        assert_eq!(cleaned, Some(variables(&kept)));
+        assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
+        for marker in [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_STATE_DIR",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_LAUNCH_ID",
+        ] {
+            let only = variables(&[marker, "GIT_CONFIG_GLOBAL", "HOME"]);
+            assert_eq!(
+                person_environment(only.into_iter()),
+                Some(variables(&["HOME"])),
+                "{marker}"
+            );
+        }
+        // Non-session legacy variables in a person's own shell do not trigger cleanup.
+        let person = variables(&["BACKBONE_DIR", "GIT_CONFIG_GLOBAL", "HOME"]);
         assert_eq!(person_environment(person.into_iter()), None);
     }
 }

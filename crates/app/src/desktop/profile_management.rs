@@ -523,24 +523,32 @@ impl Management {
         });
         self.observe_operation(ticket, work, cx);
     }
-    /// Forget the open record when it can't be read; nothing is sent.
+    /// Forget the open record when it can't be read or belongs to an earlier
+    /// installation; nothing is sent.
     fn forget(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
         if self.busy || !self.ticket.accepts(expected) {
             return;
         }
-        let Page::Operation { key, .. } = &self.page else {
+        let Page::Operation { key, snapshot } = &self.page else {
             return;
         };
         let Some(controller) = self.controller.clone() else {
             return;
         };
         let key = key.clone();
+        let historical_revision = snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.historical)
+            .map(|snapshot| snapshot.revision);
         self.busy = true;
         self.error = None;
         let ticket = self.ticket.begin();
-        let work = cx
-            .background_executor()
-            .spawn(async move { controller.forget_unreadable(&key) });
+        let work = cx.background_executor().spawn(async move {
+            match historical_revision {
+                Some(revision) => controller.forget_historical(&key, revision),
+                None => controller.forget_unreadable(&key),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -629,7 +637,10 @@ impl Command {
         Result<Snapshot, controller::Error>,
         Option<controller::Error>,
     ) {
-        let read = || scoped_record(controller, key, profile);
+        let read = || {
+            let current = controller.current_installation();
+            scoped_record(controller, key, profile, current.as_deref())
+        };
         let snapshot = read();
         if matches!(self, Self::Read) || snapshot.is_err() {
             return (snapshot, None);
@@ -649,7 +660,8 @@ impl Command {
             return true;
         }
         snapshot.is_some_and(|snapshot| {
-            snapshot.terminal.is_none()
+            !snapshot.historical
+                && snapshot.terminal.is_none()
                 && match self {
                     Self::Read => true,
                     Self::Submit => snapshot.phase == Phase::Prepared,
@@ -709,22 +721,30 @@ fn history(
         Some(ids) => ids,
         None => controller.ids()?,
     };
+    // Resolve the current Core installation once per history refresh so a
+    // slow or stopped service never stalls once per journal record.
+    let current_installation = controller.current_installation();
     // The requested offset belongs to the previously drawn list. Keep its
     // first surviving unseen row when a request before it changes scope.
     let mut removed_before = 0;
     if profile.is_some() {
-        let mut position = 0;
-        ids.retain(|key| {
+        let mut kept = Vec::with_capacity(ids.len());
+        for (position, key) in ids.into_iter().enumerate() {
+            if !live.load(Ordering::Acquire) {
+                return Err(controller::Error::Client(crate::profiles::Error::Cancelled));
+            }
             let keep = !matches!(
-                scoped_record(controller, key, profile),
+                scoped_record(controller, &key, profile, current_installation.as_deref()),
                 Err(controller::Error::Missing)
             );
             if cached && !keep && position < offset {
                 removed_before += 1;
             }
-            position += 1;
-            keep
-        });
+            if keep {
+                kept.push(key);
+            }
+        }
+        ids = kept;
     }
     let offset = offset.saturating_sub(removed_before);
     let offset = if offset >= ids.len() {
@@ -737,7 +757,7 @@ fn history(
         if !live.load(Ordering::Acquire) {
             return Err(controller::Error::Client(crate::profiles::Error::Cancelled));
         }
-        let record = scoped_record(controller, key, profile);
+        let record = scoped_record(controller, key, profile, current_installation.as_deref());
         if !matches!(record, Err(controller::Error::Missing)) {
             rows.push((key.clone(), record));
         }
@@ -748,8 +768,9 @@ fn scoped_record(
     controller: &Controller,
     key: &str,
     profile: Option<&str>,
+    current_installation: Option<&str>,
 ) -> Result<Snapshot, controller::Error> {
-    let saved = controller.read(key)?;
+    let saved = controller.read_in(key, current_installation)?;
     if profile.is_some_and(|id| match &saved.identity {
         Some(identity) => identity.profile_id != id,
         None => saved.terminal.is_some(),
@@ -759,6 +780,9 @@ fn scoped_record(
     Ok(saved)
 }
 fn status(snapshot: &Snapshot) -> &'static str {
+    if snapshot.historical && snapshot.terminal.is_none() {
+        return "Saved in an earlier installation";
+    }
     match snapshot.terminal.as_ref().map(|receipt| receipt.status) {
         Some(Status::Succeeded) => "Succeeded",
         Some(Status::Failed) => "Failed",
@@ -801,6 +825,9 @@ fn message(error: controller::Error) -> &'static str {
             "This saved request could not be read. Forget it to continue."
         }
         WrongPhase | Completed => "The operation changed. Reload its saved state.",
+        Historical => {
+            "This saved request came from an earlier installation and cannot be sent again here. Forget it when you no longer need the record."
+        }
         Client(_) => {
             "The service's answer could not be confirmed. Keep this request and try the same request again."
         }
@@ -965,9 +992,14 @@ impl Render for Management {
                 }
             }
             Page::Operation { snapshot, .. } => {
+                let historical = snapshot.as_ref().is_some_and(|s| s.historical);
                 body = body.child(ui::group_title(
                     snapshot.as_ref().map_or("Request", |_| "Create profile"),
-                    "Leaving stops waiting for it. Try the same request again to finish it.",
+                    if historical {
+                        "Saved in an earlier installation. It cannot be sent again here; forget it when you no longer need the record."
+                    } else {
+                        "Leaving stops waiting for it. Try the same request again to finish it."
+                    },
                 ));
                 if let Some(snapshot) = snapshot {
                     body = body
@@ -992,8 +1024,9 @@ impl Render for Management {
                             );
                         }
                     }
-                    // A record that can't be read can only be forgotten.
-                    if snapshot.is_none() && self.error.is_some_and(unreadable) {
+                    // A record that can't be read or belongs to an earlier
+                    // installation can be forgotten without running a command.
+                    if historical || (snapshot.is_none() && self.error.is_some_and(unreadable)) {
                         let ticket = ticket.clone();
                         row = row.child(
                             ui::button(

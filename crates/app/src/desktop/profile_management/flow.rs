@@ -1532,10 +1532,17 @@ fn make(
             let receipt = match (prepared, resume) {
                 (Some(prepared), _) => {
                     let key = Controller::key(prepared.request_id());
-                    let result = controller
-                        .enqueue(prepared)
-                        .and_then(|_| controller.submit(&key, &alive));
-                    result.map_err(|_| unconfirmed(key))?
+                    controller.enqueue(prepared).map_err(|error| match error {
+                        controller::Error::Client(crate::profiles::Error::Unavailable) => (
+                            Stalled::Failed,
+                            None,
+                            "Agent Interface Core's service could not be reached. Start it, then try again.",
+                        ),
+                        _ => unconfirmed(key.clone()),
+                    })?;
+                    controller
+                        .submit(&key, &alive)
+                        .map_err(|_| unconfirmed(key))?
                 }
                 (None, Some(Stalled::Unconfirmed(key))) => recover(&controller, &key, &alive)?,
                 _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
@@ -1607,6 +1614,11 @@ fn recover(
             Stalled::Unreadable(key.to_owned()),
             None,
             "The saved request for this profile can't be read. Forget it to make the profile again.",
+        )),
+        Ok(snapshot) if snapshot.historical => Err((
+            Stalled::Failed,
+            None,
+            "That saved request came from an earlier installation and cannot be retried here. Try again to make the profile.",
         )),
         Ok(snapshot) => match (snapshot.terminal, snapshot.phase) {
             (Some(receipt), _) => Ok(receipt),
@@ -1732,7 +1744,14 @@ mod tests {
             "provider",
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
         );
-        Client::new(provider, "/usr/bin:/bin".into()).unwrap()
+        Client::for_test(
+            provider,
+            root.to_path_buf(),
+            vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), root.as_os_str().to_os_string()),
+            ],
+        )
     }
     fn made(root: &std::path::Path) {
         std::fs::write(
@@ -2057,6 +2076,7 @@ exit 2
             root.to_path_buf(),
             vec![
                 ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), root.as_os_str().to_os_string()),
                 ("ARGS_FILE".into(), root.join("args.log").into_os_string()),
                 ("CREATE_FILE".into(), create_file.into_os_string()),
                 ("SHOW_FILE".into(), show_file.into_os_string()),

@@ -143,13 +143,57 @@ fn is_executable_file(path: &Path) -> bool {
         .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
 }
 
+const LEGACY_DESKTOP_MARKER: &str = "io.github.eandualem.agent-interface";
+
+fn has_legacy_desktop_marker(marker: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(marker) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > 256 {
+        return false;
+    }
+    std::fs::read_to_string(marker)
+        .is_ok_and(|content| content.trim_end_matches(['\r', '\n']) == LEGACY_DESKTOP_MARKER)
+}
+
+/// Recognize a pre-0.5.0 desktop installation binary (`agent-interface` inside
+/// its installer-owned Linux `bin/` or macOS `Contents/MacOS/` layout).
+fn is_legacy_desktop_binary(resolved: &Path) -> bool {
+    if resolved
+        .file_name()
+        .is_none_or(|name| name != "agent-interface")
+    {
+        return false;
+    }
+    let Some(parent) = resolved.parent() else {
+        return false;
+    };
+    let Some(grandparent) = parent.parent() else {
+        return false;
+    };
+    match parent.file_name().and_then(|name| name.to_str()) {
+        Some("bin") => has_legacy_desktop_marker(&grandparent.join("INSTALLER")),
+        Some("MacOS") => {
+            grandparent
+                .file_name()
+                .is_some_and(|name| name == "Contents")
+                && has_legacy_desktop_marker(&grandparent.join("Resources/INSTALLER"))
+        }
+        _ => false,
+    }
+}
+
 fn not_desktop(candidate: &Path, self_exe: Option<&Path>) -> bool {
+    if !candidate.is_absolute() {
+        return false;
+    }
     let Ok(resolved) = std::fs::canonicalize(candidate) else {
         return false;
     };
     if resolved
         .file_name()
         .is_some_and(|name| name == "agent-interface-desktop")
+        || is_legacy_desktop_binary(&resolved)
     {
         return false;
     }
@@ -559,5 +603,68 @@ mod tests {
             resolve_core_cli_with(Some(&home), None, None, &found_other, None),
             Some(core_cli)
         );
+    }
+
+    #[test]
+    fn discovery_skips_legacy_v042_desktop_launcher_and_selects_core_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        // Pre-0.5.0 Linux layout: ~/.local/bin/agent-interface -> ~/.local/lib/agent-interface/bin/agent-interface
+        let legacy_root = home.join(".local/lib/agent-interface");
+        let legacy_bin = legacy_root.join("bin/agent-interface");
+        let legacy_link = home.join(".local/bin/agent-interface");
+        let core_dir = root.path().join("core-data");
+        let core_cli = core_dir.join("bin/agent-interface");
+        for path in [&legacy_bin, &core_cli] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            legacy_root.join("INSTALLER"),
+            "io.github.eandualem.agent-interface\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(legacy_link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&legacy_bin, &legacy_link).unwrap();
+
+        // Managed resolution skips the legacy ~/.local/bin/agent-interface launcher
+        // and picks Core's managed bin/agent-interface.
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), Some(&core_dir), None, &[], None),
+            Some(core_cli.clone())
+        );
+
+        // PATH lookup also skips ~/.local/bin/agent-interface and picks a later Core CLI.
+        let later_dir = root.path().join("later");
+        let later_cli = later_dir.join("agent-interface");
+        std::fs::create_dir_all(&later_dir).unwrap();
+        std::fs::write(&later_cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&later_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_env = format!(
+            "{}:{}",
+            legacy_link.parent().unwrap().display(),
+            later_dir.display()
+        );
+        let (found, _) = path_lookup(&path_env, Some(&home), None);
+        assert_eq!(
+            resolve_core_cli_with(Some(&home), None, None, &found, None),
+            Some(later_cli)
+        );
+
+        // Legacy macOS layout is also rejected.
+        let mac_app = root.path().join("Agent Interface.app/Contents");
+        let mac_bin = mac_app.join("MacOS/agent-interface");
+        std::fs::create_dir_all(mac_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(mac_app.join("Resources")).unwrap();
+        std::fs::write(&mac_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mac_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            mac_app.join("Resources/INSTALLER"),
+            "io.github.eandualem.agent-interface\n",
+        )
+        .unwrap();
+        assert!(!not_desktop(&mac_bin, None));
+        assert!(not_desktop(&core_cli, None));
     }
 }

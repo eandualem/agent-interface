@@ -113,6 +113,7 @@ impl Render for Browser {
         self.sync_quick(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
+        self.maybe_start_deferred_upgrade_onboarding(window, cx);
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -409,11 +410,16 @@ impl Render for Browser {
                     window,
                     |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
-                        // Under Settings or a quick view with the keys it
-                        // waits: closing either focuses it.
+                        // Under Settings, a quick view with the keys, or active
+                        // onboarding it waits: closing them focuses it.
+                        let onboarding_active = browser
+                            .onboarding
+                            .as_ref()
+                            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none());
                         if browser.terminal_to_focus.as_ref() == Some(&id)
                             && browser.settings.is_none()
                             && !browser.quick.keyed()
+                            && !onboarding_active
                         {
                             browser.terminal_to_focus = None;
                             let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);

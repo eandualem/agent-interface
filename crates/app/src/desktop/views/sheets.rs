@@ -205,8 +205,10 @@ impl Sheets {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
         let conversation = cx.new(|cx| {
             Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+                .with_return_focus(focus.clone())
         });
         let input = Self::watch(&conversation, cx);
         // Its shelf marks which workbooks were opened; an open one does not,
@@ -253,7 +255,6 @@ impl Sheets {
                 }
             }
         });
-        let focus = cx.focus_handle();
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let mut state = Self {
@@ -1145,6 +1146,7 @@ impl Sheets {
             ) {
                 existing
             } else {
+                let focus = self.focus.clone();
                 let conversation = cx.new(|cx| {
                     Conversation::delivered_by_owner(
                         "about this sheet",
@@ -1152,6 +1154,7 @@ impl Sheets {
                         window,
                         cx,
                     )
+                    .with_return_focus(focus)
                 });
                 let sub = Self::watch(&conversation, cx);
                 let keep_new = conversation.clone();
@@ -2122,6 +2125,58 @@ mod tests {
                 selection.map(|sel| sel.end),
                 Some((0, 2)),
                 "Right arrow should still move selection after Share + Escape"
+            );
+
+            // Opening elevated Chat and dismissing it with Escape (or toggling it
+            // closed from the elevated button) must also restore Sheet focus so
+            // grid arrow navigation keeps working immediately.
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button in elevated Sheet header");
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("escape");
+            harness.draw();
+            harness.visual.simulate_keystrokes("left");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Left arrow should still move selection after elevated Chat + Escape"
+            );
+
+            // Toggling Chat closed by clicking the elevated Chat button again.
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button before second toggle");
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            let chat_btn = harness
+                .visual
+                .debug_bounds("conversation-open")
+                .expect("Chat button while open");
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(chat_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 2)),
+                "Right arrow should still move selection after toggling elevated Chat closed"
             );
 
             let since = harness.core.requests().len();
