@@ -110,7 +110,11 @@ pub(super) fn cli_mark_spec(runtime: &str) -> Option<(&'static [&'static str], C
 /// header adds 1 layout node instead of 45–100 nested divs.
 pub(super) fn cli_mark(runtime: &str, display_scale: f32) -> Option<gpui::Canvas<()>> {
     let (rows, colour) = cli_mark_spec(runtime)?;
-    let scale = display_scale.max(1.0);
+    let scale = if display_scale.is_finite() && display_scale > 0.0 {
+        display_scale
+    } else {
+        1.0
+    };
     // Match GPUI's `round_half_toward_zero` device-pixel snapping used for
     // explicit layout lengths (`(v.abs() - 0.5).ceil()` for positive values).
     let raw = (tokens().size.icon / 10.0) * scale;

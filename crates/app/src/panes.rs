@@ -820,7 +820,13 @@ impl Panes {
             if visible {
                 if !state.closed && !state.finished {
                     if let Some(stale) = state.update.take() {
-                        state.revealed = Some(stale);
+                        if state.revealed.is_none() {
+                            state.revealed = Some(stale);
+                        } else {
+                            state
+                                .spare
+                                .extend(stale.screens.into_iter().map(|(_, screen)| screen));
+                        }
                     }
                     state.reveal_refresh = true;
                 }
@@ -1675,6 +1681,11 @@ fn work(
                 let mut state = shared.lock();
                 state.spare.extend(pre_resize_spare);
                 if let Ok(screens) = snapshot {
+                    if let Some(older) = state.update.take() {
+                        state
+                            .spare
+                            .extend(older.screens.into_iter().map(|(_, screen)| screen));
+                    }
                     if let Some(replaced) = state.revealed.replace(Update {
                         layout: published_layout(&window),
                         screens,
@@ -2787,6 +2798,17 @@ mod tests {
             }
         };
 
+        // Seed an older pending pre-hide update so reveal must not overwrite
+        // the newer coherent pre-resize snapshot with the older waiting frame.
+        {
+            let mut state = panes.shared.lock();
+            assert!(state.update.is_none());
+            state.update = Some(Update {
+                layout: initial.panes.clone(),
+                screens: vec![(pane, Screen::default())],
+            });
+        }
+
         // Hidden, the pane's newer output is drained into its terminal without
         // copying screens or waking the UI; read_rows confirms it is current.
         panes.set_visible(false);
@@ -2806,8 +2828,13 @@ mod tests {
             thread::yield_now();
         }
         assert!(
-            panes.shared.lock().update.is_none(),
-            "hidden pane must not publish screen updates or wake the UI"
+            panes.shared.lock().update.as_ref().is_none_or(|update| {
+                !update
+                    .screens
+                    .iter()
+                    .any(|(id, screen)| *id == pane && row(screen) == newer)
+            }),
+            "hidden pane must not publish new screen updates or wake the UI"
         );
 
         // A resize makes it stale. tmux reports the layout change, then the
