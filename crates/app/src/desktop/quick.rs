@@ -192,6 +192,12 @@ pub(super) struct QuickViews {
     owner: Option<ConnectionKey>,
     /// Each view opened since, kept while hidden, with its events.
     kept: HashMap<Quick, (Entity<views::ViewPane>, Subscription)>,
+    /// Quick views from another still-bound profile connection parked while
+    /// hidden because they hold unfinished conversation state (unsent drafts,
+    /// unconfirmed sends, or pane-local messages). Keyed by their original
+    /// connection so returning to that workspace restores them cleanly without
+    /// crossing profile boundaries.
+    parked: HashMap<(ConnectionKey, Quick), (Entity<views::ViewPane>, Subscription)>,
     /// The one shown now.
     open: Option<Quick>,
     /// Whether the shown one has the keys: it takes them when it opens or
@@ -444,6 +450,11 @@ impl QuickViews {
     pub(super) fn keeps(&self, kind: Quick) -> bool {
         self.kept.contains_key(&kind)
     }
+
+    #[cfg(test)]
+    pub(super) fn parked_count(&self) -> usize {
+        self.parked.len()
+    }
 }
 
 impl Browser {
@@ -662,24 +673,52 @@ impl Browser {
     }
 
     /// Let go of the kept views unless they read through `owner`, as when
-    /// the shown workspace's profile changes.
+    /// the shown workspace's profile changes. Views holding unfinished
+    /// conversation state for a connection that is still bound to another
+    /// workspace are parked hidden until that workspace is revisited.
     fn forget_quick_views_of_other_profiles(
         &mut self,
         owner: Option<ConnectionKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.quick.owner == owner {
-            return;
+        if self.quick.owner != owner {
+            // The notes are this computer's, not a profile's.
+            if self.quick.open != Some(Quick::Notes) {
+                self.close_quick(cx);
+            }
+            let previous = self.quick.owner.take();
+            for (kind, (pane, subscription)) in self.quick.kept.drain() {
+                pane.read(cx).set_visible(false, true, cx);
+                pane.update(cx, |pane, cx| pane.release_images(cx));
+                if kind != Quick::Access
+                    && let Some(prev) = &previous
+                    && self.workspace_profiles.has_connection(prev)
+                    && pane.read(cx).has_retained_conversations(cx)
+                {
+                    self.quick
+                        .parked
+                        .insert((prev.clone(), kind), (pane, subscription));
+                }
+            }
+            self.quick.owner = owner;
+            if let Some(current) = &self.quick.owner {
+                let restore: Vec<Quick> = self
+                    .quick
+                    .parked
+                    .keys()
+                    .filter_map(|(key, kind)| (key == current).then_some(*kind))
+                    .collect();
+                for kind in restore {
+                    if let Some(entry) = self.quick.parked.remove(&(current.clone(), kind)) {
+                        self.quick.kept.insert(kind, entry);
+                    }
+                }
+            }
         }
-        // The notes are this computer's, not a profile's.
-        if self.quick.open != Some(Quick::Notes) {
-            self.close_quick(cx);
-        }
-        for (pane, _) in self.quick.kept.values() {
-            pane.read(cx).set_visible(false, true, cx);
-        }
-        self.quick.kept.clear();
-        self.quick.owner = owner;
+        self.quick.parked.retain(|(key, _), (pane, _)| {
+            self.workspace_profiles.has_connection(key)
+                && pane.read(cx).has_retained_conversations(cx)
+        });
     }
 
     /// Read the counts for `connection`'s profile while the window shows,

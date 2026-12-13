@@ -418,3 +418,32 @@ fn stop_run_requires_matching_registration_and_confirmed_or_requested_outcome() 
     }
     let _ = server.join().unwrap();
 }
+
+#[test]
+fn roster_and_run_reads_drop_non_rfc3339_stop_timestamps() {
+    let mut bad_active = fixture("run-stop-pending");
+    bad_active["stop_requested_at"] = json!("invalid");
+    let mut bad_confirmed = fixture("run-stop-confirmed");
+    bad_confirmed["stop_confirmed_at"] = json!("not-a-timestamp");
+
+    let (connection, server) = served(vec![
+        (
+            200,
+            json!({"items": [bad_active.clone(), bad_confirmed.clone()]}),
+        ),
+        (200, bad_active),
+    ]);
+
+    let listed = connection.runs().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].stop_requested_at, None);
+    assert_eq!(
+        listed[1].stop_requested_at.as_deref(),
+        Some("2026-11-10T10:16:00Z")
+    );
+    assert_eq!(listed[1].stop_confirmed_at, None);
+
+    let single = connection.run(BUILD).unwrap();
+    assert_eq!(single.stop_requested_at, None);
+    let _ = server.join().unwrap();
+}

@@ -1548,3 +1548,159 @@ fn no_chat_under_a_quick_view_counts_as_read_but_one_in_it_does(cx: &mut TestApp
     }
     close_browser(window, &mut vcx);
 }
+
+#[gpui::test]
+fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profiles(
+    cx: &mut TestAppContext,
+) {
+    use crate::desktop::quick::Quick;
+
+    let backbone = FakeBackbone::start("quick-draft-retain");
+    route_default_backbone(&backbone);
+    let (_dir, window, mut vcx) = open_bound_browser(&backbone, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+
+    // Add an unbound workspace beside the bound one.
+    let bound_ws_id = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspace()
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            proposed.add_workspace("Scratch".into());
+            browser.save_edit((base, proposed), window, cx);
+        })
+        .expect("add Scratch workspace");
+    wait_for_save(window, &mut vcx);
+    let scratch_ws_id = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspaces
+                .iter()
+                .find(|w| w.name == "Scratch")
+                .unwrap()
+                .id
+                .clone()
+        })
+        .unwrap();
+
+    // Open Interactions (with an unsent conversation draft) and Usage (without drafts).
+    let interactions_pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Usage, window, cx);
+            browser.open_quick(Quick::Interactions, window, cx);
+            let pane = browser.quick.shown().expect("Interactions shown");
+            assert!(pane.update(cx, |pane, cx| {
+                pane.open_interaction_draft_for_test("msg-1", "unsent reply", window, cx)
+            }));
+            pane
+        })
+        .expect("open quick views and enter draft");
+    vcx.refresh().expect("draw Interactions with draft");
+
+    // Switch to the unbound Scratch workspace: quick views close and stop reading,
+    // Usage is dropped, while Interactions stays parked hidden for its bound connection.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch");
+    vcx.refresh().expect("draw Scratch");
+    window
+        .read_with(&vcx, |browser, cx| {
+            assert!(browser.quick.open().is_none());
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert!(!browser.quick.keeps(Quick::Usage));
+            assert_eq!(browser.quick.parked_count(), 1);
+            assert!(!interactions_pane.read(cx).visibility().get());
+        })
+        .expect("verify parked state on Scratch");
+
+    // Switch back to the bound workspace: Interactions restores with its exact draft,
+    // whereas Usage (no unfinished conversations) was not retained.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&bound_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch back to bound workspace");
+    vcx.refresh().expect("draw bound workspace");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            assert!(!browser.quick.keeps(Quick::Usage));
+            browser.open_quick(Quick::Interactions, window, cx);
+            let restored = browser.quick.shown().expect("Interactions restored");
+            assert_eq!(restored, interactions_pane);
+            assert_eq!(
+                restored.read(cx).interaction_draft_for_test(cx).as_deref(),
+                Some("unsent reply")
+            );
+        })
+        .expect("verify restored draft");
+
+    // Expiring the bound workspace's connection discards the parked draft view.
+    let conn_key = window
+        .read_with(&vcx, |browser, _| {
+            browser
+                .quick_connection()
+                .expect("bound connection")
+                .connection_key()
+        })
+        .unwrap();
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch again");
+    vcx.refresh().expect("draw Scratch again");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.workspace_profiles.expire_connection(&conn_key);
+            cx.notify();
+        })
+        .expect("expire connection");
+    vcx.refresh().expect("prune parked views");
+    window
+        .read_with(&vcx, |browser, _| {
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert_eq!(browser.quick.parked_count(), 0);
+        })
+        .expect("verify pruned");
+    close_browser(window, &mut vcx);
+}

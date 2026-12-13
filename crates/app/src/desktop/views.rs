@@ -682,6 +682,30 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn open_interaction_draft_for_test(
+        &mut self,
+        id: &str,
+        draft: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(interactions) = self.interactions.clone() else {
+            return false;
+        };
+        interactions.update(cx, |interactions, cx| {
+            interactions.open_draft_for_test(id, draft, window, cx);
+        });
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::desktop) fn interaction_draft_for_test(&self, cx: &gpui::App) -> Option<String> {
+        self.interactions
+            .as_ref()
+            .and_then(|interactions| interactions.read(cx).draft_for_test(cx))
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn open_first_report_for_test(
         &mut self,
         cx: &mut Context<Self>,
@@ -828,6 +852,23 @@ impl ViewPane {
         if let Some(interactions) = &self.interactions {
             interactions.update(cx, |interactions, cx| interactions.release_images(cx));
         }
+    }
+
+    /// Whether this pane holds unfinished conversation state (unsent drafts,
+    /// in-flight/unconfirmed sends or redeliveries, or pane-local messages)
+    /// that must survive switching to another workspace and returning.
+    pub(super) fn has_retained_conversations(&self, cx: &gpui::App) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.read(cx).keep_for_eviction(cx))
+            || self
+                .conversations
+                .values()
+                .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|interactions| interactions.read(cx).has_retained_conversations(cx))
     }
 
     /// Read the shown section again now that the pane can be seen: plans,

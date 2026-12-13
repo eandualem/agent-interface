@@ -2843,4 +2843,32 @@ fn malformed_preview_and_mismatched_sign_in_poll_fail_closed(cx: &mut gpui::Test
         assert!(words.contains("stored"), "{words}");
     }
     h.finish();
+
+    // A valid preview alongside an incomplete installation inventory withholds
+    // confirmation instead of offering Confirm on partial or corrupt entries.
+    let mut bad_installs: serde_json::Value = serde_json::from_str(github_fixture!(
+        "github-bot-setup-choosing-installation.json"
+    ))
+    .unwrap();
+    let valid_install = bad_installs["installations"][0].clone();
+    bad_installs["installations"] = json!([valid_install, { "ref": "install-2", "account": "" }]);
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-bad-installs",
+        FakeReply::raw(200, bad_installs.to_string()),
+    );
+    h.github(|github, _| {
+        let setup = github
+            .read
+            .as_ref()
+            .and_then(|read| read.setup.as_ref())
+            .expect("setup stays readable");
+        assert_eq!(
+            setup.state,
+            agent_interface_roster::profiles::github_setup::SetupState::ChoosingInstallation
+        );
+        assert!(setup.preview.is_some());
+        assert!(setup.installations.is_none());
+    });
+    h.finish();
 }

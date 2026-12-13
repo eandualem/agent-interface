@@ -95,6 +95,17 @@ impl Registry {
         }
     }
 
+    /// Whether any workspace in this window is still bound to `key`.
+    pub fn has_connection(&self, key: &agent_interface_roster::profiles::ConnectionKey) -> bool {
+        self.entries.values().any(|entry| {
+            entry
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|c| c.connection_key() == *key)
+        })
+    }
+
     /// New native windows share successful snapshots, never a selected-profile pointer.
     pub fn inherit(&self) -> Self {
         Self {
