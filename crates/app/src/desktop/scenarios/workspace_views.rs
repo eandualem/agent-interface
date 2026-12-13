@@ -1667,7 +1667,57 @@ fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profile
         })
         .expect("verify restored draft");
 
-    // Expiring the bound workspace's connection discards the parked draft view.
+    // If the parked view's unfinished work clears while parked (e.g. an in-flight
+    // send finishes without a redraw), returning to the workspace prunes it
+    // instead of restoring an empty view.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&scratch_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("switch to Scratch for cleared-draft check");
+    vcx.refresh().expect("park Interactions on Scratch");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            assert_eq!(browser.quick.parked_count(), 1);
+            interactions_pane.update(cx, |pane, cx| {
+                assert!(pane.open_interaction_draft_for_test("msg-1", "", window, cx));
+            });
+            assert!(
+                browser
+                    .layout
+                    .as_mut()
+                    .unwrap()
+                    .navigate_mut(|m| m.choose_workspace(&bound_ws_id))
+            );
+            cx.notify();
+        })
+        .expect("clear draft while parked and switch back");
+    vcx.refresh().expect("draw bound workspace after clear");
+    window
+        .read_with(&vcx, |browser, _| {
+            assert!(!browser.quick.keeps(Quick::Interactions));
+            assert_eq!(browser.quick.parked_count(), 0);
+        })
+        .expect("cleared parked view was not restored");
+
+    // Re-enter a draft and confirm expiring the bound workspace's connection
+    // also discards the parked view.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Interactions, window, cx);
+            let pane = browser.quick.shown().expect("Interactions reopened");
+            assert!(pane.update(cx, |pane, cx| {
+                pane.open_interaction_draft_for_test("msg-1", "unsent reply 2", window, cx)
+            }));
+        })
+        .expect("re-enter draft");
     let conn_key = window
         .read_with(&vcx, |browser, _| {
             browser

@@ -121,7 +121,7 @@ pub struct Installation {
     #[serde(default, deserialize_with = "crate::lenient")]
     pub account_type: Option<String>,
     /// `all` or `selected`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_repository_selection")]
     pub repository_selection: Option<String>,
     /// How many repositories it covers, when known.
     #[serde(default)]
@@ -848,10 +848,26 @@ where
     Ok(parsed.ok())
 }
 
-/// For `deserialize_with`: an optional list of strings (`null` reads as empty),
-/// failing on non-array values or non-string elements.
+/// For `deserialize_with`: an optional `repository_selection` (`"all"` or
+/// `"selected"`), failing on unknown or blank values.
+fn optional_repository_selection<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(d)? {
+        None => Ok(None),
+        Some(value) if matches!(value.as_str(), "all" | "selected") => Ok(Some(value)),
+        Some(_) => Err(serde::de::Error::custom("expected \"all\" or \"selected\"")),
+    }
+}
+
+/// For `deserialize_with`: an optional list of non-empty strings (`null` reads
+/// as empty), failing on non-array values, non-string elements, or blank items.
 fn optional_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
+    let values = Option::<Vec<String>>::deserialize(d)?.unwrap_or_default();
+    if values.iter().any(|value| value.trim().is_empty()) {
+        return Err(serde::de::Error::custom("empty repository name"));
+    }
+    Ok(values)
 }
 
 fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

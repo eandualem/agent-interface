@@ -555,6 +555,12 @@ fn malformed_installation_inventory_fails_closed_for_confirmation() {
     blank_ref["ref"] = serde_json::json!("");
     let mut bad_repos = valid_entry.clone();
     bad_repos["repositories"] = serde_json::json!([123]);
+    let mut blank_repo = valid_entry.clone();
+    blank_repo["repositories"] = serde_json::json!(["   "]);
+    let mut bad_selection = valid_entry.clone();
+    bad_selection["repository_selection"] = serde_json::json!("invalid");
+    let mut blank_selection = valid_entry.clone();
+    blank_selection["repository_selection"] = serde_json::json!("");
     let mut bad_truncated = valid_entry.clone();
     bad_truncated["truncated"] = serde_json::json!("yes");
 
@@ -566,6 +572,9 @@ fn malformed_installation_inventory_fails_closed_for_confirmation() {
         serde_json::json!([missing_suspended]),
         serde_json::json!([blank_ref]),
         serde_json::json!([bad_repos]),
+        serde_json::json!([blank_repo]),
+        serde_json::json!([bad_selection]),
+        serde_json::json!([blank_selection]),
         serde_json::json!([bad_truncated]),
     ] {
         let mut choosing = base.clone();

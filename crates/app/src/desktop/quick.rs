@@ -701,24 +701,24 @@ impl Browser {
                 }
             }
             self.quick.owner = owner;
-            if let Some(current) = &self.quick.owner {
-                let restore: Vec<Quick> = self
-                    .quick
-                    .parked
-                    .keys()
-                    .filter_map(|(key, kind)| (key == current).then_some(*kind))
-                    .collect();
-                for kind in restore {
-                    if let Some(entry) = self.quick.parked.remove(&(current.clone(), kind)) {
-                        self.quick.kept.insert(kind, entry);
-                    }
-                }
-            }
         }
         self.quick.parked.retain(|(key, _), (pane, _)| {
             self.workspace_profiles.has_connection(key)
                 && pane.read(cx).has_retained_conversations(cx)
         });
+        if let Some(current) = &self.quick.owner {
+            let restore: Vec<Quick> = self
+                .quick
+                .parked
+                .keys()
+                .filter_map(|(key, kind)| (key == current).then_some(*kind))
+                .collect();
+            for kind in restore {
+                if let Some(entry) = self.quick.parked.remove(&(current.clone(), kind)) {
+                    self.quick.kept.insert(kind, entry);
+                }
+            }
+        }
     }
 
     /// Read the counts for `connection`'s profile while the window shows,
