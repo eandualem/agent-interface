@@ -633,20 +633,24 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             yours(folder, own, layout)?;
         }
     }
-    if layout == Layout::Launcher {
-        separate(places)?;
-    }
     places.resolved_share()?;
+    let owned = marked(places, own)?;
     let program = places.program();
     let found = exists(&program)?;
     match layout {
         Layout::Program => {
-            let owned = marked(places, own)?;
             let Some(metadata) = found else {
-                match owned {
-                    None => check_unmanaged_texts(places)?,
-                    Some(Some((Layout::Program, _))) => {}
+                let managed = match owned {
+                    None => false,
+                    Some(Some((Layout::Program, _))) => true,
                     _ => return Err(Failure::Existing),
+                };
+                if !managed {
+                    check_core_root_traversable(places, own, false)?;
+                    check_unmanaged_texts(places)?;
+                }
+                if places.share.exists() {
+                    core_root_private(places, own, managed)?;
                 }
                 return Ok(None);
             };
@@ -657,24 +661,27 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 return Err(Failure::Existing);
             }
             alone(&program, &metadata, own)?;
+            if places.share.exists() {
+                core_root_private(places, own, true)?;
+            }
             Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Launcher => {
-            let owned = marked(places, own)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
                 return Err(Failure::Existing);
             }
-            let placed = exists(&places.launcher_program())?;
-            let recorded = match owned {
-                None if found.is_none() && bundle.is_none() && placed.is_none() => {
-                    check_unmanaged_texts(places)?;
-                    return Ok(None);
+            let managed = match owned {
+                None => {
+                    if found.is_some() || bundle.is_some() {
+                        return Err(Failure::Existing);
+                    }
+                    false
                 }
-                Some(Some((Layout::Launcher, recorded))) => recorded,
+                Some(Some((Layout::Launcher, _))) => true,
                 _ => return Err(Failure::Existing),
             };
-            if let Some(metadata) = &found {
+            if managed && let Some(metadata) = &found {
                 let target = metadata
                     .is_symlink()
                     .then(|| fs::read_link(&program))
@@ -684,15 +691,35 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                     return Err(Failure::Existing);
                 }
             }
+            check_core_root_traversable(places, own, managed)?;
+            separate(places)?;
+            let placed = exists(&places.launcher_program())?;
+            let recorded = match owned {
+                None if placed.is_none() => {
+                    check_unmanaged_texts(places)?;
+                    if places.share.exists() {
+                        core_root_private(places, own, false)?;
+                    }
+                    return Ok(None);
+                }
+                Some(Some((Layout::Launcher, recorded))) => recorded,
+                _ => return Err(Failure::Existing),
+            };
             let target = places.launcher_program();
             if places.programs.exists() {
                 programs_yours(places, own)?;
             }
             let Some(metadata) = program_at(own, &target)? else {
+                if places.share.exists() {
+                    core_root_private(places, own, true)?;
+                }
                 return Ok(None);
             };
             if !metadata.is_file() {
                 return Err(Failure::Existing);
+            }
+            if places.share.exists() {
+                core_root_private(places, own, true)?;
             }
             Ok(Some(version(&target).unwrap_or(recorded)))
         }
@@ -760,9 +787,10 @@ fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
 }
 
 /// Ensures Core's data root (`places.share`) exists with mode `0700` when newly
-/// created so local `service.sock` connections pass parent-directory checks,
-/// while preserving permissions on an already-existing directory and creating
-/// missing parents with `0755`.
+/// created and validates that any existing directory is owned by this account
+/// with mode `0700` so local `service.sock` connections pass parent-directory
+/// checks. Existing permissions are never modified silently; missing parents
+/// are created with `0755`.
 fn create_core_root(places: &Places) -> Result<(), Failure> {
     if let Some(parent) = places.share.parent()
         && !parent.as_os_str().is_empty()
@@ -770,7 +798,67 @@ fn create_core_root(places: &Places) -> Result<(), Failure> {
     {
         create_synced_mode(places, parent, 0o755)?;
     }
-    create_synced_mode(places, &places.share, 0o700)
+    create_synced_mode(places, &places.share, 0o700)?;
+    core_root_private(places, own()?, places.marker().exists())
+}
+
+/// Fails early with [`core_root_private`] remediation when `places.share`
+/// already exists but cannot be traversed (for example mode `0600` or an
+/// inaccessible foreign directory), while leaving traversable directories to be
+/// checked after unmanaged-file collision detection.
+fn check_core_root_traversable(places: &Places, own: u32, managed: bool) -> Result<(), Failure> {
+    if let Ok(metadata) = fs::metadata(&places.share)
+        && (!metadata.is_dir()
+            || matches!(
+                fs::symlink_metadata(places.share.join(".")),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+            ))
+    {
+        core_root_private(places, own, managed)?;
+    }
+    Ok(())
+}
+
+/// Refuses Core's data root unless it is a folder owned by this account (`own`)
+/// with mode `0700`, matching the local `service.sock` parent-directory check.
+/// For an existing managed installation (`managed`), remediation omits
+/// suggesting a different `AGENT_INTERFACE_CORE_DIR` because the ownership
+/// marker pins the original resolved share path.
+fn core_root_private(places: &Places, own: u32, managed: bool) -> Result<(), Failure> {
+    let metadata = fs::metadata(&places.share).map_err(Failure::failed)?;
+    if !metadata.is_dir() {
+        return Err(Failure::failed(format_args!(
+            "{} is not a folder",
+            places.share.display()
+        )));
+    }
+    if metadata.uid() != own {
+        return if managed {
+            Err(Failure::failed(format_args!(
+                "{} belongs to another account; make it yours with mode 0700, then run the installer again",
+                places.share.display()
+            )))
+        } else {
+            Err(Failure::failed(format_args!(
+                "{} belongs to another account; make it yours with mode 0700, or set AGENT_INTERFACE_CORE_DIR to another folder",
+                places.share.display()
+            )))
+        };
+    }
+    if metadata.mode() & 0o777 != 0o700 {
+        return if managed {
+            Err(Failure::failed(format_args!(
+                "{} must have mode 0700 (chmod 700), then run the installer again",
+                places.share.display()
+            )))
+        } else {
+            Err(Failure::failed(format_args!(
+                "{} must have mode 0700 (chmod 700), or set AGENT_INTERFACE_CORE_DIR to another folder",
+                places.share.display()
+            )))
+        };
+    }
+    Ok(())
 }
 
 fn create_synced_mode(places: &Places, folder: &Path, mode: u32) -> Result<(), Failure> {

@@ -438,6 +438,12 @@ impl Sheets {
         true
     }
 
+    /// Restore keyboard focus to the sheet view (for elevated top-bar actions
+    /// that sit outside the view's focus-tracking element).
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Back from a workbook to the shelf, as clicking Sheets in the top bar goes.
     pub fn back(&mut self, cx: &mut Context<Self>) {
         self.export_open = false;
@@ -2223,13 +2229,16 @@ mod tests {
             );
             open_first_workbook(&mut harness);
 
-            harness.update(|pane, _, cx| {
+            harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().unwrap();
                 sheets.update(cx, |s, cx| {
+                    s.select(0, 0, false, cx);
                     s.export_open = true;
                     let conv = s.conversation.clone();
                     conv.update(cx, |c, cx| c.set_draft_for_test("Unsent cell note", cx));
                 });
+                // Simulate pane mouse-down taking focus away before clicking Sheets.
+                window.blur(cx);
             });
             harness.draw();
 
@@ -2257,6 +2266,16 @@ mod tests {
             assert_eq!(
                 error.as_deref(),
                 Some("Send or clear the feedback draft before changing the workbook or revision.")
+            );
+
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Right arrow should still move selection after refused Sheets navigation"
             );
 
             harness.finish();

@@ -45,6 +45,11 @@ def notices(destination, target, native, env):
             continue  # Complete notices below replace generic placeholder text.
         rust += [license["name"], ", ".join(members), license["text"]]
     rust.append((ROOT / "packaging/rust-notices.txt").read_text())
+    rust.append(
+        "Vendored Rust crates\n====================\n\n"
+        "agent-interface-core-release@0.1.0 (vendored from Agent Interface Core, crates/release)\n\n"
+        + (ROOT / "crates/release/LICENSE").read_text().strip()
+    )
     if target.endswith("unknown-linux-gnu"):
         rust.append((ROOT / "packaging/wayland-notices.txt").read_text())
     (destination / "RUST-LICENSES.txt").write_text("\n\n".join(rust) + "\n")

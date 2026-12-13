@@ -201,7 +201,10 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                         if let Some(sheets) = pane.sheets.clone()
                             && sheets.read(cx).is_open()
                         {
-                            sheets.update(cx, |s, cx| s.back(cx));
+                            sheets.update(cx, |s, cx| {
+                                s.focus(window, cx);
+                                s.back(cx);
+                            });
                         }
                     } else {
                         pane.show_sheets(window, cx);
