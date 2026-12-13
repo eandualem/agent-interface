@@ -1130,7 +1130,12 @@ impl Sheets {
     fn attach_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             let sheet = seen_keys(&open.record, self.source.identity())[1].clone();
-            let shown = if let Some(existing) = self.conversations.get(&sheet) {
+            let pending = self.message.as_ref().map(|(c, _)| c.clone());
+            let shown = if let Some(existing) = self.conversations.get(
+                &sheet,
+                |entity| pending.as_ref().is_some_and(|pending| entity == pending),
+                cx,
+            ) {
                 existing
             } else {
                 let conversation = cx.new(|cx| {
@@ -1142,7 +1147,6 @@ impl Sheets {
                     )
                 });
                 let sub = Self::watch(&conversation, cx);
-                let pending = self.message.as_ref().map(|(c, _)| c.clone());
                 let keep_new = conversation.clone();
                 self.conversations.insert(
                     sheet,

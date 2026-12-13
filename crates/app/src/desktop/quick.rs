@@ -1332,6 +1332,25 @@ impl Browser {
         self.note_under(NoteUnder::Agent(name.to_owned()), over, cx);
     }
 
+    /// The agent currently highlighted as the note-drop recipient, if any.
+    pub(super) fn note_over_agent(&self) -> Option<&str> {
+        match &self.quick.note_drag {
+            Some(Some(NoteUnder::Agent(name))) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Clear any highlighted agent drop target (e.g., when a virtualized agent
+    /// row scrolls out of the rendered viewport during a drag).
+    pub(super) fn clear_note_agent(&mut self, cx: &mut Context<Self>) {
+        if let Some(under) = &mut self.quick.note_drag
+            && matches!(under, Some(NoteUnder::Agent(_)))
+        {
+            *under = None;
+            cx.notify();
+        }
+    }
+
     fn hidden_by_panel(&self, at: Point<Pixels>) -> bool {
         self.quick_panel_bounds()
             .is_some_and(|panel| panel.contains(&at))

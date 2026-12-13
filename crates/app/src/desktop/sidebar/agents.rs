@@ -15,10 +15,14 @@ use super::super::{
 use super::section_toggle;
 use ui::AgentState;
 
-/// Threshold above which `#agents` switches from a plain flex column to a
-/// virtualized `gpui::list`. The viewport is capped at 9 rows, so any list
-/// with 10+ rows is guaranteed to fill `max_h` and benefit from virtualization.
-const VIRTUALIZE_AGENTS_ABOVE: usize = 9;
+fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
+    match row {
+        agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
+            Some(name.as_str())
+        }
+        _ => None,
+    }
+}
 
 impl Browser {
     /// Agents from Agent Backbone, pinned above the switcher.
@@ -223,7 +227,7 @@ impl Browser {
                 );
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
-                } else if tree.len() > VIRTUALIZE_AGENTS_ABOVE {
+                } else {
                     let stage_mask: Vec<bool> = tree
                         .iter()
                         .map(|row| match row {
@@ -234,80 +238,129 @@ impl Browser {
                             _ => false,
                         })
                         .collect();
-                    let list_state = match self.agents_list.as_ref() {
-                        Some(state) => {
-                            let old_len = state.item_count();
-                            let new_len = tree.len();
-                            if old_len < new_len {
-                                state.splice(old_len..old_len, new_len - old_len);
-                            } else if old_len > new_len {
-                                state.splice(new_len..old_len, 0);
+                    let stage_count = stage_mask.iter().filter(|&&has| has).count();
+                    let content_h = px(tree.len() as f32 * t.size.row
+                        + tree.len().saturating_sub(1) as f32 * t.size.hairline
+                        + stage_count as f32 * t.size.row);
+                    if content_h > max_h {
+                        let list_state = match self.agents_list.as_ref() {
+                            Some(state) => {
+                                let old_len = state.item_count();
+                                let new_len = tree.len();
+                                if old_len < new_len {
+                                    state.splice(old_len..old_len, new_len - old_len);
+                                } else if old_len > new_len {
+                                    state.splice(new_len..old_len, 0);
+                                }
+                                if self.agents_list_stage_mask != stage_mask {
+                                    state.remeasure();
+                                }
+                                state.clone()
                             }
-                            if self.agents_list_stage_mask != stage_mask {
-                                state.remeasure();
+                            None => {
+                                let state = ListState::new(
+                                    tree.len(),
+                                    ListAlignment::Top,
+                                    px(t.size.row * 4.0),
+                                )
+                                .with_uniform_item_height(px(t.size.row + t.size.hairline));
+                                self.agents_list = Some(state.clone());
+                                state
                             }
-                            state.clone()
-                        }
-                        None => {
-                            let state = ListState::new(
-                                tree.len(),
-                                ListAlignment::Top,
-                                px(t.size.row * 4.0),
-                            )
-                            .with_uniform_item_height(px(t.size.row + t.size.hairline));
-                            self.agents_list = Some(state.clone());
-                            state
-                        }
-                    };
-                    self.agents_list_stage_mask = stage_mask;
-                    self.agents_list_virtual = true;
-                    let tree = Rc::new(tree);
-                    let creation = self.creation_target();
-                    let browser_entity = cx.entity();
-                    let row_count = tree.len();
-                    let list = gpui::list(list_state, move |ix, _window, cx| {
-                        let tree = Rc::clone(&tree);
-                        let creation = creation.clone();
-                        browser_entity.update(cx, |browser, cx| {
-                            let Some(row) = tree.get(ix) else {
-                                return div().into_any_element();
-                            };
-                            let above = ix.checked_sub(1).map_or(0, |prev| tree[prev].depth());
-                            let rendered =
-                                browser.render_agent_tree_row(row, above, creation.as_ref(), cx);
-                            if ix + 1 < row_count {
-                                div()
-                                    .pb(px(tokens().size.hairline))
-                                    .child(rendered)
-                                    .into_any_element()
-                            } else {
-                                rendered
-                            }
+                        };
+                        self.agents_list_stage_mask = stage_mask;
+                        self.agents_list_virtual = true;
+                        let tree = Rc::new(tree);
+                        let creation = self.creation_target();
+                        let browser_entity = cx.entity();
+                        let row_count = tree.len();
+                        let scroll_tree = Rc::clone(&tree);
+                        let scroll_browser = browser_entity.downgrade();
+                        list_state.set_scroll_handler(move |event, _window, cx| {
+                            let _ = scroll_browser.update(cx, |browser, cx| {
+                                let Some(target) = browser.note_over_agent() else {
+                                    return;
+                                };
+                                let visible = event.visible_range.clone().any(|ix| {
+                                    scroll_tree.get(ix).and_then(row_agent_name) == Some(target)
+                                });
+                                if !visible {
+                                    browser.clear_note_agent(cx);
+                                }
+                            });
+                        });
+                        let drag_tree = Rc::clone(&tree);
+                        let drag_list = list_state.clone();
+                        let list = gpui::list(list_state, move |ix, _window, cx| {
+                            let tree = Rc::clone(&tree);
+                            let creation = creation.clone();
+                            browser_entity.update(cx, |browser, cx| {
+                                let Some(row) = tree.get(ix) else {
+                                    return div().into_any_element();
+                                };
+                                let above = ix.checked_sub(1).map_or(0, |prev| tree[prev].depth());
+                                let rendered = browser.render_agent_tree_row(
+                                    row,
+                                    above,
+                                    creation.as_ref(),
+                                    cx,
+                                );
+                                if ix + 1 < row_count {
+                                    div()
+                                        .pb(px(tokens().size.hairline))
+                                        .child(rendered)
+                                        .into_any_element()
+                                } else {
+                                    rendered
+                                }
+                            })
                         })
-                    })
-                    .size_full();
-                    virtual_rows = Some(
-                        div()
-                            .id("agents")
-                            .h(max_h)
-                            .px(px(t.space.s8))
-                            .child(list)
-                            .into_any_element(),
-                    );
-                } else {
-                    let creation = self.creation_target();
-                    // The depth of the row above: a level's line goes on from it
-                    // through the gap only while that row is at that level or deeper.
-                    let mut above = 0;
-                    for row in &tree {
-                        let depth = row.depth();
-                        rows = rows.child(self.render_agent_tree_row(
-                            row,
-                            above,
-                            creation.as_ref(),
-                            cx,
-                        ));
-                        above = depth;
+                        .size_full();
+                        virtual_rows = Some(
+                            div()
+                                .id("agents")
+                                .h(max_h)
+                                .px(px(t.space.s8))
+                                .on_drag_move(cx.listener(
+                                    move |browser, event: &gpui::DragMoveEvent<NoteDrag>, _, cx| {
+                                        if event.drag(cx).browser != cx.entity_id() {
+                                            return;
+                                        }
+                                        let Some(target) = browser.note_over_agent() else {
+                                            return;
+                                        };
+                                        let at = event.event.position;
+                                        let viewport = drag_list.viewport_bounds();
+                                        let still_over = viewport.contains(&at)
+                                            && drag_tree.iter().enumerate().any(|(ix, row)| {
+                                                row_agent_name(row) == Some(target)
+                                                    && drag_list
+                                                        .bounds_for_item(ix)
+                                                        .is_some_and(|bounds| bounds.contains(&at))
+                                            });
+                                        if !still_over {
+                                            browser.clear_note_agent(cx);
+                                        }
+                                    },
+                                ))
+                                .child(list)
+                                .into_any_element(),
+                        );
+                    } else {
+                        let creation = self.creation_target();
+                        // The depth of the row above: a level's line goes on from it
+                        // through the gap only while that row is at that level or deeper.
+                        let mut above = 0;
+                        for row in &tree {
+                            let depth = row.depth();
+                            rows = rows.child(self.render_agent_tree_row(
+                                row,
+                                above,
+                                creation.as_ref(),
+                                cx,
+                            ));
+                            above = depth;
+                        }
                     }
                 }
             }

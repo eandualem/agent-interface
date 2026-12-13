@@ -1864,7 +1864,7 @@ impl Interactions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let conversation = if let Some(c) = self.conversations.get(&key) {
+        let conversation = if let Some(c) = self.conversations.get(&key, |_| false, cx) {
             c
         } else {
             let c = cx.new(|cx| build(self.source.connection(), window, cx));

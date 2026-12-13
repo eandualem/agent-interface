@@ -1316,32 +1316,85 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
             // Insert c1, c2; touch c1 so c2 becomes LRU.
             cache.insert("k1".into(), c1.clone(), None, |e| *e == c1, cx);
             cache.insert("k2".into(), c2.clone(), None, |e| *e == c2, cx);
-            assert!(cache.get("k1").is_some());
+            assert!(cache.get("k1", |_| false, cx).is_some());
 
             // Inserting c3 evicts c2 (oldest untouched), keeping c1 and c3.
             cache.insert("k3".into(), c3.clone(), None, |e| *e == c3, cx);
             assert_eq!(cache.len(), 2);
-            assert!(cache.get("k2").is_none());
-            assert!(cache.get("k1").is_some());
-            assert!(cache.get("k3").is_some());
+            assert!(cache.get("k2", |_| false, cx).is_none());
+            assert!(cache.get("k1", |_| false, cx).is_some());
+            assert!(cache.get("k3", |_| false, cx).is_some());
 
             // Give c1 an unsent draft; inserting c4 must NOT evict c1 (evicts c3 instead).
             c1.update(cx, |c, cx| {
                 c.field.update(cx, |f, cx| f.set_value("unsent draft", cx));
             });
             // Touch c3 so c1 is older by LRU clock, proving draft protection overrides age.
-            assert!(cache.get("k3").is_some());
+            assert!(cache.get("k3", |_| false, cx).is_some());
             cache.insert("k4".into(), c4.clone(), None, |e| *e == c4, cx);
             assert_eq!(cache.len(), 2);
             assert!(
-                cache.get("k1").is_some(),
+                cache.get("k1", |_| false, cx).is_some(),
                 "unfinished draft must never be evicted"
             );
             assert!(
-                cache.get("k3").is_none(),
+                cache.get("k3", |_| false, cx).is_none(),
                 "oldest disposable entry should be evicted"
             );
-            assert!(cache.get("k4").is_some());
+            assert!(cache.get("k4", |_| false, cx).is_some());
+
+            // Protects unconfirmed stored-message redelivery (request ID must survive eviction pressure)
+            // and pane-local sent messages (non-reconstructible feedback/Sheets history).
+            let c5 = make(window, cx);
+            let (_dir, connection) =
+                crate::roster::content::tests::provider_joined("evict-redeliv");
+            let origin = connection.identity().clone();
+            let client =
+                stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+            c4.update(cx, |c, _| {
+                let mut stored = Stored::new(client, Kind::Response);
+                stored.redelivery.insert(
+                    42,
+                    Redelivery::Unconfirmed {
+                        request: "req-42".into(),
+                        since: std::time::Instant::now(),
+                        refusal: None,
+                    },
+                );
+                c.stored = Some(stored);
+            });
+            c5.update(cx, |c, _| {
+                c.messages.push(Message {
+                    request_id: "sent-1".into(),
+                    via: Some(Via::Owner),
+                    recipient: None,
+                    text: "sent sheet feedback".into(),
+                    anchor: None,
+                    stored_anchor: None,
+                    images: Vec::new(),
+                    at: 1.0,
+                    delivery: Delivery::Sent,
+                });
+            });
+            cache.insert("k5".into(), c5.clone(), None, |e| *e == c5, cx);
+            // All three (c1 draft, c4 unconfirmed redelivery, c5 pane-local sent) stay protected.
+            assert_eq!(cache.len(), 3);
+            assert!(cache.get("k1", |_| false, cx).is_some());
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert!(cache.get("k5", |_| false, cx).is_some());
+
+            // Once c1's draft is cleared, revisiting another key via cache hit trims excess back to cap.
+            c1.update(cx, |c, cx| {
+                c.field.update(cx, |f, cx| f.clear(cx));
+            });
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert_eq!(cache.len(), 2);
+            assert!(
+                cache.get("k1", |_| false, cx).is_none(),
+                "disposable overflow entry should be trimmed on cache hit"
+            );
+            assert!(cache.get("k4", |_| false, cx).is_some());
+            assert!(cache.get("k5", |_| false, cx).is_some());
         })
         .unwrap();
     crate::desktop::views::test_backbone::close_window(&mut visual, window);

@@ -2702,7 +2702,7 @@ impl ViewPane {
                     item.author_id.as_deref().unwrap_or_default(),
                     agent_interface_roster::feedback::reference(item)
                 );
-                if let Some(existing) = self.conversations.get(&key) {
+                if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
                     existing
                 } else {
                     let created = cx.new(|cx| {
@@ -2733,7 +2733,7 @@ impl ViewPane {
             && let Some(snapshot) = &bound.snapshot
         {
             let key = bound_snapshot::key(snapshot);
-            let conversation = if let Some(existing) = self.conversations.get(&key) {
+            let conversation = if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
                 existing
             } else {
                 let candidates = bound.candidates.to_vec();

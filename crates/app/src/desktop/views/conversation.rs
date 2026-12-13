@@ -143,11 +143,22 @@ impl RetainedConversations {
         }
     }
 
-    pub(super) fn get(&mut self, key: &str) -> Option<Entity<Conversation>> {
-        let entry = self.entries.get_mut(key)?;
-        self.clock = self.clock.wrapping_add(1);
-        entry.2 = self.clock;
-        Some(entry.0.clone())
+    pub(super) fn get(
+        &mut self,
+        key: &str,
+        keep: impl Fn(&Entity<Conversation>) -> bool,
+        cx: &mut App,
+    ) -> Option<Entity<Conversation>> {
+        let hit = {
+            let entry = self.entries.get_mut(key)?;
+            self.clock = self.clock.wrapping_add(1);
+            entry.2 = self.clock;
+            entry.0.clone()
+        };
+        if self.entries.len() > self.cap {
+            self.trim(|entity| *entity == hit || keep(entity), cx);
+        }
+        Some(hit)
     }
 
     /// Insert `conversation` under `key`, then evict the least-recently-used
@@ -164,11 +175,17 @@ impl RetainedConversations {
         self.clock = self.clock.wrapping_add(1);
         self.entries
             .insert(key, (conversation, subscription, self.clock));
+        self.trim(keep, cx);
+    }
+
+    fn trim(&mut self, keep: impl Fn(&Entity<Conversation>) -> bool, cx: &mut App) {
         while self.entries.len() > self.cap {
             let Some(victim) = self
                 .entries
                 .iter()
-                .filter(|(_, (entity, _, _))| !keep(entity) && !entity.read(cx).unfinished(cx))
+                .filter(|(_, (entity, _, _))| {
+                    !keep(entity) && !entity.read(cx).keep_for_eviction(cx)
+                })
                 .min_by_key(|(_, (_, _, used))| *used)
                 .map(|(k, _)| k.clone())
             else {
@@ -825,6 +842,26 @@ impl Conversation {
             || !self.draft_images.is_empty()
             || self.loading_images > 0
             || !self.disposable()
+    }
+
+    /// Whether LRU eviction must retain this conversation: an unfinished
+    /// draft/send, an active or unconfirmed stored-message redelivery (whose
+    /// request ID must be replayed on retry), or accepted pane-local messages
+    /// (`Delivery::Sent`) that Backbone does not store and cannot reconstruct.
+    pub(super) fn keep_for_eviction(&self, cx: &App) -> bool {
+        self.unfinished(cx)
+            || self.stored.as_ref().is_some_and(|stored| {
+                stored.redelivery.values().any(|state| {
+                    matches!(
+                        state,
+                        Redelivery::Asking | Redelivery::Queued(_) | Redelivery::Unconfirmed { .. }
+                    )
+                })
+            })
+            || self
+                .messages
+                .iter()
+                .any(|message| message.delivery == Delivery::Sent)
     }
 
     /// No message is still sending or awaiting a retry.
@@ -1549,6 +1586,10 @@ impl Conversation {
                         if !conversation.open || !conversation.shown() {
                             conversation.release_hidden(cx);
                         }
+                        conversation
+                            .parsed_bodies
+                            .borrow_mut()
+                            .remove(&BodyKey::Local(index));
                         Delivery::Stored
                     }
                     stored::Outcome::Refused { error, message } => refused(
@@ -1862,6 +1903,9 @@ impl Conversation {
         let text = self.messages[index].text.clone();
         self.draft_images = std::mem::take(&mut self.messages[index].images);
         self.messages[index].delivery = Delivery::Moved;
+        self.parsed_bodies
+            .borrow_mut()
+            .remove(&BodyKey::Local(index));
         self.field
             .update(cx, |field, cx| field.set_value(&text, cx));
         let focus = self.field.read(cx).focus.clone();

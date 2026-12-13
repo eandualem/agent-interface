@@ -1025,7 +1025,14 @@ fn list(
         if state.reveal_list.replace(false)
             && let Some(ix) = selected_ix
         {
-            list_state.scroll_to_reveal_item(ix);
+            if list_state.bounds_for_item(ix).is_some() {
+                list_state.scroll_to_reveal_item(ix);
+            } else {
+                list_state.scroll_to(ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
+            }
         }
         list_state
     };
