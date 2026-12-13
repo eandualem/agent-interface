@@ -633,6 +633,11 @@ struct Browser {
     tabs_scroll: gpui::ScrollHandle,
     workspaces_scroll: gpui::ScrollHandle,
     agents_scroll: gpui::ScrollHandle,
+    /// Virtualized list state for `#agents` when the tree exceeds the visible
+    /// viewport cap (> 9 rows); preserves scroll position across status updates.
+    agents_list: Option<gpui::ListState>,
+    agents_list_virtual: bool,
+    agents_list_stage_mask: Vec<bool>,
     /// The tab or workspace a drag is over, and whether it lands after it.
     reorder_target: Option<(String, bool)>,
     /// A drop made while a save ran, applied when that save finishes.

@@ -3,7 +3,12 @@
 //! agent's direction side by side and zooms into one agent's plan, a
 //! direction and a work item (`plan_tree`). This view only reads them.
 
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use agent_interface_roster::{
     profiles::{Connection, Identity},
@@ -12,7 +17,14 @@ use agent_interface_roster::{
         content,
     },
 };
-use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, ListAlignment, ListOffset, ListState, Task, Window, div,
+    prelude::*, px,
+};
+
+/// Fleet overview switches to a virtualized `gpui::list` above this many plans
+/// (when no agent card is expanded, so zero `selection::text` blocks are mounted).
+const VIRTUALIZE_FLEET_ABOVE: usize = 16;
 
 use super::{
     ViewPane, listing,
@@ -254,6 +266,10 @@ struct Frame {
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
     sight: listing::Reveal,
+    /// Virtualized fleet list state when showing a large unfocused fleet.
+    fleet_list: Rc<RefCell<Option<ListState>>>,
+    fleet_keys: Rc<RefCell<Vec<String>>>,
+    fleet_reveal: Rc<Cell<bool>>,
 }
 
 /// Older pages of an agent's finished directions.
@@ -309,6 +325,21 @@ impl Frame {
 
     /// The plans as the section draws them.
     fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
+        let at_work = plan_words::AtWork::among(
+            self.fleet.plans.iter().chain(self.plan.as_deref()),
+            |name| {
+                let status = pane.agents.get(name);
+                status.state.working() && !status.stale
+            },
+        );
+        self.tree_with_at_work(pane, at_work)
+    }
+
+    fn tree_with_at_work<'a>(
+        &'a self,
+        pane: &'a ViewPane,
+        at_work: plan_words::AtWork,
+    ) -> Tree<'a> {
         Tree {
             pane,
             fleet: &self.fleet,
@@ -317,14 +348,7 @@ impl Frame {
             unfolded: &self.unfolded,
             key: self.key.as_deref(),
             sight: &self.sight,
-            // Stale, the roster's word is too old to say an agent runs.
-            at_work: plan_words::AtWork::among(
-                self.fleet.plans.iter().chain(self.plan.as_deref()),
-                |name| {
-                    let status = pane.agents.get(name);
-                    status.state.working() && !status.stale
-                },
-            ),
+            at_work,
         }
     }
 
@@ -578,8 +602,13 @@ impl Plans {
         // Each place in the plans starts at its top; the agent opened in its
         // place among the others comes to the top.
         self.frame.sight.to_top();
+        if let Some(list) = self.frame.fleet_list.borrow().as_ref() {
+            list.scroll_to(ListOffset::default());
+        }
         if self.frame.focus.is_some() {
             self.frame.sight.request_opened();
+        } else if self.frame.key.is_some() {
+            self.frame.fleet_reveal.set(true);
         }
         // A finished direction entered is read again: the copy kept from an
         // earlier visit may be older than its page.
@@ -828,6 +857,7 @@ impl Plans {
         };
         self.frame.key = Some(items[to].0.clone());
         self.frame.sight.request();
+        self.frame.fleet_reveal.set(true);
         cx.notify();
         true
     }
@@ -1252,6 +1282,119 @@ pub(super) fn body(
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
+        (true, _, None) if frame.fleet.plans.len() > VIRTUALIZE_FLEET_ABOVE => {
+            // Fleet overview has no `selection::text` blocks, so virtualizing
+            // rows with `gpui::list` keeps large fleets O(visible) without
+            // interfering with `ViewPane` text selection.
+            let plan_count = frame.fleet.plans.len();
+            let (ties, on_you) = plan_words::ties(&frame.fleet, &tree.at_work);
+            let has_between = !ties.is_empty() || on_you > 0;
+            let without_plan = frame.without_plan();
+            let has_without = !without_plan.is_empty();
+            let total_items = plan_count + usize::from(has_between) + usize::from(has_without) + 1;
+            let mut keys: Vec<String> = frame
+                .fleet
+                .plans
+                .iter()
+                .map(|plan| plan.author_id.clone())
+                .collect();
+            if has_between {
+                keys.push("\0between".into());
+            }
+            if has_without {
+                keys.push("\0without".into());
+            }
+            keys.push("\0legend".into());
+            let selected_ix = frame
+                .key
+                .as_deref()
+                .and_then(|key| frame.fleet.plans.iter().position(|p| p.author_id == key));
+            let list_state = {
+                let mut guard = frame.fleet_list.borrow_mut();
+                let mut prev_keys = frame.fleet_keys.borrow_mut();
+                let list_state = match guard.as_ref() {
+                    Some(existing) => {
+                        let old_len = existing.item_count();
+                        if old_len < total_items {
+                            existing.splice(old_len..old_len, total_items - old_len);
+                        } else if old_len > total_items {
+                            existing.splice(total_items..old_len, 0);
+                        }
+                        if *prev_keys != keys {
+                            existing.remeasure();
+                        }
+                        existing.clone()
+                    }
+                    None => {
+                        let created = ListState::new(total_items, ListAlignment::Top, px(240.0))
+                            .with_uniform_item_height(px(72.0));
+                        *guard = Some(created.clone());
+                        created
+                    }
+                };
+                *prev_keys = keys;
+                if frame.fleet_reveal.replace(false)
+                    && let Some(ix) = selected_ix
+                {
+                    let top = list_state.logical_scroll_top().item_ix;
+                    let contiguous = (top.min(ix)..=top.max(ix))
+                        .all(|i| list_state.bounds_for_item(i).is_some());
+                    if contiguous {
+                        list_state.scroll_to_reveal_item(ix);
+                    } else {
+                        list_state.scroll_to(ListOffset {
+                            item_ix: ix,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                }
+                list_state
+            };
+            let between_ix = has_between.then_some(plan_count);
+            let without_ix = has_without.then_some(plan_count + usize::from(has_between));
+            let legend_ix = total_items - 1;
+            let frame_rc = Rc::new(frame.clone());
+            let at_work = tree.at_work.clone();
+            let pane_entity = cx.entity();
+            let list = gpui::list(list_state, move |ix, _window, cx| {
+                let frame_rc = Rc::clone(&frame_rc);
+                let at_work = at_work.clone();
+                pane_entity.update(cx, |pane, cx| {
+                    let t = tokens();
+                    let tree = frame_rc.tree_with_at_work(pane, at_work);
+                    if let Some(plan) = frame_rc.fleet.plans.get(ix) {
+                        plan_tree::agent_row(&tree, plan, cx).into_any_element()
+                    } else if Some(ix) == between_ix {
+                        plan_tree::between(&tree, cx)
+                            .map(|el| el.mt(px(t.space.s16)).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element())
+                    } else if Some(ix) == without_ix {
+                        plan_tree::without_plan(&frame_rc.without_plan())
+                            .map(|line| line.pt(px(t.space.s12)).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element())
+                    } else if ix == legend_ix {
+                        plan_tree::legend_row()
+                            .mt(px(t.space.s20))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
+                })
+            })
+            .flex_1()
+            .min_h_0()
+            .px(px(t.space.s16))
+            .pt(px(t.space.s2))
+            .pb(px(t.space.s16));
+            div()
+                .id("plans-quick")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(list)
+                .into_any_element()
+        }
         (true, _, focused) => div()
             .id(gpui::SharedString::from(match &frame.focus {
                 Some(focus) => format!("plans-quick-{}", focus.author),

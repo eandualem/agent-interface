@@ -10,7 +10,7 @@ use super::super::{
     markdown, selection,
 };
 use super::{
-    Conversation, Delivery, Redelivery, Via, at_latest, folded, images, should_defer_mark_read,
+    BodyKey, Conversation, Delivery, Redelivery, Via, at_latest, images, should_defer_mark_read,
     stored_spinner_id,
 };
 use crate::desktop::{
@@ -305,22 +305,28 @@ impl Conversation {
     /// shown is drawn, so selection never reaches what is folded away.
     pub(super) fn own_body(
         &self,
+        key: BodyKey,
         group: &SharedString,
         text: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let Some(start) = folded(text) else {
-            return self.body(text, true, cx);
+        let Some(folded_blocks) = self.folded_blocks(key, text) else {
+            return self.body(key, text, true, cx);
         };
         let open = self.expanded.contains(group);
-        let key = group.clone();
+        let expand_key = group.clone();
+        let blocks = if open {
+            self.blocks(key, text)
+        } else {
+            folded_blocks
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(t.space.s4))
             .min_w_0()
-            .child(self.body(if open { text } else { &start }, true, cx))
+            .child(self.render_blocks(&blocks, true, cx))
             .child(
                 ui::link(
                     div()
@@ -330,8 +336,8 @@ impl Conversation {
                         .focus_visible(|el| el.underline().text_color(colors().text))
                         .child(if open { "Show less" } else { "Show more" })
                         .on_click(cx.listener(move |conversation, _, _, cx| {
-                            if !conversation.expanded.remove(&key) {
-                                conversation.expanded.insert(key.clone());
+                            if !conversation.expanded.remove(&expand_key) {
+                                conversation.expanded.insert(expand_key.clone());
                             }
                             cx.notify();
                         })),
@@ -507,7 +513,7 @@ impl Conversation {
                             false,
                             cx,
                         );
-                        let body = self.own_body(&group, text, cx);
+                        let body = self.own_body(BodyKey::Stored(id), &group, text, cx);
                         let body = div()
                             .flex()
                             .flex_col()
@@ -534,7 +540,7 @@ impl Conversation {
                         ui::message_reply(
                             group,
                             (who != agent).then_some(who),
-                            self.body(text, false, cx),
+                            self.body(BodyKey::Stored(id), text, false, cx),
                             meta,
                         )
                         .into_any_element()
@@ -573,7 +579,23 @@ impl Conversation {
 
     /// A message's text as Markdown, selectable like a reader's: the person's
     /// in a bubble, an agent's as plain text with more air between lines.
-    pub(super) fn body(&self, text: &str, own: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn body(
+        &self,
+        key: BodyKey,
+        text: &str,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let blocks = self.blocks(key, text);
+        self.render_blocks(&blocks, own, cx)
+    }
+
+    fn render_blocks(
+        &self,
+        blocks: &[markdown::Block],
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let look = markdown::Look {
             style: &t.text.doc_body,
@@ -583,7 +605,7 @@ impl Conversation {
             compact: true,
             quiet_head: false,
         };
-        markdown::render_in(&markdown::authored(text), &look, self, cx).min_w_0()
+        markdown::render_in(blocks, &look, self, cx).min_w_0()
     }
 
     pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -791,7 +813,7 @@ impl Conversation {
                 false,
                 cx,
             );
-            let body = self.own_body(&group, &message.text, cx);
+            let body = self.own_body(BodyKey::Local(index), &group, &message.text, cx);
             let body = div()
                 .flex()
                 .flex_col()

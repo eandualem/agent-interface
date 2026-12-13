@@ -12,7 +12,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     time::Duration,
@@ -385,7 +385,9 @@ pub(super) struct ViewPane {
     reports: reports::State,
     additions: additions::State,
     /// Conversations by provider, author and record, kept while the pane exists.
-    conversations: HashMap<String, Entity<conversation::Conversation>>,
+    /// Each opened record's conversation, LRU-capped to bound memory while
+    /// preserving any conversation with an unsent draft or in-flight message.
+    conversations: conversation::RetainedConversations,
     /// The open record's conversation, for its reader to place.
     conversation: Option<Entity<conversation::Conversation>>,
     /// Whether this pane is visible; its conversations read Backbone only then.
@@ -1077,7 +1079,9 @@ impl ViewPane {
             selection: RefCell::default(),
             reports,
             additions: additions::State::default(),
-            conversations: HashMap::new(),
+            conversations: conversation::RetainedConversations::new(
+                conversation::RETAINED_CONVERSATION_CAP,
+            ),
             conversation: None,
             visible: Rc::new(Cell::new(true)),
             documents: documents::State::default(),
@@ -2698,22 +2702,30 @@ impl ViewPane {
                     item.author_id.as_deref().unwrap_or_default(),
                     agent_interface_roster::feedback::reference(item)
                 );
-                self.conversations
-                    .entry(key)
-                    .or_insert_with(|| {
-                        cx.new(|cx| {
-                            conversation::Conversation::new(
-                                self.agents.clone(),
-                                item.clone(),
-                                connection.clone(),
-                                self.documents.surface.clone(),
-                                self.visible.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    })
-                    .clone()
+                if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
+                    existing
+                } else {
+                    let created = cx.new(|cx| {
+                        conversation::Conversation::new(
+                            self.agents.clone(),
+                            item.clone(),
+                            connection.clone(),
+                            self.documents.surface.clone(),
+                            self.visible.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    let keep = created.clone();
+                    self.conversations.insert(
+                        key,
+                        created.clone(),
+                        None,
+                        |entity| *entity == keep,
+                        cx,
+                    );
+                    created
+                }
             });
         // Bound skill/policy discussions retain the exact displayed artifact revision.
         if self.conversation.is_none()
@@ -2721,23 +2733,25 @@ impl ViewPane {
             && let Some(snapshot) = &bound.snapshot
         {
             let key = bound_snapshot::key(snapshot);
-            self.conversation = Some(
+            let conversation = if let Some(existing) = self.conversations.get(&key, |_| false, cx) {
+                existing
+            } else {
+                let candidates = bound.candidates.to_vec();
+                let created = cx.new(|cx| {
+                    conversation::Conversation::about_snapshot(
+                        snapshot,
+                        candidates,
+                        self.visible.clone(),
+                        window,
+                        cx,
+                    )
+                });
+                let keep = created.clone();
                 self.conversations
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let candidates = bound.candidates.to_vec();
-                        cx.new(|cx| {
-                            conversation::Conversation::about_snapshot(
-                                snapshot,
-                                candidates,
-                                self.visible.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    })
-                    .clone(),
-            );
+                    .insert(key, created.clone(), None, |entity| *entity == keep, cx);
+                created
+            };
+            self.conversation = Some(conversation);
         }
         // Only the shown conversation reads Backbone.
         if previous != self.conversation {
