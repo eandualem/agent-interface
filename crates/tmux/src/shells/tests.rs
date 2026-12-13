@@ -71,8 +71,9 @@ fn ordinary_shell_creation_is_isolated_and_reuses_sessions() {
 args= separator=
 for arg do args="$args$separator$(json "$arg")"; separator=,; done
 environment= separator=
-for name in TMUX TMUX_PANE TMUX_TMPDIR SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_CONFIG_DIRS \
-    XDG_DATA_HOME XDG_DATA_DIRS XDG_CACHE_HOME XDG_STATE_HOME XDG_RUNTIME_DIR FIXTURE_SECRET; do
+for name in TMUX TMUX_PANE TMUX_TMPDIR SSH_AUTH_SOCK AGENT_INTERFACE_CORE_DIR AGENT_INTERFACE_CORE_AGENT \
+    XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS XDG_CACHE_HOME XDG_STATE_HOME \
+    XDG_RUNTIME_DIR FIXTURE_SECRET; do
     if eval "[ \"\${{$name+set}}\" ]"; then eval "value=\$$name"; value=$(json "$value"); else value=null; fi
     environment="$environment$separator\"$name\":$value"; separator=,
 done
@@ -95,6 +96,12 @@ while :; do sleep 60; done
     environment
         .variables
         .insert("SSH_AUTH_SOCK".into(), "fixture socket ' ; value".into());
+    environment
+        .variables
+        .insert("AGENT_INTERFACE_CORE_DIR".into(), "/tmp/custom-core".into());
+    environment
+        .variables
+        .insert("AGENT_INTERFACE_CORE_AGENT".into(), "must-not-pass".into());
     environment
         .variables
         .insert("XDG_CONFIG_HOME".into(), "".into());
@@ -136,6 +143,11 @@ while :; do sleep 60; done
         proof["environment"]["SSH_AUTH_SOCK"],
         "fixture socket ' ; value"
     );
+    assert_eq!(
+        proof["environment"]["AGENT_INTERFACE_CORE_DIR"],
+        "/tmp/custom-core"
+    );
+    assert!(proof["environment"]["AGENT_INTERFACE_CORE_AGENT"].is_null());
     assert_eq!(proof["environment"]["XDG_CONFIG_HOME"], "");
     assert!(proof["environment"]["XDG_DATA_HOME"].is_null());
     assert!(proof["environment"]["FIXTURE_SECRET"].is_null());

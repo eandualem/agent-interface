@@ -15,7 +15,7 @@ An empty leaf starts no shell.
 An ordinary shell that is zsh, bash or fish also defines `claude`, `codex`,
 `opencode` and `agy` as shell functions, loaded after the person's own start-up files from
 `shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
-asks whether to start an Agent Interface Core agent (`agent-interface agent start`) instead of an
+asks whether to start an Agent Interface Core agent (`agent-interface start`) instead of an
 unmanaged session; inside an agent's session (`AGENT_INTERFACE_CORE_AGENT`), from a script
 or pipe, or without the `agent-interface` program, it runs the program as typed. A
 function of the same name from the person's own files is left in place. zsh
@@ -1965,7 +1965,7 @@ build-time advisory exception are described below.
   `new_debug_unreachable` 1.0.6 (MIT). On macOS `phf`, `phf_shared` and
   `phf_generator` 0.13.1 (MIT) are new to the build as well.
 - **`agent-interface-core-release` 0.1.0 (vendored):** Agent Interface Core's release
-  verifier, from agent-interface-core `crates/release` at commit `0294cd55`,
+  verifier, from agent-interface-core `crates/release` at commit `116f1551`,
   MIT. Its sources are unchanged; its manifest writes out the workspace
   fields. It uses `minisign-verify` 0.3.0 (MIT, no dependencies of its own),
   `semver` 1.0.28 and `sha2` 0.11.1 (MIT OR Apache-2.0), pinned exactly to
@@ -2253,7 +2253,7 @@ version's `agent-interface-core-release-manifest` and its minisign signature, an
 these fixed `releases/download/...` URLs, with curl, and makes no API calls.
 Every check is made by the new app binary's `core-install` commands, in
 the `install` crate, through `release`: Agent Interface Core's `agent-interface-core-release`
-crate, vendored from `crates/release` at commit `0294cd55` (MIT) with only
+crate, vendored from `crates/release` at commit `116f1551` (MIT) with only
 its manifest changed.
 
 1. `check` refuses when the build has no release key or an unmanaged

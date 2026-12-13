@@ -866,9 +866,15 @@ if '--write-out' in args:
         old_link.symlink_to(self.destination / "bin/agent-interface")
         self.install(self.package())
         self.assertFalse(old_link.exists() or old_link.is_symlink())
+        # A user-created symlink to the private desktop binary is unmanaged and preserved.
+        old_link.symlink_to(self.desktop_bin)
+        self.install(self.package("0.0.1"))
+        self.assertTrue(old_link.is_symlink())
+        self.assertEqual(os.readlink(old_link), str(self.desktop_bin))
+        old_link.unlink()
         old_link.write_text("#!/bin/sh\necho 'agent-interface 0.5.0'\n")
         old_link.chmod(0o755)
-        self.install(self.package("0.0.1"))
+        self.install(self.package("0.0.2"))
         self.assertEqual(old_link.read_text(), "#!/bin/sh\necho 'agent-interface 0.5.0'\n")
 
 

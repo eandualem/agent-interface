@@ -627,10 +627,14 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
     let found = exists(&program)?;
     match layout {
         Layout::Program => {
+            let owned = marked(places, own)?;
             let Some(metadata) = found else {
+                if !matches!(owned, Some(Some((Layout::Program, _)))) {
+                    check_unmanaged_texts(places)?;
+                }
                 return Ok(None);
             };
-            let Some(Some((Layout::Program, recorded))) = marked(places, own)? else {
+            let Some(Some((Layout::Program, recorded))) = owned else {
                 return Err(Failure::Existing);
             };
             if !metadata.is_file() {
@@ -648,6 +652,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             let placed = exists(&places.launcher_program())?;
             let recorded = match owned {
                 None if found.is_none() && bundle.is_none() && placed.is_none() => {
+                    check_unmanaged_texts(places)?;
                     return Ok(None);
                 }
                 Some(Some((Layout::Launcher, recorded))) => recorded,
@@ -944,7 +949,8 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
     // synced, as one its owner can write but not read, changes nothing.
     let bin = File::open(&places.bin).map_err(Failure::failed)?;
     let (staged, texts) = stage(places, archive, version)?;
-    write_texts(places, &texts)?;
+    let owned = matches!(marked(places, own()?)?, Some(Some((Layout::Program, _))));
+    write_texts(places, &texts, owned)?;
     let first = !places.program().exists();
     write_marker(places, version, Layout::Program)?;
     // The file that ran, from a folder only this account can change.
@@ -1091,7 +1097,8 @@ fn place_bundle(
     // `~/Applications` is looked up by its path again from here on: each
     // step that changes something first checks it is still the folder held.
     unmoved(places, held)?;
-    write_texts(places, &texts)?;
+    let owned = matches!(marked(places, own)?, Some(Some((Layout::Launcher, _))));
+    write_texts(places, &texts, owned)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
     let first =
@@ -1458,12 +1465,30 @@ fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
     Ok(text)
 }
 
+/// Refuses a first installation when unrelated licence files already live in
+/// Core's data folder (`AGENT_INTERFACE_CORE_DIR`), so `write_texts` never
+/// replaces unmanaged files before an ownership marker exists.
+fn check_unmanaged_texts(places: &Places) -> Result<(), Failure> {
+    for name in TEXTS {
+        if exists(&places.share.join(name))?.is_some() {
+            return Err(Failure::Existing);
+        }
+    }
+    Ok(())
+}
+
 /// Puts each of the [`TEXTS`] in Core's data folder, with mode 0644, by a
-/// rename over its earlier copy. Nothing else in the folder is touched.
-fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
+/// rename over its earlier copy when `allow_replace` is true, or atomically
+/// without clobbering existing files on a first installation. Nothing else in
+/// the folder is touched.
+fn write_texts(places: &Places, texts: &Texts, allow_replace: bool) -> Result<(), Failure> {
+    if !allow_replace {
+        check_unmanaged_texts(places)?;
+    }
     create_synced(places, &places.share)?;
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(Failure::failed)?;
+    let mut created = Vec::new();
     for (name, bytes) in TEXTS.iter().zip(texts) {
         let mut file = tempfile::Builder::new()
             .prefix(STAGING)
@@ -1476,8 +1501,22 @@ fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
             })
             .and_then(|()| file.as_file().sync_all())
             .map_err(Failure::failed)?;
-        file.persist(places.share.join(name))
-            .map_err(|error| Failure::failed(error.error))?;
+        let destination = places.share.join(name);
+        if allow_replace {
+            file.persist(&destination)
+                .map_err(|error| Failure::failed(error.error))?;
+        } else if let Err(error) = file.persist_noclobber(&destination) {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(if error.error.kind() == io::ErrorKind::AlreadyExists {
+                Failure::Existing
+            } else {
+                Failure::failed(error.error)
+            });
+        } else {
+            created.push(destination);
+        }
     }
     folder.sync_all().map_err(Failure::failed)
 }

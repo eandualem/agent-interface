@@ -1,5 +1,5 @@
 //! A profile's first agent under the Rust service: `POST /api/agents/start`
-//! on the profile's socket, the request `agent-interface agent start` sends.
+//! on the profile's socket, the request `agent-interface start` sends.
 
 use crate::profiles::{
     AddError, Connection, Error, added, runtime_catalog::Catalog, successful, valid_id,

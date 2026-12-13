@@ -921,7 +921,7 @@ const BASE: &str = "The frame of every agent's brief: it marks where the policie
 
 /// What the Amendments section's note says.
 const AMENDMENTS: &str = "Not policies: each is added after the policies to the brief of every \
-     agent started in one runtime or with one model. Set with core templates amend.";
+     agent started in one runtime or with one model. Set with agent-interface templates amend.";
 
 /// The policy at `at` of `sources` as a reader page, returning to `back`.
 /// Whether it applies is one agent's fact, so only `one_agent` says it.

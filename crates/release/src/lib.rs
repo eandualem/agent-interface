@@ -1,4 +1,4 @@
-//! Verifying a release of Agent Interface Core before it is installed.
+//! Verifying a release of Core before it is installed.
 //!
 //! A release is published with a manifest, which names its version and,
 //! for each target, the artifact's file name and SHA-256 digest, and a
@@ -26,9 +26,9 @@
 //!
 //! ```text
 //! agent-interface-core-release-manifest 1
-//! version 0.5.0
-//! artifact aarch64-apple-darwin agent-interface-core-0.5.0-aarch64-apple-darwin.tar.gz <digest>
-//! artifact x86_64-unknown-linux-gnu agent-interface-core-0.5.0-x86_64-unknown-linux-gnu.tar.gz <digest>
+//! version 0.2.0
+//! artifact aarch64-apple-darwin agent-interface-core-0.2.0-aarch64-apple-darwin.tar.gz <digest>
+//! artifact x86_64-unknown-linux-gnu agent-interface-core-0.2.0-x86_64-unknown-linux-gnu.tar.gz <digest>
 //! ```
 //!
 //! The first line names the format and its version. Exactly one `version`

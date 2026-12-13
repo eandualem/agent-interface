@@ -1128,3 +1128,38 @@ fn a_program_folder_others_can_write_is_refused() {
     }
     assert!(fixture.applications().is_empty());
 }
+
+#[test]
+fn first_install_refuses_unmanaged_licence_files_in_core_dir() {
+    for target in [TARGET, APPLE] {
+        for name in TEXTS {
+            let fixture = Fixture::new();
+            make_dir(&fixture.places.share).unwrap();
+            let existing = fixture.places.share.join(name);
+            fs::write(&existing, b"unrelated project licence").unwrap();
+            let release = if target == TARGET {
+                fixture.release("0.2.0", &good(&program("0.2.0")))
+            } else {
+                fixture.launcher_release("0.2.0", &program("0.2.0"))
+            };
+            for command in [
+                check(target),
+                manifest_only(&release),
+                verify_only(&release),
+                release,
+            ] {
+                assert_eq!(
+                    fixture.run(&command),
+                    Err(Failure::Existing),
+                    "{target} {name}"
+                );
+            }
+            assert_eq!(
+                fs::read(&existing).unwrap(),
+                b"unrelated project licence",
+                "{target} {name}"
+            );
+            assert!(!fixture.places.marker().exists(), "{target} {name}");
+        }
+    }
+}

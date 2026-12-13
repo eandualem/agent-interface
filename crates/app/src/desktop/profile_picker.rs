@@ -526,10 +526,8 @@ pub(super) fn message(error: &Error) -> SharedString {
             .into();
         }
         Error::Profile(ProfileError::Earlier) => {
-            "This computer has the earlier Agent Interface Core, which Agent Interface 0.3.0 \
-             installed and this app can\u{2019}t work with. Remove it and run the install \
-             command again, as the install guide\u{2019}s Upgrading from Agent Interface 0.3.0 \
-             says."
+            "This computer has an older, unsupported installation of Agent Interface Core. \
+             Remove it and run the installer again to install a supported version."
         }
         Error::Profile(ProfileError::VersionUnknown) => {
             "This profile\u{2019}s Agent Interface Core didn\u{2019}t report a version this app can \

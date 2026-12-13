@@ -209,7 +209,7 @@ once `guard-status.json` exists, the load (on Linux, run `stress guard` and
 
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
-./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
+./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface-desktop --commit "$(git rev-parse HEAD)" &
 launch=$!
 # Give up after a minute, or at once if the supervisor has already exited.
 for _ in $(seq 300); do

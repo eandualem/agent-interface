@@ -19,6 +19,7 @@ use uzers::os::unix::UserExt;
 
 const CONTEXT: &[&str] = &[
     "SSH_AUTH_SOCK",
+    "AGENT_INTERFACE_CORE_DIR",
     "XDG_CONFIG_HOME",
     "XDG_CONFIG_DIRS",
     "XDG_DATA_HOME",

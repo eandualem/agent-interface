@@ -12,7 +12,7 @@
       },
       {
         "code": "destination_outdated",
-        "message": "desktop runs a version of Agent Interface Core too old to check a start there: update it first"
+        "message": "desktop runs a version of Core too old to check a start there: update it first"
       }
     ],
     "not_checked": []

@@ -5,6 +5,6 @@
   "service": "user",
   "join": {
     "by": "code",
-    "code": "bbj1-placeholder"
+    "code": "join-code-placeholder"
   }
 }

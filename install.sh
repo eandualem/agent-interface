@@ -431,8 +431,7 @@ drop_owned_gui_link() {
     old_link=$HOME/.local/bin/agent-interface
     if [ -L "$old_link" ]; then
         link_target=$(readlink "$old_link" 2>/dev/null || true)
-        if [ "$link_target" = "$destination/bin/agent-interface" ] ||
-            [ "$link_target" = "$destination/bin/agent-interface-desktop" ]; then
+        if [ "$link_target" = "$destination/bin/agent-interface" ]; then
             rm -f "$old_link"
         fi
     fi

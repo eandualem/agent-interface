@@ -72,13 +72,18 @@ impl Probe {
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let (fallback, path_env) = path_lookup(&path_env, home.as_deref());
+        let self_exe = current_exe_canonical();
+        // Drop a login-shell `agent-interface` hit that resolves to this desktop
+        // binary itself so `path_lookup` can supply a valid Core CLI later on PATH.
+        found.retain(|(name, path)| {
+            *name != "agent-interface" || not_self(path, self_exe.as_deref())
+        });
+        let (fallback, path_env) = path_lookup(&path_env, home.as_deref(), self_exe.as_deref());
         for (name, path) in fallback {
             if !found.iter().any(|(existing, _)| *existing == name) {
                 found.push((name, path));
             }
         }
-        let self_exe = current_exe_canonical();
         // Prefer the managed Core CLI and never resolve the desktop binary itself.
         let cli = resolve_core_cli(home.as_deref(), &found, self_exe.as_deref());
         found.retain(|(name, _)| *name != "agent-interface");
@@ -271,8 +276,11 @@ fn parse(output: &str) -> Vec<(&'static str, PathBuf)> {
 /// Keep the shell's precedence, but also find tools installed while the app
 /// was open. Some login profiles do not source the installer's shell rc file.
 /// Use this same PATH for provider discovery and the submitted setup request.
-fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathBuf)>, String) {
-    use std::os::unix::fs::PermissionsExt;
+fn path_lookup(
+    path_env: &str,
+    home: Option<&Path>,
+    self_exe: Option<&Path>,
+) -> (Vec<(&'static str, PathBuf)>, String) {
     let mut directories: Vec<PathBuf> = std::env::split_paths(path_env).collect();
     let mut extra = Vec::new();
     if let Some(home) = home {
@@ -301,8 +309,8 @@ fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathB
                 .iter()
                 .map(|directory| directory.join(command))
                 .find(|path| {
-                    path.metadata()
-                        .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+                    is_executable_file(path)
+                        && (*command != "agent-interface" || not_self(path, self_exe))
                 })
                 .map(|path| (*command, path))
         })
@@ -410,7 +418,7 @@ pub fn login_path() -> String {
         .map(|(_, path_env)| path_env)
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    path_lookup(&path_env, home.as_deref()).1
+    path_lookup(&path_env, home.as_deref(), None).1
 }
 
 /// Resolve only the provider executable; never probe ambient provider content.
@@ -418,9 +426,9 @@ pub(in crate::desktop) fn profile_client() -> Option<crate::profiles::Client> {
     let (mut found, path_env) =
         shell_lookup().unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let (fallback, path_env) = path_lookup(&path_env, home.as_deref());
-    found.extend(fallback);
     let self_exe = current_exe_canonical();
+    let (fallback, path_env) = path_lookup(&path_env, home.as_deref(), self_exe.as_deref());
+    found.extend(fallback);
     let executable = resolve_core_cli(home.as_deref(), &found, self_exe.as_deref())?;
     crate::profiles::Client::new(executable, path_env.into()).ok()
 }
@@ -475,6 +483,37 @@ mod tests {
         assert_eq!(
             resolve_core_cli(None, &discovered, Some(&other_canon)),
             None
+        );
+    }
+
+    #[test]
+    fn path_lookup_skips_desktop_symlink_and_finds_later_core_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let desktop_bin = root.path().join("app/agent-interface-desktop");
+        let first_dir = root.path().join("first");
+        let second_dir = root.path().join("second");
+        std::fs::create_dir_all(desktop_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&first_dir).unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        std::fs::write(&desktop_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&desktop_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let self_link = first_dir.join("agent-interface");
+        std::os::unix::fs::symlink(&desktop_bin, &self_link).unwrap();
+        let core_cli = second_dir.join("agent-interface");
+        std::fs::write(&core_cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&core_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let self_canon = std::fs::canonicalize(&desktop_bin).unwrap();
+        let path_env = format!("{}:{}", first_dir.display(), second_dir.display());
+        let (found, _) = path_lookup(&path_env, None, Some(&self_canon));
+        let cli = found
+            .iter()
+            .find(|(name, _)| *name == "agent-interface")
+            .map(|(_, path)| path.clone());
+        assert_eq!(cli, Some(core_cli.clone()));
+        assert_eq!(
+            resolve_core_cli(None, &found, Some(&self_canon)),
+            Some(core_cli)
         );
     }
 }

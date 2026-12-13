@@ -566,7 +566,7 @@ In a zsh, bash or fish terminal of a workspace without a profile, typing
 `claude`, `codex`, `opencode` or `agy` first asks
 whether to start an Agent Interface Core agent instead, since a session started by hand has
 no Agent Interface Core skills, policies or messaging. Press Enter (or Y) and give the
-agent a name, by default the folder's, to start it with `agent-interface agent start`
+agent a name, by default the folder's, to start it with `agent-interface start`
 in that folder; it starts in the background, without the arguments you typed,
 and appears among the agents. Answer n to run the program as typed. Shells
 started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Interface Core are
@@ -579,9 +579,9 @@ shells when the app has previously registered the library. A copy can use its
 own server. For a move between volumes or one made before registration,
 close the app and identify the intended destination and the former absolute
 folder path. With the standard Linux installation, run
-`"$HOME/.local/bin/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+`"$HOME/.local/lib/agent-interface/bin/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 With the standard macOS installation, run
-`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface-desktop" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 Reopen the destination library to reach its existing sessions. If you moved
 the library to a different path and already started separate shells there,
 exit them before recovering the original server.

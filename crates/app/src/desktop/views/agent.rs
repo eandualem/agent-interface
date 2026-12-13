@@ -1177,7 +1177,7 @@ pub(super) fn connections(agent: &Agent) -> AnyElement {
             .subscriptions
             .first()
             .map(|s| format!("Priority {}.", s.priority))
-            .unwrap_or_else(|| "Added with core agent subscribe.".into()),
+            .unwrap_or_else(|| "Added with agent-interface subscribe.".into()),
     );
     list("agent-connections")
         .px(px(t.space.s18))
