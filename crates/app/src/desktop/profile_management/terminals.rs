@@ -121,7 +121,7 @@ impl Section {
     }
 
     /// Close the field, unless a save from it is under way.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -209,7 +209,7 @@ impl Render for Section {
             .gap(px(t.space.s8))
             .child(ui::group_title(
                 "Terminals",
-                "Where the profile\u{2019}s work lives, and where a new terminal starts.",
+                "Where the profile\u{2019}s work lives, and where a new terminal starts. A split keeps the folder of the pane it splits.",
             ));
         let (root, folder) = match &self.read {
             Read::Loading => return body.child(ui::group_note("Reading where terminals start…")),
@@ -243,7 +243,7 @@ impl Render for Section {
         // machine, and an older Core in the home folder everywhere.
         let starts = match (root.mode, folder) {
             (_, Folder::Unsupported) | (Mode::Unknown, _) => None,
-            (Mode::Dedicated, _) => Some(
+            (Mode::Dedicated, Folder::Set(_)) => Some(
                 row()
                     .child(meta(
                         "New terminals start in the workspace root on its machine, and in your home folder on others or while the root is missing."
@@ -251,7 +251,7 @@ impl Render for Section {
                     ))
                     .into_any_element(),
             ),
-            (Mode::Flexible, Folder::Unreadable) => Some(
+            (_, Folder::Unreadable) => Some(
                 row()
                     .child(meta(
                         "Agent Interface Core didn\u{2019}t say where new terminals start.".into(),

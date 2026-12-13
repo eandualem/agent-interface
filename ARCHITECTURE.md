@@ -3142,7 +3142,8 @@ path's form when it is saved (absolute or `~/`); a folder missing on a machine
 falls back to the home folder there, which the section says. A Core without
 the setting answers 404: it starts every terminal in the home folder, so the
 section shows the root and makes no claim about where terminals start. A new profile terminal asks Core for its shell with no folder, so Core's
-order applies; the pane header shows where it started.
+order applies; a split passes its pane's folder, which wins, so the section
+says so. The pane header shows where each started.
 
 ### Adding a machine
 

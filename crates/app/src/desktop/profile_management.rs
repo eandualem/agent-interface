@@ -1128,15 +1128,18 @@ impl Render for Management {
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
-                // An open folder field takes Escape to close itself.
-                let folder_open = pane
-                    .terminals
-                    .as_ref()
-                    .is_some_and(|section| section.read(cx).editing());
-                if event.keystroke.key == "escape" && pane.choices.is_none() && !folder_open {
-                    pane.back(cx);
-                    cx.stop_propagation();
+                if event.keystroke.key != "escape" || pane.choices.is_some() {
+                    return;
                 }
+                // Escape closes an open folder field, focused or not, before
+                // it leaves the page.
+                match pane.terminals.clone() {
+                    Some(section) if section.read(cx).editing() => {
+                        section.update(cx, |section, cx| section.close(cx))
+                    }
+                    _ => pane.back(cx),
+                }
+                cx.stop_propagation();
             }))
             .child(body)
     }

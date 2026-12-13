@@ -288,7 +288,8 @@ in**, **Check** where supported (on macOS it may ask for keychain access), and *
 shell** for signing in manually), **Terminals** (the profile's workspace
 root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
-agent folder in your home folder, or your home folder), **Secrets**
+agent folder in your home folder, or your home folder; a split keeps the
+folder of the pane it splits), **Secrets**
 (`GITHUB_TOKEN` and custom secrets, whose values are never shown back),
 **Machines**, and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
