@@ -1443,4 +1443,32 @@ fn fresh_install_creates_core_root_with_0700_and_refuses_loose_existing_mode() {
         fs::set_permissions(&managed.places.share, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(managed.run(&upgrade), Ok("0.3.0\n".to_owned()));
     }
+
+    // An unmanaged executable collision in ~/.local/bin must still report
+    // Failure::Existing even when an existing Core directory has mode 0600.
+    for target in [TARGET, APPLE] {
+        let unmanaged = Fixture::new();
+        make_dir(&unmanaged.places.bin).unwrap();
+        fs::write(unmanaged.places.program(), b"unmanaged").unwrap();
+        fs::create_dir_all(&unmanaged.places.share).unwrap();
+        fs::set_permissions(&unmanaged.places.share, fs::Permissions::from_mode(0o600)).unwrap();
+        let release = if target == TARGET {
+            unmanaged.release("0.2.0", &good(&program("0.2.0")))
+        } else {
+            unmanaged.launcher_release("0.2.0", &program("0.2.0"))
+        };
+        for command in [check(target), verify_only(&release)] {
+            assert_eq!(
+                unmanaged.run(&command),
+                Err(Failure::Existing),
+                "{target}: unmanaged executable must take precedence over 0600 Core dir"
+            );
+        }
+        assert_eq!(
+            unmanaged.run(&release),
+            Err(Failure::Existing),
+            "{target}: unmanaged executable must take precedence over 0600 Core dir"
+        );
+        fs::set_permissions(&unmanaged.places.share, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
