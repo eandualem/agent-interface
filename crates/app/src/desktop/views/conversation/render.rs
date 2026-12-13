@@ -150,6 +150,7 @@ impl Conversation {
         };
         let button = div()
             .id("conversation-open")
+            .debug_selector(|| "conversation-open".into())
             .role(gpui::accesskit::Role::Button)
             .aria_label(label)
             .aria_expanded(self.open)

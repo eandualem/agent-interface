@@ -204,14 +204,21 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     configure_menu(cx);
                 }
                 let first = directory.is_none() && onboarding::first_run(&preferences);
+                let core_upgrade =
+                    directory.is_none() && onboarding::needs_core_setup(&preferences);
                 let result = open_browser(directory, source, cx);
-                if first
-                    && result.is_ok()
+                if result.is_ok()
                     && let Some(handle) = browser_window(cx)
                 {
-                    let _ = handle.update(cx, |browser, window, cx| {
-                        browser.start_onboarding(window, cx)
-                    });
+                    if first {
+                        let _ = handle.update(cx, |browser, window, cx| {
+                            browser.start_onboarding(window, cx)
+                        });
+                    } else if core_upgrade {
+                        let _ = handle.update(cx, |browser, window, cx| {
+                            browser.check_core_upgrade_setup(window, cx)
+                        });
+                    }
                 }
                 if let Err(error) = result {
                     *opened.borrow_mut() = Some(format!("cannot open window: {error}"));

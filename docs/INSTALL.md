@@ -313,6 +313,15 @@ and `${XDG_CONFIG_HOME:-~/.config}/agent-interface` on macOS and Linux alike, ar
 preserved. It refuses to overwrite an installation it does not recognize; move
 that installation yourself if you want to replace it.
 
+When updating from `0.4.x` to `0.5.0`, the installer places Agent Interface Core
+under its new data folder (`${XDG_DATA_HOME:-~/.local/share}/agent-interface-core`
+or `$AGENT_INTERFACE_CORE_DIR`) without stopping or modifying an earlier service.
+On first launch after updating, if Agent Interface Core is not already running,
+Agent Interface preserves your layouts and settings and opens setup so you can
+initialize Agent Interface Core's service and create or adopt a profile (or choose
+**Continue with terminals** and select **Set up Agent Interface Core** later in
+**Settings → Profiles**).
+
 ### Migrating an earlier tmux-workspaces library
 
 If your library still lives in the earlier tmux-workspaces folder, start Agent

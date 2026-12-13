@@ -122,6 +122,38 @@ impl Client {
         }
     }
 
+    /// Stable digest identifying the Agent Interface Core data root targeted
+    /// by this captured environment (`AGENT_INTERFACE_CORE_DIR`, else
+    /// `XDG_DATA_HOME/agent-interface-core`, else `HOME/.local/share/agent-interface-core`).
+    /// Used to bind durable lifecycle recovery records to the original Core
+    /// installation without storing raw environment paths in checkpoints.
+    pub(crate) fn core_installation_id(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::ffi::OsStrExt;
+        let abs = |name: &str| {
+            self.environment
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| PathBuf::from(value))
+                .filter(|path| path.is_absolute())
+        };
+        let core_dir = abs("AGENT_INTERFACE_CORE_DIR")
+            .or_else(|| abs("XDG_DATA_HOME").map(|dir| dir.join("agent-interface-core")))
+            .or_else(|| abs("HOME").map(|dir| dir.join(".local/share/agent-interface-core")))?;
+        let canonical = canonicalize_best_effort(&core_dir);
+        let mut digest = Sha256::new();
+        digest.update(b"agent-interface-core\0");
+        digest.update(canonical.as_os_str().as_bytes());
+        Some(
+            digest
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
+    }
+
     /// Every invocation uses the executable, effective environment and directory
     /// captured together, including delayed retries and read-only discovery.
     fn command(&self) -> Command {
@@ -372,6 +404,39 @@ impl Drop for Invocation {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+}
+
+fn canonicalize_best_effort(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut cursor = normalized.as_path();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(cursor) {
+            let mut full = resolved;
+            for part in tail.into_iter().rev() {
+                full.push(part);
+            }
+            return full;
+        }
+        let Some(name) = cursor.file_name() else {
+            return normalized;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return normalized;
+        };
+        cursor = parent;
     }
 }
 

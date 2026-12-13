@@ -234,6 +234,9 @@ pub(super) struct Conversation {
     messages: Vec<Message>,
     /// Retains the reader's position; new replies follow only at the bottom.
     scroll: ScrollHandle,
+    /// Explicit view focus to return to when this conversation's toggle sits
+    /// outside the owning view's focus scope (e.g. elevated Sheet header).
+    default_return_focus: Option<FocusHandle>,
     return_focus: Option<FocusHandle>,
     /// The conversation Core keeps, for a record that has one.
     stored: Option<Stored>,
@@ -924,6 +927,13 @@ impl Conversation {
         names
     }
 
+    /// Pin the focus handle restored when this conversation closes (used when
+    /// the elevated Chat toggle sits outside the owning view's focus scope).
+    pub fn with_return_focus(mut self, focus: FocusHandle) -> Self {
+        self.default_return_focus = Some(focus);
+        self
+    }
+
     /// A conversation whose owning view delivers each message, in a pane
     /// that can be seen while `visible`.
     pub fn delivered_by_owner(
@@ -998,6 +1008,7 @@ impl Conversation {
             toggle_requested: false,
             messages: Vec::new(),
             scroll: ScrollHandle::new(),
+            default_return_focus: None,
             return_focus: None,
             stored: None,
             active: false,
@@ -1699,7 +1710,10 @@ impl Conversation {
         if self.open {
             self.close(window, cx);
         } else {
-            self.return_focus = window.focused(cx);
+            self.return_focus = self
+                .default_return_focus
+                .clone()
+                .or_else(|| window.focused(cx));
             self.open = true;
             if let Some(stored) = &mut self.stored {
                 stored.divider = stored
@@ -1775,10 +1789,16 @@ impl Conversation {
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
         }
-        // Closed from its reader's toolbar, the keys stay where they are.
+        // Closed from its reader's toolbar, the keys stay where they are unless
+        // an explicit view return focus is pinned for an elevated header control.
         let inside = self.has_focus(window, cx) || self.viewer_focus.is_focused(window);
-        match self.return_focus.take() {
-            Some(focus) if inside => window.focus(&focus, cx),
+        let pinned = self.default_return_focus.is_some();
+        let target = self
+            .return_focus
+            .take()
+            .or_else(|| self.default_return_focus.clone());
+        match target {
+            Some(focus) if inside || pinned => window.focus(&focus, cx),
             // Blurred, the window would take no shortcut until a click.
             None if inside => window.dispatch_action(Box::new(crate::desktop::GiveKeysBack), cx),
             _ => {}

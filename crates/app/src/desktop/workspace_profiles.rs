@@ -1140,9 +1140,48 @@ impl Browser {
     /// Show first run over this window: the scene, what this computer needs,
     /// then the first profile and its guide.
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
         let directory = self.directory.clone();
         let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
         self.attach_onboarding(onboarding, window, cx);
+    }
+
+    /// For an existing user upgrading from a pre-0.5.0 release, check in the
+    /// background whether Agent Interface Core is already running; if the Core
+    /// CLI is installed but not yet initialized, open the Core setup flow while
+    /// preserving all existing preferences and workspace layouts.
+    pub(super) fn check_core_upgrade_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        cx.spawn(async move |browser, cx| {
+            let probe = cx
+                .background_executor()
+                .spawn(async { super::onboarding::probe::Probe::run() })
+                .await;
+            match super::onboarding::core_upgrade_action(&probe) {
+                super::onboarding::CoreUpgradeAction::AlreadyRunning => {
+                    super::onboarding::mark_core_ready();
+                }
+                super::onboarding::CoreUpgradeAction::StartSetup => {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = browser.update(cx, |browser, cx| {
+                            if browser.onboarding.is_none() {
+                                let directory = browser.directory.clone();
+                                let onboarding = cx.new(|cx| {
+                                    super::onboarding::Onboarding::new_from_probe(
+                                        directory, probe, window, cx,
+                                    )
+                                });
+                                browser.attach_onboarding(onboarding, window, cx);
+                            }
+                        });
+                    });
+                }
+                super::onboarding::CoreUpgradeAction::Skip => {}
+            }
+        })
+        .detach();
     }
 
     #[cfg(test)]

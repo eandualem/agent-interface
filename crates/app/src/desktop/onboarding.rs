@@ -46,6 +46,42 @@ pub fn first_run(preferences: &Settings) -> bool {
     !preferences.setup_done
 }
 
+/// Whether an existing user upgraded from a pre-0.5.0 release (`setup_done` is
+/// already true, but Agent Interface Core setup has not yet completed or been
+/// verified running).
+pub fn needs_core_setup(preferences: &Settings) -> bool {
+    preferences.setup_done && !preferences.setup_core
+}
+
+/// What a pre-0.5.0 upgrade check should do once [`Probe::run`] finishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CoreUpgradeAction {
+    /// Agent Interface Core is already serving a profile: record completion silently.
+    AlreadyRunning,
+    /// Agent Interface Core CLI is installed but not yet initialized/serving: open setup.
+    StartSetup,
+    /// No Core CLI installed (e.g. terminal-only or `--archive` install): leave workspace alone.
+    Skip,
+}
+
+pub(super) fn core_upgrade_action(probe: &Probe) -> CoreUpgradeAction {
+    if probe.core == Core::Running {
+        CoreUpgradeAction::AlreadyRunning
+    } else if probe.path("agent-interface").is_some() {
+        CoreUpgradeAction::StartSetup
+    } else {
+        CoreUpgradeAction::Skip
+    }
+}
+
+/// Record that Agent Interface Core is already running for an upgraded user,
+/// preserving all existing preferences and layouts.
+pub(super) fn mark_core_ready() {
+    remember(|settings| {
+        settings.setup_core = true;
+    });
+}
+
 /// The window is drawn by a software renderer, such as lavapipe on WSL.
 static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -184,7 +220,11 @@ enum Stage {
 /// Which stage first run opens on: the opening scene only on a fresh first
 /// run without reduced motion.
 fn opening_stage(preferences: &Settings, reduce_motion: impl FnOnce() -> bool) -> Stage {
-    if !preferences.intro_seen && preferences.setup_profile.is_none() && !reduce_motion() {
+    if !preferences.intro_seen
+        && !preferences.setup_done
+        && preferences.setup_profile.is_none()
+        && !reduce_motion()
+    {
         Stage::Scene
     } else {
         Stage::Needs
@@ -326,6 +366,26 @@ impl Onboarding {
         view
     }
 
+    /// Open onboarding with a pre-computed [`Probe`] (for example after an
+    /// upgrade check found an installed but uninitialized Agent Interface Core).
+    pub fn new_from_probe(
+        directory: Option<PathBuf>,
+        probe: Probe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let preferences = Settings::current();
+        let stage = opening_stage(&preferences, reduce_motion);
+        if stage != Stage::Scene {
+            remember(|settings| settings.intro_seen = true);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self::build(&preferences, stage, directory, focus);
+        view.apply_probe(probe, cx);
+        view
+    }
+
     #[cfg(test)]
     fn for_test(preferences: &Settings, reduce_motion: bool, cx: &mut Context<Self>) -> Self {
         let stage = opening_stage(preferences, || reduce_motion);
@@ -423,6 +483,7 @@ impl Onboarding {
         }
         remember(|settings| {
             settings.setup_done = true;
+            settings.setup_core = true;
             settings.setup_profile = None;
             settings.setup_identity = None;
         });
@@ -1450,10 +1511,65 @@ mod tests {
     fn only_completed_setup_skips_onboarding() {
         let mut preferences = Settings::parse("theme = \"light\"\nfont_size = 14\n");
         assert!(first_run(&preferences));
+        assert!(!needs_core_setup(&preferences));
         preferences.intro_seen = true;
         assert!(first_run(&preferences));
-        preferences.setup_done = true;
+        assert!(!needs_core_setup(&preferences));
+        // Pre-0.5.0 settings file: done = true without core = true triggers Core upgrade check.
+        preferences = Settings::parse("[setup]\nintro_seen = true\ndone = true\n");
         assert!(!first_run(&preferences));
+        assert!(needs_core_setup(&preferences));
+        // Opening stage skips the intro animation for an upgraded user.
+        assert_eq!(
+            opening_stage(&preferences, || panic!("reduce_motion must not be queried")),
+            Stage::Needs
+        );
+        preferences.setup_core = true;
+        assert!(!needs_core_setup(&preferences));
+    }
+
+    #[test]
+    fn core_upgrade_action_distinguishes_running_uninitialized_and_absent_core() {
+        let running = Probe::for_test(
+            "/usr/bin",
+            vec![(
+                "agent-interface",
+                PathBuf::from("/usr/local/bin/agent-interface"),
+            )],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::Running,
+        );
+        assert_eq!(
+            core_upgrade_action(&running),
+            CoreUpgradeAction::AlreadyRunning
+        );
+
+        for unready in [
+            Core::NotSetUp,
+            Core::ListUnavailable,
+            Core::Unreachable("not answering"),
+            Core::Failed("stopped".into()),
+            Core::Outdated("old".into()),
+        ] {
+            let probe = Probe::for_test(
+                "/usr/bin",
+                vec![(
+                    "agent-interface",
+                    PathBuf::from("/usr/local/bin/agent-interface"),
+                )],
+                Some(PathBuf::from("/usr/bin/tmux")),
+                unready,
+            );
+            assert_eq!(core_upgrade_action(&probe), CoreUpgradeAction::StartSetup);
+        }
+
+        let absent = Probe::for_test(
+            "/usr/bin",
+            vec![("git", PathBuf::from("/usr/bin/git"))],
+            Some(PathBuf::from("/usr/bin/tmux")),
+            Core::NotSetUp,
+        );
+        assert_eq!(core_upgrade_action(&absent), CoreUpgradeAction::Skip);
     }
 
     #[gpui::test]

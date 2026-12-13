@@ -523,24 +523,32 @@ impl Management {
         });
         self.observe_operation(ticket, work, cx);
     }
-    /// Forget the open record when it can't be read; nothing is sent.
+    /// Forget the open record when it can't be read or belongs to an earlier
+    /// installation; nothing is sent.
     fn forget(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
         if self.busy || !self.ticket.accepts(expected) {
             return;
         }
-        let Page::Operation { key, .. } = &self.page else {
+        let Page::Operation { key, snapshot } = &self.page else {
             return;
         };
         let Some(controller) = self.controller.clone() else {
             return;
         };
         let key = key.clone();
+        let historical_revision = snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.historical)
+            .map(|snapshot| snapshot.revision);
         self.busy = true;
         self.error = None;
         let ticket = self.ticket.begin();
-        let work = cx
-            .background_executor()
-            .spawn(async move { controller.forget_unreadable(&key) });
+        let work = cx.background_executor().spawn(async move {
+            match historical_revision {
+                Some(revision) => controller.forget_historical(&key, revision),
+                None => controller.forget_unreadable(&key),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |pane, cx| {
@@ -649,7 +657,8 @@ impl Command {
             return true;
         }
         snapshot.is_some_and(|snapshot| {
-            snapshot.terminal.is_none()
+            !snapshot.historical
+                && snapshot.terminal.is_none()
                 && match self {
                     Self::Read => true,
                     Self::Submit => snapshot.phase == Phase::Prepared,
@@ -759,6 +768,9 @@ fn scoped_record(
     Ok(saved)
 }
 fn status(snapshot: &Snapshot) -> &'static str {
+    if snapshot.historical && snapshot.terminal.is_none() {
+        return "Saved in an earlier installation";
+    }
     match snapshot.terminal.as_ref().map(|receipt| receipt.status) {
         Some(Status::Succeeded) => "Succeeded",
         Some(Status::Failed) => "Failed",
@@ -801,6 +813,9 @@ fn message(error: controller::Error) -> &'static str {
             "This saved request could not be read. Forget it to continue."
         }
         WrongPhase | Completed => "The operation changed. Reload its saved state.",
+        Historical => {
+            "This saved request came from an earlier installation and cannot be sent again here. Forget it when you no longer need the record."
+        }
         Client(_) => {
             "The service's answer could not be confirmed. Keep this request and try the same request again."
         }
@@ -965,9 +980,14 @@ impl Render for Management {
                 }
             }
             Page::Operation { snapshot, .. } => {
+                let historical = snapshot.as_ref().is_some_and(|s| s.historical);
                 body = body.child(ui::group_title(
                     snapshot.as_ref().map_or("Request", |_| "Create profile"),
-                    "Leaving stops waiting for it. Try the same request again to finish it.",
+                    if historical {
+                        "Saved in an earlier installation. It cannot be sent again here; forget it when you no longer need the record."
+                    } else {
+                        "Leaving stops waiting for it. Try the same request again to finish it."
+                    },
                 ));
                 if let Some(snapshot) = snapshot {
                     body = body
@@ -992,8 +1012,9 @@ impl Render for Management {
                             );
                         }
                     }
-                    // A record that can't be read can only be forgotten.
-                    if snapshot.is_none() && self.error.is_some_and(unreadable) {
+                    // A record that can't be read or belongs to an earlier
+                    // installation can be forgotten without running a command.
+                    if historical || (snapshot.is_none() && self.error.is_some_and(unreadable)) {
                         let ticket = ticket.clone();
                         row = row.child(
                             ui::button(

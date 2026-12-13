@@ -1608,6 +1608,11 @@ fn recover(
             None,
             "The saved request for this profile can't be read. Forget it to make the profile again.",
         )),
+        Ok(snapshot) if snapshot.historical => Err((
+            Stalled::Failed,
+            None,
+            "That saved request came from an earlier installation and cannot be retried here. Try again to make the profile.",
+        )),
         Ok(snapshot) => match (snapshot.terminal, snapshot.phase) {
             (Some(receipt), _) => Ok(receipt),
             (None, Phase::Prepared) => controller.submit(key, alive),
@@ -2057,6 +2062,7 @@ exit 2
             root.to_path_buf(),
             vec![
                 ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), root.as_os_str().to_os_string()),
                 ("ARGS_FILE".into(), root.join("args.log").into_os_string()),
                 ("CREATE_FILE".into(), create_file.into_os_string()),
                 ("SHOW_FILE".into(), show_file.into_os_string()),
