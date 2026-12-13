@@ -540,6 +540,46 @@ impl Interactions {
         }
     }
 
+    /// Whether any open or cached conversation holds unfinished state (an
+    /// unsent draft, unconfirmed send/redelivery, or pane-local messages).
+    pub(super) fn has_retained_conversations(&self, cx: &gpui::App) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.read(cx).keep_for_eviction(cx))
+            || self
+                .conversations
+                .values()
+                .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_draft_for_test(
+        &mut self,
+        id: &str,
+        draft: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_reference(
+            agent_interface_roster::conversations::Kind::Interaction,
+            id.to_owned(),
+            window,
+            cx,
+        );
+        if let Some(conversation) = self.conversation.clone() {
+            conversation.update(cx, |conversation, cx| {
+                conversation.set_draft_for_test(draft, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn draft_for_test(&self, cx: &gpui::App) -> Option<String> {
+        self.conversation
+            .as_ref()
+            .map(|conversation| conversation.read(cx).draft(cx).to_owned())
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         let leaving = !shown && self.shown;

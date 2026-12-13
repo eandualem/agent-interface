@@ -1260,12 +1260,35 @@ fn permissions(permissions: &[Permission], granted: bool) -> Div {
 /// confirmed (`confirming` says whether a change is being sent).
 fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHub>) -> Vec<Div> {
     let (t, c) = (tokens(), colors());
-    if setup.installations.is_empty() {
-        return Vec::new();
+    let Some(installations) = setup.installations.as_deref() else {
+        return if confirming.is_some() {
+            vec![section(
+                "INSTALLATIONS",
+                None,
+                card().child(row(true).child(meta(
+                    "The App's installations couldn't be read, so confirmation is unavailable.",
+                ))),
+            )]
+        } else {
+            Vec::new()
+        };
+    };
+    if installations.is_empty() {
+        return if confirming.is_some() {
+            vec![section(
+                "INSTALLATIONS",
+                None,
+                card().child(row(true).child(meta(
+                    "No installations were returned, so confirmation is unavailable.",
+                ))),
+            )]
+        } else {
+            Vec::new()
+        };
     }
     let revision = setup.preview.as_ref().map(|preview| preview.revision);
     let mut lines = card();
-    for (index, installation) in setup.installations.iter().enumerate() {
+    for (index, installation) in installations.iter().enumerate() {
         let shown = installation
             .repositories
             .iter()
@@ -1372,8 +1395,7 @@ fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHu
         parts.push(section("REPOSITORIES CHECKED", None, checks));
     }
     if setup.state == SetupState::Connected
-        && let Some(installation) = setup
-            .installations
+        && let Some(installation) = installations
             .iter()
             .find(|installation| installation.selected)
             .filter(|installation| !installation.permissions.is_empty())

@@ -101,7 +101,7 @@ fn every_attempt_fixture_reads_with_its_state() {
     }))
     .unwrap();
     assert_eq!(many.uncovered_repositories, gaps);
-    let installation = &choosing.installations[0];
+    let installation = &choosing.installations.as_deref().unwrap()[0];
     assert_eq!(installation.reference, "install-1");
     assert!(!installation.selected);
     assert_eq!(choosing.repository_checks[0].covered, Covered::Covered);
@@ -117,6 +117,8 @@ fn every_attempt_fixture_reads_with_its_state() {
     assert_eq!(
         suspended
             .installations
+            .as_deref()
+            .unwrap()
             .iter()
             .map(|i| i.suspended)
             .collect::<Vec<_>>(),
@@ -138,7 +140,7 @@ fn every_attempt_fixture_reads_with_its_state() {
     unknown["preview"] = "soon".into();
     let read: Setup = serde_json::from_value(unknown).unwrap();
     assert_eq!(read.state, SetupState::Unknown);
-    assert!(!read.installations[0].selected);
+    assert!(!read.installations.as_deref().unwrap()[0].selected);
     assert_eq!(read.preview, None);
 }
 
@@ -533,4 +535,62 @@ fn sign_in_validates_returned_ids_and_binds_polls_to_the_requested_attempt() {
         Err(Failure::Connection(Error::Invalid))
     );
     let _ = server.join().unwrap();
+}
+
+#[test]
+fn malformed_installation_inventory_fails_closed_for_confirmation() {
+    let base = json(fixture!("github-bot-setup-choosing-installation"));
+    let valid_entry = base["installations"][0].clone();
+
+    let mut missing_account = valid_entry.clone();
+    missing_account["account"] = serde_json::json!("   ");
+    let mut bad_suspended = valid_entry.clone();
+    bad_suspended["suspended"] = serde_json::json!("true");
+    let mut missing_suspended = valid_entry.clone();
+    missing_suspended
+        .as_object_mut()
+        .unwrap()
+        .remove("suspended");
+    let mut blank_ref = valid_entry.clone();
+    blank_ref["ref"] = serde_json::json!("");
+    let mut bad_repos = valid_entry.clone();
+    bad_repos["repositories"] = serde_json::json!([123]);
+    let mut blank_repo = valid_entry.clone();
+    blank_repo["repositories"] = serde_json::json!(["   "]);
+    let mut bad_selection = valid_entry.clone();
+    bad_selection["repository_selection"] = serde_json::json!("invalid");
+    let mut blank_selection = valid_entry.clone();
+    blank_selection["repository_selection"] = serde_json::json!("");
+    let mut bad_truncated = valid_entry.clone();
+    bad_truncated["truncated"] = serde_json::json!("yes");
+
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!([valid_entry.clone(), "corrupt"]),
+        serde_json::json!([valid_entry.clone(), missing_account]),
+        serde_json::json!([bad_suspended]),
+        serde_json::json!([missing_suspended]),
+        serde_json::json!([blank_ref]),
+        serde_json::json!([bad_repos]),
+        serde_json::json!([blank_repo]),
+        serde_json::json!([bad_selection]),
+        serde_json::json!([blank_selection]),
+        serde_json::json!([bad_truncated]),
+    ] {
+        let mut choosing = base.clone();
+        choosing["installations"] = bad;
+        let decoded: Setup = serde_json::from_value(choosing).unwrap();
+        assert_eq!(decoded.state, SetupState::ChoosingInstallation);
+        assert_eq!(decoded.installations, None);
+    }
+
+    // Null repositories on an "all" installation still decode cleanly as empty.
+    let mut null_repos = base;
+    null_repos["installations"][0]["repositories"] = serde_json::Value::Null;
+    let decoded: Setup = serde_json::from_value(null_repos).unwrap();
+    assert!(
+        decoded.installations.as_deref().unwrap()[0]
+            .repositories
+            .is_empty()
+    );
 }

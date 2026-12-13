@@ -820,17 +820,26 @@ fn requester(by: Option<&Requester>) -> String {
     }
 }
 
+fn has_rfc3339(value: &Option<String>) -> bool {
+    value
+        .as_deref()
+        .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+}
+
 /// What a row says of a stop asked for: only a confirmed stop stopped the
 /// run; an ended run without one ended on its own.
 fn stop_words(run: &Run) -> Option<String> {
-    run.stop_requested_at.as_ref()?;
+    if !has_rfc3339(&run.stop_requested_at) {
+        return None;
+    }
     let by = requester(run.stop_requested_by.as_ref());
-    let ended = !matches!(run.state.as_str(), "queued" | "running");
-    Some(if ended && run.stop_confirmed_at.is_some() {
-        format!("stopped by {by}")
-    } else {
-        format!("stop requested by {by}")
-    })
+    Some(
+        if run.state == "cancelled" && has_rfc3339(&run.stop_confirmed_at) {
+            format!("stopped by {by}")
+        } else {
+            format!("stop requested by {by}")
+        },
+    )
 }
 
 /// What the card says once a stop was asked for.
@@ -841,11 +850,7 @@ pub(super) fn stop_notice(stopped: &agent_interface_roster::profiles::runs::Stop
             format!("Asked {} to stop.", line(&run.label))
         }
         Stopped::Accepted(run)
-            if run.state == "cancelled"
-                && run
-                    .stop_confirmed_at
-                    .as_deref()
-                    .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()) =>
+            if run.state == "cancelled" && has_rfc3339(&run.stop_confirmed_at) =>
         {
             format!("Withdrew {}.", line(&run.label))
         }
@@ -881,7 +886,7 @@ fn active(run: &Run, now: f64) -> Work {
         result: line(&result),
         text: described(run),
         view: run.view().map(str::to_owned),
-        stoppable: run.stop_requested_at.is_none().then(|| run.run_id.clone()),
+        stoppable: (!has_rfc3339(&run.stop_requested_at)).then(|| run.run_id.clone()),
     }
 }
 
@@ -1249,6 +1254,29 @@ mod tests {
         assert_eq!(
             ended(&run(WITHDRAWN), 0.0).result,
             "cancelled · stopped by you"
+        );
+
+        // Malformed stop timestamps never suppress Stop or fabricate a confirmed stop.
+        let mut bad_request = pending.clone();
+        bad_request.stop_requested_at = Some("invalid".into());
+        let row = active(&bad_request, 0.0);
+        assert_eq!(row.result, "running");
+        assert_eq!(row.stoppable.as_deref(), Some(bad_request.run_id.as_str()));
+
+        let mut bad_confirm = run(CONFIRMED);
+        bad_confirm.stop_confirmed_at = Some("invalid".into());
+        assert!(
+            ended(&bad_confirm, 0.0)
+                .result
+                .starts_with("cancelled · stop requested by builder · ran ")
+        );
+
+        let mut non_cancelled = run(CONFIRMED);
+        non_cancelled.state = "failed".into();
+        assert!(
+            ended(&non_cancelled, 0.0)
+                .result
+                .starts_with("failed · stop requested by builder · ran ")
         );
     }
 

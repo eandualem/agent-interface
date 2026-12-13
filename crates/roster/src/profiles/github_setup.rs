@@ -112,28 +112,27 @@ pub struct Installation {
     #[serde(default, deserialize_with = "crate::lenient")]
     pub id: Option<u64>,
     /// What confirming it sends back; opaque.
-    #[serde(rename = "ref", default, deserialize_with = "crate::lenient_string")]
+    #[serde(rename = "ref", deserialize_with = "non_empty_string")]
     pub reference: String,
     /// The account it is installed on.
-    #[serde(default, deserialize_with = "crate::lenient_string")]
+    #[serde(deserialize_with = "non_empty_string")]
     pub account: String,
     /// `user` or `organization`.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub account_type: Option<String>,
     /// `all` or `selected`.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default, deserialize_with = "optional_repository_selection")]
     pub repository_selection: Option<String>,
     /// How many repositories it covers, when known.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default)]
     pub repository_count: Option<u64>,
     /// Some of them, as `owner/name`.
-    #[serde(default, deserialize_with = "repositories")]
+    #[serde(default, deserialize_with = "optional_strings")]
     pub repositories: Vec<String>,
     /// `repositories` lists fewer than it covers.
-    #[serde(default, deserialize_with = "flag")]
+    #[serde(default)]
     pub truncated: bool,
     /// GitHub suspended this installation.
-    #[serde(default, deserialize_with = "flag")]
     pub suspended: bool,
     /// Where it is configured on GitHub; see [`github_page`].
     #[serde(default, deserialize_with = "crate::lenient")]
@@ -267,9 +266,9 @@ pub struct Setup {
     /// What a new App asks for, and why.
     #[serde(default, deserialize_with = "items")]
     pub permissions: Vec<Permission>,
-    /// Every installation found.
-    #[serde(default, deserialize_with = "items")]
-    pub installations: Vec<Installation>,
+    /// Every installation found, or `None` when absent or incomplete/malformed.
+    #[serde(default, deserialize_with = "lenient_strict_objects")]
+    pub installations: Option<Vec<Installation>>,
     /// What confirming would change.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub preview: Option<Preview>,
@@ -822,15 +821,53 @@ where
         .collect())
 }
 
-/// For `deserialize_with`: every string in a list of repositories, which
-/// the response's own size bounds; anything else is left out.
-fn repositories<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+/// For `deserialize_with`: a list where every item must decode as a strict JSON
+/// object, or `None` when the field is `null` or any entry is malformed.
+fn lenient_strict_objects<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let raw = <Box<RawValue> as Deserialize>::deserialize(d)?;
-    Ok(serde_json::from_str::<Vec<&RawValue>>(raw.get())
-        .unwrap_or_default()
+    let trimmed = raw.get().trim_start();
+    if trimmed == "null" {
+        return Ok(None);
+    }
+    let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(trimmed) else {
+        return Ok(None);
+    };
+    let parsed = items
         .into_iter()
-        .filter_map(|entry| serde_json::from_str(entry.get()).ok())
-        .collect())
+        .map(|item| {
+            if !item.get().trim_start().starts_with('{') {
+                return Err(());
+            }
+            serde_json::from_str::<T>(item.get()).map_err(|_| ())
+        })
+        .collect::<Result<Vec<T>, ()>>();
+    Ok(parsed.ok())
+}
+
+/// For `deserialize_with`: an optional `repository_selection` (`"all"` or
+/// `"selected"`), failing on unknown or blank values.
+fn optional_repository_selection<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(d)? {
+        None => Ok(None),
+        Some(value) if matches!(value.as_str(), "all" | "selected") => Ok(Some(value)),
+        Some(_) => Err(serde::de::Error::custom("expected \"all\" or \"selected\"")),
+    }
+}
+
+/// For `deserialize_with`: an optional list of non-empty strings (`null` reads
+/// as empty), failing on non-array values, non-string elements, or blank items.
+fn optional_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Option::<Vec<String>>::deserialize(d)?.unwrap_or_default();
+    if values.iter().any(|value| value.trim().is_empty()) {
+        return Err(serde::de::Error::custom("empty repository name"));
+    }
+    Ok(values)
 }
 
 fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

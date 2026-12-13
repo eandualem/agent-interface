@@ -1072,6 +1072,13 @@ impl Conversation {
     }
 
     #[cfg(test)]
+    pub(super) fn set_draft_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text, cx);
+        });
+    }
+
+    #[cfg(test)]
     pub(super) fn submit_draft(&mut self, text: &str, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
             field.set_value(text, cx);

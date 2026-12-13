@@ -81,12 +81,12 @@ pub struct Run {
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub stop_requested_by: Option<Requester>,
     /// When it was first asked to stop, in RFC 3339.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default, deserialize_with = "lenient_rfc3339")]
     pub stop_requested_at: Option<String>,
     /// When the stop was confirmed: a queued run withdrawn, or its wrapper
     /// stopped it. An ended run without it ended on its own, even when a
     /// stop had been asked for.
-    #[serde(default, deserialize_with = "crate::lenient")]
+    #[serde(default, deserialize_with = "lenient_rfc3339")]
     pub stop_confirmed_at: Option<String>,
 }
 
@@ -120,6 +120,10 @@ pub enum RequesterKind {
 
 fn requester_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RequesterKind, D::Error> {
     Ok(crate::lenient(d)?.unwrap_or_default())
+}
+
+fn lenient_rfc3339<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(crate::lenient::<D, String>(d)?.filter(|value| valid_rfc3339(value)))
 }
 
 /// What became of asking a run to stop.
