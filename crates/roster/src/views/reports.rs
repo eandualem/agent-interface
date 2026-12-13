@@ -143,6 +143,7 @@ struct RawResponseRecord {
     created_at: String,
     #[serde(default, deserialize_with = "conversation_id")]
     conversation_id: Option<String>,
+    #[serde(deserialize_with = "response_object")]
     response: ResponseText,
     superseded_by: Option<u64>,
     #[serde(default)]
@@ -173,6 +174,16 @@ struct ResponseText {
     question: String,
     answer: String,
     action: String,
+}
+
+fn response_object<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ResponseText, D::Error> {
+    let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
+    if !super::is_json_object(raw.get().as_bytes()) {
+        return Err(serde::de::Error::custom("expected response object"));
+    }
+    serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)
 }
 
 pub(super) fn read(
@@ -524,7 +535,17 @@ mod tests {
 
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/responses?limit=1 HTTP/1.1\r\n"));
-        // Non-object positional arrays must be rejected rather than decoded.
+        // Non-object envelopes and nested positional arrays must be rejected or skipped.
         assert_eq!(decode_response(b"[]"), Err(UNREADABLE));
+        let positional_page = decode(
+            br#"{"items":[[7,"w",null,"w","2026-10-24T09:00:00Z",7,["q","a","act"],null,[],null]],"has_more":false}"#,
+        )
+        .unwrap();
+        assert!(positional_page.items.is_empty());
+        let positional_nested = decode(
+            br#"{"items":[{"id":7,"author_name":"w","agent_name":"w","created_at":"2026-10-24T09:00:00Z","response":["q","a","act"],"superseded_by":null}],"has_more":false}"#,
+        )
+        .unwrap();
+        assert!(positional_nested.items.is_empty());
     }
 }

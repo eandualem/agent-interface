@@ -16,6 +16,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -74,14 +78,16 @@ impl Source {
         )
     }
 
-    fn continue_snapshot(
+    fn continue_snapshot_while(
         &self,
         since: &str,
         until: &str,
         agent: Option<&str>,
         snapshot: Snapshot,
+        live: &(dyn Fn() -> bool + Sync),
     ) -> Result<Snapshot, Error> {
-        api::Client::new(self.connection().clone()).continue_snapshot(since, until, agent, snapshot)
+        api::Client::new(self.connection().clone())
+            .continue_snapshot_while(since, until, agent, snapshot, live)
     }
 
     fn detail(&self, id: &str) -> Result<Interaction, Error> {
@@ -126,6 +132,7 @@ struct LedgerCacheKey {
     peer: Option<String>,
     window: TimeWindow,
     local_day: (i32, u32, u32, i32),
+    design_ptr: usize,
 }
 
 struct LedgerCache {
@@ -163,6 +170,9 @@ pub(super) struct Interactions {
     /// progressive load whose later pages have not yet landed.
     incomplete_history: bool,
     generation: u64,
+    /// Shared mirror of `generation` so background continuation workers stop
+    /// between page requests as soon as the user navigates away.
+    live_generation: Arc<AtomicU64>,
     window: TimeWindow,
     agent: Option<String>,
     card: Option<String>,
@@ -350,6 +360,7 @@ impl Interactions {
             continuing: None,
             incomplete_history: false,
             generation: 0,
+            live_generation: Arc::new(AtomicU64::new(0)),
             window: period,
             agent: None,
             card: None,
@@ -473,8 +484,14 @@ impl Interactions {
         self.ask_after_read = Some(id);
     }
 
-    fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
+    fn bump_generation(&mut self) {
         self.generation += 1;
+        self.live_generation
+            .store(self.generation, Ordering::Relaxed);
+    }
+
+    fn changed(&mut self, reuse_summary: bool, cx: &mut Context<Self>) {
+        self.bump_generation();
         self.link_generation += 1;
         self.continuing = None;
         self.incomplete_history = false;
@@ -492,6 +509,10 @@ impl Interactions {
 
     pub(super) fn is_continuing(&self) -> bool {
         self.continuing == Some(self.generation)
+    }
+
+    pub(super) fn is_loading_more(&self) -> bool {
+        self.is_continuing() || self.incomplete_history
     }
 
     fn reconcile_selected(&mut self, fresh: &Snapshot, cx: &mut Context<Self>) {
@@ -517,7 +538,11 @@ impl Interactions {
     }
 
     fn auto_select_split(&mut self, cx: &mut Context<Self>) {
-        if self.split()
+        if self.shown
+            && self.visible.get()
+            && self.error.is_none()
+            && self.snapshot.is_some()
+            && self.split()
             && self.agent.is_none()
             && let Some(id) = render::ordered(self)
                 .first()
@@ -542,8 +567,11 @@ impl Interactions {
         }
         self.reading = true;
         let generation = self.generation;
+        let live_generation = Arc::clone(&self.live_generation);
         let agent = self.agent.clone();
-        let requested = if self.snapshot.is_some() {
+        // When an earlier progressive load failed to finish its later pages,
+        // complete the original frozen window first before advancing to now().
+        let requested = if self.snapshot.is_some() && !self.incomplete_history {
             self.window.at(now() as f64)
         } else {
             self.window
@@ -576,6 +604,7 @@ impl Interactions {
         });
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
+            let live = || live_generation.load(Ordering::Relaxed) == generation;
             let read_first = |period: TimeWindow, reuse: Option<&api::Summary>| {
                 source.read_first_page(
                     &stamp(period.start),
@@ -584,62 +613,74 @@ impl Interactions {
                     reuse,
                 )
             };
-            let read_complete = |period: TimeWindow, reuse: Option<&api::Summary>| {
-                let first = read_first(period, reuse)?;
-                source.continue_snapshot(
-                    &stamp(period.start),
-                    &stamp(period.end),
-                    agent.as_deref(),
-                    first,
-                )
-            };
+            let read_complete =
+                |period: TimeWindow,
+                 reuse: Option<&api::Summary>,
+                 summary_at: Option<std::time::Instant>| {
+                    let first = read_first(period, reuse)?;
+                    let fetched_at = summary_at.unwrap_or_else(std::time::Instant::now);
+                    let full = source.continue_snapshot_while(
+                        &stamp(period.start),
+                        &stamp(period.end),
+                        agent.as_deref(),
+                        first,
+                        &live,
+                    )?;
+                    Ok((full, fetched_at))
+                };
             if let Some((frozen_window, ids)) = frozen {
                 if frozen_window == requested {
-                    return read_complete(frozen_window, None)
-                        .map(|snapshot| (snapshot, frozen_window, false));
+                    return read_complete(frozen_window, None, None).map(
+                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
+                    );
                 }
                 // Probe only the lightweight summary for `requested` first so
                 // quiet rolling polls never fetch and discard 20+20 pages of
                 // history and state spans before refreshing `frozen_window`.
                 let probe = source.read_summary(&stamp(requested.start), &stamp(requested.end))?;
-                let probe_quiet = match agent.as_deref() {
-                    None => {
-                        !probe.items.iter().any(|item| item.ticks_truncated)
-                            && probe.items.iter().all(|item| {
-                                item.ticks
-                                    .iter()
-                                    .all(|tick| ids.contains(tick.interaction_id.as_str()))
-                            })
-                    }
-                    Some(agent_id) => match probe
-                        .items
-                        .iter()
-                        .find(|item| item.agent.id.as_deref() == Some(agent_id))
-                    {
-                        None => true,
-                        Some(item) => {
-                            !item.ticks_truncated
-                                && item
-                                    .ticks
-                                    .iter()
-                                    .all(|tick| ids.contains(tick.interaction_id.as_str()))
+                let probe_at = std::time::Instant::now();
+                let probe_quiet = !probe.coverage.truncated
+                    && match agent.as_deref() {
+                        None => {
+                            !probe.items.iter().any(|item| item.ticks_truncated)
+                                && probe.items.iter().all(|item| {
+                                    item.ticks
+                                        .iter()
+                                        .all(|tick| ids.contains(tick.interaction_id.as_str()))
+                                })
                         }
-                    },
-                };
+                        Some(agent_id) => match probe
+                            .items
+                            .iter()
+                            .find(|item| item.agent.id.as_deref() == Some(agent_id))
+                        {
+                            None => true,
+                            Some(item) => {
+                                !item.ticks_truncated
+                                    && item
+                                        .ticks
+                                        .iter()
+                                        .all(|tick| ids.contains(tick.interaction_id.as_str()))
+                            }
+                        },
+                    };
                 if probe_quiet {
                     // Preserve the displayed frozen window until new activity
                     // arrives, refreshing delivery and state evidence for it.
-                    return read_complete(frozen_window, None)
-                        .map(|snapshot| (snapshot, frozen_window, false));
+                    return read_complete(frozen_window, None, None).map(
+                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
+                    );
                 }
-                let latest = read_complete(requested, Some(&probe))?;
+                let (latest, latest_at) = read_complete(requested, Some(&probe), Some(probe_at))?;
                 if snapshot_message_ids(&latest).all(|id| ids.contains(id)) {
-                    return read_complete(frozen_window, None)
-                        .map(|snapshot| (snapshot, frozen_window, false));
+                    return read_complete(frozen_window, None, None).map(
+                        |(snapshot, fetched_at)| (snapshot, frozen_window, false, fetched_at),
+                    );
                 }
-                return Ok((latest, requested, false));
+                return Ok((latest, requested, false, latest_at));
             }
             let first = read_first(requested, reuse_summary.as_ref())?;
+            let fetched_at = std::time::Instant::now();
             let has_more = first
                 .history
                 .as_ref()
@@ -648,7 +689,7 @@ impl Interactions {
                     .states
                     .as_ref()
                     .is_some_and(|page| page.next_cursor.is_some());
-            Ok((first, requested, has_more))
+            Ok((first, requested, has_more, fetched_at))
         });
         cx.spawn(async move |this, cx| {
             let result = worker.await;
@@ -664,9 +705,10 @@ impl Interactions {
                     return;
                 }
                 let mut snapshot_changed = false;
+                let mut accepted_ok = false;
                 let mut continue_from: Option<(Snapshot, TimeWindow)> = None;
                 match result {
-                    Ok((mut fresh, requested, has_more)) => {
+                    Ok((mut fresh, requested, has_more, fetched_at)) => {
                         if !this.source.accepts(&fresh) {
                             this.error = Some(Error::Unavailable);
                             if this.shown && this.visible.get() {
@@ -674,6 +716,7 @@ impl Interactions {
                             }
                             return;
                         }
+                        accepted_ok = true;
                         if fresh.state_error.is_some() {
                             fresh.states = this
                                 .snapshot
@@ -682,7 +725,7 @@ impl Interactions {
                         }
                         let summary_at = match &reused_meta {
                             Some((snap, at)) if snap == &fresh.summary.snapshot => *at,
-                            _ => std::time::Instant::now(),
+                            _ => fetched_at,
                         };
                         let count = this.new_count(&fresh);
                         if this.snapshot.is_some() && !this.incomplete_history && count > 0 {
@@ -715,7 +758,12 @@ impl Interactions {
                 let changed = snapshot_changed
                     || (after_pending, this.error, this.window)
                         != (before_pending, before_error, before_window);
-                if this.shown && this.visible.get() && this.agent.is_none() && this.split() {
+                if accepted_ok
+                    && this.shown
+                    && this.visible.get()
+                    && this.agent.is_none()
+                    && this.split()
+                {
                     this.auto_select_split(cx);
                 } else if let Some((seed, period)) = continue_from {
                     this.spawn_continue(generation, period, seed, cx);
@@ -740,12 +788,14 @@ impl Interactions {
         self.continuing = Some(generation);
         let source = self.source.clone();
         let agent = self.agent.clone();
+        let live_generation = Arc::clone(&self.live_generation);
         let worker = cx.background_executor().spawn(async move {
-            source.continue_snapshot(
+            source.continue_snapshot_while(
                 &stamp(period.start),
                 &stamp(period.end),
                 agent.as_deref(),
                 seed,
+                &|| live_generation.load(Ordering::Relaxed) == generation,
             )
         });
         cx.spawn(async move |this, cx| {
@@ -805,6 +855,10 @@ impl Interactions {
 
     fn accept_new(&mut self, cx: &mut Context<Self>) {
         if let Some((snapshot, window, _, at)) = self.pending.take() {
+            // Invalidate any in-flight poll that captured the previous window
+            // and message IDs so it cannot overwrite the accepted snapshot.
+            self.bump_generation();
+            self.continuing = None;
             let selected = self.selected.as_ref().map(|item| item.id.clone());
             self.snapshot = Some(snapshot);
             self.snapshot_at = Some((window, at));
@@ -1019,6 +1073,7 @@ impl Interactions {
             peer: self.peer.clone(),
             window: self.window,
             local_day: super::clock::local_day_key(),
+            design_ptr: crate::desktop::design::tokens() as *const _ as usize,
         }
     }
 

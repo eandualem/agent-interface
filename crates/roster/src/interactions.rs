@@ -124,7 +124,20 @@ impl Client {
         agent: Option<&str>,
         snapshot: Snapshot,
     ) -> Result<Snapshot, Error> {
-        continue_snapshot_using(self, since, until, agent, snapshot)
+        continue_snapshot_using(self, since, until, agent, snapshot, &|| true)
+    }
+
+    /// As [`Self::continue_snapshot`], stopping between page requests once
+    /// `live()` returns `false` so obsolete continuations stop immediately.
+    pub fn continue_snapshot_while(
+        &self,
+        since: &str,
+        until: &str,
+        agent: Option<&str>,
+        snapshot: Snapshot,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Snapshot, Error> {
+        continue_snapshot_using(self, since, until, agent, snapshot, live)
     }
 
     /// Read one record and its evidence pages on the same captured connection.
@@ -265,11 +278,16 @@ fn drain_history_pages(
     agent: &str,
     summary_snapshot: &str,
     mut all: InteractionPage,
+    live: &(dyn Fn() -> bool + Sync),
 ) -> Result<InteractionPage, Error> {
     let path = history_base_path(bounds, agent, summary_snapshot)?;
     let mut cursors = HashSet::new();
     let mut count = 1;
     while let Some(cursor) = all.next_cursor.take() {
+        if !live() {
+            all.next_cursor = Some(cursor);
+            return Ok(all);
+        }
         if count >= PAGES {
             all.coverage.truncated = true;
             all.next_cursor = Some(cursor);
@@ -322,6 +340,7 @@ fn drain_state_span_pages(
     bounds: &str,
     agent: Option<&str>,
     mut all: StateSpanPage,
+    live: &(dyn Fn() -> bool + Sync),
 ) -> Result<StateSpanPage, Error> {
     if all.next_cursor.is_none() {
         return Ok(all);
@@ -333,6 +352,10 @@ fn drain_state_span_pages(
         let Some(cursor) = all.next_cursor.take() else {
             break;
         };
+        if !live() {
+            all.next_cursor = Some(cursor);
+            return Ok(all);
+        }
         if !cursors.insert(cursor.clone()) {
             return Err(Error::Unreadable);
         }
@@ -394,6 +417,7 @@ fn read_using(
             agent,
             &summary.snapshot,
             first,
+            &|| true,
         )?)
     } else {
         None
@@ -497,6 +521,7 @@ fn continue_snapshot_using(
     until: &str,
     agent: Option<&str>,
     mut snapshot: Snapshot,
+    live: &(dyn Fn() -> bool + Sync),
 ) -> Result<Snapshot, Error> {
     let history_more = snapshot
         .history
@@ -506,7 +531,7 @@ fn continue_snapshot_using(
         .states
         .as_ref()
         .is_some_and(|page| page.next_cursor.is_some());
-    if !history_more && !states_more {
+    if (!history_more && !states_more) || !live() {
         return Ok(snapshot);
     }
     let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
@@ -522,8 +547,9 @@ fn continue_snapshot_using(
         None
     };
     let (history_res, states_res) = std::thread::scope(|scope| {
-        let states_handle = scope
-            .spawn(|| states_page.map(|page| drain_state_span_pages(client, &bounds, agent, page)));
+        let states_handle = scope.spawn(|| {
+            states_page.map(|page| drain_state_span_pages(client, &bounds, agent, page, live))
+        });
         let history_res = match (history_page, agent) {
             (Some(page), Some(agent)) => Some(drain_history_pages(
                 client,
@@ -531,6 +557,7 @@ fn continue_snapshot_using(
                 agent,
                 &summary_snapshot,
                 page,
+                live,
             )),
             (page, _) => page.map(Ok),
         };
@@ -559,7 +586,7 @@ fn continue_snapshot_using(
 
 fn state_spans(client: &Client, bounds: &str, agent: Option<&str>) -> Result<StateSpanPage, Error> {
     let first = fetch_state_spans_first_page(client, bounds, agent)?;
-    drain_state_span_pages(client, bounds, agent, first)
+    drain_state_span_pages(client, bounds, agent, first, &|| true)
 }
 
 fn validate_states(page: &StateSpanPage) -> Result<(), Error> {

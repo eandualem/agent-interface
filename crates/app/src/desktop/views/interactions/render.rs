@@ -1354,7 +1354,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                     .set_offset(point(px(0.), px(-(y - t.size.interaction_gap_max).max(0.))));
                 cx.notify();
             }
-        } else if !view.is_continuing() {
+        } else if !view.is_loading_more() {
             view.reveal = false;
         }
     }

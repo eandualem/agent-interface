@@ -577,16 +577,17 @@ impl Usage {
         let raw: RawUsage<'_> = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
         let totals: RawTotals = raw
             .totals
+            .filter(|value| is_json_object(value.get().as_bytes()))
             .and_then(|value| serde_json::from_str(value.get()).ok())
             .unwrap_or_default();
-        let sessions: Vec<Session> = stream_lenient_seq::<RawSession>(raw.items.get())
+        let sessions: Vec<Session> = stream_lenient_objects::<RawSession>(raw.items.get())
             .ok_or(UNREADABLE)?
             .into_iter()
             .map(Session::from)
             .collect();
         let unmeasured = raw
             .unavailable
-            .and_then(|value| stream_lenient_seq::<Unmeasured>(value.get()))
+            .and_then(|value| stream_lenient_objects::<Unmeasured>(value.get()))
             .unwrap_or_default();
         Ok(Self {
             totals: Tokens {
@@ -1365,17 +1366,19 @@ fn document_up_to(body: &[u8], limit: usize) -> Result<Document<'_>, &'static st
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
 }
 
-// The required `items` array, skipping entries that do not decode.
+// The required `items` array, skipping entries that are not JSON objects or do not decode.
 fn items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'static str> {
     let raw = document.get("items").ok_or(UNREADABLE)?;
-    stream_lenient_seq(raw.get()).ok_or(UNREADABLE)
+    stream_lenient_objects(raw.get()).ok_or(UNREADABLE)
 }
 
-/// Stream a JSON array directly into `Vec<T>`, skipping individual entries that
-/// do not decode without allocating an intermediate `Vec<&RawValue>`.
-fn stream_lenient_seq<T: DeserializeOwned>(raw: &str) -> Option<Vec<T>> {
-    struct LenientSeq<T>(std::marker::PhantomData<T>);
-    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for LenientSeq<T> {
+/// Stream a JSON array of object entries directly into `Vec<T>`, skipping
+/// non-object or undecodable entries without allocating an intermediate
+/// `Vec<&RawValue>` and without allowing positional JSON arrays to fabricate
+/// default structs.
+fn stream_lenient_objects<T: DeserializeOwned>(raw: &str) -> Option<Vec<T>> {
+    struct LenientObjects<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for LenientObjects<T> {
         type Value = Vec<T>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1388,7 +1391,9 @@ fn stream_lenient_seq<T: DeserializeOwned>(raw: &str) -> Option<Vec<T>> {
         ) -> Result<Self::Value, A::Error> {
             let mut out = Vec::new();
             while let Some(elem) = sequence.next_element::<&RawValue>()? {
-                if let Ok(item) = serde_json::from_str(elem.get()) {
+                if is_json_object(elem.get().as_bytes())
+                    && let Ok(item) = serde_json::from_str(elem.get())
+                {
                     out.push(item);
                 }
             }
@@ -1396,8 +1401,11 @@ fn stream_lenient_seq<T: DeserializeOwned>(raw: &str) -> Option<Vec<T>> {
         }
     }
     let mut deserializer = serde_json::Deserializer::from_str(raw);
-    serde::Deserializer::deserialize_seq(&mut deserializer, LenientSeq(std::marker::PhantomData))
-        .ok()
+    serde::Deserializer::deserialize_seq(
+        &mut deserializer,
+        LenientObjects(std::marker::PhantomData),
+    )
+    .ok()
 }
 
 /// [`items`], refusing a list of more than 4096 rows as it is read, before
@@ -1730,7 +1738,11 @@ pub(crate) mod tests {
         assert_eq!(filtered.unmeasured.len(), 1);
         assert_eq!(filtered.unmeasured[0].agent, "alpha");
         assert!(filtered.more);
-        // Non-object positional arrays must be rejected rather than decoded.
+        // Non-object envelopes and nested positional arrays must be rejected or skipped.
         assert_eq!(Usage::decode(b"[null, [], [], false]"), Err(UNREADABLE));
+        let nested = Usage::decode(br#"{"totals":[1,2,3,4,5,"measured",null],"items":[[]],"unavailable":[[]],"has_more":false}"#).unwrap();
+        assert!(nested.sessions.is_empty());
+        assert!(nested.unmeasured.is_empty());
+        assert_eq!(nested.totals, Tokens::default());
     }
 }
