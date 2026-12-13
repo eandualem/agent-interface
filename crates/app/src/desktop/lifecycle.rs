@@ -427,6 +427,7 @@ impl Browser {
         // First run belongs to the default library: another library ends it,
         // unfinished, so it returns at the next launch.
         self.onboarding = None;
+        self.onboarding_first_run = false;
         self.deferred_upgrade_onboarding = None;
         self.first_open = false;
         self.first_open_saving = false;

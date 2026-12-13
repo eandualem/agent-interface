@@ -1145,6 +1145,17 @@ impl Browser {
     /// may run onboarding at a time so concurrent flows cannot clobber global
     /// setup progress.
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let genuine_first_run = !super::settings::Settings::current().setup_done;
+        self.open_onboarding(genuine_first_run, window, cx);
+    }
+
+    /// Show Core initialization recovery from Settings -> Profiles without
+    /// treating the window as a fresh first run (preserving existing workspaces).
+    pub(super) fn start_core_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_onboarding(false, window, cx);
+    }
+
+    fn open_onboarding(&mut self, first_run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;
         }
@@ -1153,7 +1164,7 @@ impl Browser {
         }
         let directory = self.directory.clone();
         let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
-        self.attach_onboarding(onboarding, window, cx);
+        self.attach_onboarding(onboarding, first_run, window, cx);
     }
 
     /// For an existing user upgrading from a pre-0.5.0 release, check in the
@@ -1188,7 +1199,7 @@ impl Browser {
                                 && browser.directory == expected_directory
                                 && browser.onboarding.is_none()
                             {
-                                if browser.has_upgrade_blocking_overlay() {
+                                if browser.has_upgrade_blocking_overlay(window, cx) {
                                     // Do not steal keyboard focus behind Settings,
                                     // a keyed quick view, or an open popover; recheck
                                     // Core readiness once they close.
@@ -1202,7 +1213,7 @@ impl Browser {
                                             directory, probe, window, cx,
                                         )
                                     });
-                                    browser.attach_onboarding(onboarding, window, cx);
+                                    browser.attach_onboarding(onboarding, false, window, cx);
                                 }
                             }
                         });
@@ -1215,15 +1226,21 @@ impl Browser {
     }
 
     /// Whether an overlay, popover, active profile flow, chooser, user-opened
-    /// draft, pending picker, or inline rename editor is currently active so
-    /// delayed upgrade onboarding should wait. The automatic first-tab draft of
-    /// a tabless workspace does not block upgrade onboarding.
-    fn has_upgrade_blocking_overlay(&self) -> bool {
+    /// draft (or focused automatic first-tab finder), pending picker, or inline
+    /// rename editor is currently active so delayed upgrade onboarding should wait.
+    fn has_upgrade_blocking_overlay(&self, window: &Window, cx: &gpui::App) -> bool {
+        let blocking_draft = self.draft.as_ref().is_some_and(|draft| {
+            !self.first_tab()
+                || self
+                    .new_panes
+                    .get(&draft.leaf.id)
+                    .is_some_and(|(chooser, _)| chooser.read(cx).has_keys(window, cx))
+        });
         self.settings.is_some()
             || self.quick.keyed()
             || self.profile_flow.is_some()
             || self.chooser.is_some()
-            || (self.draft.is_some() && !self.first_tab())
+            || blocking_draft
             || self.profile_picker.is_some()
             || self.profile_picker_requested
             || self.editing.is_some()
@@ -1245,7 +1262,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_upgrade_blocking_overlay() {
+        if self.has_upgrade_blocking_overlay(window, cx) {
             return;
         }
         let Some(generation) = self.deferred_upgrade_onboarding.take() else {
@@ -1278,15 +1295,17 @@ impl Browser {
                 cx,
             )
         });
-        self.attach_onboarding(onboarding, window, cx);
+        self.attach_onboarding(onboarding, true, window, cx);
     }
 
     fn attach_onboarding(
         &mut self,
         onboarding: Entity<super::onboarding::Onboarding>,
+        first_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.onboarding_first_run = first_run;
         let events = cx.subscribe_in(&onboarding, window, |browser, _, event, window, cx| {
             use super::onboarding::Event;
             match event {
@@ -1300,11 +1319,14 @@ impl Browser {
                     browser.open_from_setup(open.clone(), Some(String::new()), window, cx);
                 }
                 Event::Terminal => {
+                    // Only genuine first run seeds a starting tab; skipping
+                    // upgrade or Settings recovery preserves any existing empty
+                    // workspace unchanged.
                     let empty = browser
                         .layout
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
-                    if empty {
+                    if browser.onboarding_first_run && empty {
                         let creation = browser.creation_target();
                         browser.create_from(
                             super::layout_edit::Create::Tab,
@@ -1316,6 +1338,7 @@ impl Browser {
                 }
                 Event::Done => {
                     browser.onboarding = None;
+                    browser.onboarding_first_run = false;
                     let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
                     // Drop stale terminal focus requests for panes no longer selected.
                     if let Some(id) = browser.terminal_to_focus.as_deref()
@@ -1333,7 +1356,7 @@ impl Browser {
                                 .terminal_to_focus
                                 .as_ref()
                                 .filter(|id| {
-                                    !browser.has_upgrade_blocking_overlay()
+                                    !browser.has_upgrade_blocking_overlay(window, cx)
                                         && selected_id.as_deref() == Some(id.as_str())
                                 })
                                 .and_then(|id| browser.terminals.get(id).cloned())
@@ -1439,9 +1462,10 @@ impl Browser {
             return true;
         }
         // Upgrade, explicit `--data-dir`, and Settings recovery setup must never
-        // overwrite an existing workspace; only a genuine default-library first
-        // run may claim the untouched starting workspace.
-        let claim = (self.directory.is_none() && !super::settings::Settings::current().setup_done)
+        // overwrite an existing workspace; only a genuine first run may claim
+        // the untouched starting workspace.
+        let claim = self
+            .onboarding_first_run
             .then(|| {
                 self.layout.as_ref().and_then(|layout| {
                     super::workspace::claim_first(layout, &bind.item.display_name)

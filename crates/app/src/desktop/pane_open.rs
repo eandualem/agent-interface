@@ -397,9 +397,7 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return false;
         };
-        let claim_untouched = first_run
-            && self.directory.is_none()
-            && !super::settings::Settings::current().setup_done;
+        let claim_untouched = first_run && self.onboarding_first_run;
         let Some((base, proposed)) =
             setup_agent_layout(layout, name, profile_id, label, claim_untouched)
         else {

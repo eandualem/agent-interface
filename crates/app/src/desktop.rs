@@ -514,6 +514,10 @@ struct Browser {
     focus_before_overlay: Option<(gpui::WeakFocusHandle, Option<String>)>,
     /// First run, a layer over the whole window until it fades.
     onboarding: Option<(gpui::Entity<onboarding::Onboarding>, gpui::Subscription)>,
+    /// Whether the active onboarding flow is a genuine first run (permitted to
+    /// seed a starting tab or claim an untouched `"Workspace 1"`), as opposed
+    /// to an upgrade or Settings Core recovery flow.
+    onboarding_first_run: bool,
     /// Upgrade setup deferred while Settings or a popover was open, pinned to
     /// its library generation; rechecked afresh once overlays close.
     deferred_upgrade_onboarding: Option<u64>,

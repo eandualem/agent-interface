@@ -341,7 +341,7 @@ fn start_core_setup(origin: &Origin, cx: &mut App) {
         let _ = handle.update(cx, |browser, window, cx| {
             window.activate_window();
             if browser.leave_settings(cx) {
-                browser.start_onboarding(window, cx);
+                browser.start_core_recovery(window, cx);
             }
         });
     }
