@@ -164,9 +164,10 @@ pub(super) struct Section {
     opening: Option<Owed>,
     /// In the order of [`TOOLS`].
     rows: [Row; TOOLS.len()],
-    /// How many sign-in panes have ended, so that a refusal because a
-    /// sign-in was running that arrives after one ended is dropped.
-    sign_ins_ended: u64,
+    /// How many sign-in panes of each row have ended, so that a refusal
+    /// because a sign-in of the same CLI was running that arrives after one
+    /// ended is dropped.
+    ended: [u64; TOOLS.len()],
 }
 impl EventEmitter<Open> for Section {}
 
@@ -206,7 +207,7 @@ impl Section {
             connection: None,
             opening: Some(Owed::default()),
             rows: Default::default(),
-            sign_ins_ended: 0,
+            ended: Default::default(),
         }
     }
 
@@ -228,7 +229,7 @@ impl Section {
         row.confirming = false;
         let tool = &TOOLS[index];
         let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
-        let ended = self.sign_ins_ended;
+        let ended = self.ended_of(runtime);
         let work = cx
             .background_executor()
             .spawn(async move { opened(&connection, runtime, sandboxed, replace) });
@@ -240,7 +241,7 @@ impl Section {
                     Ok(open) => cx.emit(open),
                     Err(failure) => {
                         let running = matches!(failure, Failure::Declined(Declined::SignInRunning));
-                        if running && section.sign_ins_ended != ended {
+                        if running && section.ended_of(runtime) != ended {
                             // The sign-in it waited on may have ended since.
                             cx.notify();
                             return;
@@ -311,7 +312,7 @@ impl Section {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
-        self.sign_ins_ended += 1;
+        self.ended[index] += 1;
         for (other, (tool, row)) in TOOLS.iter().zip(&mut self.rows).enumerate() {
             if other == index || (tool.runtime == TOOLS[index].runtime && row.refused_running) {
                 row.refused = None;
@@ -322,6 +323,16 @@ impl Section {
             Some(owed) => owed.owe(index),
             None => self.read(index, cx),
         }
+    }
+
+    /// How many sign-in panes of `runtime`, in either store, have ended.
+    fn ended_of(&self, runtime: &str) -> u64 {
+        TOOLS
+            .iter()
+            .zip(self.ended)
+            .filter(|(tool, _)| tool.runtime == runtime)
+            .map(|(_, ended)| ended)
+            .sum()
     }
 
     #[cfg(test)]
