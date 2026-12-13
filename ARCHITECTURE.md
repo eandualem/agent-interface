@@ -3127,6 +3127,20 @@ across restarts: one left behind lapses at its deadline. A join code typed on
 the page starts the same request with `{"by":"code","code":…}` instead; the
 code approves the join, so it has no fingerprint to check.
 
+### Where profile terminals start
+
+A served profile's page in Settings › Profiles has a Terminals section
+(`crates/app/src/desktop/profile_management/terminals.rs`), read through the
+roster crate's `profiles::workspace` module. It shows `GET
+/api/profile/workspace-root` (`{mode, machine, root}`): a Dedicated profile's
+new terminals start in its root, which the app only shows (changing it is the
+root owner's, through Core's CLI). For a Flexible profile it reads and sets the
+`shells.default_directory` setting: `PUT /api/config/shells.default_directory`
+with `{"value": path}` (absolute or `~/`, checked by Core) or `DELETE` to let
+Core pick again. A Core without the setting answers 404 and the row is left
+out. A new profile terminal asks Core for its shell with no folder, so Core's
+order applies; the pane header shows where it started.
+
 ### Adding a machine
 
 A served profile's page in Settings › Profiles has a Machines section

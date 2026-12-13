@@ -253,7 +253,7 @@ fn unread(error: Error) -> String {
 
 /// Why a choice or a read did not come through: Core's own words when it
 /// gave them, else a sentence of the app's.
-fn failed(failure: Failure) -> String {
+pub(super) fn failed(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused.message,
         Failure::Stale(_) | Failure::StalePolicies(_) => {
