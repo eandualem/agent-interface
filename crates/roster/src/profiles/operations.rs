@@ -11,7 +11,7 @@ use serde_json::json;
 
 /// Maximum bytes in a consumer-generated request ID, which `profiles create`
 /// takes as one command argument.
-pub const REQUEST_ID_LIMIT: usize = 1024;
+const REQUEST_ID_LIMIT: usize = 1024;
 
 /// The result of one original request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

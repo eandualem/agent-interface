@@ -25,7 +25,7 @@ pub const PREVIEW_LIMIT: usize = 32;
 
 /// How long one refresh keeps starting per-agent reads, so a library stops
 /// soon after its view is closed and never holds its worker for minutes.
-pub const BUDGET: Duration = Duration::from_secs(10);
+const BUDGET: Duration = Duration::from_secs(10);
 
 /// The agents a refresh reads, in order, until the budget is spent or the
 /// read is no longer wanted.
@@ -414,7 +414,7 @@ pub enum Category {
 impl Category {
     /// The section of a policy that names `scopes`, none of them twice; a
     /// policy that names none is given to no one and has none.
-    pub fn of(scopes: &[Scope]) -> Option<Self> {
+    fn of(scopes: &[Scope]) -> Option<Self> {
         let any = |test: fn(&Scope) -> bool| scopes.iter().any(test);
         let every = |test: fn(&Scope) -> bool| scopes.iter().all(test);
         Some(if scopes.is_empty() {
@@ -718,14 +718,13 @@ struct Amendment {
 
 /// Why the amendments could not be listed: Backbone did not answer with
 /// them.
-pub const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
+const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
 /// Why: more than this view holds.
-pub const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
+const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
 /// Why: a list this version cannot read.
-pub const AMENDMENTS_UNREADABLE: &str =
-    "Agent Backbone listed amendments this version cannot read.";
+const AMENDMENTS_UNREADABLE: &str = "Agent Backbone listed amendments this version cannot read.";
 /// Why an opened amendment shows no text.
-pub const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
+const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
 
 /// The longest amendment name whose text is asked for; the service's
 /// names are at most 41 characters.

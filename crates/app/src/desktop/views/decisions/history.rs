@@ -123,7 +123,7 @@ pub(super) fn history(
     if let Some(failure) = waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
     }
-    if let Some(failure) = waiting.link_failure(super::super::Shown::Records) {
+    if let Some(failure) = waiting.link_failure() {
         list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
     if waiting.choosing_agent {

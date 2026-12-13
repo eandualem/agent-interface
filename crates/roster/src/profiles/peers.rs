@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 
 mod shares;
 pub use shares::{
-    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Share, ShareKind, SharePage, ShareReason,
-    ShareSource, ShareState, Shared, Verdict,
+    KeepError, Kept, KeptAs, Share, ShareKind, SharePage, ShareReason, ShareSource, ShareState,
+    Shared, Verdict,
 };
+#[cfg(test)]
+pub(crate) use shares::{NO_AGENT, NO_ROOM};
 
 const ROOT: &str = "/api/peer-connections";
 

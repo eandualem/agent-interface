@@ -642,7 +642,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .size_full()
         .flex()
         .flex_col()
-        .child(ui::grouped_header(header))
+        .child(header)
         .child(search)
         .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
         .child(ui::grouped_page("skill-rows", column))

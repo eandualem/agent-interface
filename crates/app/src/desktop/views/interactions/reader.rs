@@ -444,7 +444,7 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
         .p(px(t.space.s18))
         .border_b(px(t.size.hairline))
         .border_color(c.line);
-    if view.narrow_reader(cx) {
+    if !view.split() {
         header = header.child(
             ui::interaction_back_button("interaction-reader-back", "Messages")
                 .on_click(cx.listener(|view, _, _, cx| view.go_back(cx))),

@@ -1311,7 +1311,7 @@ impl Interactions {
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.narrow_reader(cx) && self.selected.is_some() {
+        if !self.split() && self.selected.is_some() {
             self.close_message(cx);
             return;
         }
@@ -1366,44 +1366,6 @@ impl Interactions {
         self.conversation
             .as_ref()
             .is_some_and(|c| c.read(cx).panel_is_open())
-    }
-
-    fn narrow_reader(&self, cx: &gpui::App) -> bool {
-        use crate::desktop::{components as ui, design::tokens};
-        // Side by side, the open message always has its column.
-        if self.split() {
-            return false;
-        }
-        let t = tokens();
-        let open = self.discussion_open(cx);
-        // A closed discussion is only its Chat word in the reader's toolbar and takes no width.
-        let discussion = if open {
-            ui::conversation_panel_width(self.width.get())
-        } else {
-            0.
-        };
-        // Reserve the rail, padding, direction/chevron, five column gaps,
-        // fixed metadata and a readable preview the width of an actor column.
-        let ledger = t.size.interaction_rail
-            + t.size.interaction_gutter
-            + 4. * t.space.s14
-            + 2. * t.size.icon
-            + 5. * t.space.s10
-            + t.size.interaction_time
-            + 2. * t.size.interaction_who
-            + t.size.interaction_status;
-        let reader = if open {
-            t.size.interaction_reader_chat
-        } else {
-            t.size.interaction_reader
-        };
-        !layout::split_fits(
-            self.width.get(),
-            t.size.interaction_split,
-            reader,
-            discussion,
-            ledger,
-        )
     }
 
     fn spans(&self, agent: &str) -> Vec<observations::Span> {
@@ -1960,9 +1922,7 @@ impl Interactions {
         }
         match key.key.as_str() {
             // At the top, Escape is the pane's: it leaves the view.
-            "escape"
-                if self.agent.is_none() && !(self.narrow_reader(cx) && self.selected.is_some()) =>
-            {
+            "escape" if self.agent.is_none() && !(!self.split() && self.selected.is_some()) => {
                 return false;
             }
             // Side by side, Escape closes the open message, then goes back

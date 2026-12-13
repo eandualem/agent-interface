@@ -514,12 +514,6 @@ impl Plans {
         }
     }
 
-    /// How often the focus changed: a lookup started at one place lands
-    /// only while the plans are still there.
-    pub(super) fn moves(&self) -> u64 {
-        self.moves
-    }
-
     /// Whether the section is selected; leaving it pauses the reads.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
@@ -1304,19 +1298,12 @@ pub(super) fn body(
     let lost = frame
         .lost
         .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
-    // A link chosen here that could not be opened.
-    let link = pane
-        .reports
-        .waiting
-        .link_failure(super::Shown::Plans)
-        .map(|failure| above(ui::notice("triangle-alert", failure.to_owned(), None)));
     let content = div()
         .flex()
         .flex_col()
         .size_full()
         .children(stale)
         .children(lost)
-        .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,

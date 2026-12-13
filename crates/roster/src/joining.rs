@@ -76,16 +76,6 @@ pub enum Step {
     Other(String),
 }
 
-impl Step {
-    /// Whether the join has ended and will not change again.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self,
-            Step::Joined | Step::Denied | Step::Expired | Step::Failed | Step::Cancelled
-        )
-    }
-}
-
 /// Why following the joins ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -123,7 +113,7 @@ impl Machine {
     }
 
     /// The service of the Backbone folder `folder`.
-    pub fn at(folder: &Path) -> Self {
+    fn at(folder: &Path) -> Self {
         Self {
             socket: folder.join("service.sock"),
         }

@@ -78,7 +78,7 @@ pub struct Tab {
 
 impl Tab {
     /// Leaves containing this workspace's profile connections view.
-    pub fn connections_panes(&self) -> impl Iterator<Item = &Leaf> {
+    pub(crate) fn connections_panes(&self) -> impl Iterator<Item = &Leaf> {
         self.tree.leaves().into_iter().filter(|leaf| {
             leaf.view
                 .as_ref()
@@ -187,7 +187,7 @@ impl View {
 
     /// Whether two panes hold the same view, or both none, whichever feed
     /// each shows.
-    pub fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
+    pub(crate) fn same_or_none(a: Option<&Self>, b: Option<&Self>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => a.is_same(b),
             (a, b) => a.is_none() && b.is_none(),
@@ -250,7 +250,7 @@ pub enum ViewKind {
 
 impl ViewKind {
     /// Every kind, for reading a saved name.
-    pub const ALL: [Self; 9] = [
+    const ALL: [Self; 9] = [
         Self::Skills,
         Self::Policies,
         Self::Team,
@@ -303,7 +303,7 @@ pub enum Feed {
 
 impl Feed {
     /// Every feed, in order.
-    pub const ALL: [Self; 6] = [
+    const ALL: [Self; 6] = [
         Self::Waiting,
         Self::Responses,
         Self::Plans,

@@ -112,7 +112,7 @@ impl ReportedVersion {
     }
 
     /// The version as the service reported it, such as `0.0.9`.
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         // Only whole version text is stored, so it is always valid UTF-8.
         std::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or_default()
     }

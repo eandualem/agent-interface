@@ -88,7 +88,7 @@ pub struct Attachment {
 }
 
 /// The types of image a message may carry.
-pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// The largest image Backbone keeps: 10 MiB.
 pub const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
@@ -396,7 +396,7 @@ impl Client {
     }
 
     /// Full identity for labelling pending operations and validating callbacks.
-    pub fn identity(&self) -> &Identity {
+    fn identity(&self) -> &Identity {
         self.connection.identity()
     }
 

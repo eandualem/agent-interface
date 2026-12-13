@@ -53,11 +53,6 @@ pub enum ActionOutcome {
 }
 
 impl ActionOutcome {
-    /// Whether Backbone confirmed or accepted the action.
-    pub fn is_ok(&self) -> bool {
-        matches!(self, Self::Done(_))
-    }
-
     /// A short user-facing result, without private response diagnostics.
     pub fn message(&self) -> String {
         match self {

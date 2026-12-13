@@ -63,11 +63,6 @@ impl Client {
         Ok(Self { connection, item })
     }
 
-    /// Full origin for deferred UI results, never a current-selection lookup.
-    pub fn identity(&self) -> &Identity {
-        self.connection.identity()
-    }
-
     /// Validate author and submit on the same captured binding. An unknown
     /// delivery must be checked before another send.
     pub fn send(&self, text: &str) -> Outcome {

@@ -16,7 +16,7 @@ import time
 import tomllib
 
 from accepted_terms import accepted_terms
-from linux_smoke import terminate_processes
+from linux_smoke import terminate_processes, wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -27,16 +27,6 @@ OUTPUT = ROOT / ("target/linux-desktop-no-compositor" if args.no_compositor else
 if args.light:
     OUTPUT = OUTPUT.with_name(OUTPUT.name + "-light")
 OUTPUT.mkdir(parents=True, exist_ok=True)
-
-
-def wait_for(check, description):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.1)
-    raise AssertionError(f"Timed out: {description}")
 
 
 with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory:
@@ -70,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
     window = None
     server_created = False
     try:
-        wait_for(lambda: "_GTK_FRAME_EXTENTS" in command("xprop", "-root", "_NET_SUPPORTED"), "window manager ready")
+        wait_for(lambda: "_GTK_FRAME_EXTENTS" in command("xprop", "-root", "_NET_SUPPORTED"), "window manager ready", seconds=20)
         command("tmux", "-L", "desktop-smoke", "-f", "/dev/null", "new-session", "-d",
                 "-s", "fixture", "-x", "120", "-y", "40",
                 "printf 'Agent Interface terminal spacing\n0123456789 ABCDEFGHIJ abcdefghij\n|||||||||| iiiiiiiiii MMMMMMMMMM\n'; exec /bin/sh")
@@ -85,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
             connection.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
         app = subprocess.Popen([str(ROOT / "target/debug/agent-interface"), "--data-dir", str(library)],
                                env=env, stdout=app_log, stderr=subprocess.STDOUT)
-        window = wait_for(lambda: command("xdotool", "search", "--onlyvisible", "--pid", str(app.pid), check=False), "app window").splitlines()[0]
+        window = wait_for(lambda: command("xdotool", "search", "--onlyvisible", "--pid", str(app.pid), check=False), "app window", seconds=20).splitlines()[0]
         command("xdotool", "windowactivate", "--sync", window)
         time.sleep(2)  # Allow the asynchronous library and terminal connection to paint.
 

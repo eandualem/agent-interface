@@ -19,7 +19,6 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod views;
-pub use cards::spinner;
 pub use cards::*;
 use cards::{card_selected, review_pulse_mark, script_cursor_mark, turning_arc};
 pub use conversation::*;

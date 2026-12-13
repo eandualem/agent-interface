@@ -98,14 +98,6 @@ pub fn conversation_toggle(
     .children(tail)
 }
 
-/// Resolve the shared panel's width for responsive sibling layout.
-pub fn conversation_panel_width(available: f32) -> f32 {
-    super::super::settings::conversation_width()
-        .map_or(available * 0.38, |width| width as f32)
-        .max(tokens().size.conversation_width)
-        .min(available * 0.75)
-}
-
 /// Where an open conversation sits beside a reader: the width it was dragged
 /// to, else a share of the reader, never narrower than `conversation_width`.
 /// It holds a [`conversation_card`], inset from the reader's edges.

@@ -2578,8 +2578,9 @@ then older pages of them (up to 20, kept as if **Older finished directions**
 had read them); a node found nowhere, past those pages, or behind a read that
 failed is said above the plan. A search stops once focus moves or another
 starts, and is made once more when a refresh moved the pages it read. A
-document or response link chosen in Plans opens only while Plans are still
-where it was chosen. A direction open from older pages stays in focus when a
+document, sheet, or response link chosen in Plans opens beside the quick view
+(`ViewEvent::OpenLinkBeside`) rather than replacing Plans in place. A direction
+open from older pages stays in focus when a
 newly finished direction moves the pages, until they are read again. The item
 the keyboard is on, or a link opened, is scrolled into sight, and a finished
 or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
@@ -2588,8 +2589,9 @@ not redraw.
 ### Interactions
 
 `roster::interactions::Client` retains a verified profile connection for all
-list, history and detail pages. Bound interaction snapshots retain that client
-for later detail reads. Every bound request names the profile. Binding refusal
+list, history and detail pages. Bound interaction snapshots retain that client's
+profile identity, while detail reads use the source's bound client. Every bound
+request names the profile. Binding refusal
 from optional state-history enrichment invalidates the whole snapshot, while a
 failed state-history read remains an optional error. Native profile panes
 consume these clients through their retained connection.

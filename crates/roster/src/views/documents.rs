@@ -11,7 +11,7 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Backbone may take up to 90 s to carry a large one from the home.
-pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
+pub(crate) const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
 /// How long reading a page of the list waits.
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;

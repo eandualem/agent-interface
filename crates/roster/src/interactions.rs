@@ -68,11 +68,6 @@ impl Snapshot {
     pub fn summary_fetched_at(&self) -> Instant {
         self.summary_at
     }
-
-    /// Read retained detail with this snapshot's original connection.
-    pub fn detail(&self, id: &str) -> Result<Interaction, Error> {
-        self.client.detail(id)
-    }
 }
 
 /// Interaction history and details pinned to one verified profile connection.
@@ -96,13 +91,8 @@ impl Client {
     }
 
     /// Origin to check before applying deferred results.
-    pub fn identity(&self) -> &crate::profiles::Identity {
+    fn identity(&self) -> &crate::profiles::Identity {
         self.connection.identity()
-    }
-
-    /// Read bounded history and retain this connection on the returned snapshot.
-    pub fn read(&self, since: &str, until: &str, agent: Option<&str>) -> Result<Snapshot, Error> {
-        read_using(self, since, until, agent)
     }
 
     /// Read only the bounded summary for a window (used for lightweight quiet-poll probing).
@@ -119,20 +109,9 @@ impl Client {
 
     /// Read the first page of bounded history and observed state spans,
     /// reusing `reuse_summary` (and its snapshot token + original fetch time)
-    /// when provided on the same window. Falls back to a fresh summary if the
-    /// reused snapshot is rejected by the provider.
-    pub fn read_first_page(
-        &self,
-        since: &str,
-        until: &str,
-        agent: Option<&str>,
-        reuse_summary: Option<(&Summary, Instant)>,
-    ) -> Result<Snapshot, Error> {
-        read_first_page_using(self, since, until, agent, reuse_summary, &|| true)
-    }
-
-    /// As [`Self::read_first_page`], stopping waiting/subsequent reads once
-    /// `live()` returns `false`.
+    /// when provided on the same window, stopping waiting/subsequent reads once
+    /// `live()` returns `false`. Falls back to a fresh summary if the reused
+    /// snapshot is rejected by the provider.
     pub fn read_first_page_while(
         &self,
         since: &str,
@@ -145,19 +124,9 @@ impl Client {
     }
 
     /// Drain any remaining history and state-span pages on the same snapshot
-    /// up to the client page bound. Returns immediately when already complete.
-    pub fn continue_snapshot(
-        &self,
-        since: &str,
-        until: &str,
-        agent: Option<&str>,
-        snapshot: Snapshot,
-    ) -> Result<Snapshot, Error> {
-        continue_snapshot_using(self, since, until, agent, snapshot, &|| true)
-    }
-
-    /// As [`Self::continue_snapshot`], stopping between page requests once
-    /// `live()` returns `false` so obsolete continuations stop immediately.
+    /// up to the client page bound, stopping between page requests once `live()`
+    /// returns `false` so obsolete continuations stop immediately. Returns
+    /// immediately when already complete.
     pub fn continue_snapshot_while(
         &self,
         since: &str,
@@ -449,40 +418,6 @@ fn classify_state_result(
     }
 }
 
-/// Read a summary and, when selected, a bounded complete ledger. Runs off the UI thread.
-fn read_using(
-    client: &Client,
-    since: &str,
-    until: &str,
-    agent: Option<&str>,
-) -> Result<Snapshot, Error> {
-    let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
-    let summary = fetch_summary(client, &bounds, &|| true)?;
-    let summary_at = Instant::now();
-    let history = if let Some(agent) = agent {
-        let first = fetch_history_first_page(client, &bounds, agent, &summary.snapshot, &|| true)?;
-        Some(drain_history_pages(
-            client,
-            &bounds,
-            agent,
-            &summary.snapshot,
-            first,
-            &|| true,
-        )?)
-    } else {
-        None
-    };
-    let (states, state_error) = classify_state_result(state_spans(client, &bounds, agent))?;
-    Ok(Snapshot {
-        summary,
-        history,
-        states,
-        state_error,
-        summary_at,
-        client: client.clone(),
-    })
-}
-
 /// Read only the first page of history and state spans, parallelizing
 /// independent requests so the UI paints after 1–2 RTTs instead of draining up
 /// to 40 sequential pages first.
@@ -673,11 +608,6 @@ fn continue_snapshot_using(
         snapshot.state_error = state_error;
     }
     Ok(snapshot)
-}
-
-fn state_spans(client: &Client, bounds: &str, agent: Option<&str>) -> Result<StateSpanPage, Error> {
-    let first = fetch_state_spans_first_page(client, bounds, agent, &|| true)?;
-    drain_state_span_pages(client, bounds, agent, first, &|| true)
 }
 
 fn validate_states(page: &StateSpanPage) -> Result<(), Error> {
@@ -1579,7 +1509,7 @@ mod tests {
         let client = Client::new(connection);
         assert_eq!(
             client
-                .read("2026-10-27T00:00:00Z", "2026-10-27T01:00:00Z", None)
+                .read_summary_while("2026-10-27T00:00:00Z", "2026-10-27T01:00:00Z", &|| true)
                 .unwrap_err(),
             Error::Unavailable
         );
@@ -1604,27 +1534,65 @@ mod tests {
         page2["snapshot"] = serde_json::Value::String("drifted-snapshot".into());
         page2["next_cursor"] = serde_json::Value::Null;
 
+        let states_str = include_str!("../tests/fixtures/interactions/state-spans.json");
+
         let (_dir, connection, listener) = crate::transport::tests::served_connection();
-        let server = crate::views::tests::serve_requests(
-            listener,
-            vec![
-                (200, summary_str.to_owned()),
-                (200, page1.to_string()),
-                (200, page2.to_string()),
-            ],
-        );
+        listener.set_nonblocking(false).unwrap();
+        let sum = summary_str.to_owned();
+        let p1 = page1.to_string();
+        let p2 = page2.to_string();
+        let st = states_str.to_owned();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = req.lines().next().unwrap_or_default().to_owned();
+                let body = if line.contains("/api/interactions/summary") {
+                    &sum
+                } else if line.contains("/api/interactions/state-spans") {
+                    &st
+                } else if line.contains("cursor=page-2") {
+                    &p2
+                } else if line.contains("/api/interactions?") {
+                    &p1
+                } else {
+                    panic!("unexpected request: {line}");
+                };
+                requests.push(line);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                std::io::Write::write_all(&mut stream, reply.as_bytes()).unwrap();
+            }
+            requests
+        });
         let client = Client::new(connection);
-        let err = client
-            .read(
+        let first = client
+            .read_first_page_while(
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
+                None,
+                &|| true,
+            )
+            .unwrap();
+        let err = client
+            .continue_snapshot_while(
+                "2026-10-27T00:00:00Z",
+                "2026-10-27T01:00:00Z",
+                Some("agent-1"),
+                first,
+                &|| true,
             )
             .unwrap_err();
         assert_eq!(err, Error::Unreadable);
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(requests[2].0.contains("cursor=page-2"));
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().any(|r| r.contains("cursor=page-2")));
     }
 
     #[test]
@@ -1682,11 +1650,12 @@ mod tests {
 
         let client = Client::new(connection);
         let first = client
-            .read_first_page(
+            .read_first_page_while(
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
                 Some((&summary, Instant::now())),
+                &|| true,
             )
             .unwrap();
         assert_eq!(first.summary, summary);
@@ -1697,11 +1666,12 @@ mod tests {
         );
 
         let full = client
-            .continue_snapshot(
+            .continue_snapshot_while(
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
                 first,
+                &|| true,
             )
             .unwrap();
         assert_eq!(full.history.as_ref().unwrap().items.len(), first_count + 1);
@@ -1752,11 +1722,12 @@ mod tests {
 
         let client = Client::new(connection);
         let err = client
-            .read_first_page(
+            .read_first_page_while(
                 "2026-10-27T00:00:00Z",
                 "2026-10-27T01:00:00Z",
                 Some("agent-1"),
                 Some((&summary, Instant::now())),
+                &|| true,
             )
             .unwrap_err();
         assert_eq!(

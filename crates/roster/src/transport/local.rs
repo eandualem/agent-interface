@@ -56,7 +56,7 @@ impl Cancel {
     }
 
     /// Whether [`Self::stop`] has been called.
-    pub fn is_stopped(&self) -> bool {
+    fn is_stopped(&self) -> bool {
         self.0.stopped.load(Ordering::Acquire)
     }
 

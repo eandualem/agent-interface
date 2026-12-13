@@ -1491,31 +1491,15 @@ impl Interactions {
             let list = agents(self, cx);
             list_frame(list)
         } else {
-            let narrow = self.narrow_reader(cx);
             let mut content = div().flex_1().min_h_0().min_w_0().flex();
-            if !narrow || self.selected.is_none() {
+            if self.selected.is_none() {
                 let list = ledger(self, cx);
                 content = content.child(list_frame(list));
-            }
-            if self.selected.is_some() {
+            } else {
                 self.selection.borrow_mut().begin();
                 let reader = reader::body(self, cx);
                 self.selection.borrow_mut().finish();
-                content = content.child(
-                    div()
-                        .h_full()
-                        .min_w_0()
-                        .when(!narrow, |el| {
-                            el.w(px(if self.discussion_open(cx) {
-                                t.size.interaction_reader_chat
-                            } else {
-                                t.size.interaction_reader
-                            }))
-                            .flex_shrink_0()
-                        })
-                        .when(narrow, |el| el.flex_1())
-                        .child(reader),
-                );
+                content = content.child(div().h_full().min_w_0().flex_1().child(reader));
                 if let Some(conversation) = self.conversation.clone() {
                     content = content.child(conversation.update(cx, |c, cx| {
                         c.fills = false;

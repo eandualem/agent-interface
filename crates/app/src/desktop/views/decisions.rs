@@ -80,9 +80,8 @@ pub(super) struct State {
     sending: bool,
     /// Why the last submission was refused whole.
     failure: Option<String>,
-    /// Why the last link chosen could not be opened, said in the section it
-    /// was chosen in.
-    link_failure: Option<(super::Shown, String)>,
+    /// Why the last link chosen could not be opened.
+    link_failure: Option<String>,
     /// The answered decision open in the history, and whether its trace is.
     shown: Option<String>,
     trace: bool,
@@ -251,12 +250,9 @@ impl State {
         self.link_failure = None;
     }
 
-    /// Why a link chosen in `shown` could not be opened.
-    pub(super) fn link_failure(&self, shown: super::Shown) -> Option<&str> {
-        self.link_failure
-            .as_ref()
-            .filter(|(from, _)| *from == shown)
-            .map(|(_, failure)| failure.as_str())
+    /// Why a link could not be opened.
+    pub(super) fn link_failure(&self) -> Option<&str> {
+        self.link_failure.as_deref()
     }
 
     /// After a change to `id`'s answer: one emptied is no answer at all, so
@@ -617,7 +613,6 @@ struct LinkOrigin {
     agent: Option<String>,
     open: Option<u64>,
     inbox: super::inbox::Selection,
-    moves: Option<u64>,
 }
 
 /// Open what a link names: a document, response or sheet in its section,
@@ -634,7 +629,6 @@ pub(super) fn open_link(
     let agent = pane.reports.agent.clone();
     let open = pane.reports.open.as_ref().map(|item| item.id);
     let inbox = pane.reports.inbox.selection();
-    let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
     waiting.link_failure = None;
@@ -671,7 +665,6 @@ pub(super) fn open_link(
         agent,
         open,
         inbox,
-        moves,
     };
     match link.target.clone() {
         Target::PlanNode { author_id, node_id } => {
@@ -712,7 +705,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, &origin, cx) {
+                    if !still_waiting(pane, &origin) {
                         return;
                     }
                     let opened = match result {
@@ -721,7 +714,7 @@ pub(super) fn open_link(
                     };
                     if !opened {
                         pane.reports.waiting.link_failure =
-                            Some((origin.from, "That response could not be opened.".into()));
+                            Some("That response could not be opened.".into());
                     }
                     cx.notify();
                 });
@@ -749,7 +742,7 @@ pub(super) fn open_link(
                     if pane.reports.waiting.links == origin.chosen {
                         pane.reports.waiting.linking = false;
                     }
-                    if !still_waiting(pane, &origin, cx) {
+                    if !still_waiting(pane, &origin) {
                         pane.pace();
                         return;
                     }
@@ -761,15 +754,13 @@ pub(super) fn open_link(
                             pane.pace();
                         }
                         Ok(None) => {
-                            pane.reports.waiting.link_failure = Some((
-                                origin.from,
-                                "That document is no longer in Agent Backbone.".into(),
-                            ));
+                            pane.reports.waiting.link_failure =
+                                Some("That document is no longer in Agent Backbone.".into());
                             pane.pace();
                         }
                         Err(_) => {
                             pane.reports.waiting.link_failure =
-                                Some((origin.from, "That document could not be opened.".into()));
+                                Some("That document could not be opened.".into());
                             pane.pace();
                         }
                     }
@@ -787,27 +778,17 @@ pub(super) fn open_link(
 }
 
 /// Whether the link captured in `origin` still waits to open: the view is
-/// still visible, no newer link was chosen, the section, feed, agent filter,
-/// open record and inbox tab/selection remain unchanged, and Plans is still
-/// at the same place.
-fn still_waiting(pane: &ViewPane, origin: &LinkOrigin, cx: &Context<ViewPane>) -> bool {
+/// still visible, no newer link was chosen, and the section, feed, agent
+/// filter, open record and inbox tab/selection remain unchanged.
+fn still_waiting(pane: &ViewPane, origin: &LinkOrigin) -> bool {
     pane.visible.get()
         && pane.reports.waiting.links == origin.chosen
         && pane.shown == origin.from
-        && plan_moves(pane, cx) == origin.moves
         && (origin.from != super::Shown::Records
             || (pane.reports.open.as_ref().map(|item| item.id) == origin.open
                 && pane.reports.query == origin.query
                 && pane.reports.agent == origin.agent
                 && pane.reports.inbox.selection() == origin.inbox))
-}
-
-/// How often Plans changed focus, while they are shown.
-fn plan_moves(pane: &ViewPane, cx: &Context<ViewPane>) -> Option<u64> {
-    pane.plans
-        .as_ref()
-        .filter(|_| pane.shown == super::Shown::Plans)
-        .map(|plans| plans.read(cx).moves())
 }
 
 /// Submit every answer written, once; judged per answer. Accepted ones

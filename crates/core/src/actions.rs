@@ -830,7 +830,7 @@ impl Layout {
     }
 
     /// End the focused leaf's chooser state or view without starting a process.
-    pub fn open_terminal(&mut self) -> bool {
+    fn open_terminal(&mut self) -> bool {
         let Some(pane) = self.pane_mut() else {
             return false;
         };

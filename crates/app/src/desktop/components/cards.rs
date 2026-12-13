@@ -163,8 +163,8 @@ enum AnimatedMarkKind {
 }
 
 /// Positions in one turn of the working-agent arc.
-pub(super) const ARC_STEPS: u32 = 24;
-pub(super) static ARC_STEP: AtomicU32 = AtomicU32::new(0);
+const ARC_STEPS: u32 = 24;
+static ARC_STEP: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     /// Views that drew a visible working-agent arc, and whether the clock is running.
@@ -469,7 +469,7 @@ pub fn tool_card(
 /// The ring around a selected row, card or node, drawn as an outline over
 /// its `edge`-wide border: a shadow would show through a translucent fill,
 /// and anything outside its bounds is clipped by a scrolling list.
-pub fn selection_ring(radius: f32, edge: f32) -> Div {
+fn selection_ring(radius: f32, edge: f32) -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .absolute()
