@@ -34,7 +34,7 @@ pub(crate) mod backend;
 #[cfg(test)]
 mod perf_r2;
 pub(crate) mod remote;
-use backend::Backend;
+pub(crate) use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
 mod scroll;
@@ -714,6 +714,14 @@ impl TerminalView {
     pub(crate) fn grid_bounds_and_cell(&self) -> Option<(Bounds<Pixels>, Size<Pixels>)> {
         let grid = self.grid.borrow();
         Some((grid.bounds?, grid.cell))
+    }
+
+    /// Pause screen copies and UI wakes while the host window is hidden or
+    /// occluded, without releasing tmux size contribution (so window occlusion
+    /// never triggers `ignore-size` reflows when switching apps).
+    pub(crate) fn pause_for_window_hide(&mut self) {
+        self.hidden.set(true);
+        self.panes().set_visible(false);
     }
 
     /// A retained hidden view must not constrain a displayed client's size.

@@ -71,6 +71,8 @@ mod launch;
 mod lifecycle;
 mod menu_actions;
 mod pane_open;
+#[cfg(test)]
+mod perf_pr2;
 mod render;
 #[cfg(test)]
 mod scenarios;
@@ -693,8 +695,18 @@ struct Browser {
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
+    /// Cached shaped text widths for `status_bar()` folding decisions.
+    status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
+    /// Cached body view so 22.2 Hz spinner ticks in `arc_layer` reuse the
+    /// whole `Browser` subtree instead of re-running `render_body()`.
+    body: Option<gpui::Entity<render::BrowserBody>>,
+    /// Sibling overlay view that paints visible clock-driven marks (`turning_arc`,
+    /// `script_symbol`, `review_symbol`) at 22.2 Hz.
+    arc_layer: Option<gpui::Entity<components::ArcLayer>>,
+    #[cfg(test)]
+    pub(super) body_renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }

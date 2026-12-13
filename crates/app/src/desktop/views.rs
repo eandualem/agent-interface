@@ -2552,10 +2552,10 @@ impl Render for ViewPane {
         } else if self.leave_warned {
             LEAVE_WARNING
         } else {
-            return drawn;
+            return ui::arc_scope(cx.entity_id(), u8::from(self.quick), drawn);
         };
         let (t, c) = (tokens(), colors());
-        div()
+        let wrapped = div()
             .size_full()
             .flex()
             .flex_col()
@@ -2572,7 +2572,8 @@ impl Render for ViewPane {
                 )
                 .child(message),
             )
-            .into_any_element()
+            .into_any_element();
+        ui::arc_scope(cx.entity_id(), u8::from(self.quick), wrapped)
     }
 }
 

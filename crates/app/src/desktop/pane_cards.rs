@@ -48,9 +48,11 @@ type CellColour = fn(char) -> Option<u32>;
 /// The pixel mark a CLI shows in its own terminal, in its own colours, one
 /// string per row and one character per cell (a space is empty). A mark its
 /// terminal draws in the foreground colour takes the theme's text colour, so
-/// it reads on light themes too.
-fn cli_mark(runtime: &str) -> Option<gpui::Div> {
-    let (rows, colour): (&[&str], CellColour) = match runtime {
+/// it reads on light themes too. Drawn in a single canvas with horizontal
+/// run coalescing so each visible pane header adds 1 layout node instead of
+/// 45–100 nested divs.
+pub(super) fn cli_mark(runtime: &str) -> Option<gpui::Canvas<()>> {
+    let (rows, colour): (&'static [&'static str], CellColour) = match runtime {
         "claude" => (
             &[
                 " ####### ",
@@ -103,16 +105,45 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
         _ => return None,
     };
     let cell = px(tokens().size.icon / 10.0);
-    Some(div().flex().flex_col().children(rows.iter().map(|row| {
-        div().flex().children(row.chars().map(|ch| {
-            let pixel = div().size(cell);
-            if ch == ' ' {
-                pixel
-            } else {
-                pixel.bg(colour(ch).map_or(colors().text, gpui::rgb))
-            }
-        }))
-    })))
+    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let fallback = colors().text;
+    Some(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if !bounds.intersects(&window.content_mask().bounds) {
+                    return;
+                }
+                for (row_idx, row) in rows.iter().enumerate() {
+                    let bytes = row.as_bytes();
+                    let mut col = 0;
+                    while col < bytes.len() {
+                        let ch = bytes[col] as char;
+                        if ch == ' ' {
+                            col += 1;
+                            continue;
+                        }
+                        let start = col;
+                        col += 1;
+                        while col < bytes.len() && bytes[col] as char == ch {
+                            col += 1;
+                        }
+                        let fill_color = colour(ch).map_or(fallback, gpui::rgb);
+                        let rect = Bounds::new(
+                            point(
+                                bounds.origin.x + cell * (start as f32),
+                                bounds.origin.y + cell * (row_idx as f32),
+                            ),
+                            gpui::size(cell * ((col - start) as f32), cell),
+                        );
+                        window.paint_quad(gpui::fill(rect, fill_color));
+                    }
+                }
+            },
+        )
+        .w(cell * (cols as f32))
+        .h(cell * (rows.len() as f32)),
+    )
 }
 
 /// A CLI by the name people know it by; one this list lacks, as reported.

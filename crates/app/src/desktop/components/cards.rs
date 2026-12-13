@@ -2,16 +2,19 @@
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use gpui::{
-    Animation, AnimationExt, BoxShadow, Div, Rgba, SharedString, Stateful, Transformation, div,
-    percentage, point, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ContentMask, Context, Div, Element,
+    ElementId, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
+    Render, Rgba, SharedString, Stateful, Transformation, TransformationMatrix, Window, WindowId,
+    div, percentage, point, prelude::*, px, radians, size,
 };
 
 use super::super::design::{colors, tokens};
+use super::super::icons;
 use super::{Button, Tone, button, button_frame, icon, tag, text};
 
 // ---------------------------------------------------------------- records
@@ -151,29 +154,29 @@ fn still_arc(size: f32) -> Div {
         .child(icon("agent-arc", size, colors().accent))
 }
 
-/// The accent arc that turns around a working mark of `size`.
-pub(super) fn turning_arc(size: f32) -> Div {
-    let turn = ARC_STEP.load(Ordering::Relaxed) as f32 / ARC_STEPS as f32;
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            icon("agent-arc", size, colors().accent)
-                .with_transformation(Transformation::rotate(percentage(turn))),
-        )
-        .child(ticking())
+/// The kind of clock-driven animated mark painted either in [`ArcLayer`] or
+/// inline when an overlay/modal is open or no host [`ArcLayer`] is mounted.
+#[derive(Clone, Copy)]
+enum AnimatedMarkKind {
+    Arc { color: Rgba },
+    ScriptCursor { color: Rgba },
+    ReviewPulse { max_dot: f32, color: Rgba },
 }
 
-/// Keeps the view it is drawn in moving with the working arc's clock.
-pub(super) fn ticking() -> gpui::Canvas<()> {
-    gpui::canvas(
-        |_, window, cx| {
-            if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
-                turn_arcs_in(window.current_view(), cx);
-            }
-        },
-        |_, _, _, _| (),
-    )
+#[derive(Clone, Copy)]
+struct AnimatedMark {
+    bounds: Bounds<Pixels>,
+    mask: ContentMask<Pixels>,
+    kind: AnimatedMarkKind,
+    /// `0` = base workspace (sidebar/panes/status), `1` = floating quick panel.
+    layer: u8,
+}
+
+struct ArcLayerState {
+    overlay_active: bool,
+    quick_bounds: Option<Bounds<Pixels>>,
+    marks_by_boundary: HashMap<EntityId, Vec<AnimatedMark>>,
+    current_scope: Option<(EntityId, u8)>,
 }
 
 /// Positions in one turn of the working-agent arc.
@@ -181,8 +184,312 @@ pub(super) const ARC_STEPS: u32 = 24;
 pub(super) static ARC_STEP: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Views that drew a working-agent arc, and whether the clock is running.
+    /// Views that drew a visible working-agent arc, and whether the clock is running.
     static ARC_VIEWS: RefCell<(HashSet<gpui::EntityId>, bool)> = RefCell::default();
+    /// Per-window animated mark registries used by [`ArcLayer`] to repaint visible
+    /// spinners without re-running `Browser::render_body()` or cached `ViewPane`s.
+    static ARC_LAYERS: RefCell<HashMap<WindowId, ArcLayerState>> = RefCell::default();
+}
+
+/// Lightweight per-window sibling view that paints every visible clock-driven
+/// mark (`turning_arc`, `script_symbol`, `review_symbol`) at its recorded bounds
+/// and scroll clip mask so 22.2 Hz ticks never dirty `BrowserBody` or cached
+/// `ViewPane`s.
+pub struct ArcLayer;
+
+impl Render for ArcLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_id = window.window_handle().window_id();
+        let entity_id = cx.entity_id();
+        gpui::canvas(
+            move |_, window, cx| {
+                let marks = ARC_LAYERS.with_borrow(|layers| {
+                    let state = layers.get(&window_id)?;
+                    if !state.overlay_active {
+                        return None;
+                    }
+                    let quick = state.quick_bounds;
+                    let mut collected = Vec::new();
+                    for list in state.marks_by_boundary.values() {
+                        for mark in list {
+                            if mark.layer == 0
+                                && quick.is_some_and(|panel| mark.bounds.intersects(&panel))
+                            {
+                                continue;
+                            }
+                            collected.push(*mark);
+                        }
+                    }
+                    Some(collected)
+                });
+                let marks = marks.unwrap_or_default();
+                if !marks.is_empty()
+                    && window.visibility() == gpui::WindowVisibility::Visible
+                    && !cx.reduce_motion()
+                {
+                    turn_arcs_in(entity_id, cx);
+                }
+                marks
+            },
+            |_, marks, window, cx| {
+                for mark in marks {
+                    window.with_content_mask(Some(mark.mask), |window| {
+                        paint_animated_mark(mark.bounds, mark.kind, window, cx);
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// Configure a window's [`ArcLayer`] for the current `BrowserBody` render pass
+/// and prune marks owned by boundaries that are no longer mounted.
+pub fn configure_window_arcs(
+    window_id: WindowId,
+    overlay_active: bool,
+    quick_bounds: Option<Bounds<Pixels>>,
+    active_boundaries: &[EntityId],
+) {
+    ARC_LAYERS.with_borrow_mut(|layers| {
+        let state = layers.entry(window_id).or_insert_with(|| ArcLayerState {
+            overlay_active,
+            quick_bounds,
+            marks_by_boundary: HashMap::new(),
+            current_scope: None,
+        });
+        state.overlay_active = overlay_active;
+        state.quick_bounds = quick_bounds;
+        state
+            .marks_by_boundary
+            .retain(|id, _| active_boundaries.contains(id));
+    });
+}
+
+/// Remove a closed window's [`ArcLayer`] state.
+pub fn forget_window_arcs(window_id: WindowId) {
+    ARC_LAYERS.with_borrow_mut(|layers| {
+        layers.remove(&window_id);
+    });
+}
+
+/// Scope element that tags every animated mark prepainted inside `child` with
+/// its cached-view `boundary` and z-`layer`. When `boundary` misses its GPUI
+/// view cache and prepaints anew, its old marks are cleared and repopulated;
+/// when it hits cache, its previously recorded marks stay intact.
+struct ArcScope {
+    boundary: EntityId,
+    layer: u8,
+    child: AnyElement,
+}
+
+impl IntoElement for ArcScope {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ArcScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let window_id = window.window_handle().window_id();
+        let previous = ARC_LAYERS.with_borrow_mut(|layers| {
+            let state = layers.get_mut(&window_id)?;
+            state.marks_by_boundary.remove(&self.boundary);
+            Some(state.current_scope.replace((self.boundary, self.layer)))
+        });
+        self.child.prepaint(window, cx);
+        if let Some(prev) = previous {
+            ARC_LAYERS.with_borrow_mut(|layers| {
+                if let Some(state) = layers.get_mut(&window_id) {
+                    state.current_scope = prev;
+                }
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// Wrap a cached view's element tree so animated marks inside it register under
+/// `boundary` (and are preserved whenever `boundary` hits GPUI's view cache).
+pub fn arc_scope(boundary: EntityId, layer: u8, child: AnyElement) -> AnyElement {
+    ArcScope {
+        boundary,
+        layer,
+        child,
+    }
+    .into_any_element()
+}
+
+fn mark_visible(bounds: Bounds<Pixels>, window: &Window) -> bool {
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return false;
+    }
+    let viewport = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+    bounds.intersects(&window.content_mask().bounds) && bounds.intersects(&viewport)
+}
+
+fn paint_animated_mark(
+    bounds: Bounds<Pixels>,
+    kind: AnimatedMarkKind,
+    window: &mut Window,
+    cx: &gpui::App,
+) {
+    let step = if cx.reduce_motion() {
+        0
+    } else {
+        ARC_STEP.load(Ordering::Relaxed)
+    };
+    match kind {
+        AnimatedMarkKind::Arc { color } => {
+            let turn = step as f32 / ARC_STEPS as f32;
+            let center = bounds.center();
+            let scale = window.scale_factor();
+            let transformation = TransformationMatrix::unit()
+                .translate(center.scale(scale))
+                .rotate(radians(turn * std::f32::consts::TAU))
+                .translate(center.scale(-scale));
+            let _ = window.paint_svg(
+                bounds,
+                icons::path("agent-arc"),
+                None,
+                transformation,
+                color.into(),
+                cx,
+            );
+        }
+        AnimatedMarkKind::ScriptCursor { color } => {
+            if step < ARC_STEPS / 2 {
+                window.paint_quad(gpui::fill(bounds, color));
+            }
+        }
+        AnimatedMarkKind::ReviewPulse { max_dot, color } => {
+            let phase = step as f32 / ARC_STEPS as f32;
+            let swell = 0.75 + 0.25 * (phase * std::f32::consts::TAU).cos();
+            let dot = max_dot * swell;
+            let alpha = 0.5 + 0.5 * (swell - 0.5) / 0.5;
+            let center = bounds.center();
+            let half = px(dot / 2.0);
+            let rect = Bounds::new(
+                point(center.x - half, center.y - half),
+                size(px(dot), px(dot)),
+            );
+            let tint = Rgba {
+                a: color.a * alpha,
+                ..color
+            };
+            window.paint_quad(gpui::fill(rect, tint).corner_radii(gpui::Corners::all(half)));
+        }
+    }
+}
+
+fn animated_mark_canvas(kind: AnimatedMarkKind) -> gpui::Canvas<bool> {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            if !mark_visible(bounds, window) {
+                return false;
+            }
+            let window_id = window.window_handle().window_id();
+            let mask = window.content_mask();
+            let handled_by_overlay = ARC_LAYERS.with_borrow_mut(|layers| {
+                let state = layers.get_mut(&window_id)?;
+                if !state.overlay_active {
+                    return Some(false);
+                }
+                let (boundary, layer) = state.current_scope?;
+                state
+                    .marks_by_boundary
+                    .entry(boundary)
+                    .or_default()
+                    .push(AnimatedMark {
+                        bounds,
+                        mask,
+                        kind,
+                        layer,
+                    });
+                Some(true)
+            });
+            if handled_by_overlay == Some(true) {
+                return false;
+            }
+            if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
+                turn_arcs_in(window.current_view(), cx);
+            }
+            true
+        },
+        move |bounds, paint_inline, window, cx| {
+            if paint_inline {
+                paint_animated_mark(bounds, kind, window, cx);
+            }
+        },
+    )
+}
+
+/// The accent arc that turns around a working mark of `size`.
+pub(super) fn turning_arc(size: f32) -> Div {
+    let color = colors().accent;
+    div().absolute().inset_0().size(px(size)).child(
+        animated_mark_canvas(AnimatedMarkKind::Arc { color })
+            .absolute()
+            .inset_0(),
+    )
+}
+
+/// The blinking cursor of a running script mark.
+pub(super) fn script_cursor_mark(width: f32, height: f32, color: Rgba) -> gpui::Canvas<bool> {
+    animated_mark_canvas(AnimatedMarkKind::ScriptCursor { color })
+        .w(px(width))
+        .h(px(height))
+}
+
+/// The pulsing dot of a running review mark.
+pub(super) fn review_pulse_mark(max_dot: f32, color: Rgba) -> gpui::Canvas<bool> {
+    animated_mark_canvas(AnimatedMarkKind::ReviewPulse { max_dot, color })
+        .absolute()
+        .inset_0()
 }
 
 /// Keep the arc in `view` turning. A frame-driven animation redraws its view
@@ -219,6 +526,27 @@ fn turn_arcs_in(view: gpui::EntityId, cx: &mut gpui::App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn bench_step_arc_clock(vcx: &mut gpui::VisualTestContext) -> usize {
+    let views = ARC_VIEWS.with_borrow_mut(|(views, _)| std::mem::take(views));
+    let count = views.len();
+    ARC_STEP.store(
+        (ARC_STEP.load(Ordering::Relaxed) + 1) % ARC_STEPS,
+        Ordering::Relaxed,
+    );
+    vcx.update(|_, cx| {
+        for view in views {
+            cx.notify(view);
+        }
+    });
+    count
+}
+
+#[cfg(test)]
+pub(in crate::desktop) fn pending_arc_view_count() -> usize {
+    ARC_VIEWS.with_borrow(|(views, _)| views.len())
 }
 
 /// A plan's card on the list: hovered, and ringed while selected.

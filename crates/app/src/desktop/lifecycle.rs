@@ -1106,6 +1106,9 @@ impl Browser {
             attaching.view.read(cx).set_active(!self.window_hidden);
         }
         if self.window_hidden {
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(true, cx));
+            }
             for (view, _) in self.views.values() {
                 // Paused, keeping its native page for when it shows again.
                 view.read(cx).set_visible(false, false, cx);
@@ -1115,6 +1118,9 @@ impl Browser {
             }
             self.pause_quick(cx);
         } else {
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |terminal, cx| terminal.set_window_hidden(false, cx));
+            }
             cx.notify();
         }
     }

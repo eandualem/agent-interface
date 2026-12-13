@@ -170,28 +170,121 @@ fn edit_chip(
         .into_any_element()
 }
 
+/// Maximum cached labels per font style in [`MeasureCache`].
+const MAX_MEASURE_ENTRIES: usize = 256;
+
+#[derive(Clone, PartialEq)]
+struct MeasureConfig {
+    tokens_ptr: usize,
+    scale_bits: u32,
+    base_font: gpui::Font,
+    ui_font: gpui::Font,
+    mono_font: gpui::Font,
+    ui_size: Pixels,
+    mono_size: Pixels,
+}
+
+/// Per-window cache of shaped status-row text widths, invalidated whenever the
+/// active design tokens, display scale factor, or window base font change.
+#[derive(Default)]
+pub(super) struct MeasureCache {
+    config: Option<MeasureConfig>,
+    ui_widths: std::collections::HashMap<String, f32>,
+    mono_widths: std::collections::HashMap<String, f32>,
+    #[cfg(test)]
+    pub(super) hits: usize,
+    #[cfg(test)]
+    pub(super) misses: usize,
+}
+
+impl MeasureCache {
+    fn sync(&mut self, window: &Window) -> &MeasureConfig {
+        let t = tokens();
+        let tokens_ptr = std::ptr::from_ref(t) as usize;
+        let scale_bits = window.scale_factor().to_bits();
+        let base_font = window.text_style().font();
+        let unchanged = self.config.as_ref().is_some_and(|cfg| {
+            cfg.tokens_ptr == tokens_ptr
+                && cfg.scale_bits == scale_bits
+                && cfg.base_font == base_font
+        });
+        if !unchanged {
+            self.ui_widths.clear();
+            self.mono_widths.clear();
+            let ui_font = gpui::Font {
+                family: t.font.ui.clone().into(),
+                weight: t.text.status.weight(),
+                ..base_font.clone()
+            };
+            let mono_font = gpui::Font {
+                family: t.font.mono.clone().into(),
+                weight: FontWeight::SEMIBOLD,
+                ..base_font.clone()
+            };
+            self.config = Some(MeasureConfig {
+                tokens_ptr,
+                scale_bits,
+                base_font,
+                ui_font,
+                mono_font,
+                ui_size: t.text.status.size(),
+                mono_size: t.text.key.size(),
+            });
+        }
+        self.config.as_ref().expect("config initialized")
+    }
+}
+
+/// Format a `usize` into a stack buffer with zero heap allocation.
+fn format_count(count: usize, buf: &mut [u8; 20]) -> &str {
+    let mut n = count;
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).expect("ascii digits")
+}
+
 /// What decides how wide the row's parts are drawn, measured the way they
 /// are drawn, so the row folds groups only when they would not fit.
 struct Measure<'a> {
     window: &'a mut Window,
+    cache: &'a mut MeasureCache,
 }
 
-impl Measure<'_> {
+impl<'a> Measure<'a> {
+    fn new(window: &'a mut Window, cache: &'a mut MeasureCache) -> Self {
+        cache.sync(window);
+        Self { window, cache }
+    }
+
     fn text(&mut self, text: &str, mono: bool) -> f32 {
-        let t = tokens();
-        let (family, size, weight) = if mono {
-            (t.font.mono.clone(), t.text.key.size(), FontWeight::SEMIBOLD)
+        let map = if mono {
+            &self.cache.mono_widths
         } else {
-            (
-                t.font.ui.clone(),
-                t.text.status.size(),
-                t.text.status.weight(),
-            )
+            &self.cache.ui_widths
         };
-        let font = gpui::Font {
-            family: family.into(),
-            weight,
-            ..self.window.text_style().font()
+        if let Some(&width) = map.get(text) {
+            #[cfg(test)]
+            {
+                self.cache.hits += 1;
+            }
+            return width;
+        }
+        #[cfg(test)]
+        {
+            self.cache.misses += 1;
+        }
+        let cfg = self.cache.config.as_ref().expect("synced in Measure::new");
+        let (font, size) = if mono {
+            (cfg.mono_font.clone(), cfg.mono_size)
+        } else {
+            (cfg.ui_font.clone(), cfg.ui_size)
         };
         let run = gpui::TextRun {
             len: text.len(),
@@ -205,7 +298,17 @@ impl Measure<'_> {
             .window
             .text_system()
             .shape_line(text.to_owned().into(), size, &[run], None);
-        f32::from(line.width)
+        let width = f32::from(line.width);
+        let map = if mono {
+            &mut self.cache.mono_widths
+        } else {
+            &mut self.cache.ui_widths
+        };
+        if map.len() >= MAX_MEASURE_ENTRIES {
+            map.clear();
+        }
+        map.insert(text.to_owned(), width);
+        width
     }
 
     /// A word with its padding, and its count when it has one.
@@ -213,7 +316,9 @@ impl Measure<'_> {
         let t = tokens();
         let mut width = self.text(label, false) + t.space.s6 * 2.0;
         if count > 0 {
-            width += t.space.s6 + self.text(&count.to_string(), true);
+            let mut buf = [0u8; 20];
+            let digits = format_count(count, &mut buf);
+            width += t.space.s6 + self.text(digits, true);
         }
         if chevron {
             width += t.space.s6 + t.space.s8;
@@ -722,7 +827,8 @@ impl Browser {
             // What does not fold: the presence or the mode on the left and
             // the editor's control on the right. The row's padding and the
             // gaps between the parts come off the room.
-            let mut measure = Measure { window };
+            let mut cache = std::mem::take(&mut self.status_measure);
+            let mut measure = Measure::new(window, &mut cache);
             let mut left_width = 0.0;
             let right_width = t.size.icon + t.space.s6 * 2.0 + t.space.s12 + t.size.hairline;
             if let Some((state, ..)) = &presence
@@ -746,6 +852,7 @@ impl Browser {
                 &mut measure,
                 cx,
             );
+            self.status_measure = cache;
             squeezed = groups
                 .iter()
                 .filter(|drawn| drawn.squeezed)
