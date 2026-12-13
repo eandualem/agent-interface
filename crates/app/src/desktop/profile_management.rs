@@ -1134,7 +1134,9 @@ impl Render for Management {
                 // Escape closes an open folder field, focused or not, before
                 // it leaves the page.
                 match pane.terminals.clone() {
-                    Some(section) if section.read(cx).editing() => {
+                    Some(section)
+                        if matches!(pane.page, Page::Detail(_)) && section.read(cx).editing() =>
+                    {
                         section.update(cx, |section, cx| section.close(cx))
                     }
                     _ => pane.back(cx),

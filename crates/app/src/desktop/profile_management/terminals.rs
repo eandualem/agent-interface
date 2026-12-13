@@ -111,6 +111,10 @@ impl Section {
         let Some((field, _)) = &self.editing else {
             return;
         };
+        // An input method's unfinished text is not yet the folder.
+        if field.read(cx).composing() {
+            return;
+        }
         let typed = field.read(cx).value().trim().to_owned();
         if typed.is_empty() {
             self.note = Some("Type a full folder path, or choose Use automatic.".into());
@@ -141,12 +145,24 @@ impl Section {
         cx.notify();
         let work = cx.background_executor().spawn({
             let directory = directory.clone();
-            async move { connection.set_terminal_directory(&directory) }
+            async move {
+                let result = connection.set_terminal_directory(&directory);
+                // Core may have made a change whose answer was lost: what it
+                // holds now is read again rather than the old value shown.
+                let now = match &result {
+                    Err(Failure::Connection(_)) => connection.terminal_directory().ok(),
+                    _ => None,
+                };
+                (result, now)
+            }
         });
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (result, now) = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
+                if let (Some(now), Read::Shown(_, folder)) = (now, &mut section.read) {
+                    *folder = Folder::Set(now);
+                }
                 match result {
                     Ok(held) => {
                         if let Read::Shown(_, folder) = &mut section.read {
