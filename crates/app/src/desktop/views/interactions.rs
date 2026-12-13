@@ -59,26 +59,29 @@ impl Source {
         self.connection().identity() == snapshot.identity()
     }
 
-    fn read_summary(
+    fn read_summary_while(
         &self,
         since: &str,
         until: &str,
+        live: &(dyn Fn() -> bool + Sync),
     ) -> Result<(api::Summary, std::time::Instant), Error> {
-        api::Client::new(self.connection().clone()).read_summary(since, until)
+        api::Client::new(self.connection().clone()).read_summary_while(since, until, live)
     }
 
-    fn read_first_page(
+    fn read_first_page_while(
         &self,
         since: &str,
         until: &str,
         agent: Option<&str>,
         reuse_summary: Option<(&api::Summary, std::time::Instant)>,
+        live: &(dyn Fn() -> bool + Sync),
     ) -> Result<Snapshot, Error> {
-        api::Client::new(self.connection().clone()).read_first_page(
+        api::Client::new(self.connection().clone()).read_first_page_while(
             since,
             until,
             agent,
             reuse_summary,
+            live,
         )
     }
 
@@ -170,9 +173,9 @@ pub(super) struct Interactions {
     reading: bool,
     /// Owning generation of an active Stage 2 continuation read, if any.
     continuing: Option<u64>,
-    /// Whether the currently displayed history is only page 1 of a multi-page
-    /// progressive load whose later pages have not yet landed.
-    incomplete_history: bool,
+    /// Whether the currently displayed snapshot is only page 1 of a multi-page
+    /// progressive load whose later history or state pages have not yet landed.
+    incomplete_pages: bool,
     generation: u64,
     /// Shared mirror of `generation` so background continuation workers stop
     /// between page requests as soon as the user navigates away.
@@ -362,7 +365,7 @@ impl Interactions {
             pending: None,
             reading: false,
             continuing: None,
-            incomplete_history: false,
+            incomplete_pages: false,
             generation: 0,
             live_generation: Arc::new(AtomicU64::new(0)),
             window: period,
@@ -435,6 +438,11 @@ impl Interactions {
             self.peer_menu = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
+            // Stop any background continuation while hidden; showing resumes it.
+            if self.is_continuing() {
+                self.bump_generation();
+                self.continuing = None;
+            }
         }
         if let Some(conversation) = &self.conversation {
             conversation.update(cx, |c, cx| c.set_active(shown, cx));
@@ -498,7 +506,7 @@ impl Interactions {
         self.bump_generation();
         self.link_generation += 1;
         self.continuing = None;
-        self.incomplete_history = false;
+        self.incomplete_pages = false;
         if let Some(snapshot) = self.snapshot.take() {
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.roster = Some(snapshot.summary);
@@ -516,7 +524,7 @@ impl Interactions {
     }
 
     pub(super) fn is_loading_more(&self) -> bool {
-        self.is_continuing() || self.incomplete_history
+        self.is_continuing() || self.incomplete_pages
     }
 
     fn reconcile_selected(&mut self, fresh: &Snapshot, cx: &mut Context<Self>) {
@@ -569,10 +577,11 @@ impl Interactions {
         if self.reading || self.is_continuing() {
             return;
         }
-        // When an earlier progressive load failed to finish its later pages,
-        // retry continuation from the retained first page and original snapshot
-        // token so newer messages can never be silently inserted into it.
-        if self.incomplete_history
+        // When an earlier progressive load deferred or failed to finish its
+        // later pages, retry continuation from the retained first page and
+        // original snapshot token so newer messages can never be silently
+        // inserted into it.
+        if self.incomplete_pages
             && let Some(seed) = self.snapshot.clone()
         {
             self.spawn_continue(self.generation, self.window, seed, cx);
@@ -611,22 +620,17 @@ impl Interactions {
             let live = || live_generation.load(Ordering::Relaxed) == generation;
             let read_first =
                 |period: TimeWindow, reuse: Option<(&api::Summary, std::time::Instant)>| {
-                    if !live() {
-                        return Err(Error::Unavailable);
-                    }
-                    source.read_first_page(
+                    source.read_first_page_while(
                         &stamp(period.start),
                         &stamp(period.end),
                         agent.as_deref(),
                         reuse,
+                        &live,
                     )
                 };
             let read_complete =
                 |period: TimeWindow, reuse: Option<(&api::Summary, std::time::Instant)>| {
                     let first = read_first(period, reuse)?;
-                    if !live() {
-                        return Err(Error::Unavailable);
-                    }
                     let full = source.continue_snapshot_while(
                         &stamp(period.start),
                         &stamp(period.end),
@@ -647,11 +651,11 @@ impl Interactions {
                 // Probe only the lightweight summary for `requested` first so
                 // quiet rolling polls never fetch and discard 20+20 pages of
                 // history and state spans before refreshing `frozen_window`.
-                let (probe, probe_at) =
-                    source.read_summary(&stamp(requested.start), &stamp(requested.end))?;
-                if !live() {
-                    return Err(Error::Unavailable);
-                }
+                let (probe, probe_at) = source.read_summary_while(
+                    &stamp(requested.start),
+                    &stamp(requested.end),
+                    &live,
+                )?;
                 let probe_quiet = !probe.coverage.truncated
                     && match agent.as_deref() {
                         None => {
@@ -740,17 +744,12 @@ impl Interactions {
                             this.pending = Some((fresh, requested, count, summary_at));
                         } else {
                             this.reconcile_selected(&fresh, cx);
-                            let history_incomplete = has_more
-                                && fresh
-                                    .history
-                                    .as_ref()
-                                    .is_some_and(|page| page.next_cursor.is_some());
                             if has_more {
                                 continue_from = Some((fresh.clone(), requested));
                             }
                             let old = this.snapshot.replace(fresh);
                             this.snapshot_at = Some((requested, summary_at));
-                            this.incomplete_history = history_incomplete;
+                            this.incomplete_pages = has_more;
                             this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
                             snapshot_changed =
                                 !snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref());
@@ -760,7 +759,14 @@ impl Interactions {
                         }
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        if is_binding_refusal(error) {
+                            // Never allow stale pending activity to clear or
+                            // bypass a subsequent profile binding refusal.
+                            this.pending = None;
+                        }
+                        this.error = Some(error);
+                    }
                 }
                 let after_pending = this.pending.as_ref().map(|(_, _, count, _)| *count);
                 let changed = snapshot_changed
@@ -773,7 +779,10 @@ impl Interactions {
                     && this.split()
                 {
                     this.auto_select_split(cx);
-                } else if let Some((seed, period)) = continue_from {
+                } else if this.shown
+                    && this.visible.get()
+                    && let Some((seed, period)) = continue_from
+                {
                     this.spawn_continue(generation, period, seed, cx);
                 }
                 // A read that brings nothing new does not redraw, nor one
@@ -828,9 +837,12 @@ impl Interactions {
                         }
                         this.reconcile_selected(&full, cx);
                         let old = this.snapshot.replace(full);
-                        this.incomplete_history = false;
+                        this.incomplete_pages = false;
+                        let had_error = this.error.take().is_some();
                         this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
-                        if (!snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref()) || this.reveal)
+                        if (!snapshot_drawn_eq(old.as_ref(), this.snapshot.as_ref())
+                            || this.reveal
+                            || had_error)
                             && this.shown
                             && this.visible.get()
                         {
@@ -838,6 +850,31 @@ impl Interactions {
                         }
                     }
                     Err(error) => {
+                        if is_binding_refusal(error) {
+                            this.pending = None;
+                        }
+                        // A rejected cursor (422 -> Unreadable, e.g. after a
+                        // Backbone restart regenerated cursor signing keys)
+                        // cannot succeed by retrying the same cursor forever:
+                        // mark the retained page truncated and release the lock
+                        // so subsequent polls offer fresh data behind `pending`.
+                        if error == Error::Unreadable {
+                            this.incomplete_pages = false;
+                            if let Some(snapshot) = this.snapshot.as_mut() {
+                                if let Some(history) = snapshot.history.as_mut()
+                                    && history.next_cursor.is_some()
+                                {
+                                    history.coverage.truncated = true;
+                                    history.next_cursor = None;
+                                }
+                                if let Some(states) = snapshot.states.as_mut()
+                                    && states.next_cursor.is_some()
+                                {
+                                    states.next_cursor = None;
+                                }
+                                this.snapshot_rev = this.snapshot_rev.wrapping_add(1);
+                            }
+                        }
                         this.error = Some(error);
                         if this.shown && this.visible.get() {
                             cx.notify();
@@ -862,6 +899,10 @@ impl Interactions {
     }
 
     fn accept_new(&mut self, cx: &mut Context<Self>) {
+        if self.error.is_some_and(is_binding_refusal) {
+            self.pending = None;
+            return;
+        }
         if let Some((snapshot, window, _, at)) = self.pending.take() {
             // Invalidate any in-flight poll that captured the previous window
             // and message IDs so it cannot overwrite the accepted snapshot.
@@ -870,7 +911,7 @@ impl Interactions {
             let selected = self.selected.as_ref().map(|item| item.id.clone());
             self.snapshot = Some(snapshot);
             self.snapshot_at = Some((window, at));
-            self.incomplete_history = false;
+            self.incomplete_pages = false;
             self.error = None;
             self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             self.window = window;
@@ -1606,6 +1647,16 @@ impl Interactions {
         }
         true
     }
+}
+
+fn is_binding_refusal(error: Error) -> bool {
+    matches!(
+        error,
+        Error::Connection(
+            agent_interface_roster::profiles::Error::BindingRequired
+                | agent_interface_roster::profiles::Error::BindingMismatch
+        )
+    )
 }
 
 fn step(position: Option<usize>, delta: isize, count: usize) -> usize {

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::{
     collections::HashSet,
     sync::atomic::{AtomicBool, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const LIMIT: usize = 4 * 1024 * 1024;
@@ -106,16 +106,21 @@ impl Client {
     }
 
     /// Read only the bounded summary for a window (used for lightweight quiet-poll probing).
-    pub fn read_summary(&self, since: &str, until: &str) -> Result<(Summary, Instant), Error> {
+    pub fn read_summary_while(
+        &self,
+        since: &str,
+        until: &str,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Summary, Instant), Error> {
         let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
-        let summary = fetch_summary(self, &bounds)?;
+        let summary = fetch_summary(self, &bounds, live)?;
         Ok((summary, Instant::now()))
     }
 
     /// Read the first page of bounded history and observed state spans,
     /// reusing `reuse_summary` (and its snapshot token + original fetch time)
-    /// when provided for an agent read on the same window. Falls back to a
-    /// fresh summary if the reused snapshot is rejected by the provider.
+    /// when provided on the same window. Falls back to a fresh summary if the
+    /// reused snapshot is rejected by the provider.
     pub fn read_first_page(
         &self,
         since: &str,
@@ -123,7 +128,20 @@ impl Client {
         agent: Option<&str>,
         reuse_summary: Option<(&Summary, Instant)>,
     ) -> Result<Snapshot, Error> {
-        read_first_page_using(self, since, until, agent, reuse_summary)
+        read_first_page_using(self, since, until, agent, reuse_summary, &|| true)
+    }
+
+    /// As [`Self::read_first_page`], stopping waiting/subsequent reads once
+    /// `live()` returns `false`.
+    pub fn read_first_page_while(
+        &self,
+        since: &str,
+        until: &str,
+        agent: Option<&str>,
+        reuse_summary: Option<(&Summary, Instant)>,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Snapshot, Error> {
+        read_first_page_using(self, since, until, agent, reuse_summary, live)
     }
 
     /// Drain any remaining history and state-span pages on the same snapshot
@@ -163,10 +181,25 @@ impl Client {
         path: &str,
         detail: bool,
     ) -> Result<T, Error> {
+        self.get_while(path, detail, &|| true)
+    }
+
+    fn get_while<T: serde::de::DeserializeOwned + Versioned>(
+        &self,
+        path: &str,
+        detail: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<T, Error> {
+        if !live() {
+            return Err(Error::Unavailable);
+        }
         let response = self
             .connection
-            .response(path, None, LIMIT)
+            .read_while(path, LIMIT, Duration::from_secs(15), live)
             .map_err(Error::Connection)?;
+        if !live() {
+            return Err(Error::Unavailable);
+        }
         decoded(response.status, &response.body, detail)
     }
 }
@@ -241,8 +274,9 @@ fn has_duplicate_ids(items: &[Interaction]) -> bool {
     items.iter().any(|item| !ids.insert(item.id.as_str()))
 }
 
-fn fetch_summary(client: &Client, bounds: &str) -> Result<Summary, Error> {
-    let summary: Summary = client.get(&format!("/api/interactions/summary?{bounds}"), false)?;
+fn fetch_summary(client: &Client, bounds: &str, live: &dyn Fn() -> bool) -> Result<Summary, Error> {
+    let summary: Summary =
+        client.get_while(&format!("/api/interactions/summary?{bounds}"), false, live)?;
     validate_coverage(&summary.coverage)?;
     for item in &summary.items {
         validate_actor(&item.agent)?;
@@ -273,9 +307,10 @@ fn fetch_history_first_page(
     bounds: &str,
     agent: &str,
     summary_snapshot: &str,
+    live: &dyn Fn() -> bool,
 ) -> Result<InteractionPage, Error> {
     let path = history_base_path(bounds, agent, summary_snapshot)?;
-    let page: InteractionPage = client.get(&path, false)?;
+    let page: InteractionPage = client.get_while(&path, false, live)?;
     validate_page(&page)?;
     if page.snapshot != summary_snapshot || has_duplicate_ids(&page.items) {
         return Err(Error::Unreadable);
@@ -308,7 +343,7 @@ fn drain_history_pages(
             return Err(Error::Unreadable);
         }
         let page: InteractionPage =
-            client.get(&format!("{path}&cursor={}", quote(&cursor)?), false)?;
+            client.get_while(&format!("{path}&cursor={}", quote(&cursor)?), false, live)?;
         validate_page(&page)?;
         if page.snapshot != all.snapshot || page.snapshot != summary_snapshot {
             return Err(Error::Unreadable);
@@ -339,9 +374,10 @@ fn fetch_state_spans_first_page(
     client: &Client,
     bounds: &str,
     agent: Option<&str>,
+    live: &dyn Fn() -> bool,
 ) -> Result<StateSpanPage, Error> {
     let path = state_spans_base_path(bounds, agent)?;
-    let page: StateSpanPage = client.get(&path, false)?;
+    let page: StateSpanPage = client.get_while(&path, false, live)?;
     validate_states(&page)?;
     Ok(page)
 }
@@ -371,7 +407,7 @@ fn drain_state_span_pages(
             return Err(Error::Unreadable);
         }
         let page: StateSpanPage =
-            client.get(&format!("{path}&cursor={}", quote(&cursor)?), false)?;
+            client.get_while(&format!("{path}&cursor={}", quote(&cursor)?), false, live)?;
         validate_states(&page)?;
         if page.snapshot != all.snapshot {
             return Err(Error::Unreadable);
@@ -419,10 +455,10 @@ fn read_using(
     agent: Option<&str>,
 ) -> Result<Snapshot, Error> {
     let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
-    let summary = fetch_summary(client, &bounds)?;
+    let summary = fetch_summary(client, &bounds, &|| true)?;
     let summary_at = Instant::now();
     let history = if let Some(agent) = agent {
-        let first = fetch_history_first_page(client, &bounds, agent, &summary.snapshot)?;
+        let first = fetch_history_first_page(client, &bounds, agent, &summary.snapshot, &|| true)?;
         Some(drain_history_pages(
             client,
             &bounds,
@@ -454,13 +490,30 @@ fn read_first_page_using(
     until: &str,
     agent: Option<&str>,
     reuse_summary: Option<(&Summary, Instant)>,
+    live: &(dyn Fn() -> bool + Sync),
 ) -> Result<Snapshot, Error> {
+    if !live() {
+        return Err(Error::Unavailable);
+    }
     let bounds = format!("since={}&until={}", quote(since)?, quote(until)?);
+    if let (None, Some((reused, reused_at))) = (agent, reuse_summary) {
+        let states_res = fetch_state_spans_first_page(client, &bounds, None, live);
+        let (states, state_error) = classify_state_result(states_res)?;
+        return Ok(Snapshot {
+            summary: reused.clone(),
+            history: None,
+            states,
+            state_error,
+            summary_at: reused_at,
+            client: client.clone(),
+        });
+    }
     if let (Some(agent), Some((reused, reused_at))) = (agent, reuse_summary) {
         let (history_res, states_res) = std::thread::scope(|scope| {
             let states_handle =
-                scope.spawn(|| fetch_state_spans_first_page(client, &bounds, Some(agent)));
-            let history_res = fetch_history_first_page(client, &bounds, agent, &reused.snapshot);
+                scope.spawn(|| fetch_state_spans_first_page(client, &bounds, Some(agent), live));
+            let history_res =
+                fetch_history_first_page(client, &bounds, agent, &reused.snapshot, live);
             let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
             (history_res, states_res)
         });
@@ -468,6 +521,9 @@ fn read_first_page_using(
             binding_refusal(&history_res).or_else(|| binding_refusal(&states_res))
         {
             return Err(refusal);
+        }
+        if !live() {
+            return Err(Error::Unavailable);
         }
         match history_res {
             Ok(history) => {
@@ -485,9 +541,10 @@ fn read_first_page_using(
             // only a potentially expired/rejected snapshot falls back to a fresh summary.
             Err(error @ (Error::Forbidden | Error::Connection(_))) => return Err(error),
             Err(_) => {
-                let summary = fetch_summary(client, &bounds)?;
+                let summary = fetch_summary(client, &bounds, live)?;
                 let summary_at = Instant::now();
-                let history = fetch_history_first_page(client, &bounds, agent, &summary.snapshot)?;
+                let history =
+                    fetch_history_first_page(client, &bounds, agent, &summary.snapshot, live)?;
                 let (states, state_error) = classify_state_result(states_res)?;
                 return Ok(Snapshot {
                     summary,
@@ -502,14 +559,18 @@ fn read_first_page_using(
     }
 
     let ((summary_res, summary_at), states_res) = std::thread::scope(|scope| {
-        let states_handle = scope.spawn(|| fetch_state_spans_first_page(client, &bounds, agent));
-        let summary_res = fetch_summary(client, &bounds);
+        let states_handle =
+            scope.spawn(|| fetch_state_spans_first_page(client, &bounds, agent, live));
+        let summary_res = fetch_summary(client, &bounds, live);
         let summary_at = Instant::now();
         let states_res = states_handle.join().unwrap_or(Err(Error::Unavailable));
         ((summary_res, summary_at), states_res)
     });
     if let Some(refusal) = binding_refusal(&summary_res).or_else(|| binding_refusal(&states_res)) {
         return Err(refusal);
+    }
+    if !live() {
+        return Err(Error::Unavailable);
     }
     let summary = summary_res?;
     let history = if let Some(agent) = agent {
@@ -518,6 +579,7 @@ fn read_first_page_using(
             &bounds,
             agent,
             &summary.snapshot,
+            live,
         )?)
     } else {
         None
@@ -611,7 +673,7 @@ fn continue_snapshot_using(
 }
 
 fn state_spans(client: &Client, bounds: &str, agent: Option<&str>) -> Result<StateSpanPage, Error> {
-    let first = fetch_state_spans_first_page(client, bounds, agent)?;
+    let first = fetch_state_spans_first_page(client, bounds, agent, &|| true)?;
     drain_state_span_pages(client, bounds, agent, first, &|| true)
 }
 
@@ -1014,6 +1076,20 @@ pub struct ConversationCapability {
     pub last_entry_at: Option<String>,
 }
 
+/// Require embedded evidence pages (`attempts` / `lifecycle`) to be JSON
+/// objects rather than positional arrays like `[1,[],null]`.
+fn object_page<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let raw = <&serde_json::value::RawValue>::deserialize(deserializer)?;
+    if !crate::views::is_json_object(raw.get().as_bytes()) {
+        return Err(serde::de::Error::custom("expected JSON object"));
+    }
+    serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)
+}
+
 /// Interaction from the version-one interaction projection.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Interaction {
@@ -1044,8 +1120,10 @@ pub struct Interaction {
     /// Attempt count.
     pub attempt_count: u64,
     /// Attempts.
+    #[serde(deserialize_with = "object_page")]
     pub attempts: AttemptPage,
     /// Lifecycle.
+    #[serde(deserialize_with = "object_page")]
     pub lifecycle: EventPage,
     /// Relations.
     pub relations: Vec<Relation>,
@@ -1364,6 +1442,24 @@ mod tests {
             Err(Error::Unreadable)
         );
         assert_eq!(parse::<Interaction>(b"[]"), Err(Error::Unreadable));
+        // Embedded positional evidence arrays must also be rejected in detail and history.
+        let mut bad_detail: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/interactions/detail.json"))
+                .unwrap();
+        bad_detail["attempts"] = serde_json::json!([1, [], null]);
+        assert_eq!(
+            parse::<Interaction>(bad_detail.to_string().as_bytes()),
+            Err(Error::Unreadable)
+        );
+        let mut bad_history: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../tests/fixtures/interactions/history.json"
+        ))
+        .unwrap();
+        bad_history["items"][0]["lifecycle"] = serde_json::json!([1, [], null]);
+        assert_eq!(
+            parse::<InteractionPage>(bad_history.to_string().as_bytes()),
+            Err(Error::Unreadable)
+        );
         assert!(quote("unsafe\ncursor").is_err());
         assert_eq!(quote("a+b/c=").unwrap(), "a%2Bb%2Fc%3D");
         assert!(id_path("../inbox").is_err());
