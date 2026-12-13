@@ -1,77 +1,182 @@
 //! Usage: tokens by agent, model or CLI over a recent range, as each CLI
 //! recorded them. An agent row opens into its sessions.
 
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::collections::{HashMap, HashSet};
 
-use agent_interface_roster::views::{Range, Session, Tokens, Usage, epoch_seconds};
-use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative};
+use agent_interface_roster::views::{Range, Tokens, Usage, epoch_seconds};
+use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative, uniform_list};
 
-use super::{UsageBy, ViewPane, count, list, mono, since};
+use super::{UsageBy, ViewPane, count, mono, since};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
 };
 
-struct Row<'a> {
-    key: Cow<'a, str>,
-    runtimes: Vec<&'a str>,
-    models: Vec<&'a str>,
-    sessions: Vec<(&'a Session, Option<f64>)>,
+#[derive(Clone)]
+struct CachedSession {
+    short_id: String,
+    agent: String,
+    subagent: bool,
+    current: bool,
+    first_seen: Option<f64>,
+    models: String,
+    tokens: u64,
+    usd: Option<f64>,
+    coverage: String,
+}
+
+#[derive(Clone)]
+struct CachedRow {
+    key: String,
+    runtimes: String,
+    models: String,
+    sessions: Vec<CachedSession>,
     tokens: Tokens,
     usd: f64,
     priced: bool,
-    coverage: &'a str,
+    coverage: String,
 }
 
-fn summarize_usage<'a>(usage: &'a Usage, by: UsageBy) -> (Vec<Row<'a>>, usize) {
-    let mut groups: HashMap<Cow<'a, str>, Row<'a>> = HashMap::new();
-    let mut agents: HashSet<&'a str> = HashSet::new();
+#[derive(Clone, Copy)]
+enum TableRow {
+    Group(usize),
+    Session(usize, usize),
+    Unmeasured(usize),
+}
+
+pub(super) struct Cache {
+    data_rev: u64,
+    by: UsageBy,
+    expanded_rev: u64,
+    total_usd: Option<f64>,
+    agents: usize,
+    largest: u64,
+    rows: Vec<CachedRow>,
+    unmeasured: Vec<(String, String)>,
+    visible: Vec<TableRow>,
+}
+
+impl Cache {
+    fn build(
+        data_rev: u64,
+        usage: &Usage,
+        by: UsageBy,
+        expanded: &HashSet<String>,
+        expanded_rev: u64,
+    ) -> Self {
+        let (rows, agents) = summarize_usage_owned(usage, by);
+        let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
+        let total_usd = usage
+            .estimated_usd
+            .as_deref()
+            .and_then(|usd| usd.parse::<f64>().ok());
+        let unmeasured: Vec<(String, String)> = if by == UsageBy::Agent {
+            usage
+                .unmeasured
+                .iter()
+                .map(|agent| (agent.agent.clone(), agent.runtime.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut cache = Self {
+            data_rev,
+            by,
+            expanded_rev,
+            total_usd,
+            agents,
+            largest,
+            rows,
+            unmeasured,
+            visible: Vec::new(),
+        };
+        cache.rebuild_visible(expanded, expanded_rev);
+        cache
+    }
+
+    fn rebuild_visible(&mut self, expanded: &HashSet<String>, expanded_rev: u64) {
+        self.expanded_rev = expanded_rev;
+        self.visible.clear();
+        for (group_idx, row) in self.rows.iter().enumerate() {
+            self.visible.push(TableRow::Group(group_idx));
+            if expanded.contains(&row.key) {
+                for session_idx in 0..row.sessions.len() {
+                    self.visible.push(TableRow::Session(group_idx, session_idx));
+                }
+            }
+        }
+        if self.by == UsageBy::Agent {
+            for idx in 0..self.unmeasured.len() {
+                self.visible.push(TableRow::Unmeasured(idx));
+            }
+        }
+    }
+}
+
+fn summarize_usage_owned(usage: &Usage, by: UsageBy) -> (Vec<CachedRow>, usize) {
+    struct Acc<'a> {
+        key: String,
+        runtimes: Vec<&'a str>,
+        runtime_set: HashSet<&'a str>,
+        models: Vec<&'a str>,
+        model_set: HashSet<&'a str>,
+        sessions: Vec<CachedSession>,
+        tokens: Tokens,
+        usd: f64,
+        priced: bool,
+        coverage: &'a str,
+    }
+    let mut groups: HashMap<String, Acc<'_>> = HashMap::new();
+    let mut agents: HashSet<&str> = HashSet::new();
     for session in &usage.sessions {
         agents.insert(session.agent.as_str());
-        let key: Cow<'a, str> = match by {
-            UsageBy::Agent => Cow::Borrowed(session.agent.as_str()),
-            UsageBy::Cli => Cow::Borrowed(session.runtime.as_str()),
-            UsageBy::Model if session.models.is_empty() => Cow::Borrowed("unknown model"),
-            UsageBy::Model if session.models.len() == 1 => {
-                Cow::Borrowed(session.models[0].as_str())
-            }
+        let key: String = match by {
+            UsageBy::Agent => session.agent.clone(),
+            UsageBy::Cli => session.runtime.clone(),
+            UsageBy::Model if session.models.is_empty() => "unknown model".into(),
+            UsageBy::Model if session.models.len() == 1 => session.models[0].clone(),
             // Backbone counts a session's tokens as a whole, so a session that
             // used several models is its own group rather than counted twice.
-            UsageBy::Model => Cow::Owned(session.models.join(" + ")),
+            UsageBy::Model => session.models.join(" + "),
         };
-        let row = if let Some(row) = groups.get_mut(key.as_ref()) {
-            row
-        } else {
-            groups.entry(key.clone()).or_insert_with(|| Row {
-                key,
-                runtimes: Vec::new(),
-                models: Vec::new(),
-                sessions: Vec::new(),
-                tokens: Tokens::default(),
-                usd: 0.0,
-                priced: false,
-                coverage: &session.coverage,
-            })
-        };
+        let row = groups.entry(key.clone()).or_insert_with(|| Acc {
+            key,
+            runtimes: Vec::new(),
+            runtime_set: HashSet::new(),
+            models: Vec::new(),
+            model_set: HashSet::new(),
+            sessions: Vec::new(),
+            tokens: Tokens::default(),
+            usd: 0.0,
+            priced: false,
+            coverage: &session.coverage,
+        });
         let usd = session
             .estimated_usd
             .as_deref()
             .and_then(|usd| usd.parse::<f64>().ok());
-        row.sessions.push((session, usd));
+        row.sessions.push(CachedSession {
+            short_id: session.id.chars().take(6).collect(),
+            agent: session.agent.clone(),
+            subagent: session.parent.is_some(),
+            current: session.current,
+            first_seen: epoch_seconds(&session.first_seen),
+            models: session.models.join(", "),
+            tokens: session.tokens.total,
+            usd,
+            coverage: session.coverage.clone(),
+        });
         row.tokens += session.tokens;
         if let Some(usd) = usd {
             row.usd += usd;
             row.priced = true;
         }
-        if !row.runtimes.contains(&session.runtime.as_str()) {
-            row.runtimes.push(&session.runtime);
+        if row.runtime_set.insert(session.runtime.as_str()) {
+            row.runtimes.push(session.runtime.as_str());
         }
         for model in &session.models {
-            if !row.models.contains(&model.as_str()) {
-                row.models.push(model);
+            if row.model_set.insert(model.as_str()) {
+                row.models.push(model.as_str());
             }
         }
         // The weakest coverage of a group's sessions is its coverage.
@@ -79,9 +184,45 @@ fn summarize_usage<'a>(usage: &'a Usage, by: UsageBy) -> (Vec<Row<'a>>, usize) {
             row.coverage = &session.coverage;
         }
     }
-    let mut rows: Vec<_> = groups.into_values().collect();
+    let mut rows: Vec<CachedRow> = groups
+        .into_values()
+        .map(|mut acc| {
+            acc.sessions
+                .sort_by_key(|session| std::cmp::Reverse(session.tokens));
+            CachedRow {
+                key: acc.key,
+                runtimes: acc.runtimes.join(", "),
+                models: acc.models.join(", "),
+                sessions: acc.sessions,
+                tokens: acc.tokens,
+                usd: acc.usd,
+                priced: acc.priced,
+                coverage: acc.coverage.to_owned(),
+            }
+        })
+        .collect();
     rows.sort_by(|a, b| b.tokens.total.cmp(&a.tokens.total).then(a.key.cmp(&b.key)));
     (rows, agents.len())
+}
+
+fn ensure_cache(pane: &ViewPane, usage: &Usage) {
+    let mut slot = pane.usage_cache.borrow_mut();
+    match slot.as_mut() {
+        Some(cache) if cache.data_rev == pane.data_rev && cache.by == pane.usage_by => {
+            if cache.expanded_rev != pane.expanded_rev {
+                cache.rebuild_visible(&pane.expanded, pane.expanded_rev);
+            }
+        }
+        _ => {
+            *slot = Some(Cache::build(
+                pane.data_rev,
+                usage,
+                pane.usage_by,
+                &pane.expanded,
+                pane.expanded_rev,
+            ));
+        }
+    }
 }
 
 /// The range and grouping controls in the header, drawn with or without
@@ -127,6 +268,7 @@ fn controls(
             .on_click(cx.listener(move |pane, _, _, cx| {
                 pane.usage_by = choice;
                 pane.expanded.clear();
+                pane.expanded_rev = pane.expanded_rev.wrapping_add(1);
                 cx.notify();
             })),
         );
@@ -195,14 +337,24 @@ fn dollars(usd: f64, priced: bool) -> String {
 
 pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let (rows, agents) = summarize_usage(usage, pane.usage_by);
-    let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
+    ensure_cache(pane, usage);
+    let (agents, total_usd, row_count) = {
+        let guard = pane.usage_cache.borrow();
+        let cache = guard.as_ref().expect("usage cache populated");
+        // Register redraw deadlines for expanded session ages during render,
+        // before ViewPane::render calls Clock::end (uniform_list runs later).
+        for entry in &cache.visible {
+            if let TableRow::Session(group_idx, session_idx) = *entry {
+                let session = &cache.rows[group_idx].sessions[session_idx];
+                if !session.subagent {
+                    super::clock::track_since(session.first_seen);
+                }
+            }
+        }
+        (cache.agents, cache.total_usd, cache.visible.len())
+    };
 
     let totals = usage.totals;
-    let total_usd = usage
-        .estimated_usd
-        .as_deref()
-        .and_then(|usd| usd.parse::<f64>().ok());
     let headline = div()
         .flex_shrink_0()
         .flex()
@@ -239,147 +391,174 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
         UsageBy::Model => "MODEL",
         UsageBy::Cli => "CLI",
     };
-    let mut table = list("usage-rows").px(px(t.space.s10)).child(columns(
-        div().h(px(t.size.pane_header)).text_color(c.muted),
-        [
-            first,
-            "CLI",
-            "SESSIONS",
-            "MODELS SEEN",
-            if pane.cost { "COST" } else { "TOKENS" },
-            "COVERAGE",
-        ]
-        .map(|text| {
-            ui::text(div(), &t.text.label)
-                .child(text)
-                .into_any_element()
-        }),
-    ));
-    for row in &rows {
-        let open = pane.expanded.contains(row.key.as_ref());
-        let key = row.key.to_string();
-        let fraction = row.tokens.total as f32 / largest as f32;
-        let mark = if open { "▾ " } else { "▸ " };
-        table = table.child(
-            columns(
-                div()
-                    .h(px(t.size.row + t.space.s2))
-                    .rounded(px(t.radius.icon_button))
-                    .when(open, |el| el.bg(c.hover)),
-                [
-                    mono(format!("{mark}{}", row.key))
-                        .text_color(c.text)
-                        .into_any_element(),
-                    mono(row.runtimes.join(", "))
-                        .text_color(c.muted)
-                        .into_any_element(),
-                    div()
-                        .text_color(c.muted)
-                        .child(row.sessions.len().to_string())
-                        .into_any_element(),
-                    div()
-                        .text_color(c.muted)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(row.models.join(", "))
-                        .into_any_element(),
-                    amount(
-                        fraction,
-                        if pane.cost {
-                            dollars(row.usd, row.priced)
-                        } else {
-                            count(row.tokens.total)
-                        },
-                        c.accent,
-                    ),
-                    coverage(row.coverage),
-                ],
-            )
-            .id(SharedString::from(format!("usage-row-{key}")))
-            .cursor_pointer()
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                if !pane.expanded.remove(&key) {
-                    pane.expanded.insert(key.clone());
-                }
-                cx.notify();
-            }))
-            .into_any_element(),
-        );
-        if open {
-            let mut sessions = row.sessions.clone();
-            sessions.sort_by_key(|(session, _)| std::cmp::Reverse(session.tokens.total));
-            for (session, usd) in sessions {
-                let short: String = session.id.chars().take(6).collect();
-                let label = match &session.parent {
-                    Some(_) => format!("   ↳ subagent {short}"),
-                    None => format!(
-                        "   {short} · {}{}",
-                        since(epoch_seconds(&session.first_seen)),
-                        if session.current { " · current" } else { "" }
-                    ),
+    let header = div()
+        .flex_shrink_0()
+        .px(px(t.space.s10))
+        .pt(px(t.space.s12))
+        .child(columns(
+            div().h(px(t.size.pane_header)).text_color(c.muted),
+            [
+                first,
+                "CLI",
+                "SESSIONS",
+                "MODELS SEEN",
+                if pane.cost { "COST" } else { "TOKENS" },
+                "COVERAGE",
+            ]
+            .map(|text| {
+                ui::text(div(), &t.text.label)
+                    .child(text)
+                    .into_any_element()
+            }),
+        ));
+
+    let rows = uniform_list(
+        "usage-rows",
+        row_count,
+        cx.processor(|pane, range: std::ops::Range<usize>, _, cx| {
+            let (t, c) = (tokens(), colors());
+            let guard = pane.usage_cache.borrow();
+            let Some(cache) = guard.as_ref() else {
+                return Vec::new();
+            };
+            let largest = cache.largest as f32;
+            let mut out = Vec::with_capacity(range.len());
+            for idx in range {
+                let Some(&entry) = cache.visible.get(idx) else {
+                    continue;
                 };
-                table = table.child(
-                    columns(
-                        div()
-                            .h(px(t.size.row + t.space.s2))
-                            .bg(c.panel)
-                            .rounded(px(t.radius.icon_button)),
-                        [
-                            mono(label).text_color(c.muted).into_any_element(),
-                            mono(session.agent.clone())
-                                .text_color(c.muted)
-                                .into_any_element(),
-                            div().into_any_element(),
+                let element = match entry {
+                    TableRow::Group(group_idx) => {
+                        let row = &cache.rows[group_idx];
+                        let open = pane.expanded.contains(&row.key);
+                        let key = row.key.clone();
+                        let fraction = row.tokens.total as f32 / largest;
+                        let mark = if open { "▾ " } else { "▸ " };
+                        columns(
                             div()
-                                .text_color(c.muted)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(session.models.join(", "))
-                                .into_any_element(),
-                            amount(
-                                session.tokens.total as f32 / largest as f32,
-                                if pane.cost {
-                                    dollars(usd.unwrap_or(0.0), usd.is_some())
-                                } else {
-                                    count(session.tokens.total)
-                                },
-                                c.faint,
-                            ),
-                            coverage(&session.coverage),
-                        ],
-                    )
-                    .into_any_element(),
-                );
+                                .h(px(t.size.row + t.space.s2))
+                                .rounded(px(t.radius.icon_button))
+                                .when(open, |el| el.bg(c.hover)),
+                            [
+                                mono(format!("{mark}{}", row.key))
+                                    .text_color(c.text)
+                                    .into_any_element(),
+                                mono(row.runtimes.clone())
+                                    .text_color(c.muted)
+                                    .into_any_element(),
+                                div()
+                                    .text_color(c.muted)
+                                    .child(row.sessions.len().to_string())
+                                    .into_any_element(),
+                                div()
+                                    .text_color(c.muted)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(row.models.clone())
+                                    .into_any_element(),
+                                amount(
+                                    fraction,
+                                    if pane.cost {
+                                        dollars(row.usd, row.priced)
+                                    } else {
+                                        count(row.tokens.total)
+                                    },
+                                    c.accent,
+                                ),
+                                coverage(&row.coverage),
+                            ],
+                        )
+                        .id(SharedString::from(format!("usage-row-{key}")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if !pane.expanded.remove(&key) {
+                                pane.expanded.insert(key.clone());
+                            }
+                            pane.expanded_rev = pane.expanded_rev.wrapping_add(1);
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    }
+                    TableRow::Session(group_idx, session_idx) => {
+                        let session = &cache.rows[group_idx].sessions[session_idx];
+                        let label = if session.subagent {
+                            format!("   ↳ subagent {}", session.short_id)
+                        } else {
+                            format!(
+                                "   {} · {}{}",
+                                session.short_id,
+                                since(session.first_seen),
+                                if session.current { " · current" } else { "" }
+                            )
+                        };
+                        columns(
+                            div()
+                                .h(px(t.size.row + t.space.s2))
+                                .bg(c.panel)
+                                .rounded(px(t.radius.icon_button)),
+                            [
+                                mono(label).text_color(c.muted).into_any_element(),
+                                mono(session.agent.clone())
+                                    .text_color(c.muted)
+                                    .into_any_element(),
+                                div().into_any_element(),
+                                div()
+                                    .text_color(c.muted)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(session.models.clone())
+                                    .into_any_element(),
+                                amount(
+                                    session.tokens as f32 / largest,
+                                    if pane.cost {
+                                        dollars(session.usd.unwrap_or(0.0), session.usd.is_some())
+                                    } else {
+                                        count(session.tokens)
+                                    },
+                                    c.faint,
+                                ),
+                                coverage(&session.coverage),
+                            ],
+                        )
+                        .into_any_element()
+                    }
+                    TableRow::Unmeasured(unmeasured_idx) => {
+                        let (agent, runtime) = &cache.unmeasured[unmeasured_idx];
+                        columns(
+                            div().h(px(t.size.row + t.space.s2)).text_color(c.muted),
+                            [
+                                mono(format!("▸ {agent}")).into_any_element(),
+                                mono(runtime.clone()).into_any_element(),
+                                div().child("–").into_any_element(),
+                                div().child("–").into_any_element(),
+                                div().child("–").into_any_element(),
+                                coverage("unavailable"),
+                            ],
+                        )
+                        .into_any_element()
+                    }
+                };
+                out.push(element);
             }
-        }
-    }
-    if pane.usage_by == UsageBy::Agent {
-        for agent in &usage.unmeasured {
-            table = table.child(
-                columns(
-                    div().h(px(t.size.row + t.space.s2)).text_color(c.muted),
-                    [
-                        mono(format!("▸ {}", agent.agent)).into_any_element(),
-                        mono(agent.runtime.clone()).into_any_element(),
-                        div().child("–").into_any_element(),
-                        div().child("–").into_any_element(),
-                        div().child("–").into_any_element(),
-                        coverage("unavailable"),
-                    ],
-                )
-                .into_any_element(),
-            );
-        }
-    }
+            out
+        }),
+    )
+    .track_scroll(&pane.usage_scroll)
+    .flex_1()
+    .min_h_0()
+    .px(px(t.space.s10))
+    .pb(px(t.space.s12));
+
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(toolbar(pane, cx))
         .child(headline)
-        .child(table)
+        .child(header)
+        .child(rows)
         .into_any_element()
 }
 
@@ -573,7 +752,7 @@ mod tests {
             ..Usage::default()
         };
 
-        let (by_agent, _) = summarize_usage(&usage, UsageBy::Agent);
+        let (by_agent, _) = summarize_usage_owned(&usage, UsageBy::Agent);
         assert_eq!(by_agent.len(), 2);
         // Sorted descending by total tokens (researcher 1600 before builder 1350).
         assert_eq!(by_agent[0].key, "researcher");
@@ -584,15 +763,15 @@ mod tests {
         assert_eq!(by_agent[1].coverage, "partial");
         assert!((by_agent[1].usd - 1.0).abs() < 1e-9);
 
-        let (by_model, _) = summarize_usage(&usage, UsageBy::Model);
+        let (by_model, _) = summarize_usage_owned(&usage, UsageBy::Model);
         assert_eq!(
-            by_model.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            by_model.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
             vec!["gpt-a + gpt-b", "claude-opus"]
         );
 
-        let (by_cli, _) = summarize_usage(&usage, UsageBy::Cli);
+        let (by_cli, _) = summarize_usage_owned(&usage, UsageBy::Cli);
         assert_eq!(
-            by_cli.iter().map(|r| r.key.as_ref()).collect::<Vec<_>>(),
+            by_cli.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
             vec!["codex", "claude"]
         );
     }

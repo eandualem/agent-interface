@@ -341,6 +341,8 @@ pub(super) struct ViewPane {
     web_occluded: Cell<bool>,
     _share: Option<Subscription>,
     data: Option<Data>,
+    /// Monotonic counter bumped whenever `data` changes, used by cached view summaries.
+    data_rev: u64,
     /// When `data` was read.
     read_at: Option<std::time::Instant>,
     /// Redraws the pane when an age it shows changes.
@@ -351,8 +353,11 @@ pub(super) struct ViewPane {
     team_notice: Option<String>,
     team_actions_in_flight: HashSet<String>,
     usage_by: UsageBy,
+    usage_cache: RefCell<Option<usage::Cache>>,
+    usage_scroll: gpui::UniformListScrollHandle,
     cost: bool,
     expanded: HashSet<String>,
+    expanded_rev: u64,
     records: Records,
     /// The width the Activity timeline's axis was last drawn at.
     axis: listing::Width,
@@ -797,6 +802,9 @@ impl ViewPane {
         {
             card.read(cx).invalidate();
         }
+        if let Some(interactions) = &self.interactions {
+            interactions.read(cx).set_pane_visible(visible);
+        }
         let appeared = show_source(
             &self.visible,
             self.source.as_ref(),
@@ -1039,6 +1047,7 @@ impl ViewPane {
             _share: None,
             connection,
             data: None,
+            data_rev: 0,
             read_at: None,
             clock: Clock::default(),
             error: None,
@@ -1047,8 +1056,11 @@ impl ViewPane {
             team_notice: None,
             team_actions_in_flight: HashSet::new(),
             usage_by: UsageBy::Agent,
+            usage_cache: RefCell::new(None),
+            usage_scroll: gpui::UniformListScrollHandle::new(),
             cost: false,
             expanded: HashSet::new(),
+            expanded_rev: 0,
             records: Records::All,
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
@@ -1342,6 +1354,9 @@ impl ViewPane {
                                     update,
                                 )
                             });
+                        if changed {
+                            pane.data_rev = pane.data_rev.wrapping_add(1);
+                        }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()
                             && Some(item.id) != before_open
@@ -1681,6 +1696,7 @@ impl ViewPane {
         self.from_interactions = from_interactions;
         self.keep_feed(cx);
         self.data = Some(Data::Reports(page));
+        self.data_rev = self.data_rev.wrapping_add(1);
         self.read_at = Some(std::time::Instant::now());
         // Follow the opened record so its updates are kept.
         self.refetch(false, cx);
@@ -1722,35 +1738,47 @@ impl ViewPane {
                     let interactions::Answer {
                         id,
                         request,
+                        epoch,
+                        verified_seq,
                         anchor,
                     } = event;
                     let source = answers.clone();
                     let id = *id;
                     let request = *request;
+                    let epoch = *epoch;
+                    let verified_seq = *verified_seq;
                     let anchor = anchor.clone();
                     let worker = cx
                         .background_executor()
                         .spawn(async move { source.answer(id) });
                     cx.spawn(async move |this, cx| {
                         let result = worker.await;
-                        let _ = this.update(cx, |pane, cx| {
-                            if !pane.visible.get()
-                                || pane.shown != Shown::Interactions
-                                || !pane
-                                    .interactions
-                                    .as_ref()
-                                    .is_some_and(|view| view.read(cx).is_selected(&anchor, request))
-                            {
-                                return;
-                            }
-                            match result {
-                                Ok(page) => {
+                        let _ = this.update(cx, |pane, cx| match result {
+                            Ok(page) => {
+                                if pane.visible.get()
+                                    && pane.shown == Shown::Interactions
+                                    && pane.interactions.as_ref().is_some_and(|view| {
+                                        view.read(cx).is_selected(&anchor, request, epoch)
+                                    })
+                                {
+                                    if let Some(view) = &pane.interactions {
+                                        view.update(cx, |view, cx| view.link_verified(cx));
+                                    }
                                     pane.open_linked(page, true, cx);
                                 }
-                                Err(error) => {
-                                    if let Some(view) = &pane.interactions {
-                                        view.update(cx, |view, cx| view.link_failed(error, cx));
-                                    }
+                            }
+                            Err(error) => {
+                                if let Some(view) = &pane.interactions {
+                                    view.update(cx, |view, cx| {
+                                        view.link_failed(
+                                            error,
+                                            request,
+                                            epoch,
+                                            &anchor,
+                                            verified_seq,
+                                            cx,
+                                        )
+                                    });
                                 }
                             }
                         });
@@ -1774,6 +1802,7 @@ impl ViewPane {
         if clear {
             self.reports.waiting.drop_links();
             self.data = None;
+            self.data_rev = self.data_rev.wrapping_add(1);
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
                 self.error = None;

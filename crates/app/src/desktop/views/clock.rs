@@ -109,6 +109,34 @@ thread_local! {
     static ROLLS: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
+/// Current local calendar day and UTC offset, for cache keys whose formatted
+/// day/hour labels depend on local midnight or timezone changes.
+pub(super) fn local_day_key() -> (i32, u32, u32, i32) {
+    let now = Zone::now();
+    let date = now.date_naive();
+    (
+        date.year(),
+        date.month(),
+        date.day(),
+        now.offset().local_minus_utc(),
+    )
+}
+
+/// Run `f` while observing whether it registered any clock roll deadline,
+/// preserving any deadline already recorded for this frame.
+pub(super) fn observe_rolls<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let previous = ROLLS.with(Cell::take);
+    let result = f();
+    let added = ROLLS.with(Cell::take);
+    if let Some(previous) = previous {
+        rolls_in(previous);
+    }
+    if let Some(added) = added {
+        rolls_in(added);
+    }
+    (result, added.is_some())
+}
+
 /// Note that a label just drawn reads otherwise in `seconds`.
 pub(super) fn rolls_in(seconds: f64) {
     ROLLS.with(|rolls| {
@@ -250,6 +278,29 @@ pub(in crate::desktop) fn ago(seconds: f64) -> String {
 pub(super) fn since(at: Option<f64>) -> String {
     at.map(|at| ago_now(views::now() as f64 - at))
         .unwrap_or_default()
+}
+
+/// Schedule the clock redraw for an age shown inside a deferred virtualized
+/// list (which executes after `Clock::end`), without allocating label text.
+pub(super) fn track_since(at: Option<f64>) {
+    let Some(at) = at else {
+        return;
+    };
+    let seconds = views::now() as f64 - at;
+    if seconds < 0.0 {
+        rolls_in(1.0 - seconds);
+        return;
+    }
+    let unit = if seconds < 60.0 {
+        1.0
+    } else if seconds < 3_600.0 {
+        60.0
+    } else if seconds < 86_400.0 {
+        3_600.0
+    } else {
+        86_400.0
+    };
+    rolls_in(unit - seconds % unit);
 }
 
 #[cfg(test)]

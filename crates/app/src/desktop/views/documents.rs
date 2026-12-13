@@ -711,16 +711,91 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     };
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
-        unlisted
-            .into_iter()
-            .map(|known| {
-                let read = content::newest_document(&connection, &known);
-                (known.document_id, read)
-            })
-            .collect::<Vec<_>>()
+        let is_refusal = |error: &content::Error| {
+            matches!(
+                error,
+                content::Error::Connection(
+                    agent_interface_roster::profiles::Error::BindingRequired
+                        | agent_interface_roster::profiles::Error::BindingMismatch,
+                )
+            )
+        };
+        if unlisted.len() <= 1 {
+            let mut refusal = None;
+            let results = unlisted
+                .into_iter()
+                .map(|known| {
+                    let read = content::newest_document(&connection, &known);
+                    if let Err(error) = &read
+                        && is_refusal(error)
+                    {
+                        refusal = Some(*error);
+                    }
+                    (known.document_id, read)
+                })
+                .collect::<Vec<_>>();
+            return (refusal, results);
+        }
+        // Bound parallel pin checks to 4 workers so pinned documents resolve
+        // in parallel without flooding the Backbone socket. Any worker seeing
+        // a binding refusal records it immediately and stops further reads.
+        let refusal = std::sync::Mutex::new(None::<content::Error>);
+        let workers = unlisted.len().min(4);
+        let chunk_size = unlisted.len().div_ceil(workers);
+        let results = std::thread::scope(|scope| {
+            let chunks: Vec<_> = unlisted.chunks(chunk_size).collect();
+            let handles: Vec<_> = chunks
+                .iter()
+                .copied()
+                .map(|chunk| {
+                    let conn = &connection;
+                    let refusal = &refusal;
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for known in chunk {
+                            if refusal.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                                break;
+                            }
+                            let read = content::newest_document(conn, known);
+                            if let Err(error) = &read
+                                && is_refusal(error)
+                            {
+                                let mut slot = refusal.lock().unwrap_or_else(|e| e.into_inner());
+                                if slot.is_none() {
+                                    *slot = Some(*error);
+                                }
+                                out.push((known.document_id.clone(), read));
+                                break;
+                            }
+                            out.push((known.document_id.clone(), read));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(unlisted.len());
+            for (chunk, handle) in chunks.into_iter().zip(handles) {
+                match handle.join() {
+                    Ok(part) => all.extend(part),
+                    Err(_) => {
+                        for known in chunk {
+                            all.push((
+                                known.document_id.clone(),
+                                Err(content::Error::Content(
+                                    agent_interface_roster::views::UNAVAILABLE,
+                                )),
+                            ));
+                        }
+                    }
+                }
+            }
+            all
+        });
+        let refusal = *refusal.lock().unwrap_or_else(|e| e.into_inner());
+        (refusal, results)
     });
     cx.spawn(async move |pane, cx| {
-        let reads = reads.await;
+        let (refusal, reads) = reads.await;
         let _ = pane.update(cx, |pane, cx| {
             // A check a list read has since replaced is dropped.
             if pane.reports.pin_check != Some(check) {
@@ -735,6 +810,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 check,
                 can_recheck,
             );
+            // A binding refusal anywhere in the batch invalidates the check:
+            // surface it immediately without forgetting pins or replaying.
+            if let Some(refusal) = refusal {
+                pane.error = Some(super::source::message(refusal));
+                if pane.visible.get() {
+                    cx.notify();
+                }
+                return;
+            }
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {

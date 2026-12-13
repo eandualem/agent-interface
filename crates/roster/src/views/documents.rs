@@ -191,7 +191,10 @@ fn read_page(
 }
 
 fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<DocumentMetadata>,
@@ -328,7 +331,10 @@ pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<Newest>,
 }
 
 fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
-    super::document(body)?;
+    if body.len() > super::VIEW_LIMIT || !super::is_json_object(body) || !crate::within_depth(body)
+    {
+        return Err(UNREADABLE);
+    }
     #[derive(Deserialize)]
     struct Page {
         items: Vec<Newest>,
@@ -937,5 +943,8 @@ mod tests {
         assert!(requests[4].starts_with(&format!(
             "GET /api/documents/{doc_uuid}/revisions?limit=1 HTTP/1.1\r\n"
         )));
+        // Non-object positional arrays must be rejected rather than decoded as empty pages.
+        assert_eq!(decode_newest(b"[[]]"), Err(UNREADABLE));
+        assert_eq!(decode_list(b"[[], false, null]", None), Err(UNREADABLE));
     }
 }
