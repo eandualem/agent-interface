@@ -183,7 +183,14 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
             ui::choice_pill("reports-Documents", "Documents", documents)
                 .debug_selector(|| "reports-Documents".into())
                 .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.show_records(ReportQuery::Documents(None, None), cx)
+                    if pane.shown == Shown::Records
+                        && matches!(pane.reports.query, ReportQuery::Documents(..))
+                        && pane.reports.open.is_some()
+                    {
+                        pane.leave_reader(cx);
+                    } else {
+                        pane.show_records(ReportQuery::Documents(None, None), cx);
+                    }
                 })),
         )
         .child(

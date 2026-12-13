@@ -82,6 +82,7 @@ if [ "$platform" = apple-darwin ]; then
     destination="$parent/Agent Interface.app"
     payload='Agent Interface.app'
     executable=Contents/MacOS/agent-interface-desktop
+    legacy_executable=Contents/MacOS/agent-interface
     marker=Contents/Resources/INSTALLER
 else
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || fail 'This build requires glibc Linux (not musl).'
@@ -89,6 +90,7 @@ else
     destination=$parent/agent-interface
     payload=agent-interface
     executable=bin/agent-interface-desktop
+    legacy_executable=bin/agent-interface
     marker=INSTALLER
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     case $data in /*) ;; *) fail 'XDG_DATA_HOME must be an absolute path.';; esac
@@ -297,6 +299,14 @@ prepared=$staging/$payload
 [ "$(cat "$prepared/$(dirname "$marker")/TARGET")" = "$target" ] || fail 'The archive is for a different platform.'
 if [ "$platform" = apple-darwin ]; then
     codesign --verify --strict "$prepared" || fail 'App signature verification failed.'
+fi
+# Recognize pre-0.5.0 archives (which shipped `agent-interface` instead of
+# `agent-interface-desktop`) so installing a previous release stays working
+# without invoking 0.5.0 Core installer commands against it.
+legacy_desktop=false
+if [ ! -e "$prepared/$executable" ] && [ -f "$prepared/$legacy_executable" ]; then
+    executable=$legacy_executable
+    legacy_desktop=true
 fi
 if [ -n "$wsl_launcher" ]; then
     printf '%s\n' 'Preparing WSL runtime packages and Windows Start menu entry. sudo may ask for your Linux password.'
@@ -510,8 +520,10 @@ install_core() {
     fi
 }
 app_kept=true
-drop_owned_gui_link
-install_core || :
+if [ "$legacy_desktop" = false ]; then
+    drop_owned_gui_link
+    install_core || :
+fi
 
 }
 main "$@"

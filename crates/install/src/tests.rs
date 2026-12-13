@@ -1324,3 +1324,30 @@ fn failed_rollback_cleanup_preserves_marker_so_retry_recovers() {
     assert_eq!(fixture.run(&retry), Ok("0.2.0\n".to_owned()));
     assert_eq!(fs::read(&license).unwrap(), b"MIT");
 }
+
+#[test]
+fn fresh_install_creates_core_root_with_0700_and_preserves_existing_mode() {
+    let linux = Fixture::new();
+    linux.installed("0.2.0");
+    assert_eq!(
+        fs::metadata(&linux.places.share).unwrap().mode() & 0o777,
+        0o700
+    );
+
+    let mac = Fixture::new();
+    mac.install_launcher("0.2.0");
+    assert_eq!(
+        fs::metadata(&mac.places.share).unwrap().mode() & 0o777,
+        0o700
+    );
+
+    // An existing user-managed Core directory keeps its permissions untouched.
+    let existing = Fixture::new();
+    fs::create_dir_all(&existing.places.share).unwrap();
+    fs::set_permissions(&existing.places.share, fs::Permissions::from_mode(0o750)).unwrap();
+    existing.installed("0.2.0");
+    assert_eq!(
+        fs::metadata(&existing.places.share).unwrap().mode() & 0o777,
+        0o750
+    );
+}

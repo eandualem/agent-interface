@@ -933,6 +933,34 @@ if '--write-out' in args:
         self.assertFalse(self.core_cli.exists())
         self.assertEqual(self.core_downloads(), [])
 
+    def test_archive_installs_previous_v042_desktop_layout(self):
+        archive = self.root / "legacy-v042.tar.gz"
+        root = "agent-interface"
+        executable = root + "/bin/agent-interface"
+        files = {
+            root + "/INSTALLER": APP_ID + "\n",
+            root + "/TARGET": "x86_64-unknown-linux-gnu\n",
+            root + "/agent-interface.png": "fixture icon",
+            executable: "#!/bin/sh\n[ \"$1\" != core-install ] || exit 99\necho 'agent-interface 0.4.2'\n",
+        }
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, text in files.items():
+                info = tarfile.TarInfo(name)
+                data = text.encode()
+                info.size = len(data)
+                info.mode = 0o755 if name == executable else 0o644
+                tar.addfile(info, io.BytesIO(data))
+        archive.with_suffix(".gz.sha256").write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + "  legacy-v042.tar.gz\n"
+        )
+        result = self.install(archive)
+        legacy_bin = self.destination / "bin/agent-interface"
+        self.assertTrue(legacy_bin.is_file())
+        launcher_text = self.launcher.read_text()
+        self.assertIn('/bin/agent-interface"\n', launcher_text)
+        self.assertNotIn("agent-interface-desktop", launcher_text)
+        self.assertNotIn("Installing Agent Interface Core", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

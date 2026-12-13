@@ -253,10 +253,12 @@ impl Sheets {
                 }
             }
         });
-        let share = cx.new(|_| super::share_menu::ShareMenu::new(source.0.clone()));
+        let focus = cx.focus_handle();
+        let share = cx
+            .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let mut state = Self {
             window: window.window_handle(),
-            focus: cx.focus_handle(),
+            focus,
             rows_scroll: UniformListScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
@@ -2051,6 +2053,75 @@ mod tests {
             assert!(
                 (f32::from(column.size.width) - ui::column_inner()).abs() <= 1.0,
                 "opened sheet column width should match ui::column_inner(): column={column:?}"
+            );
+
+            // Clicking an elevated header action (Copy) must keep Sheet keyboard
+            // focus so grid arrow navigation keeps working immediately.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| s.select(0, 0, false, cx));
+            });
+            harness.draw();
+            // Blur before clicking Copy so the test proves the elevated action
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(copy.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 1)),
+                "Right arrow should still move selection after clicking Copy"
+            );
+
+            // Clicking Share and dismissing it with Escape must also preserve
+            // Sheet keyboard focus so grid arrow navigation keeps working.
+            harness.update(|pane, _, cx| {
+                let conn = pane.connection.clone().unwrap();
+                let overview: agent_interface_roster::profiles::peers::Overview =
+                    serde_json::from_value(json!({
+                        "local_id": format!("v1:{}", "0".repeat(64)),
+                        "invitations": [],
+                        "connections": [],
+                        "pending_reviews": 0,
+                        "pending_share_reviews": 0
+                    }))
+                    .unwrap();
+                let inbox = crate::desktop::peer_inbox::Inbox::shared(&conn, cx);
+                inbox.update(cx, |i, cx| {
+                    i.summary = Some(std::sync::Arc::new(
+                        crate::desktop::peer_inbox::Summary::from_overview(overview),
+                    ));
+                    cx.notify();
+                });
+            });
+            harness.draw();
+            let share_btn = harness
+                .visual
+                .debug_bounds("share-open")
+                .expect("Share button in elevated Sheet header");
+            // Blur before clicking Share so the test proves ShareMenu::with_focus
+            // restores Sheet focus even after pane mouse-down capture.
+            harness.update(|_, window, cx| window.blur(cx));
+            harness
+                .visual
+                .simulate_click(share_btn.center(), Modifiers::none());
+            harness.draw();
+            harness.visual.simulate_keystrokes("escape");
+            harness.draw();
+            harness.visual.simulate_keystrokes("right");
+            harness.draw();
+            let selection =
+                harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).selection);
+            assert_eq!(
+                selection.map(|sel| sel.end),
+                Some((0, 2)),
+                "Right arrow should still move selection after Share + Escape"
             );
 
             let since = harness.core.requests().len();

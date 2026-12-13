@@ -41,6 +41,12 @@ impl Setup {
         Ok(Self::new(client, prepared))
     }
 
+    /// Whether this restored setup record used an earlier wire schema and must
+    /// not be executed against schema-4 Core.
+    pub fn is_legacy(&self) -> bool {
+        self.prepared.is_legacy()
+    }
+
     /// Original setup operation ID, unchanged for cancellation and recovery.
     pub fn request_id(&self) -> &str {
         self.prepared.request_id()
@@ -103,6 +109,11 @@ impl Setup {
         mut emit: impl FnMut(Event),
         timeout: Duration,
     ) -> Result<Event, Error> {
+        if self.is_legacy() {
+            return Err(Error::Profile(
+                agent_interface_roster::profiles::Error::Invalid,
+            ));
+        }
         execute(
             &self.client,
             self.bytes(action),
