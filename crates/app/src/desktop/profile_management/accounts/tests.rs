@@ -106,13 +106,22 @@ fn switching_the_sandboxed_claude_account_asks_first_and_words_core_s_reason(
         asked.json(),
         json!({"schema_version": 1, "runtime": "claude", "sandboxed": true, "replace": true})
     );
-    // The refusal is worded by the app, and the row reads its store again.
+    // The refusal is worded by the app, in the past, as the row reads its
+    // store again and may find the login another client stored since.
     server.wait_for_request(cursor, "GET", sandboxed);
+    cx.run_until_parked();
     section.read_with(cx, |section, _| {
         assert!(!section.rows[1].confirming);
         assert_eq!(
             section.rows[1].refused.as_deref(),
-            Some("There's no login to switch from.")
+            Some("There was no login to switch from, so the switch didn't start.")
+        );
+        assert_eq!(
+            section.rows[1]
+                .stored
+                .as_ref()
+                .map(|(label, _)| label.as_str()),
+            Some("Signed in (login stored)")
         );
     });
 

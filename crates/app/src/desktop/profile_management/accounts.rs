@@ -455,9 +455,11 @@ fn failed(failure: Failure) -> String {
             "This login can't be switched to another account here.".into()
         }
         Failure::Declined(Declined::LoginExists) => {
-            "The login folder isn't empty, so the sign-in left it unchanged.".into()
+            "The login folder wasn't empty, so the sign-in didn't start.".into()
         }
-        Failure::Declined(Declined::LoginMissing) => "There's no login to switch from.".into(),
+        Failure::Declined(Declined::LoginMissing) => {
+            "There was no login to switch from, so the switch didn't start.".into()
+        }
         Failure::Declined(Declined::SignInRunning) => {
             "A Claude Code sign-in is still running. Choose Sign in on its Claude Code row to \
              reopen it, and finish it there (press Enter when it says it's done)."
