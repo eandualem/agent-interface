@@ -122,10 +122,13 @@ impl Machine {
     }
 
     /// Read this Core installation's persistent machine identity from
-    /// `GET /api/machine` on `service.sock`.
+    /// `GET /api/machine` on `service.sock`. Requires protocol version 2 and
+    /// a valid 64-lowercase-hex machine identity so malformed replies never
+    /// produce a bogus recovery digest.
     pub fn machine_id(&self) -> Result<String, Error> {
         #[derive(Deserialize)]
         struct MachineReply {
+            protocol_version: u32,
             machine: MachineField,
         }
         #[derive(Deserialize)]
@@ -151,13 +154,13 @@ impl Machine {
         }
         let reply: MachineReply =
             serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        if reply.machine.id.is_empty()
-            || reply.machine.id.len() > 128
+        if reply.protocol_version != 2
+            || reply.machine.id.len() != 64
             || !reply
                 .machine
                 .id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         {
             return Err(Error::Invalid);
         }

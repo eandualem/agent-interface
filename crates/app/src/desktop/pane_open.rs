@@ -397,7 +397,11 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return false;
         };
-        let Some((base, proposed)) = setup_agent_layout(layout, name, profile_id, label, first_run)
+        let claim_untouched = first_run
+            && self.directory.is_none()
+            && !super::settings::Settings::current().setup_done;
+        let Some((base, proposed)) =
+            setup_agent_layout(layout, name, profile_id, label, claim_untouched)
         else {
             // Already shown: go to it.
             let shown = layout
@@ -889,6 +893,9 @@ pub(super) fn setup_agent_layout(
         .map(|space| space.id.clone());
     let untouched = first_run
         && layout.model().workspaces.len() == 1
+        && layout.model().workspaces[0].name == "Workspace 1"
+        && layout.model().workspaces[0].icon.is_none()
+        && layout.model().workspaces[0].symbol.is_none()
         && layout.model().workspaces[0].profile_id.is_none()
         && layout.model().workspaces[0]
             .tabs

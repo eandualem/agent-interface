@@ -1204,12 +1204,15 @@ impl Browser {
         .detach();
     }
 
-    /// Whether an overlay or popover that sits above onboarding (or holds
-    /// keyboard focus) is currently open.
+    /// Whether an overlay, popover, pending picker, or inline rename editor is
+    /// currently active so delayed upgrade onboarding should wait.
     fn has_upgrade_blocking_overlay(&self) -> bool {
         self.settings.is_some()
             || self.quick.keyed()
             || self.profile_picker.is_some()
+            || self.profile_picker_requested
+            || self.editing.is_some()
+            || self.peer_edit.is_some()
             || self.jump.is_some()
             || self.icon_picker
             || self.tab_menu.is_some()
@@ -1298,11 +1301,22 @@ impl Browser {
                 }
                 Event::Done => {
                     browser.onboarding = None;
+                    let deferred_terminal = browser.terminal_to_focus.take();
                     // A guide's terminal that took focus as it opened keeps it.
-                    if window.focused(cx).is_none()
-                        && let Some(focus) = &browser.navigation
-                    {
-                        window.focus(focus, cx);
+                    if window.focused(cx).is_none() {
+                        let focused = deferred_terminal
+                            .filter(|id| {
+                                !browser.has_upgrade_blocking_overlay()
+                                    && browser.keyboard_pane().is_some_and(|leaf| leaf.id == *id)
+                            })
+                            .and_then(|id| browser.terminals.get(&id).cloned())
+                            .is_some_and(|terminal| {
+                                terminal
+                                    .update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                            });
+                        if !focused && let Some(focus) = &browser.navigation {
+                            window.focus(focus, cx);
+                        }
                     }
                 }
             }

@@ -334,13 +334,10 @@ fn symlink_dotdot_core_paths_do_not_collide_and_service_sock_binds_machine_id() 
     let listener = UnixListener::bind(&sock_path).unwrap();
     fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let serve_once = |machine_id: &'static str, listener: &UnixListener| {
+    let serve_raw = |body: &'static str, listener: &UnixListener| {
         let (mut stream, _) = listener.accept().unwrap();
         let mut buf = [0u8; 1024];
         let _ = stream.read(&mut buf);
-        let body = format!(
-            r#"{{"protocol_version":2,"core_version":"0.5.0","instance_id":"inst-1","machine":{{"id":"{machine_id}","name":"host"}}}}"#
-        );
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -350,12 +347,21 @@ fn symlink_dotdot_core_paths_do_not_collide_and_service_sock_binds_machine_id() 
     };
 
     let server = std::thread::spawn(move || {
-        serve_once(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        serve_raw(
+            r#"{"protocol_version":2,"core_version":"0.5.0","instance_id":"inst-1","machine":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"host"}}"#,
             &listener,
         );
-        serve_once(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        serve_raw(
+            r#"{"protocol_version":2,"core_version":"0.5.0","instance_id":"inst-1","machine":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"host"}}"#,
+            &listener,
+        );
+        // Malformed machine ID (not 64 lowercase hex) and wrong protocol version must fail closed.
+        serve_raw(
+            r#"{"protocol_version":2,"core_version":"0.5.0","instance_id":"inst-1","machine":{"id":"unknown","name":"host"}}"#,
+            &listener,
+        );
+        serve_raw(
+            r#"{"protocol_version":1,"core_version":"0.4.2","instance_id":"inst-1","machine":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"host"}}"#,
             &listener,
         );
     });
@@ -367,6 +373,8 @@ fn symlink_dotdot_core_paths_do_not_collide_and_service_sock_binds_machine_id() 
     let id_b = live_client
         .core_installation_id()
         .expect("second machine_id");
+    assert_eq!(live_client.core_installation_id(), None);
+    assert_eq!(live_client.core_installation_id(), None);
     server.join().unwrap();
     assert_ne!(id_a, id_b);
 }
