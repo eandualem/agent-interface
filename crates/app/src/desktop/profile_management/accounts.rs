@@ -83,10 +83,6 @@ const CHECK: &str = "Check (may ask for keychain access)";
 const CHECK: &str = "Check";
 /// What a check refused because another of the same CLI runs says.
 const RUNNING: &str = "A check is already running.";
-/// What a sign-in refused because a Claude Code sign-in ran says once one
-/// has ended.
-const RAN: &str = "A Claude Code sign-in was running, so this didn't start. Finish any \
-     Claude Code sign-in still open, then try again.";
 /// What a stored login the service can't tell, and says nothing of, says.
 const UNTOLD: &str = "Can't tell whether a login is stored.";
 /// What an answer that couldn't be read says.
@@ -106,9 +102,6 @@ struct Row {
     starting: bool,
     /// Why the last sign-in didn't start.
     refused: Option<String>,
-    /// It didn't start because a sign-in of the same CLI was running, which
-    /// no longer holds once that sign-in's pane ends.
-    refused_running: bool,
     /// A check runs.
     checking: bool,
     /// What the last check came to.
@@ -168,10 +161,6 @@ pub(super) struct Section {
     opening: Option<Owed>,
     /// In the order of [`TOOLS`].
     rows: [Row; TOOLS.len()],
-    /// How many sign-in panes of each row have ended, so that a refusal
-    /// because a sign-in of the same CLI was running that arrives after one
-    /// ended is dropped.
-    ended: [u64; TOOLS.len()],
 }
 impl EventEmitter<Open> for Section {}
 
@@ -211,7 +200,6 @@ impl Section {
             connection: None,
             opening: Some(Owed::default()),
             rows: Default::default(),
-            ended: Default::default(),
         }
     }
 
@@ -229,11 +217,9 @@ impl Section {
         }
         row.starting = true;
         row.refused = None;
-        row.refused_running = false;
         row.confirming = false;
         let tool = &TOOLS[index];
         let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
-        let ended = self.ended_of(runtime);
         let work = cx
             .background_executor()
             .spawn(async move { opened(&connection, runtime, sandboxed, replace) });
@@ -244,23 +230,13 @@ impl Section {
                 match opened {
                     Ok(open) => cx.emit(open),
                     Err(failure) => {
-                        let running = matches!(failure, Failure::Declined(Declined::SignInRunning));
-                        if running && section.ended_of(runtime) != ended {
-                            // A sign-in it waited on has ended since, but
-                            // the other may still run.
-                            section.rows[index].refused = Some(RAN.into());
-                            cx.notify();
-                            return;
-                        }
                         // Another client stored or removed the login since
                         // the row read it: read it again, so its buttons match.
                         let stale = matches!(
                             failure,
                             Failure::Declined(Declined::LoginExists | Declined::LoginMissing)
                         );
-                        let row = &mut section.rows[index];
-                        row.refused_running = running;
-                        row.refused = Some(failed(failure));
+                        section.rows[index].refused = Some(failed(failure));
                         if stale {
                             section.read(index, cx);
                         }
@@ -312,36 +288,16 @@ impl Section {
 
     /// A sign-in pane of this profile closed, by its session's name after
     /// `sign-in-`: read that login again, or, while the section opens, once
-    /// it has. That row's refusal no longer holds; one of the same CLI
-    /// because a sign-in was running is told in the past, as the other
-    /// sign-in may still run.
+    /// it has; that row's refusal no longer holds.
     pub(super) fn sign_in_ended(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
-        self.ended[index] += 1;
-        for (other, (tool, row)) in TOOLS.iter().zip(&mut self.rows).enumerate() {
-            if tool.runtime == TOOLS[index].runtime && row.refused_running {
-                row.refused = Some(RAN.into());
-                row.refused_running = false;
-            } else if other == index {
-                row.refused = None;
-            }
-        }
+        self.rows[index].refused = None;
         match &mut self.opening {
             Some(owed) => owed.owe(index),
             None => self.read(index, cx),
         }
-    }
-
-    /// How many sign-in panes of `runtime`, in either store, have ended.
-    fn ended_of(&self, runtime: &str) -> u64 {
-        TOOLS
-            .iter()
-            .zip(self.ended)
-            .filter(|(tool, _)| tool.runtime == runtime)
-            .map(|(_, ended)| ended)
-            .sum()
     }
 
     #[cfg(test)]
@@ -461,8 +417,9 @@ fn failed(failure: Failure) -> String {
             "There was no login to switch from, so the switch didn't start.".into()
         }
         Failure::Declined(Declined::SignInRunning) => {
-            "A Claude Code sign-in is still running. Choose Sign in on its Claude Code row to \
-             reopen it, and finish it there (press Enter when it says it's done)."
+            "A Claude Code sign-in was running, so this didn't start. If it's still open, \
+             choose Sign in on its Claude Code row to finish it there (press Enter when it \
+             says it's done), then try again."
                 .into()
         }
         Failure::Refused(_, message) => message,
