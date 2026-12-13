@@ -90,17 +90,34 @@ impl Section {
                 .with_limit(PATH_LIMIT)
         });
         window.focus(&field.read(cx).focus.clone(), cx);
-        let events = cx.subscribe_in(&field, window, |section, field, event, _, cx| match event {
-            NameEvent::Save => {
-                let typed = field.read(cx).value().to_owned();
-                section.save(typed, cx);
-            }
+        let events = cx.subscribe_in(&field, window, |section, _, event, _, cx| match event {
+            NameEvent::Save => section.submit(cx),
             NameEvent::Cancel => section.close(cx),
             NameEvent::Changed(_) => {}
         });
         self.editing = Some((field, events));
         self.note = None;
         cx.notify();
+    }
+
+    /// The folder field is open, so Escape is its own.
+    pub(super) fn editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// Send what the field holds. An empty field, which an oversized paste
+    /// also leaves, sends nothing: Use automatic is how to clear the folder.
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some((field, _)) = &self.editing else {
+            return;
+        };
+        let typed = field.read(cx).value().trim().to_owned();
+        if typed.is_empty() {
+            self.note = Some("Type a full folder path, or choose Use automatic.".into());
+            cx.notify();
+            return;
+        }
+        self.save(typed, cx);
     }
 
     /// Close the field, unless a save from it is under way.
@@ -229,7 +246,7 @@ impl Render for Section {
             (Mode::Dedicated, _) => Some(
                 row()
                     .child(meta(
-                        "New terminals start in the workspace root on its machine, and in your home folder on others."
+                        "New terminals start in the workspace root on its machine, and in your home folder on others or while the root is missing."
                             .into(),
                     ))
                     .into_any_element(),
@@ -256,12 +273,9 @@ impl Render for Section {
                         .when(!self.busy, |el| {
                             el.child(
                                 ui::button("terminal-folder-save", "Save", ui::Button::Primary)
-                                    .on_click(cx.listener(|section, _, _, cx| {
-                                        if let Some((field, _)) = &section.editing {
-                                            let typed = field.read(cx).value().to_owned();
-                                            section.save(typed, cx);
-                                        }
-                                    })),
+                                    .on_click(
+                                        cx.listener(|section, _, _, cx| section.submit(cx)),
+                                    ),
                             )
                             .child(
                                 ui::button(
