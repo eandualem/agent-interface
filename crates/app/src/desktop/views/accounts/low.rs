@@ -36,33 +36,40 @@ pub(in crate::desktop) fn low_card(
     runtime: &str,
 ) -> Option<LowCard> {
     snapshot.transitions.iter().find_map(|transition| {
-        let under_way = matches!(
-            transition.state,
-            TransitionState::Handoff | TransitionState::Restarting
-        );
-        let saving = saving(transition, registration_id);
-        (under_way && saving && transition.runtime == runtime).then(|| LowCard {
-            transition: transition.id.clone(),
-            registration_id: registration_id.to_owned(),
-            machine: snapshot.machine.clone(),
-            expected: snapshot.config_revision,
-            title: format!(
-                "Restarting on {}",
-                words::label(snapshot, &transition.to_account_id)
-            ),
-            body: format!(
-                "{} It is saving its place first.",
-                left_on(snapshot, transition)
-            ),
-            busy: false,
-            error: None,
+        (answerable(transition, registration_id) && transition.runtime == runtime).then(|| {
+            LowCard {
+                transition: transition.id.clone(),
+                registration_id: registration_id.to_owned(),
+                machine: snapshot.machine.clone(),
+                expected: snapshot.config_revision,
+                title: format!(
+                    "Restarting on {}",
+                    words::label(snapshot, &transition.to_account_id)
+                ),
+                body: format!(
+                    "{} It is saving its place first.",
+                    left_on(snapshot, transition)
+                ),
+                busy: false,
+                error: None,
+            }
         })
     })
 }
 
+/// Whether `transition` is under way and lists the agent registered as
+/// `registration_id` as told to save its place or saving it: what a card
+/// shows for, and what an answer to it needs.
+pub(in crate::desktop) fn answerable(transition: &Transition, registration_id: &str) -> bool {
+    matches!(
+        transition.state,
+        TransitionState::Handoff | TransitionState::Restarting
+    ) && saving(transition, registration_id)
+}
+
 /// Whether `transition` lists the agent registered as `registration_id` as
 /// told to save its place or saving it.
-pub(in crate::desktop) fn saving(transition: &Transition, registration_id: &str) -> bool {
+fn saving(transition: &Transition, registration_id: &str) -> bool {
     transition.agents.iter().any(|moved| {
         moved.registration_id == registration_id
             && matches!(moved.phase, Phase::Notified | Phase::Saving)

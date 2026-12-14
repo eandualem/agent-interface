@@ -3175,10 +3175,13 @@ ran low (a figure only for a window Core names). **Restart now** and
 **Keep it here** send
 `POST /transitions/{id}/restart-now` or `/keep` once, with the registration
 and the `config_revision` of the snapshot the card was drawn from (nothing
-once a read has moved past it or no longer lists the agent as saving); the
-buttons wait until a read shows
-the revision Core returned, and Core's refusal is shown on the card and
-never sent again. Only the agents Core lists move: followers, never pinned
+unless the latest read still draws that card with its buttons ready); the
+buttons wait until a read shows the revision Core returned, which is read
+for again as an announced one is, and Core's refusal is shown on the card
+and never sent again. Answers are kept by profile connection, so one on
+its way or refused survives a switch to another profile and back. The card
+keeps to the pane, scrolling when the pane is too short, and is not drawn
+while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
 agents. A transition the reads saw under way that a later read shows
 `covering`, `partial` or `done` with agents restarted raises a notice at
 the top right of the panes ("N agents restarted on …", what is left on the

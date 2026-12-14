@@ -930,6 +930,25 @@ fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut T
                     .any(|request| request.method == "GET" && request.path == path)
             })
     });
+    // That read is still behind the revision Core took the answer at, and
+    // no stream says so: the read tries again a second later.
+    let reads = |core: &FakeCore| {
+        let requests = core.requests();
+        let at = requests
+            .iter()
+            .rposition(|request| request.method == "POST" && request.path == keep)
+            .unwrap();
+        requests[at..]
+            .iter()
+            .filter(|request| request.method == "GET" && request.path == path)
+            .count()
+    };
+    let read = reads(core);
+    agent
+        .vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut agent.vcx, window, |_, _| reads(core) > read);
 
     // Core's stream says the accounts moved on: the read wakes at once
     // (the half-minute timer never runs here) and the notice follows the

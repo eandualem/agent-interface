@@ -231,6 +231,10 @@ pub(super) struct QuickViews {
     gesture: Option<Gesture>,
     /// The panel's and its layer's bounds, as last drawn.
     drawn: Rc<Cell<[Option<Bounds<Pixels>>; 2]>>,
+    /// The owner's answers to running-low cards, by profile connection,
+    /// then move and registration: kept across a switch of profile, so one
+    /// still on its way is not sent again and Core's refusal is still said.
+    answers: HashMap<ConnectionKey, HashMap<(String, String), Answer>>,
 }
 
 /// Which edges of the lifted panel a press holds; none moves it whole.
@@ -349,8 +353,9 @@ struct Counts {
     moved: Rc<RefCell<Option<views::running_low::Moved>>>,
     /// Where that notice was last drawn, cut out of native pages under it.
     moved_drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The owner's answers to running-low cards, by move and registration.
-    answers: HashMap<(String, String), Answer>,
+    /// The newest revision Core announced or took an answer at that no
+    /// read has reached.
+    wanted: Rc<Cell<u64>>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -423,7 +428,7 @@ impl Counts {
         let (accounts_live, accounts_changed) = Self::follow_accounts(
             connection,
             accounts.clone(),
-            wanted,
+            wanted.clone(),
             accounts_wake.clone(),
             cx,
         );
@@ -443,7 +448,7 @@ impl Counts {
             _accounts_changed: accounts_changed,
             moved,
             moved_drawn: Rc::default(),
-            answers: HashMap::new(),
+            wanted,
             _updates: updates,
             _unread: unread,
         })
@@ -796,7 +801,7 @@ impl Browser {
     pub(super) fn quick_panel_lies(&self) -> Option<views::Lies> {
         self.quick.open?;
         let drawn = self.quick.drawn.clone();
-        Some(Rc::new(move || drawn.get()[0]))
+        Some(Rc::new(move || drawn.get()[0].into_iter().collect()))
     }
 
     /// Whether the quick view shown is being moved or sized: a press not

@@ -14,6 +14,7 @@ use gpui::{
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
+use std::collections::HashMap;
 
 impl Browser {
     /// The running-low card over the pane of the agent registered as
@@ -26,45 +27,48 @@ impl Browser {
     ) -> Option<LowCard> {
         let snapshot = self.accounts_read()?;
         let mut card = views::running_low::low_card(&snapshot, registration_id, runtime)?;
-        let counts = self.quick.counts.as_ref()?;
         let key = (card.transition.clone(), card.registration_id.clone());
-        match counts.answers.get(&key) {
-            Some(Answer::Sending) => card.busy = true,
-            Some(Answer::Taken(revision)) => card.busy = snapshot.revision < *revision,
-            Some(Answer::Failed(why)) => card.error = Some(why.clone()),
-            None => {}
+        let answer = self.answers().and_then(|answers| answers.get(&key));
+        card.busy = busy(answer, snapshot.revision);
+        if let Some(Answer::Failed(why)) = answer {
+            card.error = Some(why.clone());
         }
         Some(card)
     }
 
+    /// The answers to running-low cards given through the shown profile's
+    /// connection.
+    fn answers(&self) -> Option<&HashMap<(String, String), Answer>> {
+        self.quick.answers.get(&self.quick.counts.as_ref()?.owner)
+    }
+
     /// Restart the card's agent on the target now, or keep it where it is,
     /// against the owner's choices the card was drawn from; nothing is sent
-    /// once a read has moved past them or no longer lists the agent as
-    /// saving. Core's refusal is said on the card and never sent again; the
-    /// accounts are read again either way.
+    /// unless the latest read still draws that card with its buttons ready.
+    /// Core's refusal is said on the card and never sent again; the
+    /// accounts are read again either way, until they reach a revision Core
+    /// took the answer at.
     pub(in crate::desktop) fn answer_low(
         &mut self,
         card: &LowCard,
         restart_now: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(snapshot) = self.accounts_read() else {
+        let (Some(snapshot), Some(counts)) = (self.accounts_read(), &self.quick.counts) else {
             return;
         };
+        let key = (card.transition.clone(), card.registration_id.clone());
+        let answers = self.quick.answers.entry(counts.owner.clone()).or_default();
         let current = snapshot.machine == card.machine
             && snapshot.config_revision == card.expected
             && snapshot.transitions.iter().any(|transition| {
                 transition.id == card.transition
-                    && views::running_low::saving(transition, &card.registration_id)
+                    && views::running_low::answerable(transition, &card.registration_id)
             });
-        let Some(counts) = self.quick.counts.as_mut().filter(|_| current) else {
-            return;
-        };
-        let key = (card.transition.clone(), card.registration_id.clone());
-        if matches!(counts.answers.get(&key), Some(Answer::Sending)) {
+        if !current || busy(answers.get(&key), snapshot.revision) {
             return;
         }
-        counts.answers.insert(key.clone(), Answer::Sending);
+        answers.insert(key.clone(), Answer::Sending);
         let (connection, owner) = (counts.connection.clone(), counts.owner.clone());
         let (machine, expected) = (card.machine.clone(), card.expected);
         let request = uuid::Uuid::now_v7().simple().to_string();
@@ -85,41 +89,52 @@ impl Browser {
                 })
                 .await;
             let _ = browser.update(cx, |browser, cx| {
-                let Some(counts) = browser
-                    .quick
-                    .counts
-                    .as_mut()
-                    .filter(|counts| counts.owner == owner)
-                else {
-                    return;
-                };
                 let answer = match answered {
                     Ok(written) => Answer::Taken(written.revision),
                     Err(failure) => Answer::Failed(views::running_low::answer_failed(failure)),
                 };
-                counts.answers.insert(key, answer);
-                let _ = counts.accounts_wake.unbounded_send(());
+                // Read again at once, and soon after while behind the
+                // revision Core took it at, when that profile still shows.
+                if let Some(counts) = &browser.quick.counts
+                    && counts.owner == owner
+                {
+                    if let Answer::Taken(revision) = answer {
+                        counts.wanted.set(counts.wanted.get().max(revision));
+                    }
+                    let _ = counts.accounts_wake.unbounded_send(());
+                }
+                browser
+                    .quick
+                    .answers
+                    .entry(owner)
+                    .or_default()
+                    .insert(key, answer);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Forget answers to cards the latest read no longer shows, keeping
-    /// those still on their way.
+    /// Forget the shown profile's answers to cards the latest read no
+    /// longer shows, keeping those still on their way.
     pub(super) fn forget_answers(&mut self) {
-        let Some(snapshot) = self.accounts_read() else {
+        let (Some(snapshot), Some(counts)) = (self.accounts_read(), &self.quick.counts) else {
             return;
         };
-        let Some(counts) = &mut self.quick.counts else {
+        let owner = counts.owner.clone();
+        let Some(answers) = self.quick.answers.get_mut(&owner) else {
             return;
         };
-        counts.answers.retain(|(id, registration_id), answer| {
+        answers.retain(|(id, registration_id), answer| {
             matches!(answer, Answer::Sending)
                 || snapshot.transitions.iter().any(|transition| {
-                    transition.id == *id && views::running_low::saving(transition, registration_id)
+                    transition.id == *id
+                        && views::running_low::answerable(transition, registration_id)
                 })
         });
+        if answers.is_empty() {
+            self.quick.answers.remove(&owner);
+        }
     }
 
     /// The notice that agents restarted on another account, until
@@ -142,13 +157,9 @@ impl Browser {
             return None;
         }
         Some(std::rc::Rc::new(move || {
-            [
-                quick.as_ref().and_then(|lies| lies()),
-                moved.as_ref().and_then(|drawn| drawn.get()),
-            ]
-            .into_iter()
-            .flatten()
-            .reduce(|lies, over| lies.union(&over))
+            let mut lies = quick.as_ref().map(|lies| lies()).unwrap_or_default();
+            lies.extend(moved.as_ref().and_then(|drawn| drawn.get()));
+            lies
         }))
     }
 
@@ -178,7 +189,8 @@ impl Browser {
         }
     }
 
-    /// The card drawn over the agent's pane, `top` below the pane's edge.
+    /// The card drawn over the agent's pane, `top` below the pane's edge,
+    /// scrolling inside the pane when the pane is too short for it.
     pub(in crate::desktop) fn low_card_element(
         leaf: &str,
         card: LowCard,
@@ -205,13 +217,11 @@ impl Browser {
         };
         let restart = button("restart", "Restart now", ui::Button::Primary, true);
         let keep = button("keep", "Keep it here", ui::Button::Secondary, false);
-        div()
+        let panel = div()
             .id(SharedString::from(format!("low-card-{leaf}-{identity}")))
             .debug_selector(|| "low-card".into())
-            .absolute()
-            .top(px(top))
-            .left(px(t.space.s8))
-            .right(px(t.space.s8))
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(t.space.s6))
@@ -239,8 +249,8 @@ impl Browser {
                         &t.text.row_selected,
                     )),
             )
-            // Under the title, wrapping in a narrow pane; a short pane
-            // clips the explanation below them first.
+            // Under the title, wrapping in a narrow pane, so a short pane
+            // shows them before it scrolls to the explanation.
             .child(
                 div()
                     .flex()
@@ -261,7 +271,18 @@ impl Browser {
                         .child(error),
                     &t.text.meta,
                 )
-            }))
+            }));
+        // The pane below the header, which takes no presses itself: the
+        // card keeps to it, at its top.
+        div()
+            .absolute()
+            .top(px(top))
+            .left(px(t.space.s8))
+            .right(px(t.space.s8))
+            .bottom(px(t.space.s8))
+            .flex()
+            .flex_col()
+            .child(panel)
             .into_any_element()
     }
 
@@ -345,5 +366,15 @@ impl Browser {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// Whether the card's buttons wait on `answer`: on its way to Core, or
+/// taken at a revision the read at `revision` has yet to reach.
+fn busy(answer: Option<&Answer>, revision: u64) -> bool {
+    match answer {
+        Some(Answer::Sending) => true,
+        Some(Answer::Taken(taken)) => revision < *taken,
+        _ => false,
     }
 }

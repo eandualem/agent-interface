@@ -298,10 +298,10 @@ impl Browser {
             ),
             PaneHeaders::Off => (None, None),
         };
-        let body = if let Some(chooser) = cards
+        let choosing = cards
             .chooser
-            .filter(|chooser| chooser.destination.pane == leaf.id)
-        {
+            .filter(|chooser| chooser.destination.pane == leaf.id);
+        let body = if let Some(chooser) = choosing {
             chooser.view.clone().into_any_element()
         } else if let Some((view, _)) = cards.views.get(&leaf.id) {
             if cards.focus_changed || cards.accessibility_active || view.read(cx).paints_webview() {
@@ -466,15 +466,22 @@ impl Browser {
                     .child(body),
             )
             // Over the terminal, below the header, so the agent's rows stay
-            // as they are.
-            .children(cards.leaf_low.get(&leaf.id).cloned().map(|card| {
-                let header = if settings::pane_headers() == PaneHeaders::Off {
-                    0.0
-                } else {
-                    t.size.pane_header
-                };
-                Self::low_card_element(&id, card, header + t.space.s8, cx)
-            }))
+            // as they are; never over a session being chosen in its place.
+            .children(
+                cards
+                    .leaf_low
+                    .get(&leaf.id)
+                    .filter(|_| choosing.is_none())
+                    .cloned()
+                    .map(|card| {
+                        let header = if settings::pane_headers() == PaneHeaders::Off {
+                            0.0
+                        } else {
+                            t.size.pane_header
+                        };
+                        Self::low_card_element(&id, card, header + t.space.s8, cx)
+                    }),
+            )
             // In hover mode the header overlays the top of the pane while it is
             // hovered. The pointer is always over the pane when it is over the
             // header, so the header is visible whenever it takes the pointer.
