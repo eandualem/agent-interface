@@ -465,8 +465,12 @@ impl Browser {
                         (f32::from(size.height) * z).round() as u32,
                     ));
                 }
-                // This window's own size, not one another window left.
-                if settings::set_window(browser.unmaximized_size, maximized) {
+                // This window's own size, not one another window left; and
+                // only from the window in use, as changing the interface
+                // size moves every window.
+                if window.is_window_active()
+                    && settings::set_window(browser.unmaximized_size, maximized)
+                {
                     browser.save_panel_settings("Window size not saved", cx);
                 }
             });
