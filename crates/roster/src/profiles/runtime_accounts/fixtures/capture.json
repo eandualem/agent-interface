@@ -1,0 +1,10 @@
+{
+  "id": "k1",
+  "runtime": "claude",
+  "machine": "m1",
+  "agent": "writer",
+  "registration_id": "r1",
+  "at": "2026-12-14T09:00:00Z",
+  "hint": "w•••@example.org",
+  "expires_at": "2026-12-14T09:30:00Z"
+}

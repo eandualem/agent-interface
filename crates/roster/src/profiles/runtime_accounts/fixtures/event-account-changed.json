@@ -1,0 +1,9 @@
+{
+  "machine": "m1",
+  "runtime": "codex",
+  "revision": 105,
+  "kind": "restarted",
+  "transition_id": "t1",
+  "target_account_id": "b",
+  "restarted_count": 1
+}

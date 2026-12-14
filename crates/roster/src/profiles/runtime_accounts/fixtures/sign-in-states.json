@@ -1,0 +1,89 @@
+[
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "waiting",
+    "next_action": "paste_into_app",
+    "url": "https://example.org/login",
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "code_received",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "signing_in",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": "c",
+    "state": "signed_in",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "failed",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": {
+      "code": "callback_unavailable",
+      "message": "This login requires a callback."
+    }
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "expired",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  },
+  {
+    "id": "s2",
+    "runtime": "claude",
+    "machine": "m1",
+    "account_id": null,
+    "state": "cancelled",
+    "next_action": "none",
+    "url": null,
+    "user_code": null,
+    "expires_at": "2026-12-14T09:10:00Z",
+    "error": null
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "state": "unknown",
+  "week_used_pct": null,
+  "week_resets_at": null,
+  "session_used_pct": null,
+  "session_resets_at": null,
+  "observed_at": null,
+  "fresh": false
+}

@@ -1,0 +1,12 @@
+{
+  "id": "s2",
+  "runtime": "claude",
+  "machine": "m1",
+  "account_id": null,
+  "state": "waiting",
+  "next_action": "paste_into_app",
+  "url": "https://example.org/login",
+  "user_code": null,
+  "expires_at": "2026-12-14T09:10:00Z",
+  "error": null
+}
