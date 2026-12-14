@@ -635,7 +635,12 @@ impl Dialog {
                     // The next beat reads where it stands; a code Core may
                     // have taken holds the next until then.
                     Err(failure) => {
-                        dialog.unanswered = lost(&failure);
+                        // Core moved past the code, or may have taken it.
+                        dialog.unanswered = lost(&failure)
+                            || matches!(&failure, Failure::Refused(refusal)
+                            if matches!(refusal.reason.as_deref(), Some(
+                                "already_completed" | "sign_in_expired" | "code_not_expected"
+                            )));
                         dialog.note = Some(words::refusal(failure, None));
                     }
                 }
@@ -978,17 +983,18 @@ impl Dialog {
         let (t, c) = (tokens(), colors());
         // Gone, or past its deadline, its last challenge is shown no more.
         let over;
-        // Being cancelled, its challenge is not offered either.
-        let cancelled = self.cancelling || self.unconfirmed;
-        let action = if (self.gone || self.lapsed() || self.finished || cancelled)
+        // Being cancelled, its challenge is not offered either, though
+        // until Core confirms it, it is not said to be cancelled.
+        let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended();
+        let action = if (self.gone || self.lapsed() || self.finished || cancelling)
             && !action.state.ended()
         {
             over = SignIn {
                 // Completed, its outcome not read yet: being signed in.
                 state: if self.finished {
                     SignInState::SigningIn
-                } else if cancelled {
-                    SignInState::Cancelled
+                } else if cancelling {
+                    action.state
                 } else {
                     SignInState::Expired
                 },
@@ -1015,11 +1021,15 @@ impl Dialog {
         let mut card = card
             .child(title(if self.gone {
                 "The sign-in ended"
+            } else if cancelling {
+                "Cancelling the sign-in"
             } else {
                 words::sign_in_title(action)
             }))
             .child(line(if self.gone {
                 "It is no longer under way.".to_owned()
+            } else if cancelling {
+                "Waiting for Agent Interface Core to confirm.".to_owned()
             } else {
                 words::sign_in_body(action, runtime)
             }))
