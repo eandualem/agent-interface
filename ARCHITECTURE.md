@@ -3151,7 +3151,13 @@ shows that agent's own token usage from `GET /api/usage`.
 
 The status row's counts read the same snapshot, for the machine the shown
 workspace's profile is bound to, every 30 seconds while the window shows,
-whether or not the row shows Usage. Its Usage dot shows Core's
+whether or not the row shows Usage, and at once on an `account.changed`
+event for that machine past the revision read (or a resync); a read behind
+the announced revision is made again up to five times a second apart
+(while the window shows), and
+one older than the snapshot shown is ignored, as in Usage. That stream's
+thread runs for as long as the counts follow the profile, so a pane's
+account follows a restart onto another account within a read. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
 Each pane of an agent on this machine names the account from that read
 (an agent on another machine names none, as Usage shows this machine's
@@ -3161,6 +3167,33 @@ account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
 account for shows none, and while the latest read failed no pane names
 one, since the agent may have moved since; the dot keeps its last count.
+
+While a transition in `handoff` or `restarting` lists an agent on this
+machine as `notified` or `saving`, a card over its pane (below the header,
+over the terminal, so the agent's rows do not change) says where it is
+restarting and what is left on the account it leaves, in the window that
+ran low (a figure only for a window Core names). **Restart now** and
+**Keep it here** send
+`POST /transitions/{id}/restart-now` or `/keep` once, with the registration
+and the `config_revision` of the snapshot the card was drawn from (nothing
+unless the latest read still draws that card with its buttons ready); the
+buttons wait until a read shows the revision Core returned, which is read
+for again as an announced one is, and every card waits for a read of the
+owner's choices' revision Core said it has (after an answer or in a
+refusal) and of any revision Core announced, both kept by profile
+connection until its last workspace goes and read for the same quick way; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
+its way or refused survives a switch to another profile and back, and one
+taken is read for again on the way back. The card
+keeps to the pane, scrolling when the pane is too short, and is not drawn
+while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
+agents. A transition the reads saw under way that a later read shows
+`covering`, `partial` or `done` with agents restarted (the latest by time,
+if several) raises a notice at
+the top right of the panes ("N agents restarted on …", what is left on the
+account left and when it resets), cut out of a native page under it like
+a quick view; **See usage** opens Usage on its Accounts
+tab with the account they moved to. A move never seen under way, as at
+launch, raises none.
 
 ### Pro
 

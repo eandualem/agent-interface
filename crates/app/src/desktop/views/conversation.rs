@@ -344,9 +344,9 @@ impl ImageCover {
 #[derive(Default)]
 pub struct ReadCover(HashMap<gpui::WindowId, Cover>);
 
-/// Where a panel over part of a window lies as last measured, none until it
-/// is: asked when a read is decided, after the frame that measured it.
-pub type Lies = Rc<dyn Fn() -> Option<gpui::Bounds<gpui::Pixels>>>;
+/// Where each panel over part of a window lies as last measured, none until
+/// one is: asked when a read is decided, after the frame that measured it.
+pub type Lies = Rc<dyn Fn() -> Vec<gpui::Bounds<gpui::Pixels>>>;
 
 /// A quick view or Settings over a window: the visibility of the quick
 /// view's own pane when it alone covers, and where it lies when it covers
@@ -389,8 +389,10 @@ impl ReadCover {
                 !above.as_ref().is_some_and(|pane| Rc::ptr_eq(pane, visible))
                     && over
                         .as_ref()
-                        .and_then(|over| over().zip(area))
-                        .is_none_or(|(over, area)| over.intersects(&area))
+                        .map(|over| over())
+                        .filter(|over| !over.is_empty())
+                        .zip(area)
+                        .is_none_or(|(over, area)| over.iter().any(|over| over.intersects(&area)))
             })
     }
 }

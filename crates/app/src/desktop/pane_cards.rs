@@ -40,6 +40,11 @@ pub(super) struct Cards<'a> {
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
     /// The account each agent pane runs on, by leaf.
     pub leaf_accounts: HashMap<String, super::views::PaneAccount>,
+    /// The running-low card over each agent pane whose agent is moving to
+    /// another account, by leaf.
+    pub leaf_low: HashMap<String, super::views::running_low::LowCard>,
+    /// Where those cards were last drawn, by leaf.
+    pub low_drawn: super::quick::LowDrawn,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -295,10 +300,10 @@ impl Browser {
             ),
             PaneHeaders::Off => (None, None),
         };
-        let body = if let Some(chooser) = cards
+        let choosing = cards
             .chooser
-            .filter(|chooser| chooser.destination.pane == leaf.id)
-        {
+            .filter(|chooser| chooser.destination.pane == leaf.id);
+        let body = if let Some(chooser) = choosing {
             chooser.view.clone().into_any_element()
         } else if let Some((view, _)) = cards.views.get(&leaf.id) {
             if cards.focus_changed || cards.accessibility_active || view.read(cx).paints_webview() {
@@ -461,6 +466,29 @@ impl Browser {
                     .overflow_hidden()
                     .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
+            )
+            // Over the terminal, below the header, so the agent's rows stay
+            // as they are; never over a session being chosen in its place.
+            .children(
+                cards
+                    .leaf_low
+                    .get(&leaf.id)
+                    .filter(|_| choosing.is_none())
+                    .cloned()
+                    .map(|card| {
+                        let header = if settings::pane_headers() == PaneHeaders::Off {
+                            0.0
+                        } else {
+                            t.size.pane_header
+                        };
+                        Self::low_card_element(
+                            &id,
+                            card,
+                            header + t.space.s8,
+                            cards.low_drawn.clone(),
+                            cx,
+                        )
+                    }),
             )
             // In hover mode the header overlays the top of the pane while it is
             // hovered. The pointer is always over the pane when it is over the

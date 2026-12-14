@@ -34,7 +34,9 @@ use super::{
     name::{NameEvent, NameField},
 };
 pub(super) use access::refusal as access_refusal;
-pub(super) use accounts::{PaneAccount, pane_account};
+pub(super) use accounts::{
+    BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, low as running_low, pane_account,
+};
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
@@ -419,6 +421,15 @@ impl ViewPane {
         cx: &gpui::App,
     ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
         self.access.as_ref()?.read(cx).agent_access(name)
+    }
+
+    /// The account Usage shows on its Accounts tab.
+    #[cfg(test)]
+    pub(in crate::desktop) fn usage_account(&self, cx: &gpui::App) -> Option<String> {
+        let accounts = self.accounts.as_ref()?.read(cx);
+        (accounts.tab == accounts::Tab::Accounts)
+            .then(|| accounts.selected_id().map(str::to_owned))
+            .flatten()
     }
 
     #[cfg(test)]
@@ -1617,6 +1628,14 @@ impl ViewPane {
         match self.view.kind {
             ViewKind::Reports => self.shown == Shown::Records && !self.reports.waiting.linking,
             _ => true,
+        }
+    }
+
+    /// Show the account `id` on Usage's Accounts tab.
+    pub(super) fn show_account(&mut self, id: String, cx: &mut Context<Self>) {
+        self.show_usage_tab(accounts::Tab::Accounts, cx);
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.select(id, cx));
         }
     }
 

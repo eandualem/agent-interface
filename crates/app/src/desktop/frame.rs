@@ -144,6 +144,8 @@ impl Browser {
             .flatten();
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         let leaf_accounts = self.tab_leaf_accounts(&leaves, &leaf_agents);
+        let leaf_low = self.tab_leaf_low(&leaves, &leaf_agents);
+        let low_drawn = self.low_drawn();
         // A new pane beside the selected one takes the focus from it.
         let focus = self
             .draft
@@ -170,6 +172,8 @@ impl Browser {
             leaf_states,
             leaf_agents,
             leaf_accounts,
+            leaf_low,
+            low_drawn,
             draft: self.draft.as_ref().map(|draft| {
                 let label = if draft.split.is_some() {
                     "New pane"
@@ -397,23 +401,63 @@ impl Browser {
             ),
         >,
     ) -> HashMap<String, super::views::PaneAccount> {
-        let (Some(snapshot), Some(agents)) = (self.accounts_read(), self.active_agents()) else {
+        let Some(snapshot) = self.accounts_read() else {
             return HashMap::new();
         };
-        leaves
-            .iter()
-            .filter_map(|leaf| {
-                let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
-                let session = &leaf.attachment.as_ref()?.session;
-                // The read is this machine's: an agent that runs on another
-                // is not named from it, even before the read moves on.
-                if !agents.runs_here(session) {
-                    return None;
-                }
-                let registration_id = agents.registration_id(session)?;
+        self.leaf_registrations(leaves, leaf_agents)
+            .filter_map(|(leaf, registration_id, runtime)| {
                 let account = super::views::pane_account(&snapshot, &registration_id, runtime)?;
-                Some((leaf.id.clone(), account))
+                Some((leaf.to_owned(), account))
             })
             .collect()
+    }
+
+    /// The running-low card over each agent pane of `leaf_agents` whose
+    /// agent saves its place before a restart on another account, by leaf.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn tab_leaf_low(
+        &self,
+        leaves: &[&agent_interface_model::Leaf],
+        leaf_agents: &HashMap<
+            String,
+            (
+                Option<String>,
+                Option<agent_interface_roster::profiles::access::Mode>,
+            ),
+        >,
+    ) -> HashMap<String, super::views::running_low::LowCard> {
+        self.leaf_registrations(leaves, leaf_agents)
+            .filter_map(|(leaf, registration_id, runtime)| {
+                Some((leaf.to_owned(), self.low_card(&registration_id, runtime)?))
+            })
+            .collect()
+    }
+
+    /// Each agent pane's leaf, registration and CLI, for agents on this
+    /// machine: the accounts read is this machine's, so an agent that runs
+    /// on another is never matched in it, even before the read moves on.
+    #[allow(clippy::type_complexity)]
+    fn leaf_registrations<'a>(
+        &'a self,
+        leaves: &'a [&agent_interface_model::Leaf],
+        leaf_agents: &'a HashMap<
+            String,
+            (
+                Option<String>,
+                Option<agent_interface_roster::profiles::access::Mode>,
+            ),
+        >,
+    ) -> impl Iterator<Item = (&'a str, String, &'a str)> + 'a {
+        let agents = self.active_agents();
+        leaves.iter().filter_map(move |leaf| {
+            let agents = agents?;
+            let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
+            let session = &leaf.attachment.as_ref()?.session;
+            if !agents.runs_here(session) {
+                return None;
+            }
+            let registration_id = agents.registration_id(session)?;
+            Some((leaf.id.as_str(), registration_id, runtime))
+        })
     }
 }
