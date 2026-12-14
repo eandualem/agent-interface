@@ -829,14 +829,23 @@ and the row opens it again.
 ### An agent's clean browser
 
 Agent Interface Core can open a clean browser for an agent, with nothing of yours
-in it. While Agent Interface Core records it open and the agent runs on this computer,
-the agent's **Browser** row and an empty pane's chooser show that browser
-instead of any agent-browser session. Its view's header says whether it is
-**Headless** or has a **Window**, and since when it has been open. You can
-watch and use the page as above, but the view doesn't resize it and has no
-**Open in Chrome**. **Close** asks Agent Interface Core to close the browser; if it can't, the
-header says **Couldn't close it**, and pointing at that gives the reason. When the browser closes, from the view or elsewhere, the view says
-**The agent's browser was closed.** and the row goes.
+in it. Such a browser always runs without a window and belongs to the agent.
+While Agent Interface Core records it open and the agent runs on this computer,
+the agent lists one row for each of the browser's open pages, named by the
+page's title (or its site), and an empty pane's chooser shows that browser
+instead of any agent-browser session. The rows follow the pages as the agent
+opens and closes them. Clicking a row watches that page; the browser's own
+row in the chooser watches the page the agent is using. The view's header
+says since when the browser has been open. You can watch and use the page as
+above, but the view doesn't resize it and has no **Open in Chrome**; when the
+pane is smaller than the page, the whole page is scaled down to fit.
+
+A page you chose stays the page you watch: if it closes, the view says
+**This page was closed.** rather than showing another page. A page behind the
+one the agent is using doesn't show live, so its view shows a picture that
+refreshes every second, the header marks it **View only**, and it takes no
+input until it shows live again. When the browser closes the view says
+**The agent's browser was closed.** and its rows go.
 
 ## Connections
 

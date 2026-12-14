@@ -2775,10 +2775,22 @@ link is open and the agent runs on this machine, since the owner's DevTools
 endpoint is on that machine's loopback. Choosing it reads
 `GET /api/agents/{name}/browser` on the workspace's profile connection for the
 endpoint, page and start time, and watches it as a named browser is watched,
-below. The view's header says whether it is headless or has a window and
-since when, and its Close sends `DELETE` on the same route; a conflict means
-it was already closed, and an answer that arrives after another browser
-took its place is ignored. When a read roster says the browser is no longer
+below. Clean browsers are always headless and the agent's, so the view's
+header says only since when it has been open, and the app never closes one.
+The same answer lists the browser's pages (`pages`: id, address and title,
+in Chrome's order, the id being Chrome's target id), owner-only; a missing
+list means unknown and an empty one means no page. The agents panel draws
+one row per page, named by its title, else its host, else its address; with
+the list unknown it draws one row as before, and with no page one
+`Browser` row. Pages are read only for the clean browsers whose rows the
+panel lists: at once for one not read yet, then every two seconds, one read
+at a time, keeping the last list when a read fails and dropping browsers no
+longer listed. Clicking a page's row watches that page strictly: the stream
+never falls back to another page, on the first attach or on reconnecting,
+and when the browser no longer lists it the view says the page was closed.
+A view opened without a page, from the chooser, names the target Core gives
+as a hint, else the first page, as before. When a read roster says the
+browser is no longer
 open, the view stops watching and says so, and its pane keeps saying so
 until it is closed or the browser is opened anew; a roster not read yet, or
 whose last read failed, closes nothing. A choice made in an empty pane's
@@ -2807,7 +2819,8 @@ and no page endpoint, so `stream::endpoint` accepts only that shape (loopback,
 a token of letters, digits and hyphens, as Chrome's browser id is), and the
 Access pane and the agents panel open a view only on an endpoint
 `stream::watchable` accepts. It lists pages with `Target.getTargets`, and attaches to
-the page Agent Interface Core names, else the holder session's tab, else the first page,
+the page Agent Interface Core names, else the holder session's tab, else the first page
+(a page named strictly, and nothing else),
 with `Target.attachToTarget` in flat mode; only targets of type `page` are
 considered. Chrome then sends the page's
 answers and events on the same connection marked with the attachment's
@@ -2818,9 +2831,9 @@ session it no longer holds without naming the session, so such a refusal is
 taken as the page's, and a refused listing as the page gone. The attachment
 ending, or the page closing, ends the connection, and the client tries again. Agent Interface Core sizes
 and shows these browsers' windows, so their views set no viewport and have no
-Open in Chrome. The client sends six page methods only:
+Open in Chrome. The client sends seven page methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
-for the picture, and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
+for the picture, `Page.captureScreenshot` for a hidden page's (below), and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
 and `Input.insertText` for what the person does in the view. No script,
 page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
@@ -2855,6 +2868,28 @@ If Chrome refuses the restart, as during a change of renderer, the client
 connects again at once and the view keeps its picture; only if that
 connection fails does the view say the page can't be reached.
 
+Two things apply only to browsers watched through Core's endpoint. First,
+Chrome sends no screencast frames of a page in the background, behind the
+page its agent uses (it attaches and takes input, but is not visible), and
+Core gives each page no window of its own. So when such a stream has had no
+frame for two seconds the client stops and starts the screencast, which
+sends a frame within milliseconds from a page that shows; when none comes
+within 500 ms the page is taken as hidden, and while the view takes the
+frames it draws the client sends `Page.captureScreenshot` (JPEG, same
+quality) once a second instead. Screenshots are never acknowledged. While a
+screenshot is the picture, the header marks the view **View only** and the
+client drops the person's input, since a picture up to a second old is no
+safe target for a click; the first screencast frame of the page clears both.
+Second, Core runs these browsers at a desktop size (a 1440x900 page), so a
+pane drawing a page smaller than its pixel size asks for smaller frames: 300
+ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
+size it draws in device pixels, and the stream restarts the screencast with
+them, so Chrome scales frames down before it encodes them. A pane at least
+the page's size asks for no limit. The screencast restarts only when the
+drawn scale moves by more than a tenth, so dragging a split does not restart
+it on every frame. The view still draws the whole page scaled into the pane,
+keeping the desktop layout rather than a narrow one.
+
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When
 a view first shows a page, is chosen, or has been resized or moved to a
@@ -2866,7 +2901,7 @@ scale is the window's, 2 on a Retina display. The scale is always given,
 since agent-browser otherwise sets it to 1. A narrow pane gives the site's
 narrow, responsive layout, which is the page the agent sees. The change goes
 through agent-browser, not DevTools, so its record of the page stays right,
-and the client still sends only its six methods. Only a browser the
+and the client still sends only its seven methods. Only a browser the
 daemon started is resized: one agent-browser attached to may be the
 person's own Chrome. This works on Linux too, where the view also reads the
 daemon's Chrome process, while Open in Chrome stays macOS only.

@@ -224,4 +224,40 @@ mod tests {
             assert_eq!(parse(refused), None, "{refused}");
         }
     }
+
+    #[test]
+    fn a_page_named_strictly_is_never_swapped_for_another() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut socket) = tungstenite::accept(stream.unwrap()) else {
+                    continue;
+                };
+                while let Ok(Message::Text(text)) = socket.read() {
+                    let asked: Value = serde_json::from_str(&text).unwrap();
+                    let result = match asked["method"].as_str() {
+                        Some("Target.getTargets") => serde_json::json!({"targetInfos": [
+                            {"targetId": "A", "type": "page"},
+                            {"targetId": "W", "type": "service_worker"},
+                            {"targetId": "B", "type": "page"},
+                        ]}),
+                        _ => serde_json::json!({"sessionId": "S"}),
+                    };
+                    let answer = serde_json::json!({"id": asked["id"], "result": result});
+                    let _ = socket.send(Message::text(answer.to_string()));
+                }
+            }
+        });
+        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        let target = |hint, strict| match attach(&endpoint, hint, strict) {
+            Found::Connected(connected) => Some(connected.target),
+            Found::Gone => None,
+            Found::Unreachable => panic!("the fake browser is reachable"),
+        };
+        assert_eq!(target(Some("B"), true), Some("B".to_owned()));
+        assert_eq!(target(Some("GONE"), true), None);
+        assert_eq!(target(Some("W"), true), None, "a worker is no page");
+        assert_eq!(target(Some("GONE"), false), Some("A".to_owned()));
+    }
 }
