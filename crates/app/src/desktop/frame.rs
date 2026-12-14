@@ -145,6 +145,7 @@ impl Browser {
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         let leaf_accounts = self.tab_leaf_accounts(&leaves, &leaf_agents);
         let leaf_low = self.tab_leaf_low(&leaves, &leaf_agents);
+        let low_drawn = self.low_drawn(&leaf_low);
         // A new pane beside the selected one takes the focus from it.
         let focus = self
             .draft
@@ -172,6 +173,7 @@ impl Browser {
             leaf_agents,
             leaf_accounts,
             leaf_low,
+            low_drawn,
             draft: self.draft.as_ref().map(|draft| {
                 let label = if draft.split.is_some() {
                     "New pane"

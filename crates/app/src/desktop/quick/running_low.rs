@@ -102,18 +102,19 @@ impl Browser {
                     Ok(written) => Answer::Taken(written.revision),
                     Err(failure) => Answer::Failed(views::running_low::answer_failed(failure)),
                 };
-                // Read again at once, and soon after while behind the
-                // revision Core took it at, when that profile still shows.
+                // Kept for that profile, and read for at once and soon
+                // after while it shows.
+                let revisions = browser.quick.revisions.entry(owner.clone()).or_default();
+                if let Answer::Taken(revision) = answer {
+                    revisions.wanted.set(revisions.wanted.get().max(revision));
+                }
+                let floor = &revisions.floor;
+                floor.set(floor.get().max(choices.unwrap_or(0)));
                 if let Some(counts) = &browser.quick.counts
                     && counts.owner == owner
                 {
-                    if let Answer::Taken(revision) = answer {
-                        counts.wanted.set(counts.wanted.get().max(revision));
-                    }
                     let _ = counts.accounts_wake.unbounded_send(());
                 }
-                let floor = browser.quick.floors.entry(owner.clone()).or_default();
-                floor.set(floor.get().max(choices.unwrap_or(0)));
                 browser
                     .quick
                     .answers
@@ -155,6 +156,16 @@ impl Browser {
         self.quick.counts.as_ref()?.moved.borrow().clone()
     }
 
+    /// Where the running-low cards in `leaf_low` were last drawn, forgetting
+    /// cards no longer shown.
+    pub(in crate::desktop) fn low_drawn(&self, leaf_low: &HashMap<String, LowCard>) -> LowDrawn {
+        let drawn = self.quick.low_drawn.clone();
+        drawn
+            .borrow_mut()
+            .retain(|leaf, _| leaf_low.contains_key(leaf));
+        drawn
+    }
+
     /// What lies over part of the panes: the quick view shown and the
     /// notice, as last drawn, for marking what is read under them.
     pub(in crate::desktop) fn panels_lie(&self) -> Option<views::Lies> {
@@ -186,8 +197,8 @@ impl Browser {
     /// owner's choices' revision Core said it has reached.
     fn behind(&self, snapshot: &Snapshot) -> bool {
         self.quick.counts.as_ref().is_some_and(|counts| {
-            snapshot.revision < counts.wanted.get()
-                || snapshot.config_revision < counts.config_floor.get()
+            snapshot.revision < counts.revisions.wanted.get()
+                || snapshot.config_revision < counts.revisions.floor.get()
         })
     }
 
@@ -220,6 +231,10 @@ impl Browser {
         if !self.dismiss_moved(transition, cx) {
             return;
         }
+        // A page pressed before holds the native keyboard: Usage takes it.
+        for (view, _) in self.views.values() {
+            view.read(cx).release_native();
+        }
         self.open_quick(Quick::Usage, window, cx);
         if self.quick.open == Some(Quick::Usage)
             && let Some(pane) = self.quick.shown()
@@ -234,6 +249,7 @@ impl Browser {
         leaf: &str,
         card: LowCard,
         top: f32,
+        drawn: LowDrawn,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
@@ -243,9 +259,11 @@ impl Browser {
         );
         let button = |name: &str, label: &'static str, kind, restart_now: bool| {
             let card = card.clone();
-            // Named by the move and choices it answers, so a press begun on
-            // one card never lands on another drawn in its place.
-            ui::button(format!("low-{name}-{leaf}-{identity}"), label, kind)
+            // Named by the move and choices it answers, and whether it waits,
+            // so a press begun on one card, or before it waited, never lands
+            // on another drawn in its place.
+            let busy = if card.busy { "-busy" } else { "" };
+            ui::button(format!("low-{name}-{leaf}-{identity}{busy}"), label, kind)
                 .debug_selector(move || format!("low-{name}"))
                 .when(card.busy, |el| el.opacity(0.5).cursor_default())
                 .when(!card.busy, |el| {
@@ -271,8 +289,20 @@ impl Browser {
             .border(px(t.size.hairline))
             .border_color(c.line_strong)
             .shadow(ui::popover_shadow())
-            // The terminal under it takes none of its presses.
+            // The terminal under it takes none of its presses, nor a note
+            // held over it.
             .occlude()
+            .child({
+                let leaf = leaf.to_owned();
+                gpui::canvas(
+                    move |area, _, _| {
+                        drawn.borrow_mut().insert(leaf, area);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
             .child(
                 div()
                     .flex()
@@ -413,6 +443,10 @@ impl Browser {
         )
     }
 }
+
+/// Where each running-low card was last drawn, by leaf.
+pub(in crate::desktop) type LowDrawn =
+    std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>;
 
 /// Whether the card's buttons wait on `answer`: on its way to Core, or
 /// taken at a revision the read at `revision` has yet to reach.

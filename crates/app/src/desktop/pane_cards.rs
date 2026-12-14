@@ -43,6 +43,8 @@ pub(super) struct Cards<'a> {
     /// The running-low card over each agent pane whose agent is moving to
     /// another account, by leaf.
     pub leaf_low: HashMap<String, super::views::running_low::LowCard>,
+    /// Where those cards were last drawn, by leaf.
+    pub low_drawn: super::quick::LowDrawn,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -479,7 +481,13 @@ impl Browser {
                         } else {
                             t.size.pane_header
                         };
-                        Self::low_card_element(&id, card, header + t.space.s8, cx)
+                        Self::low_card_element(
+                            &id,
+                            card,
+                            header + t.space.s8,
+                            cards.low_drawn.clone(),
+                            cx,
+                        )
                     }),
             )
             // In hover mode the header overlays the top of the pane while it is

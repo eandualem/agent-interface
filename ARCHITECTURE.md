@@ -3180,8 +3180,8 @@ unless the latest read still draws that card with its buttons ready); the
 buttons wait until a read shows the revision Core returned, which is read
 for again as an announced one is, and every card waits for a read of the
 owner's choices' revision Core said it has (after an answer or in a
-refusal, kept by profile connection and read for the same quick way) and
-of any revision Core announced; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
+refusal) and of any revision Core announced, both kept by profile
+connection until its last workspace goes and read for the same quick way; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
 its way or refused survives a switch to another profile and back, and one
 taken is read for again on the way back. The card
 keeps to the pane, scrolling when the pane is too short, and is not drawn

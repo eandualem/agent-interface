@@ -235,9 +235,21 @@ pub(super) struct QuickViews {
     /// then move and registration: kept across a switch of profile, so one
     /// still on its way is not sent again and Core's refusal is still said.
     answers: HashMap<ConnectionKey, HashMap<(String, String), Answer>>,
-    /// The owner's choices' revision Core said it has reached, by profile
-    /// connection: cards answer against it only once a read has too.
-    floors: HashMap<ConnectionKey, Rc<Cell<u64>>>,
+    /// What Core said it has that no read has reached, by profile
+    /// connection: cards wait for a read of it.
+    revisions: HashMap<ConnectionKey, Revisions>,
+    /// Where each running-low card was last drawn, by leaf.
+    low_drawn: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+}
+
+/// What Core said it has for one profile connection that no read may have
+/// reached, kept across a switch to another profile and back.
+#[derive(Clone, Default)]
+struct Revisions {
+    /// The newest snapshot revision Core announced or took an answer at.
+    wanted: Rc<Cell<u64>>,
+    /// The owner's choices' revision Core said it has.
+    floor: Rc<Cell<u64>>,
 }
 
 /// Which edges of the lifted panel a press holds; none moves it whole.
@@ -356,12 +368,9 @@ struct Counts {
     moved: Rc<RefCell<Option<views::running_low::Moved>>>,
     /// Where that notice was last drawn, cut out of native pages under it.
     moved_drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The newest revision Core announced or took an answer at that no
-    /// read has reached.
-    wanted: Rc<Cell<u64>>,
-    /// The owner's choices' revision Core said it has reached, shared with
-    /// [`QuickViews::floors`].
-    config_floor: Rc<Cell<u64>>,
+    /// What Core said it has that no read has reached, shared with
+    /// [`QuickViews::revisions`].
+    revisions: Revisions,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -390,7 +399,7 @@ impl Drop for Counts {
 impl Counts {
     fn start(
         connection: &Connection,
-        config_floor: Rc<Cell<u64>>,
+        revisions: Revisions,
         cx: &mut Context<Browser>,
     ) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
@@ -422,8 +431,6 @@ impl Counts {
         let accounts_failed = Rc::new(Cell::new(false));
         let accounts_active = Rc::new(Cell::new(false));
         let moved = Rc::new(RefCell::new(None));
-        // The newest revision Core announced that no read has reached.
-        let wanted = Rc::new(Cell::new(0));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
@@ -431,15 +438,14 @@ impl Counts {
             accounts_failed.clone(),
             accounts_active.clone(),
             moved.clone(),
-            wanted.clone(),
-            config_floor.clone(),
+            revisions.clone(),
             accounts_woken,
             cx,
         );
         let (accounts_live, accounts_changed) = Self::follow_accounts(
             connection,
             accounts.clone(),
-            wanted.clone(),
+            revisions.wanted.clone(),
             accounts_wake.clone(),
             cx,
         );
@@ -459,8 +465,7 @@ impl Counts {
             _accounts_changed: accounts_changed,
             moved,
             moved_drawn: Rc::default(),
-            wanted,
-            config_floor,
+            revisions,
             _updates: updates,
             _unread: unread,
         })
@@ -476,8 +481,7 @@ impl Counts {
         failed: Rc<Cell<bool>>,
         active: Rc<Cell<bool>>,
         moved: Rc<RefCell<Option<views::running_low::Moved>>>,
-        wanted: Rc<Cell<u64>>,
-        floor: Rc<Cell<u64>>,
+        Revisions { wanted, floor }: Revisions,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
@@ -942,6 +946,10 @@ impl Browser {
         self.quick.parked.retain(|(key, _), (pane, _)| {
             self.workspace_profiles.has_connection(key) && pane.read(cx).has_unfinished_work(cx)
         });
+        // Running-low answers and what Core said, of connections now gone.
+        let bound = |key: &ConnectionKey| self.workspace_profiles.has_connection(key);
+        self.quick.answers.retain(|key, _| bound(key));
+        self.quick.revisions.retain(|key, _| bound(key));
         if let Some(current) = &self.quick.owner {
             let restore: Vec<Quick> = self
                 .quick
@@ -973,25 +981,14 @@ impl Browser {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
             self.quick.counts = connection.and_then(|connection| {
-                let floor = self
+                let revisions = self
                     .quick
-                    .floors
+                    .revisions
                     .entry(connection.connection_key())
                     .or_default()
                     .clone();
-                Counts::start(connection, floor, cx)
+                Counts::start(connection, revisions, cx)
             });
-            // Back on a profile with answers Core took that no read has
-            // reached: catch up with them as with an announced revision.
-            if let Some(counts) = &self.quick.counts
-                && let Some(answers) = self.quick.answers.get(&counts.owner)
-            {
-                let taken = answers.values().filter_map(|answer| match answer {
-                    Answer::Taken(revision) => Some(*revision),
-                    _ => None,
-                });
-                counts.wanted.set(taken.max().unwrap_or(0));
-            }
         }
         if let Some(counts) = &self.quick.counts {
             counts.set_active(!self.window_hidden);
@@ -1666,9 +1663,14 @@ impl Browser {
         }
     }
 
+    /// Whether the quick view, the after-move notice or a running-low card
+    /// lies over `at`.
     fn hidden_by_panel(&self, at: Point<Pixels>) -> bool {
-        self.quick_panel_bounds()
-            .is_some_and(|panel| panel.contains(&at))
+        [self.quick_panel_bounds(), self.moved_bounds()]
+            .into_iter()
+            .flatten()
+            .chain(self.quick.low_drawn.borrow().values().copied())
+            .any(|panel| panel.contains(&at))
     }
 
     /// The held note is `over` input `input` at `at`, or has left it. The
@@ -1906,6 +1908,7 @@ fn reshaped(
 }
 
 mod running_low;
+pub(super) use running_low::LowDrawn;
 
 #[cfg(test)]
 mod tests {
