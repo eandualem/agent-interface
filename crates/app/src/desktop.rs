@@ -689,6 +689,8 @@ struct Browser {
     _agent_browsers: Option<Task<()>>,
     /// Saves the window's size once it stops changing.
     window_save: Option<Task<()>>,
+    /// The window opens maximized, as it was left, once it is on screen.
+    maximize_when_shown: bool,
     /// The agent whose browser each empty pane shows. Kept only in memory:
     /// the pane is saved as an empty pane.
     browser_panes: HashMap<String, String>,

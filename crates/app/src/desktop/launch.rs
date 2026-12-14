@@ -437,6 +437,12 @@ impl Browser {
         if window.is_fullscreen() || !window.is_visible() {
             return;
         }
+        // A window manager such as Mutter ignores a request to maximize a
+        // window that is not yet on screen: ask again once it is.
+        if std::mem::take(&mut self.maximize_when_shown) && !window.is_maximized() {
+            window.zoom_window();
+            return;
+        }
         let maximized = window.is_maximized();
         let size = (!maximized).then(|| {
             // As a window opens: with the shadow a window drawing its own
@@ -481,17 +487,14 @@ pub(super) fn open_browser_with_status(
             size(px(width as f32 / z), px(height as f32 / z)).max(&min)
         },
     );
-    let options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
+    let maximize = settings::window_maximized();
+    let mut options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
+    if maximize {
+        options.window_bounds = options
+            .window_bounds
+            .map(|bounds| WindowBounds::Maximized(bounds.get_bounds()));
+    }
     cx.open_window(options, |window, cx| {
-        // Once shown: a window manager such as Mutter ignores a request to
-        // maximize a window that is not yet on screen.
-        if settings::window_maximized() {
-            window.on_next_frame(|window, _| {
-                if !window.is_maximized() {
-                    window.zoom_window();
-                }
-            });
-        }
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
             let mut browser = Browser {
@@ -508,6 +511,7 @@ pub(super) fn open_browser_with_status(
                     environment.map_err(|error| error.to_string())
                 }),
                 navigation: Some(cx.focus_handle()),
+                maximize_when_shown: maximize,
                 ..Browser::default()
             };
             browser.open(directory, cx);
