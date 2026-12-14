@@ -24,6 +24,13 @@ fn conversation_widths_in(size: &super::design::Size) -> std::ops::RangeInclusiv
 /// The dragged conversation width, or zero for a share of the reader.
 static CONVERSATION_WIDTH: AtomicU32 = AtomicU32::new(0);
 static SIDEBAR_COLLAPSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Window sizes the settings accept, in pixels; a window opens no larger
+/// than its display and no smaller than its minimum.
+const WINDOW_SIZES: std::ops::RangeInclusive<u32> = 200..=16384;
+/// The main window's last unmaximized size, packed width then height, or
+/// zero for the design's default size.
+static WINDOW_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WINDOW_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether panes show their header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -253,6 +260,10 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// The conversation panel's width in pixels, when it was dragged.
     pub conversation_width: Option<u32>,
+    /// The main window's last unmaximized width and height in pixels.
+    pub window_size: Option<(u32, u32)>,
+    /// The main window was last maximized.
+    pub window_maximized: bool,
     pub pane_headers: PaneHeaders,
     pub status_row: StatusRow,
     /// The first-run introduction has played.
@@ -281,6 +292,8 @@ impl Default for Settings {
             sidebar_width: None,
             sidebar_collapsed: false,
             conversation_width: None,
+            window_size: None,
+            window_maximized: false,
             pane_headers: PaneHeaders::Always,
             status_row: StatusRow::default(),
             intro_seen: false,
@@ -343,6 +356,16 @@ impl Settings {
         {
             settings.sidebar_collapsed = collapsed;
         }
+        let window = |key| {
+            table
+                .get(key)
+                .and_then(toml::Value::as_integer)
+                .and_then(|size| u32::try_from(size).ok())
+                .filter(|size| WINDOW_SIZES.contains(size))
+        };
+        settings.window_size = window("window_width").zip(window("window_height"));
+        settings.window_maximized =
+            table.get("window_maximized").and_then(toml::Value::as_bool) == Some(true);
         // Only resolve the theme when a saved width candidate actually needs
         // range checking, avoiding filesystem/TOML theme loads on startup.
         let sidebar = table
@@ -449,6 +472,14 @@ impl Settings {
         if let Some(width) = self.conversation_width {
             text.push_str(&format!("conversation_width = {width}\n"));
         }
+        if let Some((width, height)) = self.window_size {
+            text.push_str(&format!(
+                "window_width = {width}\nwindow_height = {height}\n"
+            ));
+        }
+        if self.window_maximized {
+            text.push_str("window_maximized = true\n");
+        }
         if self.status_row != StatusRow::default() {
             text.push_str(&self.status_row.to_toml());
         }
@@ -510,6 +541,13 @@ impl Settings {
         SIDEBAR_WIDTH.store(self.sidebar_width.unwrap_or(0), Ordering::Relaxed);
         CONVERSATION_WIDTH.store(self.conversation_width.unwrap_or(0), Ordering::Relaxed);
         SIDEBAR_COLLAPSED.store(self.sidebar_collapsed, Ordering::Relaxed);
+        WINDOW_SIZE.store(
+            self.window_size.map_or(0, |(width, height)| {
+                u64::from(width) << 32 | u64::from(height)
+            }),
+            Ordering::Relaxed,
+        );
+        WINDOW_MAXIMIZED.store(self.window_maximized, Ordering::Relaxed);
         INTRO_SEEN.store(self.intro_seen, Ordering::Relaxed);
         SETUP_DONE.store(self.setup_done, Ordering::Relaxed);
         SETUP_CORE.store(self.setup_core, Ordering::Relaxed);
@@ -535,6 +573,8 @@ impl Settings {
             sidebar_width: sidebar_width(),
             sidebar_collapsed: sidebar_collapsed(),
             conversation_width: conversation_width(),
+            window_size: window_size(),
+            window_maximized: window_maximized(),
             pane_headers: pane_headers(),
             status_row: status_row(),
             intro_seen: INTRO_SEEN.load(Ordering::Relaxed),
@@ -592,6 +632,31 @@ pub fn set_conversation_width(width: u32) {
         width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
+}
+
+/// The main window's last unmaximized width and height, if one was kept.
+pub fn window_size() -> Option<(u32, u32)> {
+    let packed = WINDOW_SIZE.load(Ordering::Relaxed);
+    (packed != 0).then(|| ((packed >> 32) as u32, packed as u32))
+}
+
+/// Whether the main window was last maximized.
+pub fn window_maximized() -> bool {
+    WINDOW_MAXIMIZED.load(Ordering::Relaxed)
+}
+
+/// Keep the main window's state now, without saving it: its size only when
+/// unmaximized, so it opens that size again when restored. Whether that
+/// changed anything.
+pub fn set_window(size: Option<(u32, u32)>, maximized: bool) -> bool {
+    let size = size
+        .filter(|(width, height)| WINDOW_SIZES.contains(width) && WINDOW_SIZES.contains(height));
+    let mut changed = WINDOW_MAXIMIZED.swap(maximized, Ordering::Relaxed) != maximized;
+    if let Some((width, height)) = size {
+        let packed = u64::from(width) << 32 | u64::from(height);
+        changed |= WINDOW_SIZE.swap(packed, Ordering::Relaxed) != packed;
+    }
+    changed
 }
 
 /// The terminal text size, in points: the saved size, else the design's.
@@ -1271,6 +1336,8 @@ mod tests {
             sidebar_width: Some(sidebar),
             sidebar_collapsed: true,
             conversation_width: Some(conversation),
+            window_size: Some((1400, 900)),
+            window_maximized: true,
             pane_headers: PaneHeaders::Hover,
             status_row: {
                 let mut row = StatusRow::default();
@@ -1347,6 +1414,8 @@ mod tests {
              interface_size = 105\n\
              sidebar_width = {low_sidebar}\n\
              conversation_width = {high_conversation}\n\
+             window_width = 100000\n\
+             window_height = 900\n\
              pane_headers = 'sometimes'\n\
              [setup]\n\
              intro_seen = true\n\
@@ -1364,6 +1433,7 @@ mod tests {
         assert_eq!(parsed.interface_size, defaults.interface_size);
         assert_eq!(parsed.sidebar_width, None);
         assert_eq!(parsed.conversation_width, None);
+        assert_eq!(parsed.window_size, None);
         assert_eq!(parsed.pane_headers, defaults.pane_headers);
         assert!(parsed.intro_seen);
         assert!(!parsed.setup_done);

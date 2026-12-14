@@ -427,6 +427,40 @@ pub(super) fn window_options(
     }
 }
 
+impl Browser {
+    /// Keep the window's size and whether it is maximized for the next
+    /// launch, saving once it has stopped changing. A maximized window keeps
+    /// the size it had before, which it opens at when restored. The size is
+    /// kept before the interface size scales it, as the screen measures it.
+    fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // A minimized window no longer says whether it is maximized.
+        if window.is_fullscreen() || !window.is_visible() {
+            return;
+        }
+        let maximized = window.is_maximized();
+        let size = (!maximized).then(|| {
+            // As a window opens: with the shadow a window drawing its own
+            // frame leaves around it.
+            let size = window.window_bounds().get_bounds().size;
+            let z = zoom::factor();
+            (
+                (f32::from(size.width) * z).round() as u32,
+                (f32::from(size.height) * z).round() as u32,
+            )
+        });
+        if settings::set_window(size, maximized) {
+            self.window_save = Some(cx.spawn(async move |browser, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let _ = browser.update(cx, |browser, cx| {
+                    browser.save_panel_settings("Window size not saved", cx)
+                });
+            }));
+        }
+    }
+}
+
 /// Open a native window. Another window takes the originating window's verified
 /// profile connections and profile client, without resolving a different
 /// provider during creation.
@@ -438,13 +472,21 @@ pub(super) fn open_browser_with_status(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = design::tokens();
-    let options = window_options(
-        "Agent Interface",
+    let min = size(px(t.size.window_min_width), px(t.size.window_min_height));
+    // As the window last was: its unmaximized size, and maximized if it was.
+    let initial = settings::window_size().map_or(
         size(px(t.size.window_width), px(t.size.window_height)),
-        size(px(t.size.window_min_width), px(t.size.window_min_height)),
-        t.size.controls_row_y,
-        cx,
+        |(width, height)| {
+            let z = zoom::factor();
+            size(px(width as f32 / z), px(height as f32 / z)).max(&min)
+        },
     );
+    let mut options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
+    if settings::window_maximized() {
+        options.window_bounds = options
+            .window_bounds
+            .map(|bounds| WindowBounds::Maximized(bounds.get_bounds()));
+    }
     cx.open_window(options, |window, cx| {
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
@@ -482,6 +524,10 @@ pub(super) fn open_browser_with_status(
                     // drawn, and a second loss before the next frame would go unseen.
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
+            })
+            .detach();
+            cx.observe_window_bounds(window, |browser, window, cx| {
+                browser.remember_window(window, cx)
             })
             .detach();
             // Stopping the library joins its storage worker, which can wait on
