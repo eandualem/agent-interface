@@ -2969,7 +2969,11 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
         &complete,
         TEST_TIMEOUT,
     );
-    assert_eq!(sent.json(), json!({ "agents": ["worker"] }));
+    // "All agents" is sent as the card shows it: off, as the site has it.
+    assert_eq!(
+        sent.json(),
+        json!({ "agents": ["worker"], "allow_all_agents": false })
+    );
     h.settled();
     h.window
         .read_with(&h.visual, |pane, _| {
@@ -2984,7 +2988,9 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
         })
         .unwrap();
 
-    // Done made: the sign-in is gone and its choices with it.
+    // Done made, signing in again to a site every agent may use: that
+    // stays, as the card shows it on. The sign-in is gone and its choices
+    // with it.
     h.core
         .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
     h.core.route(
@@ -2995,17 +3001,23 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            let detail = pane.browsing.detail.clone().unwrap();
-            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+            let detail = pane.browsing.detail.as_mut().unwrap();
+            detail.sign_in.as_mut().unwrap().host = "docs.example.org".into();
+            let sign_in = detail.sign_in.clone().unwrap();
+            pane.complete(&sign_in, false, cx);
         })
         .unwrap();
-    drive_until_request(
+    let sent = drive_until_request(
         &h.core,
         &mut h.visual,
         cursor,
         "POST",
         &complete,
         TEST_TIMEOUT,
+    );
+    assert_eq!(
+        sent.json(),
+        json!({ "agents": ["worker"], "allow_all_agents": true })
     );
     h.settled();
     h.window

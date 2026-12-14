@@ -15,7 +15,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let (t, c) = (tokens(), colors());
-        let requests: Vec<&Request> = open_requests(model.requests.as_deref()?).collect();
+        let requests = open_requests(model.requests.as_deref()?);
         if requests.is_empty() {
             return None;
         }
@@ -111,7 +111,10 @@ impl Pane {
                 .iter()
                 .find(|request| request.id == id)
         });
-        let reauth = request.is_some_and(|request| request.reauth);
+        // A request not read yet may be a renewal: Done then gives the
+        // site to the agent that asked alone, as Core does.
+        let unread = sign_in.request_id.is_some() && request.is_none();
+        let alone = unread || request.is_some_and(|request| request.reauth);
         let done = self
             .browsing
             .done
@@ -131,7 +134,8 @@ impl Pane {
             }
         };
         let who = match request {
-            Some(request) if reauth => format!(
+            None if unread => format!("Done lets the agent that asked use {}.", sign_in.host),
+            Some(request) if request.reauth => format!(
                 "This renews the sign-in {} uses. Nobody new may use {}.",
                 request.agent, sign_in.host
             ),
@@ -162,10 +166,12 @@ impl Pane {
             )
             .child(meta(body.into()))
             .child(ui::text(div().text_color(c.text), &t.text.row).child(who));
-        if !reauth {
+        if !alone {
             let requester = request.map(|request| request.agent.as_str());
             let chosen = done.map(|d| d.agents.as_slice()).unwrap_or_default();
-            let allow_all = done.is_some_and(|d| d.allow_all);
+            let allow_all = done
+                .and_then(|d| d.allow_all)
+                .unwrap_or_else(|| self.site_allows_all(&sign_in.host));
             card = card.child(self.agent_picks(
                 Pick::Done(sign_in.id.clone()),
                 chosen,
@@ -182,7 +188,7 @@ impl Pane {
                     ui::switch("access-sign-in-all-agents", allow_all).on_click(cx.listener(
                         move |pane, _, _, cx| {
                             let done = pane.browsing.done_for(&id);
-                            done.allow_all = !done.allow_all;
+                            done.allow_all = Some(!allow_all);
                             done.error = None;
                             cx.notify();
                         },
@@ -217,7 +223,7 @@ impl Pane {
                 .child(self.busy(
                     "access-browser-done",
                     small(ui::button("access-browser-done", "Done", Button::Primary)).on_click(
-                        cx.listener(move |pane, _, _, cx| pane.complete(&done_sign_in, reauth, cx)),
+                        cx.listener(move |pane, _, _, cx| pane.complete(&done_sign_in, alone, cx)),
                     ),
                 )),
         );
@@ -275,7 +281,14 @@ impl Pane {
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s4))
-                    .child(self.agent_picks(Pick::Site(at), &site.agents, None, browser, model, cx))
+                    .child(self.agent_picks(
+                        Pick::Site(at, site.host.clone()),
+                        &site.agents,
+                        None,
+                        browser,
+                        model,
+                        cx,
+                    ))
                     .when(browser.is_default, |el| {
                         let id = browser.id.clone();
                         let toggled = Site {
@@ -301,7 +314,7 @@ impl Pane {
         if detail.sites.is_empty() {
             lines = lines.child(item().child("No site added yet."));
         }
-        lines = lines.child(self.add_site_line(browser, cx));
+        lines = lines.child(self.add_site_line(&browser.id, cx));
         Some(part(
             "SITES",
             Some(if fresh {
@@ -313,15 +326,45 @@ impl Pane {
         ))
     }
 
-    /// "Add a site", or while it is open the address to sign in to.
-    fn add_site_line(&self, browser: &Browser, cx: &mut Context<Self>) -> Div {
+    /// This machine's signed-in browser before it is made: "Add a site"
+    /// makes it. Only from a Core that keeps sites, which lists requests.
+    pub(super) fn first_site_card(
+        &self,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let made = model
+            .browsers
+            .items
+            .iter()
+            .any(|b| b.is_default && self.on_this_machine(Some(&b.machine)));
+        if made || !model.browsers_read || model.requests.is_none() {
+            return None;
+        }
+        Some(
+            card_frame("access-browser-first-site").child(part(
+                "SIGNED-IN BROWSER",
+                Some("the one agents ask you for sites in"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(item().child("This machine has none yet. Add a site to make it."))
+                    .child(self.add_site_line(THIS_MACHINE, cx)),
+            )),
+        )
+    }
+
+    /// "Add a site" to the browser `id`, or [`THIS_MACHINE`]'s default
+    /// browser before it is made; while it is open, the address to sign in
+    /// to.
+    fn add_site_line(&self, id: &str, cx: &mut Context<Self>) -> Div {
         let t = tokens();
-        let id = browser.id.clone();
         let open = self
             .browsing
             .adding_site
             .as_ref()
-            .filter(|(adding, _)| *adding == browser.id);
+            .filter(|(adding, _)| adding == id);
+        let id = id.to_owned();
         let Some((_, error)) = open else {
             return div().child(add_line("access-browser-add-site", "Add a site").on_click(
                 cx.listener(move |pane, _, window, cx| pane.open_add_site(&id, window, cx)),
@@ -416,7 +459,7 @@ impl Pane {
             .map(|agent| agent.name.clone())
             .collect();
         let menu = match &pick {
-            Pick::Site(at) => Menu::SiteAgent(*at),
+            Pick::Site(at, _) => Menu::SiteAgent(*at),
             Pick::Done(_) => Menu::SignInAgent,
         };
         let label = if chosen.is_empty() && requester.is_none() {
@@ -426,7 +469,7 @@ impl Pane {
         };
         row.child(self.with_menu(
             menu,
-            add_line(pick.add_key(), label),
+            add_line(SharedString::from(pick.add_key()), label),
             fresh && !candidates.is_empty(),
             |cx| {
                 candidates
@@ -467,11 +510,12 @@ impl Pane {
                 done.error = None;
                 cx.notify();
             }
-            Pick::Site(at) => {
+            // By its host, as the sites may have changed since it was drawn.
+            Pick::Site(_, host) => {
                 let Some(detail) = &self.browsing.detail else {
                     return;
                 };
-                let Some(site) = detail.sites.get(*at) else {
+                let Some(site) = detail.sites.iter().find(|site| &site.host == host) else {
                     return;
                 };
                 let site = Site {
@@ -512,26 +556,23 @@ impl Pane {
 }
 
 /// What an agent's chosen agents are for: one of the browser's sites, by
-/// its place, or the Done of a sign-in, by its ID.
+/// its place and host, or the Done of a sign-in, by its ID.
 #[derive(Clone)]
 enum Pick {
-    Site(usize),
+    Site(usize, String),
     Done(String),
 }
 
 impl Pick {
     fn key(&self) -> String {
         match self {
-            Self::Site(at) => format!("access-site-agent-{at}"),
+            Self::Site(_, host) => format!("access-site-agent-{host}"),
             Self::Done(_) => "access-sign-in-agent".into(),
         }
     }
 
-    fn add_key(&self) -> &'static str {
-        match self {
-            Self::Site(_) => "access-site-agent-add",
-            Self::Done(_) => "access-sign-in-agent-add",
-        }
+    fn add_key(&self) -> String {
+        format!("{}-add", self.key())
     }
 }
 

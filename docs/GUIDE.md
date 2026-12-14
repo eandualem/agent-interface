@@ -1078,7 +1078,10 @@ in** on its card later.
 
 Each machine of a profile can have one default signed-in browser, marked
 **Default** on its card, that agents share site by site instead of being
-given the whole browser. Its open card has these parts:
+given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
+and an agent's **Browsers** row says it is given site by site. Until this
+machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
+**Add a site**, which makes it. Its open card has these parts:
 
 - **REQUESTS**: agents asking you to sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;
@@ -1087,7 +1090,8 @@ given the whole browser. Its open card has these parts:
 - The sign-in card, while you sign in: sign in in the Chrome window, then
   press **Done**; no agent uses the browser meanwhile. **Done** lets the agent
   that asked use the site, plus any agents you pick on the card, or, on the
-  default browser, **All agents**. If you closed the window, **Done** still
+  default browser, **All agents**, which starts as the site already has it.
+  If you closed the window, **Done** still
   works when you signed in before closing it; otherwise press **Cancel**,
   which lets nobody use the site. If Agent Interface Core can't confirm the
   sign-in yet, the card stays and says why.

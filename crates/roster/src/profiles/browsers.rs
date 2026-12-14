@@ -310,9 +310,10 @@ pub struct Complete {
     /// Agents the owner chose.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
-    /// Every agent of the profile on the machine, also later ones.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub allow_all_agents: bool,
+    /// Every agent of the profile on the machine, also later ones, or
+    /// not; the site's setting stays when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_all_agents: Option<bool>,
 }
 
 /// An agent that may use a browser.

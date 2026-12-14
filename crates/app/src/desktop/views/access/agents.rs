@@ -1643,15 +1643,27 @@ impl Pane {
                     .children(granted.map(status_tag))
                     .child(status_detail(granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
-                    .child(self.busy(&key, {
-                        let switch = ui::switch(SharedString::from(key.clone()), granted.is_some());
-                        match change {
-                            Some(change) => switch.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(switch_key.clone(), change.clone(), cx);
-                            })),
-                            None => switch.opacity(c.pane_dim).cursor_default(),
-                        }
-                    })),
+                    // The default browser is given site by site, in its card.
+                    .when(browser.is_default && granted.is_none(), |el| {
+                        el.child(
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child("site by site, under Browsers"),
+                        )
+                    })
+                    .when(!browser.is_default || granted.is_some(), |el| {
+                        el.child(self.busy(&key, {
+                            let switch =
+                                ui::switch(SharedString::from(key.clone()), granted.is_some());
+                            match change {
+                                Some(change) => {
+                                    switch.on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.send(switch_key.clone(), change.clone(), cx);
+                                    }))
+                                }
+                                None => switch.opacity(c.pane_dim).cursor_default(),
+                            }
+                        }))
+                    }),
             );
         }
         card.child(fold_note(

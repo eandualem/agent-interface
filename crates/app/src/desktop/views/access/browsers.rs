@@ -62,9 +62,9 @@ pub(super) struct Browsing {
     /// The browser whose "Add a site" line is open, by ID, with why the
     /// last sign-in from it was refused.
     pub adding_site: Option<(String, Option<String>)>,
-    /// The browser being taken back, by ID, until no agent is shown
-    /// holding it.
-    pub taking_back: Option<String>,
+    /// The browser being taken back, by ID, with since when the hold
+    /// taken back began, until that hold is no longer shown.
+    pub taking_back: Option<(String, String)>,
 }
 
 /// Who Done gives a sign-in's site to, besides the agent that asked.
@@ -74,8 +74,9 @@ pub(super) struct Done {
     pub sign_in: String,
     /// The agents chosen.
     pub agents: Vec<String>,
-    /// Every agent on the browser's machine, also later ones.
-    pub allow_all: bool,
+    /// Every agent on the browser's machine, also later ones, once the
+    /// owner switched it; until then, as the site has it.
+    pub allow_all: Option<bool>,
     /// Why Core refused the last Done; the card stays.
     pub error: Option<String>,
 }
@@ -259,11 +260,12 @@ impl Pane {
     pub(super) fn keep_browser(&mut self) {
         let Some(model) = &self.model else { return };
         let items = &model.browsers.items;
-        // Taken back once no agent is shown holding it.
-        if let Some(id) = &self.browsing.taking_back
+        // Taken back once the hold taken back is no longer shown, even if
+        // the next agent holds it by now.
+        if let Some((id, since)) = &self.browsing.taking_back
             && !items
                 .iter()
-                .any(|b| &b.id == id && b.holder.as_ref().is_some_and(|h| h.agent.is_some()))
+                .any(|b| &b.id == id && held_since(b) == Some(since))
         {
             self.browsing.taking_back = None;
         }
@@ -702,7 +704,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         if !deleted {
-            self.browsing.taking_back = Some(id.to_owned());
+            let since = self.model.as_ref().and_then(|model| {
+                let browser = model.browsers.items.iter().find(|b| b.id == id)?;
+                held_since(browser).cloned()
+            });
+            self.browsing.taking_back = since.map(|since| (id.to_owned(), since));
             return;
         }
         if let Some(model) = self.model.as_mut() {
@@ -777,15 +783,24 @@ impl Pane {
             return;
         }
         *error = None;
-        let browser = self
-            .model
-            .as_ref()
-            .and_then(|model| model.browsers.items.iter().find(|b| &b.id == id));
-        let Some(browser) = browser else { return };
-        let to = SignInTo::Site {
-            machine: browser.machine.clone(),
-            url,
-            browser_id: (!browser.is_default).then(|| browser.id.clone()),
+        let to = if id == THIS_MACHINE {
+            // Core makes this machine's default browser for it.
+            SignInTo::Site {
+                machine: self.connection.identity().installation_id.clone(),
+                url,
+                browser_id: None,
+            }
+        } else {
+            let browser = self
+                .model
+                .as_ref()
+                .and_then(|model| model.browsers.items.iter().find(|b| &b.id == id));
+            let Some(browser) = browser else { return };
+            SignInTo::Site {
+                machine: browser.machine.clone(),
+                url,
+                browser_id: (!browser.is_default).then(|| browser.id.clone()),
+            }
         };
         self.send(
             "access-browser-add-site".into(),
@@ -795,19 +810,27 @@ impl Pane {
     }
 
     /// Done on the sign-in `sign_in`: its site goes to the agent that asked
-    /// and those chosen; renewing an agent's sign-in gives nobody new.
-    pub(super) fn complete(&mut self, sign_in: &SignIn, reauth: bool, cx: &mut Context<Self>) {
+    /// and those chosen. `alone` gives it to the agent that asked only, as
+    /// for renewing its sign-in, which gives nobody new.
+    pub(super) fn complete(&mut self, sign_in: &SignIn, alone: bool, cx: &mut Context<Self>) {
         if self.sending.is_some() {
             return;
         }
+        let all_now = self.site_allows_all(&sign_in.host);
+        let is_default = self
+            .browsing
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
         let done = self.browsing.done_for(&sign_in.id);
         done.error = None;
-        let complete = if reauth {
+        let complete = if alone {
             Complete::default()
         } else {
             Complete {
                 agents: done.agents.clone(),
-                allow_all_agents: done.allow_all,
+                // As shown on the card, which starts as the site has it.
+                allow_all_agents: is_default.then(|| done.allow_all.unwrap_or(all_now)),
             }
         };
         self.send(
@@ -824,6 +847,15 @@ impl Pane {
             Change::Browser(BrowserChange::CancelSignIn(id.to_owned())),
             cx,
         );
+    }
+
+    /// Whether the shown browser lets every agent use the site `host`.
+    pub(super) fn site_allows_all(&self, host: &str) -> bool {
+        self.browsing
+            .detail
+            .iter()
+            .flat_map(|d| &d.sites)
+            .any(|site| site.host == host && site.allow_all_agents)
     }
 
     /// Set who may use the browser `id` on `site`. Only from a detail read
@@ -936,16 +968,35 @@ pub(super) fn offered(agents: &[Agent]) -> Vec<String> {
 
 /// The requests the owner still has to answer, or is signing in for, oldest
 /// first.
-pub(super) fn open_requests(requests: &[Request]) -> impl Iterator<Item = &Request> {
-    requests
+pub(super) fn open_requests(requests: &[Request]) -> Vec<&Request> {
+    let mut open: Vec<&Request> = requests
         .iter()
         .filter(|r| matches!(r.state, RequestState::Pending | RequestState::SigningIn))
+        .collect();
+    open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    open
+}
+
+/// What "Add a site" names for this machine's default browser before it
+/// is made, in place of a browser's ID.
+pub(super) const THIS_MACHINE: &str = "";
+
+/// Since when the browser's agent holds it; none while no agent does.
+pub(super) fn held_since(browser: &Browser) -> Option<&String> {
+    browser
+        .holder
+        .as_ref()
+        .filter(|holder| holder.agent.is_some())
+        .map(|holder| &holder.since)
 }
 
 /// Whether a browser in `SigningIn` is one made and not saved yet, rather
 /// than a saved one the owner signs in to a site in.
+///
+/// Only its own detail tells: a saved browser signing in to a site is
+/// `SigningIn` in the list too.
 pub(super) fn unsaved(browser: &Browser, detail: Option<&Detail>) -> bool {
     browser.state == State::SigningIn
         && !browser.is_default
-        && detail.is_none_or(|d| d.browser.id != browser.id || d.sign_in.is_none())
+        && detail.is_some_and(|d| d.browser.id == browser.id && d.sign_in.is_none())
 }

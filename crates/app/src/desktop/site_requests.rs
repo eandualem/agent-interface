@@ -32,9 +32,10 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 struct Sources(HashMap<ConnectionKey, WeakEntity<SiteRequests>>);
 impl Global for Sources {}
 
-/// What one read returns: the open requests and the owner's sign-ins
-/// for those being signed in, by request ID.
-type Read = Result<(Vec<Request>, HashMap<String, SignIn>), Error>;
+/// What one read returns: the open requests, the owner's sign-ins for
+/// those being signed in, by request ID, and whether every one of those
+/// sign-ins could be read.
+type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool), Error>;
 
 /// What an answer is.
 #[derive(Clone, Copy)]
@@ -178,25 +179,38 @@ impl SiteRequests {
     }
 
     fn read(&mut self, result: Read, cx: &mut Context<Self>) {
-        let (open, sign_ins) = match result {
+        let (open, mut sign_ins, whole) = match result {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to
             // this app, has none to answer here.
             Err(Error::Unsupported | Error::Refused(403 | 404)) => Default::default(),
-            Err(_) => {
-                self._read_again = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(READ_AGAIN).await;
-                    let _ = this.update(cx, |requests, cx| requests.refresh(cx));
-                }));
-                return;
-            }
+            Err(_) => return self.read_again(cx),
         };
+        if !whole {
+            // A sign-in that couldn't be read keeps the one known, and is
+            // read again shortly.
+            for request in open.iter().filter(|r| r.state == RequestState::SigningIn) {
+                if let Some(known) = self.sign_ins.get(&request.id) {
+                    sign_ins
+                        .entry(request.id.clone())
+                        .or_insert_with(|| known.clone());
+                }
+            }
+            self.read_again(cx);
+        }
         self.notes.retain(|id, _| open.iter().any(|r| &r.id == id));
         if self.open != open || self.sign_ins != sign_ins {
             self.open = open;
             self.sign_ins = sign_ins;
             cx.notify();
         }
+    }
+
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        self._read_again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READ_AGAIN).await;
+            let _ = this.update(cx, |requests, cx| requests.refresh(cx));
+        }));
     }
 
     /// Whether an answer to `id` is on its way.
@@ -275,31 +289,34 @@ fn read(c: &Connection) -> Read {
         .filter(|r| matches!(r.state, RequestState::Pending | RequestState::SigningIn))
         .collect();
     open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-    let mut sign_ins = HashMap::new();
+    let (mut sign_ins, mut whole) = (HashMap::new(), true);
     let machines: HashSet<&str> = open
         .iter()
         .filter(|r| r.state == RequestState::SigningIn)
         .map(|r| r.machine.as_str())
         .collect();
     for machine in machines {
-        // A sign-in that can't be read shows no Done; the next read tries
-        // again.
         let Ok(browsers) = c.browsers(Some(machine)) else {
+            whole = false;
             continue;
         };
         let Some(default) = browsers.items.iter().find(|b| b.is_default) else {
             continue;
         };
-        if let Ok(Detail {
-            sign_in: Some(sign_in),
-            ..
-        }) = c.browser(&default.id)
-            && let Some(request) = sign_in.request_id.clone()
-        {
-            sign_ins.insert(request, sign_in);
+        match c.browser(&default.id) {
+            Ok(Detail {
+                sign_in: Some(sign_in),
+                ..
+            }) => {
+                if let Some(request) = sign_in.request_id.clone() {
+                    sign_ins.insert(request, sign_in);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => whole = false,
         }
     }
-    Ok((open, sign_ins))
+    Ok((open, sign_ins, whole))
 }
 
 /// The card's heading: who asks for which site.

@@ -21,6 +21,7 @@ impl Pane {
             .pb(px(t.space.s20))
             .child(self.browsers_title(model, cx))
             .children(self.requests_card(model, cx))
+            .children(self.first_site_card(model, cx))
             .children(
                 self.browsing
                     .new
@@ -136,9 +137,14 @@ impl Pane {
                     .children(self.sign_in_card(detail, model, cx))
                     .children(self.waiting_part(detail, &now))
                     .child(self.signed_in_to(detail, &now, cx))
-                    .children(self.sites_part(detail, model, cx))
-                    .child(self.who_may_use(detail, model, cx))
-                    .child(self.who_may_give(detail, model, cx))
+                    .children(self.sites_part(detail, model, cx));
+                // The default browser is given site by site, never whole.
+                if !detail.browser.is_default {
+                    card = card
+                        .child(self.who_may_use(detail, model, cx))
+                        .child(self.who_may_give(detail, model, cx));
+                }
+                card = card
                     .child(self.limits(detail, cx))
                     .child(self.recent_use(detail, &now, cx));
             }
@@ -319,7 +325,11 @@ impl Pane {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
                 }));
                 if holder.agent.is_some()
-                    && self.browsing.taking_back.as_deref() == Some(browser.id.as_str())
+                    && self
+                        .browsing
+                        .taking_back
+                        .as_ref()
+                        .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
                 {
                     head = head.child("Taking it back…");
                 } else if holder.agent.is_some() {
@@ -1730,7 +1740,7 @@ pub(super) fn agent_name(agent: &str) -> Div {
 }
 
 /// A part's last line, which adds to it.
-pub(super) fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn add_line(id: impl Into<gpui::ElementId>, label: &'static str) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     item()
         .id(id)

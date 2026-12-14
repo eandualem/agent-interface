@@ -312,7 +312,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         &sign_in.id,
         &Complete {
             agents: vec!["reader".into()],
-            allow_all_agents: false,
+            allow_all_agents: Some(false),
         },
     )
     .unwrap();
@@ -365,7 +365,10 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         body(6),
         json!({"machine": "laptop", "url": "https://news.example.org/"})
     );
-    assert_eq!(body(7), json!({"agents": ["reader"]}));
+    assert_eq!(
+        body(7),
+        json!({"agents": ["reader"], "allow_all_agents": false})
+    );
     assert_eq!(
         body(9),
         json!({"agents": ["writer"], "allow_all_agents": false, "expected_revision": 2})
