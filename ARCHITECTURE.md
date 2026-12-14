@@ -3111,6 +3111,10 @@ outcome is unknown says so and shows what Core holds now. The view has no
 token or cost table: Usage is accounts and agents only. An agent's card
 still shows that agent's own token usage from `GET /api/usage`.
 
+The status row's Usage dot reads the same snapshot every 30 seconds, with
+the row's other counts, and shows Core's `attention_count` for the whole
+machine; opening Usage does not clear it.
+
 ### Pro
 
 Agent Interface Core holds the Pro licence and enforces every limit; the app has no

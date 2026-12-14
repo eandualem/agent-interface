@@ -114,7 +114,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
     });
     harness.draw();
-    // Opened on Accounts, the tokens are not read.
+    // Opened on Accounts; Usage reads no tokens.
     assert_eq!(harness.read(|pane, _| pane.usage_tab), super::Tab::Accounts);
     assert!(
         !harness

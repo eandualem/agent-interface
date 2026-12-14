@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use super::{
-    Beside, Browser, components as ui,
+    Beside, Browser, agent_status, components as ui,
     design::{self, colors, tokens},
     new_pane::NewPaneEvent,
     notes, peer_inbox,
@@ -34,6 +34,10 @@ use super::{
 
 /// How often the status row reads what it counts.
 const COUNTS_EVERY: Duration = Duration::from_secs(30);
+
+/// How soon the status row looks again for the machine whose accounts it
+/// marks, before the roster has said which it is.
+const UNKNOWN_MACHINE_EVERY: Duration = Duration::from_secs(1);
 
 /// A view the status row opens over the panes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -311,9 +315,10 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
     ),
 ];
 
-/// What the status row counts beside Decisions and Responses for one
-/// profile: its open decisions and its newest responses, read every half
-/// minute while the window shows.
+/// What the status row counts beside Decisions, Responses and Usage for one
+/// profile: its open decisions, its newest responses and what this
+/// machine's accounts need of you, read every half minute while the window
+/// shows.
 struct Counts {
     owner: ConnectionKey,
     identity: Identity,
@@ -324,6 +329,12 @@ struct Counts {
     /// The newest responses, as last read. Which are unread is asked as the
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
+    /// What the accounts need of you, as Core last counted it.
+    accounts: Rc<Cell<u32>>,
+    /// Whether the accounts are read, and a nudge to read them at once.
+    accounts_active: Rc<Cell<bool>>,
+    accounts_wake: mpsc::UnboundedSender<()>,
+    _accounts: Task<()>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -338,7 +349,11 @@ impl Drop for Counts {
 }
 
 impl Counts {
-    fn start(connection: &Connection, cx: &mut Context<Browser>) -> Option<Self> {
+    fn start(
+        connection: &Connection,
+        agents: Option<agent_status::LiveAgents>,
+        cx: &mut Context<Browser>,
+    ) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
         let source = |request| {
             let wake = wake.clone();
@@ -364,14 +379,84 @@ impl Counts {
                 cx.notify();
             }
         });
+        let accounts = Rc::new(Cell::new(0));
+        let accounts_active = Rc::new(Cell::new(false));
+        let (accounts_wake, accounts_woken) = mpsc::unbounded();
+        let read_accounts = Self::read_accounts(
+            connection.clone(),
+            agents,
+            accounts.clone(),
+            accounts_active.clone(),
+            accounts_woken,
+            cx,
+        );
         Some(Self {
             owner: connection.connection_key(),
             identity: connection.identity().clone(),
             sources: Some((decisions, responses)),
             open: 0,
             responses_page: None,
+            accounts,
+            accounts_active,
+            accounts_wake,
+            _accounts: read_accounts,
             _updates: updates,
             _unread: unread,
+        })
+    }
+
+    /// Read the local machine's accounts every half minute while active,
+    /// and at once when woken. Core's `attention_count` is the whole
+    /// machine's, so the snapshot is read for every CLI.
+    fn read_accounts(
+        connection: Connection,
+        agents: Option<agent_status::LiveAgents>,
+        count: Rc<Cell<u32>>,
+        active: Rc<Cell<bool>>,
+        mut woken: mpsc::UnboundedReceiver<()>,
+        cx: &mut Context<Browser>,
+    ) -> Task<()> {
+        cx.spawn(async move |browser, cx| {
+            let mut every = COUNTS_EVERY;
+            loop {
+                let timer = cx.background_executor().timer(every);
+                if let futures::future::Either::Right((None, _)) =
+                    futures::future::select(timer, woken.next()).await
+                {
+                    return;
+                }
+                every = COUNTS_EVERY;
+                if !active.get() {
+                    continue;
+                }
+                // The machine is known once the roster's first read lands:
+                // look again soon rather than in half a minute.
+                let machine = agents.as_ref().and_then(|agents| agents.local_machine_id());
+                let Some(machine) = machine else {
+                    every = UNKNOWN_MACHINE_EVERY;
+                    continue;
+                };
+                let connection = connection.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { connection.runtime_accounts(&machine, None) })
+                    .await;
+                // A failed read keeps the last count.
+                let Ok(snapshot) = read else {
+                    continue;
+                };
+                if count.replace(snapshot.attention_count) != snapshot.attention_count
+                    && browser
+                        .update(cx, |browser, cx| {
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+            }
         })
     }
 
@@ -382,6 +467,10 @@ impl Counts {
         if let Some((decisions, responses)) = &self.sources {
             decisions.set_active(shows(Quick::Decisions));
             responses.set_active(shows(Quick::Responses));
+        }
+        let accounts = shows(Quick::Usage);
+        if !self.accounts_active.replace(accounts) && accounts {
+            let _ = self.accounts_wake.unbounded_send(());
         }
     }
 
@@ -727,7 +816,9 @@ impl Browser {
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
-            self.quick.counts = connection.and_then(|connection| Counts::start(connection, cx));
+            let agents = self.active_agents().cloned();
+            self.quick.counts =
+                connection.and_then(|connection| Counts::start(connection, agents, cx));
         }
         if let Some(counts) = &self.quick.counts {
             counts.set_active(!self.window_hidden);
@@ -761,7 +852,7 @@ impl Browser {
 
     /// What the status row counts beside `kind`: the decisions, the
     /// machines asking to join and the agents asking for a site that wait
-    /// on you, or the unread responses.
+    /// on you, the unread responses, or what the accounts need of you.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
             return 0;
@@ -783,6 +874,7 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
+            Quick::Usage => counts.accounts.get() as usize,
             _ => 0,
         }
     }

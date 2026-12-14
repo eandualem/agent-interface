@@ -119,7 +119,11 @@ fn count_color(kind: Quick) -> Rgba {
 fn quick_item(kind: Quick, open: bool, count: usize, cx: &mut Context<Browser>) -> AnyElement {
     word_frame(format!("quick-{}", kind.id()), open)
         .child(kind.label())
-        .children((count > 0).then(|| count_text(count, count_color(kind))))
+        .children((count > 0).then(|| match kind {
+            // What the accounts need is shown in the view, not counted here.
+            Quick::Usage => ui::dot(colors().attention_text).into_any_element(),
+            _ => count_text(count, count_color(kind)),
+        }))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))
         .into_any_element()
 }
@@ -312,6 +316,17 @@ impl<'a> Measure<'a> {
     }
 
     /// A word with its padding, and its count when it has one.
+    /// A word with a dot after it when `dot`.
+    fn dotted(&mut self, label: &str, dot: bool) -> f32 {
+        let t = tokens();
+        let width = self.word(label, 0, false);
+        if dot {
+            width + t.space.s6 + t.size.dot
+        } else {
+            width
+        }
+    }
+
     fn word(&mut self, label: &str, count: usize, chevron: bool) -> f32 {
         let t = tokens();
         let mut width = self.text(label, false) + t.space.s6 * 2.0;
@@ -495,7 +510,13 @@ impl Browser {
                 drawn
                     .views
                     .iter()
-                    .map(|kind| measure.word(kind.label(), self.quick_count(*kind, cx), false))
+                    .map(|kind| {
+                        let count = self.quick_count(*kind, cx);
+                        match kind {
+                            Quick::Usage => measure.dotted(kind.label(), count > 0),
+                            _ => measure.word(kind.label(), count, false),
+                        }
+                    })
                     .sum::<f32>()
                     + t.space.s2 * drawn.views.len() as f32
             };

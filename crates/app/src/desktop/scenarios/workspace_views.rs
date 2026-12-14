@@ -19,7 +19,7 @@ use std::sync::{
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::profiles::peers::Generation;
 use agent_interface_test_support::TmuxServer;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -1752,5 +1752,42 @@ fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profile
             assert_eq!(browser.quick.parked_count(), 0);
         })
         .expect("verify pruned");
+    close_browser(window, &mut vcx);
+}
+
+/// The status row marks Usage with a dot while the machine's accounts need
+/// the owner, as Core counts it, and clears it once they do not.
+#[gpui::test]
+fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("usage-dot");
+    route_default_core(&core);
+    let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = "machine-usage-dot".into();
+    let path = "/api/runtime-accounts?machine=machine-usage-dot";
+    core.route("GET", path, FakeReply::ok(snapshot.clone()));
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let usage_count = |vcx: &mut VisualTestContext, want: usize| {
+        for _ in 0..40 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            vcx.run_until_parked();
+            let count = window
+                .read_with(vcx, |browser, cx| browser.quick_count(Quick::Usage, cx))
+                .expect("read browser");
+            if count == want {
+                return;
+            }
+        }
+        panic!("Usage never counted {want}");
+    };
+    usage_count(&mut vcx, 1);
+
+    snapshot["attention_count"] = 0.into();
+    core.route("GET", path, FakeReply::ok(snapshot));
+    usage_count(&mut vcx, 0);
     close_browser(window, &mut vcx);
 }

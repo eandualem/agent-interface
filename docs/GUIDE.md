@@ -456,6 +456,9 @@ it. The **Agents** tab shows which account each agent runs on: keep an agent
 on the default or give it an account of its own, which takes effect when it
 next starts or when you restart it there. A CLI session cannot change
 accounts, so moving an agent is a restart, not a resume.
+A dot beside **Usage** in the status row means something there needs
+you, such as an account that is signed out or running low with nothing
+to cover it; it clears once that is dealt with, not when you open Usage.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
