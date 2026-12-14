@@ -3157,7 +3157,8 @@ Each agent pane's header names the account from that read: the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
-account for shows none.
+account for shows none, and while the latest read failed no pane names
+one, since the agent may have moved since; the dot keeps its last count.
 
 ### Pro
 

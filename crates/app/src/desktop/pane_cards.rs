@@ -797,7 +797,11 @@ impl Browser {
                 el
             })
             .child(ui::icon("user", t.size.icon - t.space.s4, text).flex_shrink_0())
-            .child(div().min_w_0().text_ellipsis().child(account.label))
+            // Beside the tmux windows, which take what width is left, it is
+            // its mark alone, named on hover.
+            .when(!show_choices, |el| {
+                el.child(div().min_w_0().text_ellipsis().child(account.label))
+            })
             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         });
         row.children(account)

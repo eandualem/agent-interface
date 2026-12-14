@@ -330,8 +330,10 @@ struct Counts {
     /// The newest responses, as last read. Which are unread is asked as the
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
-    /// This machine's accounts, as last read.
+    /// This machine's accounts, as last read, and whether the latest read
+    /// failed: the count stands, but panes name no account from it.
     accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
+    accounts_failed: Rc<Cell<bool>>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
@@ -377,11 +379,13 @@ impl Counts {
             }
         });
         let accounts = Rc::new(RefCell::new(None));
+        let accounts_failed = Rc::new(Cell::new(false));
         let accounts_active = Rc::new(Cell::new(false));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
             accounts.clone(),
+            accounts_failed.clone(),
             accounts_active.clone(),
             accounts_woken,
             cx,
@@ -393,6 +397,7 @@ impl Counts {
             open: 0,
             responses_page: None,
             accounts,
+            accounts_failed,
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
@@ -407,6 +412,7 @@ impl Counts {
     fn read_accounts(
         connection: Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
+        failed: Rc<Cell<bool>>,
         active: Rc<Cell<bool>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
@@ -428,21 +434,27 @@ impl Counts {
                     .background_executor()
                     .spawn(async move { connection.runtime_accounts(&machine, None) })
                     .await;
-                // A failed read keeps the last one.
-                let Ok(snapshot) = read else {
-                    continue;
-                };
-                if shown.borrow().as_deref() == Some(&snapshot) {
-                    continue;
-                }
-                shown.replace(Some(Rc::new(snapshot)));
-                if browser
-                    .update(cx, |browser, cx| {
-                        if !browser.window_hidden {
-                            cx.notify();
+                // A failed read keeps the last count; an agent may have
+                // moved since, so panes stop naming its account.
+                let changed = match read {
+                    Ok(snapshot) => {
+                        let was_failed = failed.replace(false);
+                        let same = shown.borrow().as_deref() == Some(&snapshot);
+                        if !same {
+                            shown.replace(Some(Rc::new(snapshot)));
                         }
-                    })
-                    .is_err()
+                        was_failed || !same
+                    }
+                    Err(_) => !failed.replace(true),
+                };
+                if changed
+                    && browser
+                        .update(cx, |browser, cx| {
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
                 {
                     return;
                 }
@@ -802,9 +814,13 @@ impl Browser {
     }
 
     /// This machine's accounts, as last read for the profile the counts
-    /// follow.
+    /// follow; none while the latest read failed.
     pub(super) fn accounts_read(&self) -> Option<Rc<Snapshot>> {
-        self.quick.counts.as_ref()?.accounts.borrow().clone()
+        let counts = self.quick.counts.as_ref()?;
+        if counts.accounts_failed.get() {
+            return None;
+        }
+        counts.accounts.borrow().clone()
     }
 
     /// Read the counts for `connection`'s profile while the window shows,

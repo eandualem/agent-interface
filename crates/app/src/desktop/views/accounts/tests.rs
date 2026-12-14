@@ -56,6 +56,13 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 5% left this session"
     );
+    // Limited marks both windows low: the one used up is named.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.state, quota.session_used_pct) = (QuotaState::Limited, Some(100.0));
+    assert_eq!(
+        account(&snapshot, "r2").unwrap().tip,
+        "Runs on Work Max · Used up this session"
+    );
     // Another CLI's binding, or none known: no badge.
     assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
     snapshot.agents[0].effective_account_id = None;

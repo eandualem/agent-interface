@@ -756,6 +756,26 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("pane-account").is_some());
 
+    // Once a read fails, the agent may have moved: no account is named.
+    core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={machine}"),
+        FakeReply::raw(500, "unavailable"),
+    );
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            // Closing a quick view reads the counts again at once.
+            browser.open_quick(Quick::Team, window, cx);
+            browser.close_quick(cx);
+        })
+        .expect("read the accounts again");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.accounts_read().is_none()
+    });
+    vcx.refresh().expect("draw the header");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("pane-account").is_none());
+
     close_browser(window, &mut vcx);
     drop(core);
     drop(tmux);

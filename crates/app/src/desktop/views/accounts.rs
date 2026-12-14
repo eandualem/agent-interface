@@ -918,8 +918,19 @@ pub(in crate::desktop) fn pane_account(
         words::week_left(&account.quota),
         words::session_left(&account.quota),
     );
-    // The window that is low, else the week.
-    let (left, window) = if session.low && !week.low {
+    // The window that is low, the one with less left when both are (a
+    // limited account marks both), else the week; the session when only
+    // its reading is known.
+    let less = match (session.fraction, week.fraction) {
+        (Some(session), Some(week)) => session < week,
+        (session, week) => session.is_some() && week.is_none(),
+    };
+    let by_session = match (session.low, week.low) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => less,
+    };
+    let (left, window) = if by_session {
         (session, "this session")
     } else {
         (week, "this week")
