@@ -212,7 +212,8 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         return Policy {
             title: "Its agents stop when it runs out".into(),
             meta,
-            switch: None,
+            // A policy still saved can be turned off.
+            switch: policy.enabled.then_some(true),
         };
     };
     let name = label(snapshot, target);

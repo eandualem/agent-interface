@@ -61,6 +61,10 @@ fn the_low_card_names_the_next_account_and_its_threshold() {
     alone.runtimes[0].items.truncate(1);
     let policy = words::policy(alone.account("a").unwrap(), &alone, now);
     assert_eq!(policy.title, "Its agents stop when it runs out");
+    // Its saved policy can still be turned off, but not on again.
+    assert_eq!(policy.switch, Some(true));
+    alone.runtimes[0].items[0].low_policy.enabled = false;
+    let policy = words::policy(alone.account("a").unwrap(), &alone, now);
     assert_eq!(policy.switch, None);
 }
 
@@ -113,6 +117,10 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut sandboxed_only = snapshot.clone();
     sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
     assert!(!super::restartable(&sandboxed_only, editor));
+    // Nor without an account of its CLI to start on.
+    let mut nowhere = editor.clone();
+    nowhere.next_account_id = None;
+    assert!(!super::restartable(&snapshot, &nowhere));
     // While Work Max covers, the default is still Personal.
     let mut covered = snapshot.clone();
     covered.runtimes[0].effective_default_account_id = Some("b".into());
@@ -203,6 +211,7 @@ fn core_reason_codes_read_as_words() {
     // Nothing is promised, nor offered, where Core can't restart agents.
     snapshot.runtimes[0].capabilities.auto_restart = false;
     snapshot.runtimes[0].items[0].low_policy.available = true;
+    snapshot.runtimes[0].items[0].low_policy.enabled = false;
     let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
     assert_eq!(
         policy.meta,

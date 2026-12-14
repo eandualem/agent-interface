@@ -124,6 +124,9 @@ pub(in crate::desktop) struct Pane {
     wanted: u64,
     /// How many reads in a row came back behind `wanted`.
     behind: u8,
+    /// The configuration revision Core said is current when it refused a
+    /// change as stale: the controls wait for a read that reaches it.
+    floor: u64,
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
@@ -182,6 +185,7 @@ impl Pane {
             again: false,
             wanted: 0,
             behind: 0,
+            floor: 0,
             drawn: 0,
             tab: Tab::Accounts,
             selected: None,
@@ -370,10 +374,9 @@ impl Pane {
     /// Whether a change can be sent now: the snapshot is fresh, shows the
     /// last change Core made, and nothing else is in flight.
     fn writable(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.revision >= self.wanted)
-            && self.error.is_none()
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
+        }) && self.error.is_none()
             && self.sending.is_none()
             && self.awaiting.is_none()
     }
@@ -480,6 +483,9 @@ impl Pane {
                         pane.awaiting = awaiting;
                     }
                     Err(failure) => {
+                        if let Failure::Refused(refusal) = &failure {
+                            pane.floor = pane.floor.max(refusal.current_revision.unwrap_or(0));
+                        }
                         pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()))
                     }
                 }
@@ -518,13 +524,16 @@ impl Pane {
     }
 }
 
-/// Whether a restart can start the agent on its next account: its CLI runs
-/// agents on Core's accounts in the agent's mode.
+/// Whether a restart can start the agent on its next account: the account
+/// is one of its CLI's, and the CLI runs agents on Core's accounts in the
+/// agent's mode.
 pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+    let next = binding.next_account_id.as_deref();
     snapshot.runtimes.iter().any(|pool| {
         pool.runtime == binding.runtime
             && pool.capabilities.managed
             && pool.capabilities.managed_modes.contains(&binding.mode)
+            && next.is_some_and(|next| pool.items.iter().any(|account| account.id == next))
     })
 }
 

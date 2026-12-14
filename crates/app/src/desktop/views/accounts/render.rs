@@ -962,11 +962,10 @@ fn empty_pool(pool: &Pool) -> Div {
         .children(pool_reason(pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }
 
-/// Why no account can be added to a CLI here, under its rows.
+/// What Core says limits a CLI's accounts here, under its rows.
 fn pool_reason(pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
-    let reason = pool.capabilities.reason.as_deref();
-    reason.filter(|_| !pool.capabilities.sign_in).map(|reason| {
+    pool.capabilities.reason.as_deref().map(|reason| {
         ui::text(div().text_color(c.muted), &t.text.meta).child(words::pool_reason(reason))
     })
 }
