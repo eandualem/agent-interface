@@ -98,6 +98,9 @@ pub(super) struct Dialog {
     cancelling: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
+    /// Core said the sign-in already completed: its challenge is over while
+    /// its outcome is read, and closing leaves it.
+    finished: bool,
     /// The pane can't send changes now: nothing new starts.
     held: bool,
     /// The last read of the sign-in failed.
@@ -113,7 +116,6 @@ pub(super) struct Dialog {
     /// The page last opened in the browser.
     opened: Option<String>,
     _label: Subscription,
-    _active: Subscription,
     _poll: Option<Task<()>>,
 }
 
@@ -148,7 +150,7 @@ impl Dialog {
         });
         Self::with(
             connection, machine, visible, choices, runtime, scoped, label, suggested, events,
-            window, cx,
+            window,
         )
     }
 
@@ -174,7 +176,6 @@ impl Dialog {
             String::new(),
             events,
             window,
-            cx,
         );
         dialog.name = account.label.clone();
         dialog.start(
@@ -198,16 +199,8 @@ impl Dialog {
         label: Entity<NameField>,
         suggested: String,
         events: Subscription,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        window: &Window,
     ) -> Self {
-        // Whatever is copied while another window is active is never taken:
-        // a fresh baseline is read once this one is active again.
-        let active = cx.observe_window_activation(window, |dialog, window, _| {
-            if !window.is_window_active() {
-                dialog.clipboard = None;
-            }
-        });
         Self {
             connection,
             machine,
@@ -226,6 +219,7 @@ impl Dialog {
             gone: false,
             cancelling: false,
             unconfirmed: false,
+            finished: false,
             held: false,
             unreachable: false,
             note: None,
@@ -234,7 +228,6 @@ impl Dialog {
             typing: None,
             opened: None,
             _label: events,
-            _active: active,
             _poll: None,
         }
     }
@@ -417,6 +410,7 @@ impl Dialog {
             || action.next_action == NextAction::None
             || !self.visible.get()
             || self.lapsed()
+            || self.finished
         {
             return;
         }
@@ -514,7 +508,7 @@ impl Dialog {
     /// The sign-in, while it is still under way.
     fn under_way(&self) -> Option<&SignIn> {
         self.action()
-            .filter(|action| !action.state.ended() && !self.gone)
+            .filter(|action| !action.state.ended() && !self.gone && !self.finished)
     }
 
     /// Whether the clipboard may be looked at: Usage is shown, in the
@@ -665,11 +659,13 @@ impl Dialog {
                     // beat reads what holds.
                     Err(failure) => {
                         dialog.cancelling = false;
-                        if !matches!(
+                        if matches!(
                             &failure,
                             Failure::Refused(refusal)
                                 if refusal.reason.as_deref() == Some("already_completed")
                         ) {
+                            dialog.finished = true;
+                        } else {
                             dialog.unconfirmed = true;
                             dialog.note = Some(format!(
                                 "{} Close again to leave it; it ends when it expires.",
@@ -943,9 +939,14 @@ impl Dialog {
         let (t, c) = (tokens(), colors());
         // Gone, or past its deadline, its last challenge is shown no more.
         let over;
-        let action = if (self.gone || self.lapsed()) && !action.state.ended() {
+        let action = if (self.gone || self.lapsed() || self.finished) && !action.state.ended() {
             over = SignIn {
-                state: SignInState::Expired,
+                // Completed, its outcome not read yet: being signed in.
+                state: if self.finished {
+                    SignInState::SigningIn
+                } else {
+                    SignInState::Expired
+                },
                 url: None,
                 user_code: None,
                 ..action.clone()
@@ -1069,8 +1070,8 @@ impl Dialog {
                 );
             } else {
                 card = card.child(ui::text(div().text_color(c.muted), &t.text.meta).child(
-                    "If the page shows you a code, just copy it. It is picked up from the \
-                         clipboard while this is open, and nowhere else.",
+                    "If the page shows you a code, copy it and come back: what you copied \
+                         since this opened is offered here, to send once you choose.",
                 ));
             }
         }

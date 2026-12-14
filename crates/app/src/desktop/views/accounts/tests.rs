@@ -364,7 +364,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.core.route(
         "GET",
         &format!("/api/runtime-accounts?machine={machine}"),
-        FakeReply::ok(moved),
+        FakeReply::ok(&moved),
     );
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable());
@@ -394,6 +394,41 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         },
     };
     let key = ("r2".to_owned(), "codex".to_owned());
+    // One another window already restarted onto its account is not
+    // restarted again: its selection still matches, so the app checks.
+    let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
+    let mut started = moved.clone();
+    for binding in started["agents"].as_array_mut().unwrap() {
+        if binding["registration_id"] == "r2" {
+            binding["pending_until_restart"] = false.into();
+        }
+    }
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&started));
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some(super::words::RESTART_CHANGED)
+    );
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path == restart)
+    );
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&moved));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.writable() && pane.binding("r2", "codex").unwrap().pending_until_restart
+    });
+    let since = harness.core.requests().len();
     harness
         .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
     let posted = harness.drive_until_request(since, "POST", restart);
@@ -566,8 +601,18 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     // Codex can't keep one here: nothing is offered.
     assert!(harness.read(|_, cx| accounts.read(cx).capture.is_none()));
 
+    // Where it can, one past its deadline is not offered either.
     let mut offered = fixture.clone();
     offered["runtimes"][0]["capabilities"]["capture"] = true.into();
+    offered["revision"] = 109.into();
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 109);
+    assert!(harness.read(|_, cx| accounts.read(cx).offered().is_none()));
+
+    offered["captures"][0]["expires_at"] = "2999-01-01T00:00:00Z".into();
     offered["revision"] = 110.into();
     harness
         .core

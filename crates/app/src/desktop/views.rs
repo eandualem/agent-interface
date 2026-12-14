@@ -1296,6 +1296,10 @@ impl ViewPane {
                     pane.show_usage_tab(show.0, cx)
                 }),
             );
+            pane._search
+                .push(cx.subscribe(&accounts, |_, _, _: &KeysBack, cx| {
+                    cx.emit(ViewEvent::Focus)
+                }));
             pane.accounts = Some(accounts);
             return pane;
         }

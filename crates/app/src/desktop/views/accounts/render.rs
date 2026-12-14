@@ -48,6 +48,11 @@ impl Render for Pane {
             .into_iter()
             .flatten()
             .chain(self.failures.iter().cloned())
+            .chain(
+                self.untracked
+                    .values()
+                    .map(|agent| words::restart_untracked(agent)),
+            )
             .reduce(|a, b| format!("{a} {b}"));
         let strip = match (&notice, &self.error) {
             (Some(notice), Some(error)) => {

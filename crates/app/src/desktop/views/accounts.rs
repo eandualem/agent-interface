@@ -8,8 +8,8 @@ use crate::desktop::name::{NameEvent, NameField};
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, Binding, Capture, Changed, Failure, RestartStatus, Restarted, Selection, Snapshot,
-        Written,
+        Account, Binding, Capture, Changed, Failure, Refusal, RestartStatus, Restarted, Selection,
+        Snapshot, Written,
     },
 };
 use futures::StreamExt as _;
@@ -170,6 +170,8 @@ pub(in crate::desktop) struct Pane {
     notice: Option<String>,
     /// Why restarts Core took failed, beside any refusal.
     failures: Vec<String>,
+    /// Restarts held whose history could not be read last time, by agent.
+    untracked: HashMap<(String, String), String>,
     /// A refusal or failure not yet drawn while shown.
     unseen: bool,
     /// The account whose removal waits to be confirmed.
@@ -198,6 +200,8 @@ pub(in crate::desktop) struct Pane {
 pub(in crate::desktop) struct ShowTab(pub Tab);
 
 impl EventEmitter<ShowTab> for Pane {}
+
+impl EventEmitter<super::KeysBack> for Pane {}
 
 /// The `account.changed` stream, followed on an I/O worker while the pane
 /// lives.
@@ -237,6 +241,7 @@ impl Pane {
             awaiting: None,
             notice: None,
             failures: Vec::new(),
+            untracked: HashMap::new(),
             unseen: false,
             removing: None,
             restarts: HashMap::new(),
@@ -416,6 +421,8 @@ impl Pane {
                                 && binding.runtime == *runtime
                         })
                     });
+                    self.untracked
+                        .retain(|key, _| self.restarts.contains_key(key));
                     self.let_go
                         .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
                     self.error = None;
@@ -463,12 +470,19 @@ impl Pane {
         restarted: Result<Option<Restarted>, Failure>,
         fresh: bool,
     ) -> Option<String> {
+        // Held while unreadable, so no second restart, and said so.
+        if restarted.is_ok() {
+            self.untracked.remove(&key);
+        }
         match restarted {
+            Err(_) => {
+                self.untracked.insert(key, agent.to_owned());
+                None
+            }
             Ok(Some(Restarted {
                 status: RestartStatus::Pending,
                 ..
-            }))
-            | Err(_) => None,
+            })) => None,
             Ok(Some(Restarted {
                 status: RestartStatus::Failed,
                 result,
@@ -518,6 +532,7 @@ impl Pane {
         let snapshot = self.snapshot.as_ref()?;
         snapshot.captures.iter().find(|capture| {
             !self.let_go.contains(&capture.id)
+                && !words::past(capture.expires_at.as_deref())
                 && snapshot
                     .runtimes
                     .iter()
@@ -559,16 +574,21 @@ impl Pane {
             }
             NameEvent::Save => {}
             NameEvent::Changed(_) => cx.notify(),
-            NameEvent::Cancel => {}
+            // Escape leaves the field, the login still offered.
+            NameEvent::Cancel => cx.emit(super::KeysBack),
         });
         self.capture = Some((id, field, events, suggested));
     }
 
-    /// Keep the login offered, under the name given.
+    /// Keep the login offered, under the name given, while it still can be.
     fn keep_capture(&mut self, cx: &mut Context<Self>) {
         let Some((capture, field, ..)) = &self.capture else {
             return;
         };
+        if self.offered().is_none_or(|offered| offered.id != *capture) {
+            cx.notify();
+            return;
+        }
         let label = field.read(cx).value().trim().to_owned();
         if !label.is_empty() {
             let capture = capture.clone();
@@ -687,6 +707,7 @@ impl Pane {
         }
         let machine = self.machine();
         let expected = self.drawn;
+        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
         self.sending = Some(change.clone());
         self.notice = None;
         self.failures.clear();
@@ -726,6 +747,29 @@ impl Pane {
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart { agent, selection } => {
+                    // Core checks the selection, not whether the agent still
+                    // waits to move: one another window restarted onto its
+                    // account would be restarted again.
+                    let waits = connection
+                        .runtime_accounts(&machine, None)
+                        .ok()
+                        .is_some_and(|now| {
+                            now.revision >= shown
+                                && now.agents.iter().any(|binding| {
+                                    binding.registration_id == selection.registration_id
+                                        && binding.runtime == selection.runtime
+                                        && binding.mode == selection.mode
+                                        && binding.pending_until_restart
+                                        && binding.next_account_id.as_deref()
+                                            == Some(selection.next_account_id.as_str())
+                                })
+                        });
+                    if !waits {
+                        return Err(Failure::Refused(Box::new(Refusal {
+                            message: words::RESTART_CHANGED.into(),
+                            ..Refusal::default()
+                        })));
+                    }
                     connection.restart_on_account(&agent, &selection).map(|id| {
                         let key = (selection.registration_id, selection.runtime);
                         Sent {

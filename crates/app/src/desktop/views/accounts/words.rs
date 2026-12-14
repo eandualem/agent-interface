@@ -515,6 +515,21 @@ pub(super) fn restart_failed(agent: &str, reason: Option<&str>) -> String {
     }
 }
 
+/// What the pane says while a restart Core took can't be followed.
+pub(super) fn restart_untracked(agent: &str) -> String {
+    format!("Whether {agent} restarted can't be read yet.")
+}
+
+/// Why Restart now did nothing: the agent no longer waits to move as shown.
+pub(super) const RESTART_CHANGED: &str =
+    "That agent changed or already moved; check it and try again.";
+
+/// Whether the RFC 3339 time `at` has passed.
+pub(super) fn past(at: Option<&str>) -> bool {
+    at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at < Utc::now())
+}
+
 /// "a" or "an" before a CLI's name.
 pub(super) fn article(name: &str) -> &'static str {
     match name.chars().next().map(|c| c.to_ascii_lowercase()) {
