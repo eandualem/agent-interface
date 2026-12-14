@@ -481,13 +481,17 @@ pub(super) fn open_browser_with_status(
             size(px(width as f32 / z), px(height as f32 / z)).max(&min)
         },
     );
-    let mut options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
-    if settings::window_maximized() {
-        options.window_bounds = options
-            .window_bounds
-            .map(|bounds| WindowBounds::Maximized(bounds.get_bounds()));
-    }
+    let options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
     cx.open_window(options, |window, cx| {
+        // Once shown: a window manager such as Mutter ignores a request to
+        // maximize a window that is not yet on screen.
+        if settings::window_maximized() {
+            window.on_next_frame(|window, _| {
+                if !window.is_maximized() {
+                    window.zoom_window();
+                }
+            });
+        }
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
             let mut browser = Browser {
