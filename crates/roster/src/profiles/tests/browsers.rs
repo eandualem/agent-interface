@@ -16,6 +16,16 @@ fn text(name: &str) -> &'static str {
             include_str!("../browsers/fixtures/error-browser-policies-stale.json")
         }
         "agent-grant-browser" => include_str!("../browsers/fixtures/agent-grant-browser.json"),
+        "browser-default-held" => include_str!("../browsers/fixtures/browser-default-held.json"),
+        "browser-signing-in" => include_str!("../browsers/fixtures/browser-signing-in.json"),
+        "browser-window-closed" => include_str!("../browsers/fixtures/browser-window-closed.json"),
+        "browser-requests" => include_str!("../browsers/fixtures/browser-requests.json"),
+        "browser-default-changed" => {
+            include_str!("../browsers/fixtures/browser-default-changed.json")
+        }
+        "browser-request-changed" => {
+            include_str!("../browsers/fixtures/browser-request-changed.json")
+        }
         _ => unreachable!("no fixture {name}"),
     }
 }
@@ -218,4 +228,170 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     );
     assert_eq!(body(3), json!({"name": "YouTube", "grants": ["poster"]}));
     assert_eq!(body(5), fixture("browser-policies"));
+}
+
+#[test]
+fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
+    use crate::profiles::{
+        access::Failure,
+        browsers::{Complete, RequestState, SignInState, SignInTo, Site},
+        secrets::tests::served,
+    };
+
+    let (c, server) = served(vec![
+        (200, fixture("browser-default-held")),
+        (200, fixture("browser-window-closed")),
+        (200, fixture("browser-requests")),
+        (204, json!(null)),
+        (200, fixture("browser-signing-in")),
+        (200, fixture("browser-signing-in")),
+        (200, fixture("browser-default-held")),
+        (204, json!(null)),
+        (200, fixture("browser-default-held")),
+        (
+            409,
+            json!({"detail": {"code": "stale_revision", "message": "Reload them."}}),
+        ),
+    ]);
+
+    let held = c.browser("signed-in-browser").unwrap();
+    assert!(held.browser.is_default);
+    assert_eq!(held.browser.waiting, Some(1));
+    let holder = held.holder.as_ref().unwrap();
+    assert_eq!(
+        holder.idle_release_at.as_deref(),
+        Some("2026-11-27T10:22:00Z")
+    );
+    assert_eq!(held.idle_timeout_seconds, Some(600));
+    assert_eq!(held.waiters[0].agent, "editor");
+    assert_eq!(held.sites[0].agents, ["writer"]);
+    assert!(held.sites[0].allow_all_agents);
+    assert_eq!(
+        (held.sites_revision, held.sign_in.as_ref()),
+        (Some(2), None)
+    );
+
+    // A manual sign-in whose window closed; no sites or waiters yet.
+    let closed = c.browser("signed-in-browser").unwrap();
+    let sign_in = closed.sign_in.unwrap();
+    assert_eq!(
+        (sign_in.state, sign_in.request_id),
+        (SignInState::WindowClosed, None)
+    );
+    assert!(closed.sites.is_empty() && closed.waiters.is_empty());
+
+    let requests = c.browser_requests(Some("laptop")).unwrap();
+    let states: Vec<_> = requests.iter().map(|r| (r.state, r.reauth)).collect();
+    assert_eq!(
+        states,
+        [
+            (RequestState::Pending, true),
+            (RequestState::SigningIn, false),
+            (RequestState::Done, false),
+            (RequestState::Declined, false),
+            (RequestState::Cancelled, false),
+        ]
+    );
+    c.decline_browser_request(&requests[0].id).unwrap();
+
+    let signing = c
+        .sign_in_browser(&SignInTo::Request {
+            request_id: requests[1].id.clone(),
+        })
+        .unwrap();
+    let sign_in = signing.sign_in.unwrap();
+    assert_eq!(sign_in.state, SignInState::SigningIn);
+    assert_eq!(sign_in.request_id.as_deref(), Some(requests[1].id.as_str()));
+    c.sign_in_browser(&SignInTo::Site {
+        machine: "laptop".into(),
+        url: "https://news.example.org/".into(),
+        browser_id: None,
+    })
+    .unwrap();
+    c.complete_sign_in(
+        &sign_in.id,
+        &Complete {
+            agents: vec!["reader".into()],
+            allow_all_agents: false,
+        },
+    )
+    .unwrap();
+    c.cancel_sign_in(&sign_in.id).unwrap();
+
+    let site = Site {
+        host: "docs.example.org".into(),
+        agents: vec!["writer".into()],
+        allow_all_agents: false,
+    };
+    c.set_browser_site("signed-in-browser", &site, Some(2))
+        .unwrap();
+    assert_eq!(
+        c.set_browser_site("signed-in-browser", &site, Some(2)),
+        Err(Failure::StaleSites)
+    );
+    assert_eq!(
+        c.cancel_sign_in(""),
+        Err(Failure::Connection(Error::Invalid))
+    );
+
+    let requests = server.join().unwrap();
+    let expected = [
+        "GET /api/browsers/signed-in-browser HTTP/1.1\r\n",
+        "GET /api/browsers/signed-in-browser HTTP/1.1\r\n",
+        "GET /api/browser-requests?machine=laptop HTTP/1.1\r\n",
+        "DELETE /api/browser-requests/019a7c105c407a108b203c40d5e60001 HTTP/1.1\r\n",
+        "POST /api/browser-sign-ins HTTP/1.1\r\n",
+        "POST /api/browser-sign-ins HTTP/1.1\r\n",
+        "POST /api/browser-sign-ins/019a7c105c407a108b203c40d5e60006/complete HTTP/1.1\r\n",
+        "DELETE /api/browser-sign-ins/019a7c105c407a108b203c40d5e60006 HTTP/1.1\r\n",
+        "PUT /api/browsers/signed-in-browser/sites/docs.example.org HTTP/1.1\r\n",
+        "PUT /api/browsers/signed-in-browser/sites/docs.example.org HTTP/1.1\r\n",
+    ];
+    assert_eq!(requests.len(), 1 + expected.len());
+    for (req, route) in requests[1..].iter().zip(expected) {
+        assert!(
+            req.to_uppercase().starts_with(&route.to_uppercase()),
+            "{req}"
+        );
+    }
+    let body = |at: usize| -> Value {
+        serde_json::from_str(requests[at].split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(
+        body(5),
+        json!({"request_id": "019a7c105c407a108b203c40d5e60002"})
+    );
+    assert_eq!(
+        body(6),
+        json!({"machine": "laptop", "url": "https://news.example.org/"})
+    );
+    assert_eq!(body(7), json!({"agents": ["reader"]}));
+    assert_eq!(
+        body(9),
+        json!({"agents": ["writer"], "allow_all_agents": false, "expected_revision": 2})
+    );
+}
+
+#[test]
+fn a_default_browser_change_and_a_request_change_are_read_from_the_stream() {
+    use crate::profiles::browsers::{Change, Kind, change};
+
+    let data = text("browser-default-changed").as_bytes();
+    match change(b"browser.changed", data) {
+        Some(Change::Changed {
+            kind: Kind::Holder,
+            browser: Some(browser),
+            ..
+        }) => assert!(browser.is_default && browser.waiting == Some(1)),
+        other => panic!("expected a holder change, got {other:?}"),
+    }
+    let data = text("browser-request-changed").as_bytes();
+    assert!(matches!(
+        change(b"browser.request.changed", data),
+        Some(Change::Requests { machine }) if machine.starts_with("5f2c9e0d")
+    ));
+    assert_eq!(
+        change(b"browser.request.changed", b"{}"),
+        Some(Change::Read)
+    );
 }

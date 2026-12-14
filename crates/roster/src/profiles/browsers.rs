@@ -62,6 +62,10 @@ pub struct Holder {
     /// one; only a browser's detail gives it.
     #[serde(default)]
     pub agent_browser_session: Option<String>,
+    /// When an idle agent loses the hold, in RFC 3339, when known; only a
+    /// browser's detail gives it.
+    #[serde(default)]
+    pub idle_release_at: Option<String>,
 }
 
 /// A browser as the list shows it.
@@ -79,6 +83,13 @@ pub struct Browser {
     /// The address it opens at.
     #[serde(default)]
     pub opens_at: String,
+    /// Whether it is this profile's shared default on its machine.
+    #[serde(default)]
+    pub is_default: bool,
+    /// How many agents wait to hold it; none where its machine keeps no
+    /// queue.
+    #[serde(default)]
+    pub waiting: Option<u32>,
     /// The domains the latest check found it signed in to.
     #[serde(default)]
     pub signed_in_to: Vec<String>,
@@ -123,7 +134,8 @@ pub struct Detail {
     /// and only while it runs.
     #[serde(default)]
     pub devtools: Option<String>,
-    /// The agents that may use it.
+    /// The agents that may use it anywhere; who may use each site is in
+    /// `sites`.
     #[serde(default)]
     pub grants: Vec<Given>,
     /// The agents with the `named_browsers` capability, which may give it
@@ -146,6 +158,161 @@ pub struct Detail {
     /// Whether older sessions follow.
     #[serde(default)]
     pub has_more_recent: bool,
+    /// How long an agent may hold it idle, in seconds, where that is
+    /// enforced.
+    #[serde(default)]
+    pub idle_timeout_seconds: Option<u32>,
+    /// The agents waiting to hold it, first to last.
+    #[serde(default)]
+    pub waiters: Vec<Waiter>,
+    /// Who may use it on each site the owner approved, by exact host.
+    #[serde(default)]
+    pub sites: Vec<Site>,
+    /// The revision of `sites`, which a change to one names; none from a
+    /// service without sites.
+    #[serde(default)]
+    pub sites_revision: Option<u64>,
+    /// The owner's sign-in in its own Chrome window, while it waits for
+    /// Done or Cancel; for the owner only.
+    #[serde(default)]
+    pub sign_in: Option<SignIn>,
+}
+
+/// An agent waiting to hold a browser.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Waiter {
+    /// The agent.
+    pub agent: String,
+    /// Since when, in RFC 3339.
+    #[serde(default)]
+    pub since: String,
+}
+
+/// Who may use a browser on one site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    /// The exact host the owner approved.
+    pub host: String,
+    /// The agents given it, kept while every agent may use it.
+    #[serde(default)]
+    pub agents: Vec<String>,
+    /// Every agent of the profile on the browser's machine may use it, also
+    /// those registered later; only on the default browser.
+    #[serde(default)]
+    pub allow_all_agents: bool,
+}
+
+/// Where the owner's sign-in stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    /// Its Chrome window is open.
+    SigningIn,
+    /// Its Chrome window closed; Done and Cancel still decide it.
+    WindowClosed,
+    /// A state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The owner signing in to one site in a browser's own Chrome window,
+/// which no agent holds meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SignIn {
+    /// Its ID, which Done and Cancel name.
+    pub id: String,
+    /// The browser, by ID.
+    pub browser: String,
+    /// The only host Done approves.
+    pub host: String,
+    /// Where the window opened.
+    pub url: String,
+    /// When it began, in RFC 3339.
+    #[serde(default)]
+    pub started_at: String,
+    /// Where it stands.
+    pub state: SignInState,
+    /// The agent's request it answers; none when the owner began it.
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+/// Where an agent's request for a site stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestState {
+    /// It waits for the owner.
+    Pending,
+    /// The owner is signing in for it.
+    SigningIn,
+    /// The owner approved the site.
+    Done,
+    /// The owner declined it.
+    Declined,
+    /// The owner cancelled the sign-in begun for it.
+    Cancelled,
+    /// A state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An agent asking the owner for a site, or to sign in to one again.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Request {
+    /// Its ID.
+    pub id: String,
+    /// The agent that asked.
+    pub agent: String,
+    /// The agent's machine, by ID.
+    pub machine: String,
+    /// Where the owner would sign in.
+    pub url: String,
+    /// That address's exact host.
+    pub host: String,
+    /// Why the agent needs it.
+    #[serde(default)]
+    pub reason: String,
+    /// When the agent first asked, in RFC 3339.
+    #[serde(default)]
+    pub created_at: String,
+    /// Where it stands.
+    pub state: RequestState,
+    /// It renews a sign-in the agent may already use, adding no access.
+    #[serde(default)]
+    pub reauth: bool,
+}
+
+/// What a sign-in opens: an agent's request, or a site the owner names on
+/// a machine, in its default browser or the browser named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum SignInTo {
+    /// The request with this ID.
+    Request {
+        /// The request.
+        request_id: String,
+    },
+    /// The address `url` on `machine` (by ID).
+    Site {
+        /// The machine.
+        machine: String,
+        /// The address.
+        url: String,
+        /// The browser; the machine's default when none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browser_id: Option<String>,
+    },
+}
+
+/// Who Done gives the signed-in site to, besides a requesting agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Complete {
+    /// Agents the owner chose.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    /// Every agent of the profile on the machine, also later ones.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_all_agents: bool,
 }
 
 /// An agent that may use a browser.
@@ -350,6 +517,12 @@ pub enum Change {
         /// The browser as the list shows it now; none once it is deleted.
         browser: Option<Box<Browser>>,
     },
+    /// The agents' site requests on `machine` (by ID) changed:
+    /// `browser.request.changed`. Read them again.
+    Requests {
+        /// The machine.
+        machine: String,
+    },
     /// An agent's access record changed: `agent.access`.
     Access {
         /// The agent.
@@ -460,6 +633,82 @@ impl Connection {
             .map(drop)
     }
 
+    /// Set who may use the browser `id` on the site `host`, as a change to
+    /// its sites at `revision`: Core refuses it once they have changed
+    /// since. Runs on an I/O worker.
+    pub fn set_browser_site(
+        &self,
+        id: &str,
+        site: &Site,
+        revision: Option<u64>,
+    ) -> Result<Detail, Failure> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            agents: &'a [String],
+            allow_all_agents: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expected_revision: Option<u64>,
+        }
+        if site.host.is_empty() {
+            return Err(Error::Invalid.into());
+        }
+        let path = browser_path(id, &format!("/sites/{}", encode(&site.host)))?;
+        let body = Body {
+            agents: &site.agents,
+            allow_all_agents: site.allow_all_agents,
+            expected_revision: revision,
+        };
+        self.browser_change("PUT", path, Some(json(&body)?))
+            .map_err(|failure| match failure {
+                Failure::Stale(_) => Failure::StaleSites,
+                other => other,
+            })
+    }
+
+    /// Read the agents' site requests on `machine` (by ID), every machine's
+    /// when none. Runs on an I/O worker.
+    pub fn browser_requests(&self, machine: Option<&str>) -> Result<Vec<Request>, Error> {
+        #[derive(Deserialize)]
+        struct Document<'a> {
+            #[serde(borrow)]
+            items: Vec<&'a RawValue>,
+        }
+        let path = match machine {
+            Some(machine) => format!("/api/browser-requests?machine={}", encode(machine)),
+            None => "/api/browser-requests".to_owned(),
+        };
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        successful(&response)?;
+        let document: Document =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        Ok(items(&document.items))
+    }
+
+    /// Decline the agent's site request `id`. Runs on an I/O worker.
+    pub fn decline_browser_request(&self, id: &str) -> Result<(), Failure> {
+        self.send_change("DELETE", &request_path("/api/browser-requests", id)?, None)
+            .map(drop)
+    }
+
+    /// Open a browser's own Chrome window for the owner to sign in to
+    /// `to`. Runs on an I/O worker.
+    pub fn sign_in_browser(&self, to: &SignInTo) -> Result<Detail, Failure> {
+        self.browser_change("POST", "/api/browser-sign-ins".to_owned(), Some(json(to)?))
+    }
+
+    /// Done: the owner signed in, so approve the sign-in `id`'s site for
+    /// its requester and `complete`'s agents. Runs on an I/O worker.
+    pub fn complete_sign_in(&self, id: &str, complete: &Complete) -> Result<Detail, Failure> {
+        let path = request_path("/api/browser-sign-ins", id)? + "/complete";
+        self.browser_change("POST", path, Some(json(complete)?))
+    }
+
+    /// Cancel the sign-in `id`, approving nothing. Runs on an I/O worker.
+    pub fn cancel_sign_in(&self, id: &str) -> Result<(), Failure> {
+        self.send_change("DELETE", &request_path("/api/browser-sign-ins", id)?, None)
+            .map(drop)
+    }
+
     /// Sign the browser `id` out and delete its Chrome profile. Runs on an
     /// I/O worker.
     pub fn delete_browser(&self, id: &str) -> Result<(), Failure> {
@@ -480,7 +729,7 @@ impl Connection {
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
         self.watch_frames(
-            "/api/stream?kinds=browser.changed,agent.access,resync",
+            "/api/stream?kinds=browser.changed,browser.request.changed,agent.access,resync",
             cancel,
             &mut |kind, data| {
                 if let Some(change) = change(kind, data) {
@@ -506,6 +755,14 @@ fn browser_path(id: &str, rest: &str) -> Result<String, Error> {
         return Err(Error::Invalid);
     }
     Ok(format!("/api/browsers/{}{rest}", encode(id)))
+}
+
+/// The route of the item `id` under `base`.
+fn request_path(base: &str, id: &str) -> Result<String, Error> {
+    if id.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(format!("{base}/{}", encode(id)))
 }
 
 fn json(body: &impl Serialize) -> Result<serde_json::Value, Error> {
@@ -565,7 +822,7 @@ fn decode_sessions(body: &[u8]) -> Option<SessionPage> {
 
 /// What a frame of `kind` with `data` changes; none for a kind that changes
 /// nothing shown. A change that can't be read asks for a read instead.
-fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
+pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     #[derive(Deserialize)]
     struct Changed {
         id: String,
@@ -587,6 +844,15 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
                 machine: changed.machine,
                 kind: changed.change,
                 browser: changed.browser.map(Box::new),
+            })
+        }
+        b"browser.request.changed" => {
+            #[derive(Deserialize)]
+            struct RequestsChanged {
+                machine: String,
+            }
+            read::<RequestsChanged>(data).map_or(Change::Read, |changed| Change::Requests {
+                machine: changed.machine,
             })
         }
         b"agent.access" => {

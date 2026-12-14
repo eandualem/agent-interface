@@ -2076,6 +2076,9 @@ pub(super) fn refusal(failure: Failure) -> String {
         Failure::StalePolicies(_) => {
             "A browser's limits changed elsewhere, so the switch was not made.".into()
         }
+        Failure::StaleSites => {
+            "Who may use a browser's sites changed elsewhere, so the change was not made.".into()
+        }
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Interface Core did not make the change (HTTP {status}).")
         }
@@ -2293,6 +2296,8 @@ impl BrowserStream {
                             }
                             return;
                         }
+                        // Read with the requests view, which follows them.
+                        served::Change::Requests { .. } => return,
                         // Events may have been missed: the chosen agent's
                         // record is read again with the list.
                         served::Change::Read => {

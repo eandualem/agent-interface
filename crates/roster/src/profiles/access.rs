@@ -802,6 +802,8 @@ pub enum Failure {
     /// A browser's policies changed since the change was drawn up: what
     /// they are now, when the refusal could be read.
     StalePolicies(Option<Box<super::browsers::CurrentPolicies>>),
+    /// A browser's sites changed since the change was drawn up.
+    StaleSites,
     /// The connection failed, the change could not be sent, or Core
     /// gave no reason; a refusal without one keeps its status.
     Connection(Error),

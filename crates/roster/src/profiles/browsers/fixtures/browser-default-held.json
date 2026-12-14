@@ -1,0 +1,79 @@
+{
+  "browser": {
+    "id": "signed-in-browser",
+    "is_default": true,
+    "waiting": 1,
+    "name": "Signed-in browser",
+    "machine": "5f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e38",
+    "machine_name": "laptop",
+    "opens_at": "https://docs.example.org/",
+    "signed_in_to": [
+      "docs.example.org"
+    ],
+    "state": "in_use",
+    "agents": 3,
+    "holder": {
+      "agent": "writer",
+      "since": "2026-11-27T10:12:00Z",
+      "tabs": 2
+    },
+    "signed_in_since": "2026-11-27T10:10:00Z",
+    "checked_at": "2026-11-27T10:11:00Z"
+  },
+  "holder": {
+    "agent": "writer",
+    "since": "2026-11-27T10:12:00Z",
+    "tabs": 2,
+    "session": 42,
+    "agent_browser_session": "writer",
+    "idle_release_at": "2026-11-27T10:22:00Z"
+  },
+  "idle_timeout_seconds": 600,
+  "waiters": [
+    {
+      "agent": "editor",
+      "since": "2026-11-27T10:13:00Z"
+    }
+  ],
+  "sites": [
+    {
+      "host": "docs.example.org",
+      "agents": [
+        "writer"
+      ],
+      "allow_all_agents": true
+    }
+  ],
+  "sites_revision": 2,
+  "devtools": null,
+  "grants": [],
+  "givers": [],
+  "signed_in_to": [
+    {
+      "domain": "docs.example.org",
+      "account": "docs.example.org",
+      "note": null
+    }
+  ],
+  "policies": {
+    "keep_on_sites": true,
+    "sites": [
+      "docs.example.org"
+    ],
+    "stop_before_last_button": true
+  },
+  "policies_revision": 1,
+  "recent": [
+    {
+      "id": 42,
+      "agent": "writer",
+      "started_at": "2026-11-27T10:12:00Z",
+      "ended_at": null,
+      "ended_by": null,
+      "tabs": 2,
+      "waited": 0,
+      "summary": ""
+    }
+  ],
+  "has_more_recent": false
+}
