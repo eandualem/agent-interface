@@ -217,6 +217,8 @@ impl Browser {
         {
             return false;
         }
+        // The next notice is cut out where it is drawn, not where this was.
+        counts.moved_drawn.set(None);
         cx.notify();
         true
     }
@@ -276,16 +278,23 @@ impl Browser {
         };
         let restart = button("restart", "Restart now", ui::Button::Primary, true);
         let keep = button("keep", "Keep it here", ui::Button::Secondary, false);
-        let panel = div()
-            .id(SharedString::from(format!("low-card-{leaf}-{identity}")))
-            .debug_selector(|| "low-card".into())
+        // Its words scroll inside the card's frame, which stays put.
+        let words = div()
+            .id(SharedString::from(format!("low-words-{leaf}-{identity}")))
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(t.space.s6))
             .px(px(t.space.s12))
-            .py(px(t.space.s10))
+            .py(px(t.space.s10));
+        let panel = div()
+            .id(SharedString::from(format!("low-card-{leaf}-{identity}")))
+            .debug_selector(|| "low-card".into())
+            .relative()
+            .min_h_0()
+            .flex()
+            .flex_col()
             .rounded(px(t.radius.card))
             .bg(c.panel)
             .border(px(t.size.hairline))
@@ -315,47 +324,54 @@ impl Browser {
                     },
                     |_, (), _, _| {},
                 )
+                // Over the border too, not from inside the padding.
                 .absolute()
-                .size_full()
+                .top(px(-t.size.hairline))
+                .left(px(-t.size.hairline))
+                .right(px(-t.size.hairline))
+                .bottom(px(-t.size.hairline))
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s12))
-                    .child(ui::icon("triangle-alert", t.size.icon, c.attention))
-                    .child(ui::text(
+                words
+                    .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(c.text)
-                            .child(card.title.clone()),
-                        &t.text.row_selected,
-                    )),
-            )
-            // Under the title, wrapping in a narrow pane, so a short pane
-            // shows them before it scrolls to the explanation.
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(t.space.s8))
-                    .child(restart)
-                    .child(keep),
-            )
-            .child(ui::text(
-                div().text_color(c.text_2).child(card.body.clone()),
-                &t.text.body,
-            ))
-            .children(card.error.clone().map(|error| {
-                ui::text(
-                    div()
-                        .debug_selector(|| "low-error".into())
-                        .text_color(c.attention_text)
-                        .child(error),
-                    &t.text.meta,
-                )
-            }));
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s12))
+                            .child(ui::icon("triangle-alert", t.size.icon, c.attention))
+                            .child(ui::text(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(c.text)
+                                    .child(card.title.clone()),
+                                &t.text.row_selected,
+                            )),
+                    )
+                    // Under the title, wrapping in a narrow pane, so a short pane
+                    // shows them before it scrolls to the explanation.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(t.space.s8))
+                            .child(restart)
+                            .child(keep),
+                    )
+                    .child(ui::text(
+                        div().text_color(c.text_2).child(card.body.clone()),
+                        &t.text.body,
+                    ))
+                    .children(card.error.clone().map(|error| {
+                        ui::text(
+                            div()
+                                .debug_selector(|| "low-error".into())
+                                .text_color(c.attention_text)
+                                .child(error),
+                            &t.text.meta,
+                        )
+                    })),
+            );
         // The pane below the header, which takes no presses itself: the
         // card keeps to it, at its top.
         div()
