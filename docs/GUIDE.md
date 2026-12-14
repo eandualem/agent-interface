@@ -264,9 +264,12 @@ presence from what you do, and what each state changes is up to Agent
 Interface Core. Without an Agent Interface Core that supports presence, it is not shown.
 
 A terminal pane's header shows who is in it on the left and, for an agent,
-what it runs on at the right: the mark the agent's CLI shows in its own terminal, named on hover, and
+what it runs on at the right: the account it runs on, for an agent on this
+machine whose account Agent Interface Core knows, with what is left on hover and in the attention colour while the
+account is low; the mark the agent's CLI shows in its own terminal, named on hover; and
 a shield, with a check when the agent is set to start sandboxed and a cross when
-it is not. A change to that setting applies from the agent's next start.
+it is not. A change to that setting applies from the agent's next start, and so
+does a change of account.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.

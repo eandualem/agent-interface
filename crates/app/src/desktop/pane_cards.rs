@@ -38,6 +38,8 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// The account each agent pane runs on, by leaf.
+    pub leaf_accounts: HashMap<String, super::views::PaneAccount>,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -763,7 +765,52 @@ impl Browser {
         let runs_on = runs_on
             .filter(|_| mark.is_none())
             .map(|runtime| runtime_name(&runtime).to_owned());
-        row.children(mark)
+        let account = cards.leaf_accounts.get(&leaf.id).cloned().map(|account| {
+            // Outlined like a CLI's name; tinted while the account is low.
+            let (fill, edge, text) = if account.low {
+                (c.attention_soft, c.attention_soft, c.attention_text)
+            } else {
+                (c.surface, c.line_strong, c.text_2)
+            };
+            let tip = account.tip;
+            ui::text(
+                div()
+                    // Named by what it says, so a tooltip shown while it
+                    // changes is drawn again.
+                    .id(SharedString::from(format!(
+                        "pane-account-{}-{tip}",
+                        leaf.id
+                    )))
+                    .debug_selector(|| "pane-account".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .min_w_0()
+                    .px(px(t.space.s6))
+                    .rounded(px(t.radius.popover))
+                    .border(px(t.size.hairline))
+                    .border_color(edge)
+                    .bg(fill)
+                    .font_family(t.font.mono.clone())
+                    .text_color(text)
+                    .overflow_hidden(),
+                &t.text.meta,
+            )
+            // It gives way before the agent's name when the pane is narrow.
+            .map(|mut el| {
+                el.style().flex_shrink = Some(ACCOUNT_SHRINK);
+                el
+            })
+            .child(ui::icon("user", t.size.icon - t.space.s4, text).flex_shrink_0())
+            // Beside the tmux windows, which take what width is left, it is
+            // its mark alone, named on hover.
+            .when(!show_choices, |el| {
+                el.child(div().min_w_0().text_ellipsis().child(account.label))
+            })
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        });
+        row.children(account)
+            .children(mark)
             .children(runs_on.map(|name| {
                 ui::text(
                     div()
@@ -810,6 +857,9 @@ impl Browser {
         mode_shield(*mode)
     }
 }
+
+/// How much faster than an agent's name its account badge narrows.
+const ACCOUNT_SHRINK: f32 = 1000.0;
 
 /// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
 fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {

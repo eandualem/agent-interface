@@ -685,3 +685,99 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     drop(tmux);
     drop(dir);
 }
+
+/// An agent's pane header names the account it runs on, in the attention
+/// colour while that account is low, from this machine's accounts as read
+/// for the status row.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
+    let tmux = TmuxServer::start().expect("start tmux server");
+    start_tmux_session(&tmux, "worker", "ACCOUNT_AGENT_READY");
+    let core = FakeCore::start_with_tmux("acc-badge", Some(tmux.socket().expect("tmux socket")));
+    route_default_core(&core);
+    let machine = core.connection().identity().installation_id.clone();
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
+    for item in agents["items"].as_array_mut().unwrap() {
+        item["machine"]["id"] = json!(machine);
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut accounts: Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .expect("parse accounts");
+    accounts["machine"] = json!(machine);
+    // The worker runs on Personal, which has 9% left this week.
+    accounts["agents"][0]["registration_id"] = agents["items"][0]["registration_id"].clone();
+    core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={machine}"),
+        FakeReply::ok(&accounts),
+    );
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .active_agents()
+            .is_some_and(|agents| agents.registration_id("worker").is_some())
+    });
+    let pane_id = window
+        .update(&mut vcx, |browser, window, cx| {
+            let pane_id = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone();
+            assert!(browser.attach_into(&pane_id, "worker", None, window, cx));
+            pane_id
+        })
+        .expect("attach worker terminal");
+    wait_for_save(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane_id, "ACCOUNT_AGENT_READY");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.accounts_read().is_some()
+    });
+    window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let leaves = model.tab().unwrap().tree.leaves();
+            let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
+            let account = browser.tab_leaf_accounts(&leaves, &leaf_agents);
+            let account = account.get(&pane_id).expect("the worker's account");
+            assert_eq!((account.label.as_str(), account.low), ("Personal", true));
+        })
+        .expect("read the worker's account");
+    vcx.refresh().expect("draw the header");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("pane-account").is_some());
+
+    // Once a read fails, the agent may have moved: no account is named.
+    core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={machine}"),
+        FakeReply::raw(500, "unavailable"),
+    );
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            // Closing a quick view reads the counts again at once.
+            browser.open_quick(Quick::Team, window, cx);
+            browser.close_quick(cx);
+        })
+        .expect("read the accounts again");
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.accounts_read().is_none()
+    });
+    vcx.refresh().expect("draw the header");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("pane-account").is_none());
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(tmux);
+    drop(dir);
+}

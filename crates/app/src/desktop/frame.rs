@@ -143,6 +143,7 @@ impl Browser {
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
+        let leaf_accounts = self.tab_leaf_accounts(&leaves, &leaf_agents);
         // A new pane beside the selected one takes the focus from it.
         let focus = self
             .draft
@@ -168,6 +169,7 @@ impl Browser {
             pane_bounds: &self.pane_bounds,
             leaf_states,
             leaf_agents,
+            leaf_accounts,
             draft: self.draft.as_ref().map(|draft| {
                 let label = if draft.split.is_some() {
                     "New pane"
@@ -379,5 +381,39 @@ impl Browser {
             })
             .collect();
         (leaf_states, leaf_agents)
+    }
+
+    /// The account each agent pane of `leaf_agents` runs on, by leaf, for
+    /// its header: none until this machine's accounts are read.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn tab_leaf_accounts(
+        &self,
+        leaves: &[&agent_interface_model::Leaf],
+        leaf_agents: &HashMap<
+            String,
+            (
+                Option<String>,
+                Option<agent_interface_roster::profiles::access::Mode>,
+            ),
+        >,
+    ) -> HashMap<String, super::views::PaneAccount> {
+        let (Some(snapshot), Some(agents)) = (self.accounts_read(), self.active_agents()) else {
+            return HashMap::new();
+        };
+        leaves
+            .iter()
+            .filter_map(|leaf| {
+                let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
+                let session = &leaf.attachment.as_ref()?.session;
+                // The read is this machine's: an agent that runs on another
+                // is not named from it, even before the read moves on.
+                if !agents.runs_here(session) {
+                    return None;
+                }
+                let registration_id = agents.registration_id(session)?;
+                let account = super::views::pane_account(&snapshot, &registration_id, runtime)?;
+                Some((leaf.id.clone(), account))
+            })
+            .collect()
     }
 }
