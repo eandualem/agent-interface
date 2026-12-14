@@ -1666,7 +1666,7 @@ impl Browser {
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {
                     Some(browser_view::BrowserRoute::Clean) => {
-                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                        browser.open_clean_browser(agent, Some(&pane), None, window, cx)
                     }
                     Some(browser_view::BrowserRoute::Session) => {
                         browser.show_agent_browser_in(&pane, agent, cx)

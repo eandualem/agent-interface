@@ -566,10 +566,15 @@ impl NewPane {
                     .activity(name)
                     .map(|activity| activity.reviews.clone())
                     .unwrap_or_default(),
-                browser: if local(name) {
-                    browsers_by_agent.get(name).map(|host| (*host).to_owned())
+                // The chooser opens an agent's browser, not one of its pages.
+                browsers: if local(name) {
+                    browsers_by_agent
+                        .get(name)
+                        .map(|host| ((*host).to_owned(), None))
+                        .into_iter()
+                        .collect()
                 } else {
-                    None
+                    Vec::new()
                 },
             },
             |name| {

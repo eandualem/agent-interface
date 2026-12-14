@@ -30,8 +30,9 @@ pub(super) struct Review {
 pub(super) struct Started {
     /// Its active reviews.
     pub reviews: Vec<Review>,
-    /// Its browser's label, when it has one.
-    pub browser: Option<String>,
+    /// Its browser's rows: each page's label and id, or one row without a
+    /// page while its pages are unknown; empty without a browser.
+    pub browsers: Vec<(String, Option<String>)>,
 }
 
 /// What an agent's row counts of everything under it, open or folded.
@@ -124,11 +125,13 @@ pub(super) enum Row {
         index: usize,
         review: Review,
     },
-    /// The browser of `agent`, or of the member `agent` of `swarm`.
+    /// A page of the browser of `agent`, or of the member `agent` of
+    /// `swarm`, or the browser itself while its pages are unknown.
     Browser {
         agent: String,
         swarm: Option<String>,
         label: String,
+        page: Option<String>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -267,10 +270,10 @@ pub(super) fn tree(
             members: members.len(),
             members_working: members.values().any(|state| state.working()),
             members_need_you: members.values().any(|state| state.needs_you()),
-            browsers: usize::from(mine.browser.is_some())
-                + theirs.values().filter(|s| s.browser.is_some()).count(),
+            browsers: usize::from(!mine.browsers.is_empty())
+                + theirs.values().filter(|s| !s.browsers.is_empty()).count(),
         };
-        let children = !mine.reviews.is_empty() || mine.browser.is_some() || !own.is_empty();
+        let children = !mine.reviews.is_empty() || !mine.browsers.is_empty() || !own.is_empty();
         let open = children && expanded.contains(name);
         let here = machine(name);
         let self_away = *state == AgentState::Offline && here.is_some();
@@ -278,7 +281,7 @@ pub(super) fn tree(
         // Anything drawn under it keeps it among the rest: a review, running
         // or queued, or a browser, its own or a member's, or a member that is
         // not itself away.
-        let shows = |started: &Started| !started.reviews.is_empty() || started.browser.is_some();
+        let shows = |started: &Started| !started.reviews.is_empty() || !started.browsers.is_empty();
         let lifted = shows(&mine)
             || theirs.values().any(shows)
             || members.iter().any(|(member, state)| {
@@ -355,7 +358,7 @@ enum Urgency {
     Away,
 }
 
-/// The reviews, then the browser, of `agent`.
+/// The reviews, then the browser's pages, of `agent`.
 fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: Started) {
     rows.extend(
         started
@@ -369,11 +372,17 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 review,
             }),
     );
-    rows.extend(started.browser.map(|label| Row::Browser {
-        agent: agent.to_owned(),
-        swarm: swarm.map(str::to_owned),
-        label,
-    }));
+    rows.extend(
+        started
+            .browsers
+            .into_iter()
+            .map(|(label, page)| Row::Browser {
+                agent: agent.to_owned(),
+                swarm: swarm.map(str::to_owned),
+                label,
+                page,
+            }),
+    );
 }
 
 /// Offline agents whose running swarms still have a listed member. Listing
@@ -603,11 +612,14 @@ mod tests {
         let started = |name: &str| match name {
             "zeta" => Started {
                 reviews: vec![review("rev-1", true, true)],
-                browser: Some("Chrome".into()),
+                browsers: vec![("Chrome".into(), None)],
             },
             "sw-coder" => Started {
                 reviews: vec![review("rev-2", true, true), review("research", true, false)],
-                browser: Some("Firefox".into()),
+                browsers: vec![
+                    ("Docs".into(), Some("PAGE1".into())),
+                    ("example.com".into(), Some("PAGE2".into())),
+                ],
             },
             _ => Started::default(),
         };
@@ -672,8 +684,12 @@ mod tests {
         );
         assert!(matches!(&rows[3], Row::Review { review, .. } if review.reviewer == "rev-2"));
         assert!(matches!(&rows[4], Row::Review { review, .. } if review.reviewer == "research"));
+        // One row for each of its browser's pages, counted as one browser.
         assert!(
-            matches!(&rows[5], Row::Browser { agent, label, .. } if agent == "sw-coder" && label == "Firefox")
+            matches!(&rows[5], Row::Browser { agent, label, page: Some(page), .. } if agent == "sw-coder" && label == "Docs" && page == "PAGE1")
+        );
+        assert!(
+            matches!(&rows[6], Row::Browser { label, page: Some(page), .. } if label == "example.com" && page == "PAGE2")
         );
 
         // Collapsing swarm hides its members and their children.

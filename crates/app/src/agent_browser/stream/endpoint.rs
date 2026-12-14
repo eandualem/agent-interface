@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde_json::Value;
 use tungstenite::Message;
 
-use super::{ANSWER, Connected, IDLE, Over, first_page, found, local};
+use super::{ANSWER, Connected, Found, IDLE, Over, first_page, found, local};
 
 /// The port and path of a browser endpoint on this machine's loopback, with
 /// a token that can lead nowhere else, such as Chrome's hyphenated browser
@@ -28,8 +28,21 @@ pub(crate) fn parse(endpoint: &str) -> Option<(u16, &str)> {
     .then_some((port, &rest[rest.len() - path.len() - 1..]))
 }
 
-/// Connect to `endpoint` and attach to the page `hint`, else its first page.
-pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
+/// Connect to `endpoint` and attach to the page `hint`, else its first page;
+/// with `strict`, to `hint` only, which is [`Found::Gone`] once the browser
+/// no longer lists it.
+pub(super) fn attach(endpoint: &str, hint: Option<&str>, strict: bool) -> Found {
+    match connect(endpoint, hint, strict) {
+        Some(Ok(connected)) => Found::Connected(Box::new(connected)),
+        Some(Err(Gone)) => Found::Gone,
+        None => Found::Unreachable,
+    }
+}
+
+/// The page named strictly is not listed.
+struct Gone;
+
+fn connect(endpoint: &str, hint: Option<&str>, strict: bool) -> Option<Result<Connected, Gone>> {
     let (port, path) = parse(endpoint)?;
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
@@ -65,10 +78,14 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
         }
     };
     let listed = pages(&ask(1, "Target.getTargets", serde_json::json!({}))?)?;
-    let target = hint
+    let listed_hint = hint
         .filter(|hint| found(&listed, hint).is_some())
-        .map(str::to_owned)
-        .or_else(|| first_page(&listed))?;
+        .map(str::to_owned);
+    let target = match listed_hint {
+        Some(target) => target,
+        None if strict => return Some(Err(Gone)),
+        None => first_page(&listed)?,
+    };
     let attached = ask(
         2,
         "Target.attachToTarget",
@@ -79,11 +96,11 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
         .as_str()
         .filter(|session| !session.is_empty())?
         .to_owned();
-    Some(Connected {
+    Some(Ok(Connected {
         socket,
         over: Over::Browser { session },
         target,
-    })
+    }))
 }
 
 /// The pages in an answer to `Target.getTargets`, as `/json/list` names

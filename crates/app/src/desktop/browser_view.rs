@@ -34,6 +34,8 @@ use super::{
     components as ui,
     design::{colors, tokens},
 };
+use agent_interface_roster::profiles::agent_browser::BrowserPage;
+
 use crate::agent_browser::{
     self, Session, Viewport,
     stream::{ALT, Button, CTRL, Frame, Input, Key, KeyKind, META, Pointer, SHIFT, State, Stream},
@@ -74,6 +76,9 @@ pub(super) struct BrowserView {
     attached: bool,
     /// Whether a failed resize has been logged.
     fit_failed: bool,
+    /// The largest frame asked of a browser Core runs, in pixels; none for
+    /// the page's own size.
+    limited: Option<(u32, u32)>,
     /// Tells this view from others in `shapes`.
     id: u64,
     /// Holds the keyboard while the person uses the page.
@@ -88,22 +93,13 @@ pub(super) struct BrowserView {
     /// Where the person last pressed, near which the input method shows its
     /// window.
     caret: Option<Point<Pixels>>,
-    /// The agent's clean browser this view watches, with how to close it.
+    /// The agent's clean browser this view watches.
     clean: Option<CleanView>,
 }
 
-/// How the person closes an agent's clean browser from its view.
-type Close = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
-
-/// What a view of an agent's clean browser shows of it, and how the person
-/// closes it.
+/// What a view of an agent's clean browser shows of it.
 struct CleanView {
     browser: Clean,
-    close: Close,
-    /// Set while a close is asked for.
-    closing: bool,
-    /// Why the last close failed, for the person.
-    failed: Option<String>,
     /// Set once the service records it closed.
     ended: bool,
 }
@@ -145,6 +141,7 @@ impl BrowserView {
             fitting: None,
             attached: false,
             fit_failed: false,
+            limited: None,
             id: {
                 static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 VIEWS.fetch_add(1, Ordering::Relaxed)
@@ -162,20 +159,20 @@ impl BrowserView {
 
     /// A view, under `key`, of the browser `name` Agent Interface Core runs,
     /// through the DevTools `endpoint` it gives the owner: its page `target`
-    /// when one is named, else its first page. Core sizes and shows its
-    /// window, so this view does neither.
+    /// when one is named, else its first page; with `strict`, that page
+    /// only. Core sizes and shows its window, so this view does neither.
     pub fn watching(
         key: String,
         name: String,
         endpoint: String,
-        target: Option<String>,
+        (target, strict): (Option<String>, bool),
         shapes: Shapes,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::new(key, None, shapes, cx);
         view.watched = Some(name);
         let (wake, woken) = (view.wake.clone(), view.woken.clone());
-        view.stream = Some(Stream::open_endpoint(endpoint, target, move || {
+        view.stream = Some(Stream::open_endpoint(endpoint, target, strict, move || {
             if !woken.swap(true, Ordering::Relaxed) {
                 let _ = wake.unbounded_send(());
             }
@@ -183,25 +180,12 @@ impl BrowserView {
         view
     }
 
-    /// Make this view one of `browser`, an agent's clean browser, closed by
-    /// `close`.
-    pub fn set_clean(&mut self, browser: Clean, close: Close) {
+    /// Make this view one of `browser`, an agent's clean browser.
+    pub fn set_clean(&mut self, browser: Clean) {
         self.clean = Some(CleanView {
             browser,
-            close,
-            closing: false,
-            failed: None,
             ended: false,
         });
-    }
-
-    /// A close of its clean browser was asked for, or failed with `failed`.
-    pub fn closing(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
-        if let Some(clean) = &mut self.clean {
-            clean.closing = failed.is_none();
-            clean.failed = failed;
-            cx.notify();
-        }
     }
 
     /// The service records its clean browser closed: the view stops
@@ -209,7 +193,6 @@ impl BrowserView {
     pub fn end(&mut self, cx: &mut Context<Self>) {
         if let Some(clean) = &mut self.clean {
             clean.ended = true;
-            clean.closing = false;
             self.stream = None;
             self.retired.extend(self.frame.take());
             cx.notify();
@@ -304,7 +287,14 @@ impl BrowserView {
     /// Set the agent's viewport to the pane's size in points, at the window's
     /// scale, unless the page has it already.
     fn fit(&mut self, cx: &mut Context<Self>) {
-        if !self.settle.due(Instant::now()) || !sizable(self.window) {
+        if !self.settle.due(Instant::now()) {
+            return;
+        }
+        if self.watched.is_some() {
+            self.limit_frames();
+            return;
+        }
+        if !sizable(self.window) {
             return;
         }
         let (Some((across, down, scale)), Some(session)) = (self.area.get(), &self.session) else {
@@ -351,6 +341,23 @@ impl BrowserView {
             }
         })
         .detach();
+    }
+
+    /// Ask a browser Core runs for frames no larger than the pane draws
+    /// them, in pixels, when that differs enough from what was asked.
+    fn limit_frames(&mut self) {
+        let (Some((across, down, scale)), Some(frame), Some(stream)) =
+            (self.area.get(), &self.frame, &self.stream)
+        else {
+            return;
+        };
+        let page = (frame.width, frame.height);
+        let drawn = ((across * scale).ceil() as u32, (down * scale).ceil() as u32);
+        let wanted = Some(drawn).filter(|drawn| shrink(Some(*drawn), page) < 1.);
+        if resized(self.limited, wanted, page) {
+            self.limited = wanted;
+            stream.limit(wanted);
+        }
     }
 
     /// The frames holding a texture, to release when the view goes.
@@ -424,7 +431,7 @@ impl BrowserView {
             && self
                 .stream
                 .as_ref()
-                .is_some_and(|stream| stream.state() != State::Unreachable)
+                .is_some_and(|stream| !matches!(stream.state(), State::Unreachable | State::Closed))
     }
 
     /// Send `input` to the page shown, if one is.
@@ -546,64 +553,45 @@ impl BrowserView {
     }
 }
 
-/// What the header shows of an agent's clean browser: whether it has a
-/// window, since when it is open, and its Close button, or why a close
-/// failed.
-fn clean_header(
-    clean: &CleanView,
-    agent: &str,
-    cx: &mut Context<BrowserView>,
-) -> Vec<gpui::AnyElement> {
-    let (t, c) = (tokens(), colors());
+/// What the header shows of an agent's clean browser: since when it is
+/// open, or that it closed. The agent alone opens and closes it, always
+/// headless, so the header says nothing of either.
+fn clean_header(clean: &CleanView) -> Vec<gpui::AnyElement> {
     if clean.ended {
         return vec![ui::tag("Closed", ui::Tone::Quiet).into_any_element()];
     }
-    let mut shown = vec![
-        ui::tag(
-            if clean.browser.window {
-                "Window"
-            } else {
-                "Headless"
-            },
-            ui::Tone::Quiet,
-        )
-        .into_any_element(),
-    ];
-    if let Some(since) = clean.browser.started_at.as_deref().and_then(since) {
-        shown.push(
+    clean
+        .browser
+        .started_at
+        .as_deref()
+        .and_then(since)
+        .map(|since| {
             div()
                 .flex_shrink_0()
-                .text_color(c.muted)
+                .text_color(colors().muted)
                 .child(since)
-                .into_any_element(),
-        );
-    }
-    if let Some(failed) = clean.failed.clone() {
-        shown.push(
-            div()
-                .flex_shrink_0()
-                .text_color(c.attention_text)
-                .child("Couldn't close it")
-                .id(SharedString::from(format!("browser-close-failed-{agent}")))
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(failed.clone())).into())
-                .into_any_element(),
-        );
-    }
-    let close = clean.close.clone();
-    shown.push(
-        ui::button(
-            SharedString::from(format!("browser-close-{agent}")),
-            if clean.closing { "Closing…" } else { "Close" },
-            ui::Button::Secondary,
-        )
-        .h(px(t.size.chip + t.space.s4))
-        .when(clean.closing, |button| button.opacity(0.5).cursor_default())
-        .when(!clean.closing, |button| {
-            button.on_click(cx.listener(move |_, _, window, cx| close(window, cx)))
+                .into_any_element()
         })
-        .into_any_element(),
-    );
-    shown
+        .into_iter()
+        .collect()
+}
+
+/// The header's mark on a page hidden behind the one its agent uses: its
+/// picture is a screenshot, and the page takes no input until it shows.
+fn view_only() -> impl IntoElement {
+    div()
+        .id("browser-view-only")
+        .flex_shrink_0()
+        .child(ui::tag("View only", ui::Tone::Quiet))
+        .tooltip(|_, cx| {
+            cx.new(|_| {
+                ui::Tip::new(
+                    "The agent is using another page. This picture refreshes every second; \
+                     you can use the page once it shows live.",
+                )
+            })
+            .into()
+        })
 }
 
 /// When a browser opened, as `since 10:12` today and `since 6 Dec` before.
@@ -729,8 +717,11 @@ impl Render for BrowserView {
             .child(names)
             // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
+            .when(self.stream.as_ref().is_some_and(Stream::still), |header| {
+                header.child(view_only())
+            })
             .when_some(self.clean.as_ref(), |header, clean| {
-                header.children(clean_header(clean, &self.agent, cx))
+                header.children(clean_header(clean))
             });
         let quiet = |text: &'static str| {
             ui::text(
@@ -758,6 +749,7 @@ impl Render for BrowserView {
             (_, _, Some(State::Unreachable)) => {
                 quiet("Can't reach the browser's page. Trying again…").into_any_element()
             }
+            (_, _, Some(State::Closed)) => quiet("This page was closed.").into_any_element(),
             // The whole page, as large as the pane holds it, drawn from the
             // full-resolution frame.
             (_, Some(frame), _) => {
@@ -1433,6 +1425,9 @@ fn physical(key: &str) -> Option<(&'static str, u32)> {
 
 /// How long a pane's size holds before the agent's browser takes it.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How far apart, as a share, the scale of frames asked of a browser Core
+/// runs has to move before its screencast restarts.
+const RESIZE: f32 = 0.1;
 
 /// The viewport that shows a page at one CSS pixel per point in `area`, the
 /// width and height in points it is drawn in, at the window's `scale`.
@@ -1564,6 +1559,22 @@ impl Settle {
     }
 }
 
+/// How far a page of `page` CSS pixels is scaled down in frames no larger
+/// than `limit` pixels: Chrome fits it whole, and never scales it up.
+fn shrink(limit: Option<(u32, u32)>, page: (f32, f32)) -> f32 {
+    limit.map_or(1., |(width, height)| {
+        (width as f32 / page.0).min(height as f32 / page.1).min(1.)
+    })
+}
+
+/// Whether frames limited to `wanted` are scaled by more than a tenth
+/// apart from those limited to `asked`, so the screencast restarts. A pane
+/// resized a little keeps its frames, drawn a little scaled.
+fn resized(asked: Option<(u32, u32)>, wanted: Option<(u32, u32)>, page: (f32, f32)) -> bool {
+    let (asked, wanted) = (shrink(asked, page), shrink(wanted, page));
+    (asked - wanted).abs() > asked.max(wanted) * RESIZE
+}
+
 /// Where a frame of `shape`, its width and height, is drawn in `area`: whole,
 /// in its own proportions and as large as fits, from the area's top left
 /// corner, so any band left over falls to the right or below it.
@@ -1612,6 +1623,9 @@ pub(super) struct Watched {
     pub session: Option<String>,
     /// The page to show, when the service names one.
     pub target: Option<String>,
+    /// Whether only `target` is shown, as the person chose it: once it
+    /// closes the view says so rather than show another page.
+    pub strict: bool,
     /// The agent whose clean browser it is; none for a named browser.
     pub clean: Option<Clean>,
     /// Set once the service records its clean browser closed: a view of it
@@ -1626,8 +1640,6 @@ pub(super) struct Clean {
     pub profile: String,
     /// The agent.
     pub agent: String,
-    /// Whether it shows a window.
-    pub window: bool,
     /// When it opened, in RFC 3339.
     pub started_at: Option<String>,
 }
@@ -1675,14 +1687,40 @@ fn clean_key(profile: &str, agent: &str) -> String {
     format!("agent-browser:{profile}/{agent}")
 }
 
+/// What a page's row says: its title, else its address's host, else its
+/// address.
+fn page_label(page: &BrowserPage) -> String {
+    [
+        page.title.as_str(),
+        host(&page.url).unwrap_or_default(),
+        page.url.as_str(),
+    ]
+    .into_iter()
+    .find(|label| !label.trim().is_empty())
+    .unwrap_or("Browser")
+    .to_owned()
+}
+
 /// Whether `leaf` is an empty pane, the only kind a Browser view takes.
 fn holds_nothing(leaf: &agent_interface_model::Leaf) -> bool {
     leaf.empty && leaf.attachment.is_none() && leaf.view.is_none()
 }
 
 impl super::Browser {
-    /// Look for agent-browser sessions while the window is open.
+    /// Look for agent-browser sessions while the window is open, and read
+    /// the pages of the clean browsers whose rows are listed.
     pub(super) fn watch_agent_browsers(&mut self, cx: &mut Context<Self>) {
+        self._browser_pages = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DISCOVERY).await;
+                if this
+                    .update(cx, |browser, cx| browser.read_browser_pages(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
         let Some(dir) = agent_browser::socket_dir() else {
             return;
         };
@@ -1749,6 +1787,133 @@ impl super::Browser {
             .as_deref()
             .and_then(host)
             .map_or_else(|| self.agent_browser_label(session, cx), str::to_owned)
+    }
+
+    /// The rows of `agent`'s clean browser, open on this machine as `link`
+    /// records it: one for each page as last read, else one for the browser.
+    pub(super) fn clean_browser_rows(
+        &self,
+        agent: &str,
+        link: &agent_interface_roster::AgentBrowserLink,
+        cx: &gpui::App,
+    ) -> Vec<(String, Option<String>)> {
+        let pages = self
+            .active_agents()
+            .and_then(|agents| agents.profile_id())
+            .and_then(|profile| self.browser_pages.get(&clean_key(profile, agent)))
+            .and_then(Option::as_deref);
+        match pages {
+            Some([]) => vec![("Browser".to_owned(), None)],
+            Some(pages) => pages
+                .iter()
+                .map(|page| (page_label(page), Some(page.id.clone())))
+                .collect(),
+            None => {
+                let label = self.agent_browser(&link.session).map_or_else(
+                    || "Browser".to_owned(),
+                    |session| self.agent_browser_host(session, cx),
+                );
+                vec![(label, None)]
+            }
+        }
+    }
+
+    /// Note the clean browsers whose rows `tree` lists, as `records` routes
+    /// them, so their pages are read; one not read yet is read now.
+    pub(super) fn listed_clean_browsers(
+        &mut self,
+        tree: &[super::agent_groups::Row],
+        records: &BrowserRecords,
+        cx: &mut Context<Self>,
+    ) {
+        let mut listed: Vec<String> = tree
+            .iter()
+            .filter_map(|row| match row {
+                super::agent_groups::Row::Browser { agent, .. }
+                    if records.route(agent) == Some(BrowserRoute::Clean) =>
+                {
+                    Some(agent.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        listed.dedup();
+        let profile = self.active_agents().and_then(|agents| agents.profile_id());
+        let unread = profile.is_some_and(|profile| {
+            listed
+                .iter()
+                .any(|agent| !self.browser_pages.contains_key(&clean_key(profile, agent)))
+        });
+        self.page_rows = listed;
+        if unread && !self.pages_reading {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |browser, cx| browser.read_browser_pages(cx));
+            })
+            .detach();
+        }
+    }
+
+    /// Read the pages of the clean browsers whose rows are listed, from the
+    /// active workspace's profile, one read at a time. What cannot be read
+    /// keeps what was read before.
+    fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
+        if self.pages_reading || self.page_rows.is_empty() {
+            return;
+        }
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let super::workspace_profiles::Route::Bound(connection) =
+            self.workspace_profiles.route(space)
+        else {
+            return;
+        };
+        let connection = connection.clone();
+        let profile = connection.identity().profile_id.clone();
+        let agents = self.page_rows.clone();
+        self.pages_reading = true;
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    agents
+                        .into_iter()
+                        .map(|agent| {
+                            let read = connection.agent_browser(&agent);
+                            (agent, read)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |browser, cx| {
+                browser.pages_reading = false;
+                let mut changed = false;
+                let mut kept = HashSet::new();
+                for (agent, read) in read {
+                    let key = clean_key(&profile, &agent);
+                    kept.insert(key.clone());
+                    let pages = match read {
+                        Ok(read) => read.pages.filter(|_| read.open),
+                        Err(error) => {
+                            tracing::debug!(event = "clean_browser_pages_failed", ?error);
+                            continue;
+                        }
+                    };
+                    changed |= browser.browser_pages.insert(key, pages.clone()) != Some(pages);
+                }
+                // Pages no row lists are not kept.
+                let before = browser.browser_pages.len();
+                browser.browser_pages.retain(|key, _| kept.contains(key));
+                if changed || browser.browser_pages.len() != before {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Show `agent`'s browser in the empty pane `pane`, as its chooser asked.
@@ -1846,9 +2011,9 @@ impl super::Browser {
                             let session = watched.session.as_deref()?;
                             self.agent_browser(session)?.target.clone()
                         });
+                        let target = (target, watched.strict);
                         let (name, endpoint) = (watched.name.clone(), watched.endpoint.clone());
                         let (clean, ended) = (watched.clean.clone(), watched.ended);
-                        let (this, key) = (cx.entity().downgrade(), agent.clone());
                         cx.new(|cx| {
                             let mut view = if ended {
                                 // Closed: it says so, and nothing is watched.
@@ -1859,14 +2024,7 @@ impl super::Browser {
                                 BrowserView::watching(agent, name, endpoint, target, shapes, cx)
                             };
                             if let Some(clean) = clean {
-                                view.set_clean(
-                                    clean,
-                                    Rc::new(move |_, cx| {
-                                        let _ = this.update(cx, |browser, cx| {
-                                            browser.close_clean_browser(&key, cx);
-                                        });
-                                    }),
-                                );
+                                view.set_clean(clean);
                                 if ended {
                                     view.end(cx);
                                 }
@@ -1916,6 +2074,7 @@ impl super::Browser {
             endpoint: watch.endpoint.clone(),
             session: watch.session.clone(),
             target: None,
+            strict: false,
             clean: None,
             ended: false,
         };
@@ -2049,14 +2208,16 @@ impl super::Browser {
 
     /// Show `agent`'s clean browser, which the active workspace's profile
     /// records open, through the DevTools endpoint the service gives the
-    /// owner: in the empty pane `pane` when its chooser asked, else as an
-    /// agent's browser is shown. Only one on this machine can be reached,
-    /// and nothing is shown once the workspace, its connection or the
-    /// library changed while the service was asked.
+    /// owner: its `page` only when one is chosen, else the page the agent
+    /// last used; in the empty pane `pane` when its chooser asked, else as
+    /// an agent's browser is shown. Only one on this machine can be
+    /// reached, and nothing is shown once the workspace, its connection or
+    /// the library changed while the service was asked.
     pub(super) fn open_clean_browser(
         &mut self,
         agent: &str,
         pane: Option<&str>,
+        page: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2082,7 +2243,11 @@ impl super::Browser {
         };
         let connection = connection.clone();
         let profile = connection.identity().profile_id.clone();
-        let (agent, pane) = (agent.to_owned(), pane.map(str::to_owned));
+        let (agent, pane, page) = (
+            agent.to_owned(),
+            pane.map(str::to_owned),
+            page.map(str::to_owned),
+        );
         let generation = self.library_generation;
         cx.spawn_in(window, async move |this, cx| {
             let asked = agent.clone();
@@ -2120,11 +2285,11 @@ impl super::Browser {
                     name: agent.clone(),
                     endpoint,
                     session: Some(read.session),
-                    target: read.target,
+                    strict: page.is_some(),
+                    target: page.or(read.target),
                     clean: Some(Clean {
                         profile: profile.clone(),
                         agent: agent.clone(),
-                        window: read.window,
                         started_at: read.started_at,
                     }),
                     ended: false,
@@ -2134,92 +2299,6 @@ impl super::Browser {
             });
         })
         .detach();
-    }
-
-    /// Ask the service to close the clean browser that Browser panes hold
-    /// as `key`. Its views end once it is closed; the answer is for the
-    /// browser asked about, not one opened since.
-    fn close_clean_browser(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some((watched, clean)) = self
-            .watched_browsers
-            .get(key)
-            .filter(|watched| !watched.ended)
-            .and_then(|watched| Some((watched.clone(), watched.clean.clone()?)))
-        else {
-            return;
-        };
-        let connection = self.layout.as_ref().and_then(|layout| {
-            layout.model().workspaces.iter().find_map(|space| {
-                match self.workspace_profiles.route(space) {
-                    super::workspace_profiles::Route::Bound(connection)
-                        if connection.identity().profile_id == clean.profile =>
-                    {
-                        Some(connection.clone())
-                    }
-                    _ => None,
-                }
-            })
-        });
-        let Some(connection) = connection else {
-            self.clean_views_closing(key, Some("Its profile is not connected.".into()), cx);
-            return;
-        };
-        self.clean_views_closing(key, None, cx);
-        let key = key.to_owned();
-        let shown = watched.endpoint.clone();
-        cx.spawn(async move |this, cx| {
-            let agent = clean.agent.clone();
-            // The service closes whichever browser the agent has now, so
-            // only the one this pane shows is closed, as its endpoint names
-            // it: `true` once that one is closed, `false` when another is
-            // open.
-            let closed = cx
-                .background_executor()
-                .spawn(async move {
-                    match connection.agent_browser(&agent)? {
-                        read if !read.open => Ok(true),
-                        read if read.devtools.as_ref() != Some(&shown) => Ok(false),
-                        _ => connection.close_agent_browser(&agent).map(|_| true),
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |browser, cx| {
-                use agent_interface_roster::profiles::access::Failure;
-                if browser.watched_browsers.get(&key) != Some(&watched) {
-                    return;
-                }
-                match closed {
-                    Ok(false) => {
-                        let why =
-                            "Its agent opened another browser since. Open that one to close it.";
-                        browser.clean_views_closing(&key, Some(why.to_owned()), cx);
-                    }
-                    // Closed now, or already closed.
-                    Ok(true) => browser.end_clean_browser(&key, cx),
-                    Err(Failure::Refused(refused)) if refused.code == "conflict" => {
-                        browser.end_clean_browser(&key, cx);
-                    }
-                    Err(Failure::Refused(refused)) => {
-                        browser.clean_views_closing(&key, Some(refused.message), cx);
-                    }
-                    Err(error) => {
-                        tracing::warn!(event = "clean_browser_close_failed", ?error);
-                        let why = "Agent Interface Core could not be reached.".to_owned();
-                        browser.clean_views_closing(&key, Some(why), cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Tell the views of `key` a close is asked for, or why it failed.
-    fn clean_views_closing(&mut self, key: &str, failed: Option<String>, cx: &mut Context<Self>) {
-        for view in self.browser_views.values() {
-            if view.read(cx).agent == key {
-                view.update(cx, |view, cx| view.closing(failed.clone(), cx));
-            }
-        }
     }
 
     /// Stop watching the clean browser held as `key`: its views say it was
@@ -2367,6 +2446,41 @@ mod tests {
             ),
             Some("This browser has no profile of its own")
         );
+    }
+
+    #[test]
+    fn frames_are_asked_at_the_drawn_size_and_restart_only_on_a_real_change() {
+        let page = (1440., 900.);
+        // A pane holding the whole page asks for nothing smaller.
+        assert_eq!(shrink(Some((2000, 1200)), page), 1.);
+        assert!(!resized(None, None, page));
+        // Half the page's width: frames at half scale.
+        assert_eq!(shrink(Some((720, 900)), page), 0.5);
+        assert!(resized(None, Some((720, 900)), page));
+        // A few percent apart keeps the screencast; more restarts it.
+        assert!(!resized(Some((720, 900)), Some((760, 900)), page));
+        assert!(resized(Some((720, 900)), Some((820, 900)), page));
+        // Only the side that binds counts.
+        assert!(!resized(Some((720, 900)), Some((720, 600)), page));
+    }
+
+    #[test]
+    fn a_page_row_reads_its_title_else_its_host_else_its_address() {
+        let page = |url: &str, title: &str| BrowserPage {
+            id: "P".into(),
+            url: url.into(),
+            title: title.into(),
+        };
+        assert_eq!(
+            page_label(&page("https://example.com/a", "Example")),
+            "Example"
+        );
+        assert_eq!(
+            page_label(&page("https://example.com/a", " ")),
+            "example.com"
+        );
+        assert_eq!(page_label(&page("about:blank", "")), "about:blank");
+        assert_eq!(page_label(&page("", "")), "Browser");
     }
 
     #[test]
@@ -2671,7 +2785,7 @@ mod tests {
                 "coder".into(),
                 "Chrome".into(),
                 url,
-                page,
+                (page, false),
                 Shapes::default(),
                 cx,
             )
@@ -2715,107 +2829,5 @@ mod tests {
         let _ = window.update(&mut vcx, |_, window, _| window.remove_window());
         vcx.run_until_parked();
         let _ = server.join();
-    }
-
-    /// Close on a clean browser's pane, once its agent has replaced that
-    /// browser with another, stops neither: the pane says why.
-    #[gpui::test]
-    fn close_refuses_once_the_agent_has_replaced_the_browser_the_pane_shows(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::desktop::tests::{BrowserHarness, FakeReply};
-
-        // The roster records only that the agent has a browser open.
-        let mut roster = agent_interface_roster::Snapshot::default();
-        roster.details.insert(
-            "web.reader".into(),
-            agent_interface_roster::AgentDetails {
-                browser: Some(agent_interface_roster::AgentBrowserLink {
-                    session: "web_reader".into(),
-                    open: true,
-                    window: false,
-                }),
-                ..Default::default()
-            },
-        );
-        let (harness, mut vcx) = BrowserHarness::start(Some("clean-close"), true, roster, cx);
-        let server = harness.server.as_ref().unwrap();
-        let path = "/api/agents/web.reader/browser";
-        // The browser the agent opened since the pane showed the first.
-        let replacement = serde_json::json!({
-            "agent": "web.reader",
-            "session": "web_reader",
-            "open": true,
-            "started_at": "2026-12-06T10:14:00Z",
-            "devtools": "ws://127.0.0.1:9/devtools/browser/replacement",
-        });
-        server.route("GET", path, FakeReply::ok(&replacement));
-        server.route("DELETE", path, FakeReply::ok(&replacement));
-        let profile = server.profile_id().to_owned();
-        let key = clean_key(&profile, "web.reader");
-
-        harness
-            .window
-            .update(&mut vcx, |browser, window, cx| {
-                let pane = browser.layout.as_ref().unwrap().model().pane().unwrap();
-                let pane = pane.id.clone();
-                let shown = Watched {
-                    name: "web.reader".into(),
-                    endpoint: "ws://127.0.0.1:9/devtools/browser/first".into(),
-                    session: Some("web_reader".into()),
-                    target: None,
-                    clean: Some(Clean {
-                        profile,
-                        agent: "web.reader".into(),
-                        window: false,
-                        started_at: Some("2026-12-06T10:12:00Z".into()),
-                    }),
-                    ended: false,
-                };
-                browser.watch(key.clone(), shown, Some(&pane), window, cx);
-            })
-            .unwrap();
-        let shown = |vcx: &mut gpui::VisualTestContext| {
-            harness
-                .window
-                .read_with(vcx, |browser, cx| {
-                    let view = browser
-                        .browser_views
-                        .values()
-                        .find(|view| view.read(cx).agent == key)?;
-                    let clean = view.read(cx).clean.as_ref()?;
-                    Some((clean.closing, clean.failed.clone(), clean.ended))
-                })
-                .unwrap()
-        };
-        harness.wait_until(&mut vcx, |browser| !browser.browser_views.is_empty());
-        assert_eq!(shown(&mut vcx), Some((false, None, false)));
-
-        harness
-            .window
-            .update(&mut vcx, |browser, _, cx| {
-                browser.close_clean_browser(&key, cx)
-            })
-            .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while shown(&mut vcx).is_some_and(|(closing, ..)| closing) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the close never ended"
-            );
-            vcx.run_until_parked();
-            std::thread::yield_now();
-        }
-
-        assert!(
-            !server
-                .requests()
-                .iter()
-                .any(|request| request.method == "DELETE"),
-            "no browser is closed"
-        );
-        let why = "Its agent opened another browser since. Open that one to close it.";
-        assert_eq!(shown(&mut vcx), Some((false, Some(why.to_owned()), false)));
-        harness.close(&mut vcx);
     }
 }

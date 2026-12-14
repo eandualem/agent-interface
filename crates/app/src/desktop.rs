@@ -687,6 +687,16 @@ struct Browser {
     /// The agent-browser sessions running on this machine, read every two seconds.
     agent_browsers: Vec<crate::agent_browser::Session>,
     _agent_browsers: Option<Task<()>>,
+    /// The agents whose clean browser's rows the agents panel lists, whose
+    /// pages are read every two seconds while it does.
+    page_rows: Vec<String>,
+    /// The pages of those clean browsers as last read, by the key a pane
+    /// holds for each: none while the service does not list them.
+    browser_pages:
+        HashMap<String, Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>>,
+    /// Set while the pages are read, so reads never overlap.
+    pages_reading: bool,
+    _browser_pages: Option<Task<()>>,
     /// Saves the window's size once it stops changing.
     window_save: Option<Task<()>>,
     /// The window opens maximized, as it was left, once it is on screen.
