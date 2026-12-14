@@ -20,6 +20,9 @@ pub enum Error {
   #[cfg(all(gtk, feature = "x11"))]
   #[error(transparent)]
   XlibError(#[from] x11_dl::error::OpenError),
+  #[cfg(all(gtk, feature = "x11"))]
+  #[error("Couldn't cut the view: {0}")]
+  X11ShapeError(String),
   #[error("Failed to initialize the script")]
   InitScriptError,
   #[error("Bad RPC request: {0} ((1))")]

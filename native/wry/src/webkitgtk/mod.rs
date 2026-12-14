@@ -1093,7 +1093,10 @@ impl InnerWebView {
   }
 
   /// Cut `hole` out of a child view: shaping its X11 container clips the
-  /// page and its pointer input there.
+  /// page and its pointer input there. Fails when a hole is asked where
+  /// libXfixes, XFixes 2 or Shape 1.1 input shapes are missing, or the
+  /// server refuses the shape, so the caller does not take an uncut page for
+  /// a cut one.
   pub fn set_hole(&self, hole: Option<Rect>) -> Result<()> {
     #[cfg(feature = "x11")]
     if let Some(x11) = self.x11.as_ref().filter(|x11| x11.is_child) {
@@ -1107,8 +1110,37 @@ impl InnerWebView {
         static XFIXES: std::result::Result<&'static XFixes, x11_dl::error::OpenError> =
           XFixes::open().map(|xfixes| &*Box::leak(Box::new(xfixes)));
       }
-      let xfixes = XFIXES.with(Clone::clone)?;
       let display = x11.x11_display as *mut Display;
+      let gdk_display = gdk::Display::default().ok_or(Error::X11DisplayNotFound)?;
+      thread_local! {
+        // Asked once: the server's extensions do not change while it runs.
+        static SUPPORTED: std::cell::OnceCell<bool> = const { std::cell::OnceCell::new() };
+      }
+      let xfixes = XFIXES.with(Clone::clone).ok();
+      let supported = SUPPORTED.with(|supported| {
+        *supported.get_or_init(|| {
+          // Input shapes came with Shape 1.1, XFixesSetWindowShapeRegion
+          // with XFixes 2.
+          gdk_display.supports_input_shapes()
+            && xfixes.is_some_and(|xfixes| unsafe {
+              let (mut event, mut error, mut major, mut minor) = (0, 0, 0, 0);
+              (xfixes.XFixesQueryExtension)(display, &mut event, &mut error) != 0
+                && (xfixes.XFixesQueryVersion)(display, &mut major, &mut minor) != 0
+                && major >= 2
+            })
+        })
+      });
+      let (true, Some(xfixes)) = (supported, xfixes) else {
+        // Nothing was cut where nothing can be: no hole is already the case.
+        return match hole {
+          None => Ok(()),
+          Some(_) => Err(Error::X11ShapeError("XFixes 2 or input shapes are unavailable".into())),
+        };
+      };
+      let gdk_display: &X11Display = gdk_display.downcast_ref().ok_or(Error::X11DisplayNotFound)?;
+      // A trap of its own, so a refused shape is seen here: popping it
+      // waits for the server's answer.
+      gdk_display.error_trap_push();
       let region: XserverRegion = match hole {
         None => 0,
         Some(hole) => {
@@ -1137,7 +1169,10 @@ impl InnerWebView {
         if region != 0 {
           (xfixes.XFixesDestroyRegion)(display, region);
         }
-        (x11.xlib.XFlush)(display);
+      }
+      let code = gdk_display.error_trap_pop();
+      if code != 0 {
+        return Err(Error::X11ShapeError(format!("X error {code}")));
       }
     }
     #[cfg(not(feature = "x11"))]

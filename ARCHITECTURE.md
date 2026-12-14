@@ -1093,7 +1093,10 @@ not hidden: the panel's rectangle (both open, the one rectangle spanning
 them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
 Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
 bounding and input shape on Linux), so the rest of the page stays live and
-the panel shows and takes the pointer where it lies over the page. The
+the panel shows and takes the pointer where it lies over the page. On an X
+server without XFixes 2 or input shapes (Shape 1.1), or one that refuses the shape, `set_hole`
+fails and the page is hidden while the panel lies over it, as before pages
+were cut (`Surface::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
