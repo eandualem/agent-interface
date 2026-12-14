@@ -1543,13 +1543,18 @@ impl Pane {
                 }
                 let mut stale_policies = None;
                 // Done and Cancel settle the card of their own sign-in only.
-                let same_done =
-                    matches!(
-                        key.as_str(),
-                        "access-browser-done" | "access-browser-cancel-sign-in"
-                    ) && pane.browsing.pending_done.take().is_some_and(|id| {
-                        pane.browsing.done.as_ref().is_some_and(|d| d.sign_in == id)
-                    });
+                let done_id = matches!(
+                    key.as_str(),
+                    "access-browser-done" | "access-browser-cancel-sign-in"
+                )
+                .then(|| pane.browsing.pending_done.take())
+                .flatten();
+                let same_done = done_id.as_ref().is_some_and(|id| {
+                    pane.browsing
+                        .done
+                        .as_ref()
+                        .is_some_and(|d| &d.sign_in == id)
+                });
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
@@ -1569,6 +1574,19 @@ impl Pane {
                     Ok(Applied::Settled) => {
                         if same_done {
                             pane.browsing.done = None;
+                        }
+                        // Ended as Core confirmed, even if the next read fails.
+                        if key == "access-browser-cancel-sign-in"
+                            && let Some(detail) = &mut pane.browsing.detail
+                            && detail.sign_in.as_ref().map(|s| &s.id) == done_id.as_ref()
+                        {
+                            detail.sign_in = None;
+                        }
+                        if let Some(id) = key.strip_prefix("access-request-decline-")
+                            && let Some(requests) =
+                                pane.model.as_mut().and_then(|m| m.requests.as_mut())
+                        {
+                            requests.retain(|r| r.id != id);
                         }
                         None
                     }

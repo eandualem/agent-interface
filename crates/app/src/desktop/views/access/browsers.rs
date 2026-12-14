@@ -878,6 +878,9 @@ impl Pane {
 
     /// Cancel the sign-in `id`, which gives nobody its site.
     pub(super) fn cancel_sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
         self.browsing.pending_done = Some(id.to_owned());
         self.send(
             "access-browser-cancel-sign-in".into(),

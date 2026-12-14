@@ -191,6 +191,10 @@ impl Pane {
                     &sign_in.host,
                     ui::switch("access-sign-in-all-agents", allow_all).on_click(cx.listener(
                         move |pane, _, _, cx| {
+                            // As sent, while Done is on its way.
+                            if pane.browsing.pending_done.as_ref() == Some(&id) {
+                                return;
+                            }
                             let done = pane.browsing.done_for(&id);
                             done.allow_all = Some(!allow_all);
                             done.error = None;
@@ -247,7 +251,7 @@ impl Pane {
         let browser = &detail.browser;
         let fresh = self.browsing.detail_fresh;
         let mut lines = div().flex().flex_col().gap(px(t.space.s4));
-        for (at, site) in detail.sites.iter().enumerate() {
+        for site in &detail.sites {
             let id = browser.id.clone();
             let removed = Site {
                 agents: Vec::new(),
@@ -258,11 +262,14 @@ impl Pane {
             let remove = (!nobody && fresh).then(|| {
                 self.busy(
                     "access-browser-site",
-                    ui::text_action(format!("access-site-remove-{at}"), "Remove access")
-                        .text_color(c.attention_text)
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.set_site(&id, removed.clone(), drawn, cx)
-                        })),
+                    ui::text_action(
+                        format!("access-site-remove-{}-{drawn}", site.host),
+                        "Remove access",
+                    )
+                    .text_color(c.attention_text)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.set_site(&id, removed.clone(), drawn, cx)
+                    })),
                 )
             });
             lines = lines.child(
@@ -300,7 +307,7 @@ impl Pane {
                             ..site.clone()
                         };
                         let switch = ui::switch(
-                            SharedString::from(format!("access-site-all-{at}")),
+                            SharedString::from(format!("access-site-all-{}-{drawn}", site.host)),
                             site.allow_all_agents,
                         );
                         let switch = if fresh {
@@ -342,7 +349,7 @@ impl Pane {
             .items
             .iter()
             .any(|b| b.is_default && self.on_this_machine(Some(&b.machine)));
-        if made || !model.browsers_read || model.requests.is_none() {
+        if made || !model.browsers_read || model.requests.is_none() || self.browsing.new.is_some() {
             return None;
         }
         Some(
@@ -513,6 +520,9 @@ impl Pane {
         };
         match pick {
             Pick::Done(id) => {
+                if self.browsing.pending_done.as_ref() == Some(id) {
+                    return;
+                }
                 let done = self.browsing.done_for(id);
                 done.agents = with(&done.agents);
                 done.error = None;
