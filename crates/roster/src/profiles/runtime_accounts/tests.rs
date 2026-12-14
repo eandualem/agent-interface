@@ -314,12 +314,13 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
         c.remove_account("m1", "a", 42, "rq"),
         Err(Failure::Connection(Error::Refused(502)))
     );
-    // Only 204 confirms a removal; another success is an unknown outcome.
-    let (c, _server) = served(vec![(202, json!({}))]);
-    assert_eq!(
-        c.remove_account("m1", "a", 42, "rq"),
-        Err(Failure::Connection(Error::Invalid))
-    );
+    // Only 204 confirms a removal, a cancel or a dismissal; another
+    // success is an unknown outcome.
+    let (c, _server) = served(vec![(202, json!({})), (200, json!({})), (202, json!({}))]);
+    let unknown = Err(Failure::Connection(Error::Invalid));
+    assert_eq!(c.remove_account("m1", "a", 42, "rq"), unknown);
+    assert_eq!(c.cancel_account_sign_in("m1", "s1"), unknown);
+    assert_eq!(c.dismiss_capture("m1", "c1", 42, "rq"), unknown);
     assert_eq!(
         c.check_account("m1", ""),
         Err(Failure::Connection(Error::Invalid))

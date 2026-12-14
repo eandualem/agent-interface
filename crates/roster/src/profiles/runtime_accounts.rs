@@ -700,11 +700,7 @@ impl Connection {
     ) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
-        // Only 204 says it is gone; any other success leaves it unknown.
-        match self.account_send("DELETE", &path, None, Some(request_id))? {
-            response if response.status == 204 => Ok(()),
-            _ => Err(Error::Invalid.into()),
-        }
+        self.account_delete(&path, Some(request_id))
     }
 
     /// Turn on restarting the account `id`'s followers on `target` when it
@@ -764,7 +760,7 @@ impl Connection {
     /// I/O worker.
     pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
-        self.account_send("DELETE", &path, None, None).map(drop)
+        self.account_delete(&path, None)
     }
 
     /// Keep the login `id` made in an agent's terminal as an account named
@@ -798,8 +794,7 @@ impl Connection {
     ) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/captures/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
-        self.account_send("DELETE", &path, None, Some(request_id))
-            .map(drop)
+        self.account_delete(&path, Some(request_id))
     }
 
     /// In the move `id`, keep the agent registered as `registration_id`
@@ -853,6 +848,15 @@ impl Connection {
     ) -> Result<T, Failure> {
         let response = self.account_send(method, path, body, request_id)?;
         decode(&response.body)
+    }
+
+    /// A DELETE, done only on Core's 204: any other success leaves the
+    /// outcome unknown.
+    fn account_delete(&self, path: &str, request_id: Option<&str>) -> Result<(), Failure> {
+        match self.account_send("DELETE", path, None, request_id)? {
+            response if response.status == 204 => Ok(()),
+            _ => Err(Error::Invalid.into()),
+        }
     }
 
     fn account_send(

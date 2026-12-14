@@ -44,11 +44,15 @@ impl Render for Pane {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
             (None, Some(error)) => Some(format!("{error} Showing the last accounts read.")),
-            (None, None) if self.stale() => Some(
-                "Agent Interface Core has newer accounts than this read. Changes wait until \
-                 they arrive."
-                    .into(),
-            ),
+            (notice, None) if self.stale() => {
+                let stale = "Agent Interface Core has newer accounts than this read. Changes \
+                             wait until they arrive.";
+                Some(
+                    notice
+                        .as_ref()
+                        .map_or_else(|| stale.to_owned(), |notice| format!("{notice} {stale}")),
+                )
+            }
             (notice, None) => notice.clone(),
         };
         let body = match (&self.snapshot, self.tab) {
