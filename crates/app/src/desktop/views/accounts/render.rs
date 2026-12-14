@@ -5,7 +5,7 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, Binding, Coverage, Pool, QuotaState, Snapshot,
+    Account, Binding, Coverage, Pool, QuotaState, Selection, Snapshot,
 };
 use gpui::{
     AnyElement, Context, Div, IntoElement, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -726,15 +726,20 @@ impl Pane {
         } else {
             cell.opacity(c.pane_dim)
         };
-        let restart = Change::Restart {
-            registration_id: binding.registration_id.clone(),
-            runtime: binding.runtime.clone(),
-            agent: binding.agent.clone(),
-            binding: binding.binding,
-            mode: binding.mode.clone(),
-            effective_account_id: binding.effective_account_id.clone(),
-            next_account_id: binding.next_account_id.clone(),
-        };
+        let restart = binding
+            .next_account_id
+            .clone()
+            .filter(|_| super::restartable(snapshot, binding))
+            .map(|next_account_id| Change::Restart {
+                agent: binding.agent.clone(),
+                selection: Selection {
+                    registration_id: binding.registration_id.clone(),
+                    runtime: binding.runtime.clone(),
+                    mode: binding.mode.clone(),
+                    next_account_id,
+                },
+            });
+        let restarting = self.restarts.contains_key(&key);
         let moves = pending.then(|| {
             ui::text(
                 div()
@@ -747,9 +752,17 @@ impl Pane {
             )
             .child(div().min_w_0().truncate().child(follows.words()))
             .when(self.narrow, |el| el.flex_col().items_start())
-            .when(
-                self.writable() && super::restartable(snapshot, binding),
-                |el| {
+            .when(restarting, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(c.muted)
+                        .child("Restarting…"),
+                )
+            })
+            .when_some(
+                restart.filter(|_| !restarting && self.writable()),
+                |el, restart| {
                     el.child(
                         ui::link(div().id(SharedString::from(format!(
                             "agent-restart-{}",

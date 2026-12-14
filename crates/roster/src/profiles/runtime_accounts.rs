@@ -537,6 +537,59 @@ pub enum Start {
     },
 }
 
+/// The binding a restart onto another account was drawn up against. Core
+/// restarts the agent only while it still holds, and otherwise refuses
+/// with `409 stale_selection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Selection {
+    /// The agent's registration.
+    #[serde(rename = "expected_registration_id")]
+    pub registration_id: String,
+    /// Its CLI.
+    #[serde(rename = "expected_runtime")]
+    pub runtime: String,
+    /// Its launch mode.
+    #[serde(rename = "expected_mode")]
+    pub mode: String,
+    /// The account it starts on next.
+    #[serde(rename = "expected_next_account_id")]
+    pub next_account_id: String,
+}
+
+/// How many of an agent's latest restarts are read to find one: Core's
+/// most, so a later restart asked for meanwhile does not hide it.
+const RESTARTS_READ: u8 = 50;
+
+/// Where a restart stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartStatus {
+    /// Under way.
+    Pending,
+    /// Carried out.
+    Completed,
+    /// Ended without being carried out.
+    Failed,
+}
+
+/// A restart as an agent's restart history shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Restarted {
+    /// Where it stands.
+    pub status: RestartStatus,
+    /// How it ended.
+    #[serde(default)]
+    pub result: RestartResult,
+}
+
+/// How a restart ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct RestartResult {
+    /// Why it failed, written for the person.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// The revisions a change moved the machine's accounts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Written {
@@ -795,6 +848,49 @@ impl Connection {
         let path = accounts_path(machine, &format!("/captures/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
         self.account_delete(&path, Some(request_id))
+    }
+
+    /// Restart `agent` fresh on its next account, as `selection` shows it,
+    /// and return the restart's ID. Only for a CLI whose agents run on
+    /// Core's accounts in the agent's mode: a Core without managed accounts
+    /// refuses the selection. Runs on an I/O worker.
+    pub fn restart_on_account(&self, agent: &str, selection: &Selection) -> Result<i64, Failure> {
+        #[derive(Deserialize)]
+        struct Asked {
+            id: i64,
+        }
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let mut body = serde_json::to_value(selection).map_err(|_| Error::Invalid)?;
+        // A CLI session can't move to another account: never resumed.
+        body["resume"] = false.into();
+        body["start"] = true.into();
+        let path = format!("/api/agents/{agent}/restart");
+        self.account_write::<Asked>("POST", &path, Some(body), None)
+            .map(|asked| asked.id)
+    }
+
+    /// Where `agent`'s restart `id` stands, read from its latest restarts;
+    /// `None` once it is no longer among them. Runs on an I/O worker.
+    pub fn agent_restart(&self, agent: &str, id: i64) -> Result<Option<Restarted>, Failure> {
+        #[derive(Deserialize)]
+        struct Item {
+            id: i64,
+            #[serde(flatten)]
+            restarted: Restarted,
+        }
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!("/api/agents/{agent}/restarts?limit={RESTARTS_READ}");
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        let items: Vec<Item> = decode(&response.body)?;
+        Ok(items
+            .into_iter()
+            .find(|item| item.id == id)
+            .map(|item| item.restarted))
     }
 
     /// In the move `id`, keep the agent registered as `registration_id`

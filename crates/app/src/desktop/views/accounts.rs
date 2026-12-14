@@ -7,12 +7,12 @@
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, Changed, Failure, Refusal, Snapshot, Written,
+        Account, Binding, Changed, Failure, RestartStatus, Restarted, Selection, Snapshot, Written,
     },
 };
 use futures::StreamExt as _;
 use gpui::{Context, EventEmitter, Task};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 mod render;
 #[cfg(test)]
@@ -72,16 +72,11 @@ enum Change {
         runtime: String,
         account: Option<String>,
     },
-    /// Restart the agent now, so it starts on its next account: the
-    /// binding as shown, rechecked with Core before the restart.
+    /// Restart the agent now, so it starts on its next account; Core
+    /// restarts it only while its binding is still the one shown.
     Restart {
-        registration_id: String,
-        runtime: String,
         agent: String,
-        binding: BindingKind,
-        mode: String,
-        effective_account_id: Option<String>,
-        next_account_id: Option<String>,
+        selection: Selection,
     },
 }
 
@@ -142,6 +137,9 @@ pub(in crate::desktop) struct Pane {
     notice: Option<String>,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
+    /// Restarts Core took, by registration and CLI, with the agent and the
+    /// restart's ID: held, with no second Restart now, until it ends.
+    restarts: HashMap<(String, String), (String, i64)>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
     /// The configuration revision of the snapshot last drawn, which every
@@ -195,6 +193,7 @@ impl Pane {
             awaiting: None,
             notice: None,
             removing: None,
+            restarts: HashMap::new(),
             narrow: false,
             _poll: None,
             _stream: None,
@@ -280,13 +279,28 @@ impl Pane {
         let machine = self.machine();
         self.reading = true;
         let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.runtime_accounts(&machine, None) });
+        let held: Vec<_> = self
+            .restarts
+            .iter()
+            .map(|(key, (agent, id))| (key.clone(), agent.clone(), *id))
+            .collect();
+        let read = cx.background_executor().spawn(async move {
+            let restarts: Vec<_> = held
+                .into_iter()
+                .map(|(key, agent, id)| {
+                    let restarted = connection.agent_restart(&agent, id);
+                    (key, agent, restarted)
+                })
+                .collect();
+            (connection.runtime_accounts(&machine, None), restarts)
+        });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
                 pane.reading = false;
+                for (key, agent, restarted) in restarts {
+                    pane.follow_restart(key, &agent, restarted);
+                }
                 let behind = pane.apply(read);
                 cx.notify();
                 if std::mem::take(&mut pane.again) {
@@ -350,6 +364,33 @@ impl Pane {
         }
     }
 
+    /// Let go of a held restart once it ended, saying why one failed. One
+    /// that can't be read is held on.
+    fn follow_restart(
+        &mut self,
+        key: (String, String),
+        agent: &str,
+        restarted: Result<Option<Restarted>, Failure>,
+    ) {
+        match restarted {
+            Ok(Some(Restarted {
+                status: RestartStatus::Pending,
+                ..
+            }))
+            | Err(_) => {}
+            Ok(Some(Restarted {
+                status: RestartStatus::Failed,
+                result,
+            })) => {
+                self.restarts.remove(&key);
+                self.notice = Some(words::restart_failed(agent, result.reason.as_deref()));
+            }
+            Ok(_) => {
+                self.restarts.remove(&key);
+            }
+        }
+    }
+
     /// Keep the shown account while it exists, else show the first.
     fn keep_selection(&mut self) {
         let Some(snapshot) = &self.snapshot else {
@@ -398,7 +439,6 @@ impl Pane {
         }
         let machine = self.machine();
         let expected = self.drawn;
-        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
         self.sending = Some(change.clone());
         self.notice = None;
         self.menu = None;
@@ -411,17 +451,17 @@ impl Pane {
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
-                    .map(|written| Some(Awaiting::Written(written))),
+                    .map(|written| (Some(Awaiting::Written(written)), None)),
                 Change::LowPolicy {
                     account,
                     enabled,
                     target,
                 } => connection
                     .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
-                    .map(|written| Some(Awaiting::Written(written))),
+                    .map(|written| (Some(Awaiting::Written(written)), None)),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)
-                    .map(|()| Some(Awaiting::Removal { account, expected })),
+                    .map(|()| (Some(Awaiting::Removal { account, expected }), None)),
                 Change::Pin {
                     registration_id,
                     runtime,
@@ -435,43 +475,12 @@ impl Pane {
                         expected,
                         id,
                     )
-                    .map(|written| Some(Awaiting::Written(written))),
-                Change::Restart {
-                    registration_id,
-                    runtime,
-                    agent,
-                    binding: kind,
-                    mode,
-                    effective_account_id,
-                    next_account_id,
-                } => {
-                    // The restart names the agent alone: it goes ahead only
-                    // while Core still has the agent and the account shown.
-                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
-                        return Err(refused(
-                            "That agent couldn't be checked with Agent Interface Core, so it \
-                             wasn't restarted. Try again.",
-                        ));
-                    };
-                    // A read older than the one shown proves nothing.
-                    let same = now.revision >= shown
-                        && now.agents.iter().any(|binding| {
-                            binding.registration_id == registration_id
-                                && binding.runtime == runtime
-                                && binding.agent == agent
-                                && binding.binding == kind
-                                && binding.mode == mode
-                                && binding.effective_account_id == effective_account_id
-                                && binding.next_account_id == next_account_id
-                                && binding.pending_until_restart
-                                && restartable(&now, binding)
-                        });
-                    if !same {
-                        return Err(refused("That agent changed; check it and try again."));
-                    }
-                    // A fresh start: a CLI session can't move to another
-                    // account, so its conversation is not resumed.
-                    restarted(connection.restart_agent(&agent, false)).map(|()| None)
+                    .map(|written| (Some(Awaiting::Written(written)), None)),
+                Change::Restart { agent, selection } => {
+                    connection.restart_on_account(&agent, &selection).map(|id| {
+                        let key = (selection.registration_id, selection.runtime);
+                        (None, Some((key, (agent, id))))
+                    })
                 }
             }
         });
@@ -480,7 +489,10 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
                 match sent {
-                    Ok(awaiting) => {
+                    Ok((awaiting, restart)) => {
+                        if let Some((key, held)) = restart {
+                            pane.restarts.insert(key, held);
+                        }
                         if let Some(Awaiting::Written(written)) = &awaiting {
                             pane.wanted = pane.wanted.max(written.revision);
                         }
@@ -539,24 +551,6 @@ pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
             && pool.capabilities.managed_modes.contains(&binding.mode)
             && next.is_some_and(|next| pool.items.iter().any(|account| account.id == next))
     })
-}
-
-/// A refusal of the app's own, in its words.
-fn refused(message: impl Into<String>) -> Failure {
-    Failure::Refused(Box::new(Refusal {
-        message: message.into(),
-        ..Default::default()
-    }))
-}
-
-/// A restart's outcome as a change's.
-fn restarted(outcome: agent_interface_roster::lifecycle::ActionOutcome) -> Result<(), Failure> {
-    use agent_interface_roster::lifecycle::ActionOutcome;
-    match outcome {
-        ActionOutcome::Refused(message) => Err(refused(message)),
-        ActionOutcome::Unknown => Err(Failure::Connection(Error::Unavailable)),
-        _ => Ok(()),
-    }
 }
 
 impl Stream {

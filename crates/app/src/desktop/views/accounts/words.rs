@@ -505,3 +505,12 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
         Failure::Connection(_) => "Agent Interface Core didn't make that change.".into(),
     }
 }
+
+/// What the pane says when a restart Core took ended without starting the
+/// agent on its next account.
+pub(super) fn restart_failed(agent: &str, reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("{agent} wasn't restarted: {reason}"),
+        None => format!("{agent} wasn't restarted."),
+    }
+}

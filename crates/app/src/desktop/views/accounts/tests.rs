@@ -369,38 +369,97 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable());
 
-    // Restart now rechecks with Core first: an account shown that is no
-    // longer the agent's next one restarts nothing.
+    // Restart now names the binding shown; Core refuses it once that moved,
+    // in its own words, and the restart is not sent again without them.
     let restart = "/api/agents/editor/restart";
-    harness
-        .core
-        .route("POST", restart, FakeReply::ok(serde_json::json!({})));
+    harness.core.route(
+        "POST",
+        restart,
+        FakeReply::json(
+            409,
+            serde_json::json!({"detail": {
+                "reason": "stale_selection",
+                "message": "editor now starts on another account."
+            }}),
+        ),
+    );
     let since = harness.core.requests().len();
-    let restart_on = |next: &str| super::Change::Restart {
-        registration_id: "r2".into(),
-        runtime: "codex".into(),
+    let restart_editor = super::Change::Restart {
         agent: "editor".into(),
-        binding: agent_interface_roster::profiles::runtime_accounts::BindingKind::Managed,
-        mode: "unsandboxed".into(),
-        effective_account_id: Some("b".into()),
-        next_account_id: Some(next.into()),
+        selection: agent_interface_roster::profiles::runtime_accounts::Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
     };
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("b"), cx)));
+    let key = ("r2".to_owned(), "codex".to_owned());
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    let posted = harness.drive_until_request(since, "POST", restart);
+    assert_eq!(
+        posted.json(),
+        serde_json::json!({
+            "expected_registration_id": "r2",
+            "expected_runtime": "codex",
+            "expected_mode": "unsandboxed",
+            "expected_next_account_id": "a",
+            "resume": false,
+            "start": true
+        })
+    );
     harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
     assert_eq!(
         harness
             .read(|_, cx| accounts.read(cx).notice.clone())
             .as_deref(),
-        Some("That agent changed; check it and try again.")
+        Some("editor now starts on another account.")
     );
-    assert!(
-        !harness.core.requests()[since..]
+    assert!(!harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    assert_eq!(
+        harness.core.requests()[since..]
             .iter()
-            .any(|request| request.path == restart)
+            .filter(|request| request.path == restart)
+            .count(),
+        1
+    );
+
+    // A restart Core took is held, with no second Restart now, until Core
+    // says it ended; a failed one says why.
+    let history = "/api/agents/editor/restarts?limit=50";
+    harness
+        .core
+        .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([{"id": 7, "status": "pending", "result": {}}])),
     );
     harness.wait_until(|_, cx| accounts.read(cx).writable());
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("a"), cx)));
-    let posted = harness.drive_until_request(since, "POST", restart);
-    assert_eq!(posted.json()["resume"], false);
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).restarts.get(&key) == Some(&("editor".into(), 7)));
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.drive_until_request(since, "GET", history);
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    assert!(harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([
+            {"id": 8, "status": "pending", "result": {}},
+            {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+        ])),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| !accounts.read(cx).restarts.contains_key(&key));
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some("editor wasn't restarted: Its machine went offline.")
+    );
     harness.finish();
 }
