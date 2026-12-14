@@ -105,8 +105,10 @@ fn what_is_not_known_stays_unknown() {
     assert!(unsupported.items.is_empty());
 
     // Missing capabilities can't be used, and later values read as unknown.
-    let pool: Pool = serde_json::from_value(json!({"runtime": "opencode"})).unwrap();
+    let pool: Pool = serde_json::from_value(json!({"runtime": "opencode", "items": []})).unwrap();
     assert_eq!(pool.capabilities, Capabilities::default());
+    // A pool without its accounts is not read as one with none.
+    assert!(serde_json::from_value::<Pool>(json!({"runtime": "opencode"})).is_err());
     let host: Binding = read("agent-host-binding");
     assert_eq!(
         (host.binding, host.effective_account_id),

@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Quota, QuotaState, Snapshot,
+    Binding, BindingKind, Quota, QuotaState, Snapshot, Trigger,
 };
 use chrono::{TimeZone, Utc};
 
@@ -38,6 +38,9 @@ fn resets_read_as_a_countdown_for_the_session_and_a_date_for_the_week() {
     let quota = &snapshot.account("a").unwrap().quota;
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 20, 0).unwrap();
     assert_eq!(words::session_reset(quota, now), "resets in 1 h 40 min");
+    // A reset already past is an old reading: it says nothing.
+    let later = now + chrono::Duration::hours(3);
+    assert_eq!(words::session_reset(quota, later), "");
     assert_eq!(words::week_reset(quota), "resets Mon 21 Dec, 00:00 UTC");
 }
 
@@ -217,6 +220,11 @@ fn core_reason_codes_read_as_words() {
         policy.meta,
         "Codex agents can't restart on another account by themselves yet."
     );
+    assert_eq!(policy.switch, None);
+    // A trigger this version doesn't know is never offered to turn on.
+    snapshot.runtimes[0].capabilities.auto_restart = true;
+    snapshot.runtimes[0].items[0].low_policy.trigger_mode = Some(Trigger::Unknown);
+    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
     assert_eq!(policy.switch, None);
 }
 

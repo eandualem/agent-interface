@@ -5,7 +5,7 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, Binding, Coverage, Pool, Snapshot,
+    Account, Binding, Coverage, Pool, QuotaState, Snapshot,
 };
 use gpui::{
     AnyElement, Context, Div, IntoElement, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -233,7 +233,10 @@ impl Pane {
         let id = account.id.clone();
         let glyph = if words::needs_attention(&account.quota) {
             attention_glyph().into_any_element()
-        } else if left.fraction.is_some() {
+        } else if left.fraction.is_some()
+            && account.quota.fresh
+            && account.quota.state == QuotaState::Healthy
+        {
             ui::icon("circle-check", t.size.icon, c.ok).into_any_element()
         } else {
             div()

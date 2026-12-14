@@ -32,8 +32,8 @@ pub struct Snapshot {
     /// Moves on with every change of the owner's choices, which each change
     /// names as its `expected_revision`.
     pub config_revision: u64,
-    /// Each CLI's accounts.
-    #[serde(default)]
+    /// Each CLI's accounts; required, since a missing list would read as
+    /// accounts removed.
     pub runtimes: Vec<Pool>,
     /// Which account each agent uses now and next.
     #[serde(default)]
@@ -74,8 +74,7 @@ pub struct Pool {
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
-    /// Its accounts.
-    #[serde(default)]
+    /// Its accounts; required, like `runtimes`.
     pub items: Vec<Account>,
 }
 

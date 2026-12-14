@@ -110,12 +110,16 @@ fn parse(at: &str) -> Option<DateTime<Utc>> {
 }
 
 /// When the session's window resets, from `now`: "resets in 1 h 40 min",
-/// or nothing when not known.
+/// or nothing when not known or already past.
 pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
     let Some(at) = quota.session_resets_at.as_deref().and_then(parse) else {
         return String::new();
     };
-    let minutes = (at - now).num_minutes().max(0);
+    // A reset already past is an old reading, not one about to happen.
+    if at < now {
+        return String::new();
+    }
+    let minutes = (at - now).num_minutes();
     match (minutes / 60, minutes % 60) {
         (0, 0) => "resets now".into(),
         (0, m) => format!("resets in {m} min"),
@@ -197,7 +201,13 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
     // A move from it that went wrong says so, whatever can be set up now.
     let troubled = troubled_move(account, snapshot);
     let target = policy.target_account_id.as_deref();
-    let Some(target) = target.filter(|_| restarts && policy.available && others > 0) else {
+    // Only a trigger this version can describe is offered.
+    let known = matches!(
+        policy.trigger_mode,
+        Some(Trigger::Threshold | Trigger::OnLimit)
+    );
+    let Some(target) = target.filter(|_| known && restarts && policy.available && others > 0)
+    else {
         let meta = if let Some(troubled) = troubled {
             troubled
         } else if !restarts {
