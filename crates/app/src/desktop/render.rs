@@ -1106,6 +1106,7 @@ impl Render for Browser {
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
+        let moved = self.moved_notice(cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1541,6 +1542,7 @@ impl Render for Browser {
                             .flex_col()
                             .child(content)
                             .child(status)
+                            .children(moved)
                             .children(quick),
                     ),
             )

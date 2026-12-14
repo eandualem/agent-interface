@@ -798,3 +798,86 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     assert!(harness.visual.debug_bounds("pin-add-account").is_none());
     harness.finish();
 }
+
+#[test]
+fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
+    use super::low::low_card;
+    use agent_interface_roster::profiles::runtime_accounts::{Phase, TransitionState};
+    let mut snapshot = snapshot();
+    let card = low_card(&snapshot, "r1", "codex").unwrap();
+    assert_eq!(
+        (
+            card.transition.as_str(),
+            card.title.as_str(),
+            card.body.as_str()
+        ),
+        (
+            "t1",
+            "Restarting on Work Max",
+            "Personal has 9% left this week. It is saving its place first."
+        )
+    );
+    // Another agent, another CLI, or a move past saving: no card.
+    assert_eq!(low_card(&snapshot, "r2", "codex"), None);
+    assert_eq!(low_card(&snapshot, "r1", "claude"), None);
+    snapshot.transitions[0].agents[0].phase = Phase::Restarting;
+    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
+    snapshot.transitions[0].agents[0].phase = Phase::Notified;
+    snapshot.transitions[0].state = TransitionState::Kept;
+    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
+    // A session that ran low, then one the provider stopped with no figure.
+    snapshot.transitions[0].state = TransitionState::Handoff;
+    snapshot.transitions[0].window = Some("session".into());
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal has 66% left this session.")
+    );
+    let quota = &mut snapshot.runtimes[0].items[0].quota;
+    (quota.state, quota.session_used_pct) = (QuotaState::Limited, None);
+    snapshot.transitions[0].reason =
+        agent_interface_roster::profiles::runtime_accounts::Reason::Blocked;
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal's provider stopped work on it.")
+    );
+}
+
+#[test]
+fn the_notice_follows_a_move_seen_under_way_that_restarted_agents() {
+    use super::low::moved;
+    use agent_interface_roster::profiles::runtime_accounts::TransitionState;
+    let before = snapshot();
+    let mut after = before.clone();
+    after.transitions[0].state = TransitionState::Covering;
+    after.transitions[0].restarted_count = 2;
+    let notice = moved(&before, &after).unwrap();
+    assert_eq!(
+        (
+            notice.to_account_id.as_str(),
+            notice.title.as_str(),
+            notice.body.as_str()
+        ),
+        (
+            "b",
+            "2 agents restarted on Work Max",
+            "Personal has 9% left this week. It resets Mon 21 Dec, 00:00 UTC."
+        )
+    );
+    after.transitions[0].restarted_count = 1;
+    assert_eq!(
+        moved(&before, &after).unwrap().title,
+        "1 agent restarted on Work Max"
+    );
+    // None restarted, or a move never seen under way: nothing to say.
+    after.transitions[0].restarted_count = 0;
+    assert_eq!(moved(&before, &after), None);
+    after.transitions[0].restarted_count = 1;
+    assert_eq!(moved(&after, &after), None);
+    let mut unseen = before.clone();
+    unseen.transitions.clear();
+    assert_eq!(moved(&unseen, &after), None);
+}

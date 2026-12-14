@@ -473,6 +473,14 @@ A dot beside **Usage** in the status row means something there needs
 you, such as an account that is signed out or running low with nothing
 to cover it; it clears once that is dealt with, not when you open Usage.
 
+When an account runs low and Agent Interface Core moves the agents that
+follow it to another account, each of those agents on this machine shows a
+card over its pane while it saves its place: **Restart now** restarts it on
+the other account without waiting, and **Keep it here** leaves it on the
+low account. Agents pinned to an account stay where they are. Once agents
+have restarted, a notice at the top right says how many moved and where,
+and **See usage** opens Usage with that account.
+
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no

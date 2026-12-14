@@ -132,13 +132,13 @@ pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
 /// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or nothing when
 /// not known.
 pub(super) fn week_reset(quota: &Quota) -> String {
-    quota
-        .week_resets_at
-        .as_deref()
-        .and_then(parse)
-        .map_or_else(String::new, |at| {
-            format!("resets {}", at.format("%a %-d %b, %H:%M UTC"))
-        })
+    reset_at(quota.week_resets_at.as_deref()).map_or_else(String::new, |at| format!("resets {at}"))
+}
+
+/// The RFC 3339 time `at` as a reset says it: "Wed 16 Dec, 16:00 UTC".
+pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
+    at.and_then(parse)
+        .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
 /// The short tag on an account's row.

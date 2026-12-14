@@ -1,0 +1,286 @@
+//! The running-low card over an agent's pane and the notice once agents
+//! moved to another account, both from the accounts the status row reads.
+use super::{Answer, Browser, Quick};
+use crate::desktop::{
+    components as ui,
+    design::{colors, tokens},
+    views::{
+        self,
+        running_low::{LowCard, Moved},
+    },
+};
+use agent_interface_roster::profiles::runtime_accounts::Phase;
+use gpui::{
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+
+impl Browser {
+    /// The running-low card over the pane of the agent registered as
+    /// `registration_id`, running `runtime`, with where the owner's answer
+    /// stands.
+    pub(in crate::desktop) fn low_card(
+        &self,
+        registration_id: &str,
+        runtime: &str,
+    ) -> Option<LowCard> {
+        let snapshot = self.accounts_read()?;
+        let mut card = views::running_low::low_card(&snapshot, registration_id, runtime)?;
+        let counts = self.quick.counts.as_ref()?;
+        let key = (card.transition.clone(), card.registration_id.clone());
+        match counts.answers.get(&key) {
+            Some(Answer::Sending) => card.busy = true,
+            Some(Answer::Taken(revision)) => card.busy = snapshot.revision < *revision,
+            Some(Answer::Failed(why)) => card.error = Some(why.clone()),
+            None => {}
+        }
+        Some(card)
+    }
+
+    /// Restart the card's agent on the target now, or keep it where it is,
+    /// against the owner's choices as last read. Core's refusal is said on
+    /// the card and never sent again; the accounts are read again either
+    /// way.
+    pub(in crate::desktop) fn answer_low(
+        &mut self,
+        card: &LowCard,
+        restart_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.accounts_read() else {
+            return;
+        };
+        let Some(counts) = &mut self.quick.counts else {
+            return;
+        };
+        let key = (card.transition.clone(), card.registration_id.clone());
+        if matches!(counts.answers.get(&key), Some(Answer::Sending)) {
+            return;
+        }
+        counts.answers.insert(key.clone(), Answer::Sending);
+        let (connection, owner) = (counts.connection.clone(), counts.owner.clone());
+        let (machine, expected) = (snapshot.machine.clone(), snapshot.config_revision);
+        let request = uuid::Uuid::now_v7().simple().to_string();
+        cx.notify();
+        cx.spawn(async move |browser, cx| {
+            let (id, registration_id) = key.clone();
+            let answered = cx
+                .background_executor()
+                .spawn(async move {
+                    connection.answer_transition(
+                        &machine,
+                        &id,
+                        &registration_id,
+                        restart_now,
+                        expected,
+                        &request,
+                    )
+                })
+                .await;
+            let _ = browser.update(cx, |browser, cx| {
+                let Some(counts) = browser
+                    .quick
+                    .counts
+                    .as_mut()
+                    .filter(|counts| counts.owner == owner)
+                else {
+                    return;
+                };
+                let answer = match answered {
+                    Ok(written) => Answer::Taken(written.revision),
+                    Err(failure) => Answer::Failed(views::running_low::answer_failed(failure)),
+                };
+                counts.answers.insert(key, answer);
+                let _ = counts.accounts_wake.unbounded_send(());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Forget answers to cards the latest read no longer shows, keeping
+    /// those still on their way.
+    pub(super) fn forget_answers(&mut self) {
+        let Some(snapshot) = self.accounts_read() else {
+            return;
+        };
+        let Some(counts) = &mut self.quick.counts else {
+            return;
+        };
+        counts.answers.retain(|(id, registration_id), answer| {
+            matches!(answer, Answer::Sending)
+                || snapshot.transitions.iter().any(|transition| {
+                    transition.id == *id
+                        && transition.agents.iter().any(|moved| {
+                            moved.registration_id == *registration_id
+                                && matches!(moved.phase, Phase::Notified | Phase::Saving)
+                        })
+                })
+        });
+    }
+
+    /// The notice that agents restarted on another account, until
+    /// dismissed.
+    pub(in crate::desktop) fn moved(&self) -> Option<Moved> {
+        self.quick.counts.as_ref()?.moved.borrow().clone()
+    }
+
+    fn dismiss_moved(&mut self, cx: &mut Context<Self>) {
+        if let Some(counts) = &self.quick.counts
+            && counts.moved.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Open Usage on its Accounts tab with the account agents moved to.
+    fn see_usage(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_moved(cx);
+        self.open_quick(Quick::Usage, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| pane.show_account(account, cx));
+        }
+    }
+
+    /// The card drawn over the agent's pane, `top` below the pane's edge.
+    pub(in crate::desktop) fn low_card_element(
+        leaf: &str,
+        card: LowCard,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let button = |name: &str, label: &'static str, kind, restart_now: bool| {
+            let card = card.clone();
+            ui::button(format!("low-{name}-{leaf}"), label, kind)
+                .debug_selector(move || format!("low-{name}"))
+                .when(card.busy, |el| el.opacity(0.5).cursor_default())
+                .when(!card.busy, |el| {
+                    el.on_click(cx.listener(move |browser, _, _, cx| {
+                        browser.answer_low(&card, restart_now, cx)
+                    }))
+                })
+        };
+        let restart = button("restart", "Restart now", ui::Button::Primary, true);
+        let keep = button("keep", "Keep it here", ui::Button::Secondary, false);
+        div()
+            .id(SharedString::from(format!("low-card-{leaf}")))
+            .debug_selector(|| "low-card".into())
+            .absolute()
+            .top(px(top))
+            .left(px(t.space.s8))
+            .right(px(t.space.s8))
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .px(px(t.space.s12))
+            .py(px(t.space.s10))
+            .rounded(px(t.radius.card))
+            .bg(c.panel)
+            .border(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .shadow(ui::popover_shadow())
+            // The terminal under it takes none of its presses.
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s12))
+                    .child(ui::icon("triangle-alert", t.size.icon, c.attention))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s2))
+                            .child(ui::text(
+                                div().text_color(c.text).child(card.title.clone()),
+                                &t.text.row_selected,
+                            ))
+                            .child(ui::text(
+                                div().text_color(c.text_2).child(card.body.clone()),
+                                &t.text.body,
+                            )),
+                    )
+                    .child(restart)
+                    .child(keep),
+            )
+            .children(card.error.clone().map(|error| {
+                ui::text(
+                    div()
+                        .debug_selector(|| "low-error".into())
+                        .text_color(c.attention_text)
+                        .child(error),
+                    &t.text.meta,
+                )
+            }))
+            .into_any_element()
+    }
+
+    /// The notice that agents restarted on another account, at the top
+    /// right of the panes.
+    pub(in crate::desktop) fn moved_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let moved = self.moved()?;
+        let (t, c) = (tokens(), colors());
+        let account = moved.to_account_id.clone();
+        Some(
+            div()
+                .id("moved-notice")
+                .debug_selector(|| "moved-notice".into())
+                .absolute()
+                .top(px(t.space.s12))
+                .right(px(t.space.s12))
+                .w(px(t.size.moved_notice))
+                .flex()
+                .items_start()
+                .gap(px(t.space.s12))
+                .pl(px(t.space.s14))
+                .pr(px(t.space.s10))
+                .py(px(t.space.s12))
+                .rounded(px(t.radius.card))
+                .bg(c.panel)
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .shadow(ui::popover_shadow())
+                .occlude()
+                .child(ui::icon("refresh-cw", t.size.icon, c.info))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s4))
+                        .child(ui::text(
+                            div().text_color(c.text).child(moved.title),
+                            &t.text.row_selected,
+                        ))
+                        .child(ui::text(
+                            div().text_color(c.text_2).child(moved.body),
+                            &t.text.body,
+                        ))
+                        .child(ui::link(
+                            div()
+                                .id("moved-see-usage")
+                                .debug_selector(|| "moved-see-usage".into())
+                                .child("See usage")
+                                .on_click(cx.listener(move |browser, _, window, cx| {
+                                    browser.see_usage(account.clone(), window, cx)
+                                })),
+                        )),
+                )
+                .child(
+                    ui::icon_button("moved-dismiss", "x")
+                        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Dismiss")).into())
+                        .debug_selector(|| "moved-dismiss".into())
+                        .on_click(cx.listener(|browser, _, _, cx| browser.dismiss_moved(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+}

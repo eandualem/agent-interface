@@ -40,6 +40,9 @@ pub(super) struct Cards<'a> {
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
     /// The account each agent pane runs on, by leaf.
     pub leaf_accounts: HashMap<String, super::views::PaneAccount>,
+    /// The running-low card over each agent pane whose agent is moving to
+    /// another account, by leaf.
+    pub leaf_low: HashMap<String, super::views::running_low::LowCard>,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -462,6 +465,16 @@ impl Browser {
                     .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
             )
+            // Over the terminal, below the header, so the agent's rows stay
+            // as they are.
+            .children(cards.leaf_low.get(&leaf.id).cloned().map(|card| {
+                let header = if settings::pane_headers() == PaneHeaders::Off {
+                    0.0
+                } else {
+                    t.size.pane_header
+                };
+                Self::low_card_element(&id, card, header + t.space.s8, cx)
+            }))
             // In hover mode the header overlays the top of the pane while it is
             // hovered. The pointer is always over the pane when it is over the
             // header, so the header is visible whenever it takes the pointer.

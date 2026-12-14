@@ -16,6 +16,7 @@ use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
+pub(in crate::desktop) mod low;
 mod render;
 mod sign_in;
 #[cfg(test)]
@@ -694,6 +695,11 @@ impl Pane {
             .map(|account| account.id.clone());
     }
 
+    #[cfg(test)]
+    pub(in crate::desktop) fn selected_id(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     fn selected_account(&self) -> Option<&Account> {
         self.snapshot.as_ref()?.account(self.selected.as_deref()?)
     }
@@ -708,7 +714,9 @@ impl Pane {
             && self.awaiting.is_none()
     }
 
-    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Show the account `id` on the Accounts tab; the first stands in once
+    /// a read lacks it.
+    pub(in crate::desktop) fn select(&mut self, id: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&id) {
             self.showing = None;
             self.selected = Some(id);
@@ -959,31 +967,45 @@ pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
     })
 }
 
+/// Follow `account.changed` on an I/O worker of its own until the returned
+/// token is stopped, opening the stream again two seconds after it ends,
+/// unless Core has none. Each change is sent on, or `None` when changes may
+/// have been missed, so the snapshot is read again.
+pub(in crate::desktop) fn follow_accounts(
+    connection: Connection,
+) -> (
+    agent_interface_roster::StreamCancel,
+    futures::channel::mpsc::UnboundedReceiver<Option<Changed>>,
+) {
+    let live = agent_interface_roster::StreamCancel::new();
+    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<Changed>>();
+    let following = live.clone();
+    let started = std::thread::Builder::new()
+        .name("runtime accounts stream".into())
+        .spawn(move || {
+            while following.is_live() {
+                let ended = connection.watch_accounts_with_cancel(&following, &mut |change| {
+                    let _ = sender.unbounded_send(change);
+                });
+                if ended == Err(Error::Unsupported) {
+                    break;
+                }
+                if following.is_live() {
+                    std::thread::park_timeout(Duration::from_secs(2));
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::debug!(event = "runtime_accounts_stream", %error, "Accounts stream did not start");
+    }
+    (live, changes)
+}
+
 impl Stream {
     /// Follow `account.changed` while the pane lives: a change for this
     /// machine at a newer revision than shown, or a resync, reads again.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
-        let live = agent_interface_roster::StreamCancel::new();
-        let (sender, mut changes) = futures::channel::mpsc::unbounded::<Option<Changed>>();
-        let following = live.clone();
-        let started = std::thread::Builder::new()
-            .name("runtime accounts stream".into())
-            .spawn(move || {
-                while following.is_live() {
-                    let ended = connection.watch_accounts_with_cancel(&following, &mut |change| {
-                        let _ = sender.unbounded_send(change);
-                    });
-                    if ended == Err(Error::Unsupported) {
-                        break;
-                    }
-                    if following.is_live() {
-                        std::thread::park_timeout(Duration::from_secs(2));
-                    }
-                }
-            });
-        if let Err(error) = started {
-            tracing::debug!(event = "runtime_accounts_stream", %error, "Accounts stream did not start");
-        }
+        let (live, mut changes) = follow_accounts(connection);
         let task = cx.spawn(async move |this, cx| {
             while let Some(change) = changes.next().await {
                 let kept = this.update(cx, |pane, cx| {

@@ -319,9 +319,12 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
 /// What the status row counts beside Decisions, Responses and Usage for one
 /// profile: its open decisions, its newest responses and what this
 /// machine's accounts need of you, read every half minute while the window
-/// shows. The accounts' read also names each agent pane's account.
+/// shows, and the accounts at once when Core says they changed. The
+/// accounts' read also names each agent pane's account and shows its
+/// running-low card.
 struct Counts {
     owner: ConnectionKey,
+    connection: Connection,
     identity: Identity,
     /// The decisions' read and the responses', let go off the UI thread.
     sources: Option<(Source, Source)>,
@@ -338,14 +341,34 @@ struct Counts {
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
     _accounts: Task<()>,
+    /// Core's `account.changed` stream, which wakes the accounts' read.
+    accounts_live: agent_interface_roster::StreamCancel,
+    _accounts_changed: Task<()>,
+    /// Agents restarted on another account by a move the reads saw under
+    /// way, said until dismissed.
+    moved: Rc<RefCell<Option<views::running_low::Moved>>>,
+    /// The owner's answers to running-low cards, by move and registration.
+    answers: HashMap<(String, String), Answer>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
 }
 
+/// An answer to a running-low card.
+enum Answer {
+    /// On its way to Core.
+    Sending,
+    /// Taken by Core at this snapshot revision, which a read has yet to
+    /// reach.
+    Taken(u64),
+    /// Not taken, and why.
+    Failed(String),
+}
+
 impl Drop for Counts {
     // Stopping a read waits for its current request; never on the UI thread.
     fn drop(&mut self) {
+        self.accounts_live.stop();
         let sources = self.sources.take();
         std::thread::spawn(move || drop(sources));
     }
@@ -381,17 +404,22 @@ impl Counts {
         let accounts = Rc::new(RefCell::new(None));
         let accounts_failed = Rc::new(Cell::new(false));
         let accounts_active = Rc::new(Cell::new(false));
+        let moved = Rc::new(RefCell::new(None));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
             accounts.clone(),
             accounts_failed.clone(),
             accounts_active.clone(),
+            moved.clone(),
             accounts_woken,
             cx,
         );
+        let (accounts_live, accounts_changed) =
+            Self::follow_accounts(connection, accounts.clone(), accounts_wake.clone(), cx);
         Some(Self {
             owner: connection.connection_key(),
+            connection: connection.clone(),
             identity: connection.identity().clone(),
             sources: Some((decisions, responses)),
             open: 0,
@@ -401,6 +429,10 @@ impl Counts {
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
+            accounts_live,
+            _accounts_changed: accounts_changed,
+            moved,
+            answers: HashMap::new(),
             _updates: updates,
             _unread: unread,
         })
@@ -409,11 +441,13 @@ impl Counts {
     /// Read the local machine's accounts every half minute while active,
     /// and at once when woken. Core's `attention_count` is the whole
     /// machine's, so the snapshot is read for every CLI.
+    #[allow(clippy::too_many_arguments)]
     fn read_accounts(
         connection: Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
         failed: Rc<Cell<bool>>,
         active: Rc<Cell<bool>>,
+        moved: Rc<RefCell<Option<views::running_low::Moved>>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
@@ -441,7 +475,13 @@ impl Counts {
                         let was_failed = failed.replace(false);
                         let same = shown.borrow().as_deref() == Some(&snapshot);
                         if !same {
-                            shown.replace(Some(Rc::new(snapshot)));
+                            let before = shown.replace(Some(Rc::new(snapshot)));
+                            let after = shown.borrow();
+                            if let (Some(before), Some(after)) = (before, after.as_deref())
+                                && let Some(notice) = views::running_low::moved(&before, after)
+                            {
+                                moved.replace(Some(notice));
+                            }
                         }
                         was_failed || !same
                     }
@@ -450,6 +490,7 @@ impl Counts {
                 if changed
                     && browser
                         .update(cx, |browser, cx| {
+                            browser.forget_answers();
                             if !browser.window_hidden {
                                 cx.notify();
                             }
@@ -460,6 +501,30 @@ impl Counts {
                 }
             }
         })
+    }
+
+    /// Wake the accounts' read when Core says this machine's accounts moved
+    /// past the shown revision, or that changes may have been missed.
+    fn follow_accounts(
+        connection: &Connection,
+        shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
+        wake: mpsc::UnboundedSender<()>,
+        cx: &mut Context<Browser>,
+    ) -> (agent_interface_roster::StreamCancel, Task<()>) {
+        let machine = connection.identity().installation_id.clone();
+        let (live, mut changes) = views::follow_accounts(connection.clone());
+        let task = cx.spawn(async move |_, _| {
+            while let Some(change) = changes.next().await {
+                let newer = change.is_none_or(|change| {
+                    let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
+                    change.machine == machine && change.revision > revision
+                });
+                if newer && wake.unbounded_send(()).is_err() {
+                    return;
+                }
+            }
+        });
+        (live, task)
     }
 
     /// Read while `active`, each count only while the status row shows it;
@@ -1741,6 +1806,8 @@ fn reshaped(
         area,
     )
 }
+
+mod running_low;
 
 #[cfg(test)]
 mod tests {
