@@ -364,43 +364,324 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.core.route(
         "GET",
         &format!("/api/runtime-accounts?machine={machine}"),
-        FakeReply::ok(moved),
+        FakeReply::ok(&moved),
     );
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable());
 
-    // Restart now rechecks with Core first: an account shown that is no
-    // longer the agent's next one restarts nothing.
+    // Restart now names the binding shown; Core refuses it once that moved,
+    // in its own words, and the restart is not sent again without them.
     let restart = "/api/agents/editor/restart";
+    harness.core.route(
+        "POST",
+        restart,
+        FakeReply::json(
+            409,
+            serde_json::json!({"detail": {
+                "reason": "stale_selection",
+                "message": "editor now starts on another account."
+            }}),
+        ),
+    );
+    let since = harness.core.requests().len();
+    let restart_editor = super::Change::Restart {
+        agent: "editor".into(),
+        effective: Some("b".into()),
+        selection: agent_interface_roster::profiles::runtime_accounts::Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    let key = ("r2".to_owned(), "codex".to_owned());
+    // One another window already restarted onto its account is not
+    // restarted again: its selection still matches, so the app checks.
+    let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
+    let mut started = moved.clone();
+    for binding in started["agents"].as_array_mut().unwrap() {
+        if binding["registration_id"] == "r2" {
+            binding["pending_until_restart"] = false.into();
+        }
+    }
     harness
         .core
-        .route("POST", restart, FakeReply::ok(serde_json::json!({})));
-    let since = harness.core.requests().len();
-    let restart_on = |next: &str| super::Change::Restart {
-        registration_id: "r2".into(),
-        runtime: "codex".into(),
-        agent: "editor".into(),
-        binding: agent_interface_roster::profiles::runtime_accounts::BindingKind::Managed,
-        mode: "unsandboxed".into(),
-        effective_account_id: Some("b".into()),
-        next_account_id: Some(next.into()),
-    };
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("b"), cx)));
+        .route("GET", &snapshot_path, FakeReply::ok(&started));
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
     assert_eq!(
         harness
             .read(|_, cx| accounts.read(cx).notice.clone())
             .as_deref(),
-        Some("That agent changed; check it and try again.")
+        Some(super::words::RESTART_CHANGED)
     );
     assert!(
         !harness.core.requests()[since..]
             .iter()
             .any(|request| request.path == restart)
     );
-    harness.wait_until(|_, cx| accounts.read(cx).writable());
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("a"), cx)));
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&moved));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.writable() && pane.binding("r2", "codex").unwrap().pending_until_restart
+    });
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
     let posted = harness.drive_until_request(since, "POST", restart);
-    assert_eq!(posted.json()["resume"], false);
+    assert_eq!(
+        posted.json(),
+        serde_json::json!({
+            "expected_registration_id": "r2",
+            "expected_runtime": "codex",
+            "expected_mode": "unsandboxed",
+            "expected_next_account_id": "a",
+            "resume": false,
+            "start": true
+        })
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some("editor now starts on another account.")
+    );
+    assert!(!harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    assert_eq!(
+        harness.core.requests()[since..]
+            .iter()
+            .filter(|request| request.path == restart)
+            .count(),
+        1
+    );
+
+    // A restart Core took is held, with no second Restart now, until Core
+    // says it ended; a failed one says why.
+    let history = "/api/agents/editor/restarts?limit=10";
+    harness
+        .core
+        .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([{"id": 7, "status": "pending", "result": {}}])),
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).restarts.get(&key) == Some(&("editor".into(), 7)));
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.drive_until_request(since, "GET", history);
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    assert!(harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([
+            {"id": 8, "status": "pending", "result": {}},
+            {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+        ])),
+    );
+    // A refusal shown stays beside it, and while hidden the failure keeps
+    // the pane through a profile switch until it is seen.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.visible.set(false);
+            pane.notice = Some("Refused.".into());
+            pane.read(cx)
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).restarts.contains_key(&key));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.notice.as_deref(), Some("Refused."));
+        assert_eq!(
+            pane.failures,
+            ["editor wasn't restarted: Its machine went offline."]
+        );
+        assert!(pane.unfinished(cx));
+    });
+    harness.finish();
+}
+
+#[test]
+fn a_new_account_is_offered_a_name_none_of_its_cli_has() {
+    let taken = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    assert_eq!(words::suggested_label("codex", &[]), "Codex");
+    assert_eq!(
+        words::suggested_label("codex", &taken(&["Codex ", "Codex 2"])),
+        "Codex 3"
+    );
+    assert_eq!(
+        (words::article("OpenCode"), words::article("Codex")),
+        ("an", "a")
+    );
+}
+
+#[test]
+fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words() {
+    use agent_interface_roster::profiles::runtime_accounts::{SignIn, SignInState};
+    let fixture = |json: &str| -> SignIn { serde_json::from_str(json).unwrap() };
+    let device = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-enter-on-site.json"
+    ));
+    assert_eq!(words::sign_in_title(&device), "Finish in your browser");
+    assert!(words::sign_in_body(&device, "Codex").starts_with("Enter this code"));
+    let paste = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-paste-into-app.json"
+    ));
+    assert!(
+        words::sign_in_body(&paste, "Claude").ends_with("bring the code it shows you back here.")
+    );
+    // Waiting with no page yet: nothing to approve.
+    let mut starting = paste.clone();
+    starting.url = None;
+    assert_eq!(words::sign_in_title(&starting), "Signing in");
+    assert_eq!(
+        words::sign_in_body(&starting, "Claude"),
+        "Starting Claude's sign-in…"
+    );
+    let mut failed = paste;
+    failed.state = SignInState::Failed;
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "The sign-in failed."
+    );
+    failed.error = serde_json::from_value(serde_json::json!({
+        "code": "callback_unavailable",
+        "message": "This provider can't finish signing in here."
+    }))
+    .ok();
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "This provider can't finish signing in here."
+    );
+    assert_eq!(words::sign_in_status(&failed, "Claude"), "Claude · failed");
+}
+
+#[gpui::test]
+fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-usage-capture";
+    let accounts_path = |rest: &str| format!("/api/runtime-accounts{rest}?machine={machine}");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let mut capture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/capture.json"
+    ))
+    .unwrap();
+    capture["runtime"] = "codex".into();
+    fixture["captures"] = serde_json::json!([capture]);
+    let mut harness = BoundViewHarness::open(
+        "usage-capture",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &accounts_path(""), FakeReply::ok(&fixture)),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    // Codex can't keep one here: nothing is offered.
+    assert!(harness.read(|_, cx| accounts.read(cx).capture.is_none()));
+
+    // Where it can, one past its deadline is not offered either.
+    let mut offered = fixture.clone();
+    offered["runtimes"][0]["capabilities"]["capture"] = true.into();
+    offered["revision"] = 109.into();
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 109);
+    assert!(harness.read(|_, cx| accounts.read(cx).offered().is_none()));
+
+    offered["captures"][0]["expires_at"] = "2999-01-01T00:00:00Z".into();
+    offered["revision"] = 110.into();
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).offered().is_some());
+    harness.draw();
+    let field = harness.read(|_, cx| accounts.read(cx).capture.as_ref().unwrap().1.clone());
+    assert_eq!(
+        harness.read(|_, cx| field.read(cx).value().to_owned()),
+        "Codex"
+    );
+
+    // Kept under its name, against the configuration shown; the new
+    // account is shown.
+    harness.core.route(
+        "POST",
+        &accounts_path("/captures/k1/keep"),
+        FakeReply::json(
+            201,
+            serde_json::json!({"account_id": "c", "revision": 111, "config_revision": 43}),
+        ),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.keep_capture(cx)));
+    let kept = harness.drive_until_request(since, "POST", &accounts_path("/captures/k1/keep"));
+    assert_eq!(
+        kept.json(),
+        serde_json::json!({"label": "Codex", "expected_revision": 42})
+    );
+    // A read without it yet keeps the account shown; the next with it
+    // shows it.
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.awaiting.is_some() && !pane.reading
+    });
+    let selected =
+        |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).selected.clone());
+    assert_eq!(selected(&harness).as_deref(), Some("a"));
+    let mut later = offered.clone();
+    (later["revision"], later["config_revision"]) = (111.into(), 43.into());
+    let mut kept = later["runtimes"][0]["items"][1].clone();
+    (kept["id"], kept["label"]) = ("c".into(), "Codex".into());
+    later["runtimes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(kept);
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&later));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).awaiting.is_none());
+    assert_eq!(selected(&harness).as_deref(), Some("c"));
+
+    // Dismissed against the configuration shown.
+    let dismiss = format!("{}&expected_revision=43", accounts_path("/captures/k1"));
+    harness
+        .core
+        .route("DELETE", &dismiss, FakeReply::raw(204, ""));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness.draw();
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(super::Change::Dismiss("k1".into()), cx)
+        })
+    });
+    harness.drive_until_request(since, "DELETE", &dismiss);
     harness.finish();
 }

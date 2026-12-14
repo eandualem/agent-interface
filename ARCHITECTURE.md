@@ -3118,11 +3118,34 @@ unknown (no answer, an unreadable answer, or a 5xx other than Core's
 explained 503) says so and shows what Core holds now. After a change Core
 made, the controls wait until a snapshot shows its revision; a removal,
 which returns none, waits until the account is gone from a configuration
-after the one it named. Restart now uses the existing agent restart, which
-names the agent alone, so it is offered only where the CLI runs the
-agent's mode on Core's accounts, and the view first reads the snapshot
-again and restarts only while the same registration, CLI, name, binding,
-mode and next account still wait for a restart. The view has no token or
+after the one it named. Restart now is offered only where the CLI runs
+the agent's mode on Core's accounts, and sends the registration, CLI, mode
+and next account shown (`expected_*` on `POST /api/agents/{name}/restart`),
+so Core refuses it with `409 stale_selection` once any moved; it is never
+sent again without them. A restart Core took is held by the ID it returned,
+with no second Restart now, until the agent's restart history
+(`GET /api/agents/{name}/restarts`) says it completed or failed.
+
+Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
+`capabilities.sign_in` is set. The dialog starts Core's sign-in
+(`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
+reads it every second until it ends. What it shows comes only from the
+sign-in's `next_action`, `state` and `error`, never from the CLI's name. For
+`paste_into_app` it takes a code typed, or offers a clipboard change made
+since the step showed (never what the clipboard held before), reading the
+clipboard only while its window is active and Usage is shown, so a code
+copied on the provider's page is offered on return. It sends a code only
+on the owner's confirmation. A renewal whose answer was lost, or refused as
+`sign_in_running`, picks up that same account's sign-in from the machine's
+list instead of starting another; a new account's never takes one up,
+since nothing ties a running one to the dialog. Past its `expires_at`, a
+sign-in's page and code are no longer offered, nor a terminal login's Keep. Closing cancels one under
+way; when Core can't confirm the cancel, closing again leaves it to
+expire. A sign-in Core no longer knows (404) ends the dialog. Where
+`capabilities.capture` is set, a login made in an agent's terminal is offered
+to keep (`POST /captures/{id}/keep`, with a label and the configuration
+revision) or dismiss (`DELETE /captures/{id}`). An account a sign-in or a
+kept login made is selected once a read has it. The view has no token or
 cost table: Usage is accounts and agents only. An agent's card still
 shows that agent's own token usage from `GET /api/usage`.
 

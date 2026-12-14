@@ -213,6 +213,14 @@ fn changes_are_sent_as_the_contract_has_them() {
         },
     )
     .unwrap();
+    assert_eq!(
+        c.account_sign_ins("m1").unwrap(),
+        [Active {
+            id: "s1".into(),
+            runtime: "codex".into(),
+            state: SignInState::Waiting
+        }]
+    );
     c.account_sign_in("m1", "s1").unwrap();
     assert_eq!(
         c.send_sign_in_code("m1", "s2", "EXAMPLE-ONLY")
@@ -244,7 +252,13 @@ fn changes_are_sent_as_the_contract_has_them() {
         .unwrap();
     assert_eq!(
         c.keep_capture("m1", "k1", "Personal Max", 42, id).unwrap(),
-        "c"
+        (
+            "c".to_owned(),
+            Written {
+                revision: 105,
+                config_revision: 43
+            }
+        )
     );
     c.dismiss_capture("m1", "k1", 42, id).unwrap();
 
@@ -325,4 +339,55 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
         c.check_account("m1", ""),
         Err(Failure::Connection(Error::Invalid))
     );
+}
+
+#[test]
+fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id() {
+    let stale = json!({"detail": {
+        "reason": "stale_selection",
+        "message": "The agent now starts on another account."
+    }});
+    let history = json!([
+        {"id": 8, "status": "pending", "result": {}},
+        {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+    ]);
+    let (c, server) = served(vec![(200, json!({"id": 7})), (409, stale), (200, history)]);
+    let selection = Selection {
+        registration_id: "r1".into(),
+        runtime: "codex".into(),
+        mode: "sandboxed".into(),
+        next_account_id: "b".into(),
+    };
+    assert_eq!(c.restart_on_account("coder", &selection), Ok(7));
+    // Core's words say what changed.
+    let Err(Failure::Refused(refusal)) = c.restart_on_account("coder", &selection) else {
+        panic!("a stale selection is refused")
+    };
+    assert_eq!(refusal.reason.as_deref(), Some("stale_selection"));
+    assert_eq!(refusal.message, "The agent now starts on another account.");
+    // A later restart asked for meanwhile does not hide this one.
+    assert_eq!(
+        c.agent_restart("coder", 7),
+        Ok(Some(Restarted {
+            status: RestartStatus::Failed,
+            result: RestartResult {
+                reason: Some("Its machine went offline.".into())
+            }
+        }))
+    );
+    let requests = server.join().unwrap();
+    let (head, body) = requests[1].split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /api/agents/coder/restart HTTP/1.1"));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({
+            "expected_registration_id": "r1",
+            "expected_runtime": "codex",
+            "expected_mode": "sandboxed",
+            "expected_next_account_id": "b",
+            "resume": false,
+            "start": true
+        })
+    );
+    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10 HTTP/1.1"));
 }

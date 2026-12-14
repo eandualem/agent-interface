@@ -5,7 +5,7 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, Binding, Coverage, Pool, QuotaState, Snapshot,
+    Account, Binding, Coverage, Pool, QuotaState, Selection, Snapshot,
 };
 use gpui::{
     AnyElement, Context, Div, IntoElement, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -13,9 +13,13 @@ use gpui::{
 };
 
 impl Render for Pane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        self.name_capture(window, cx);
         self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
+        if self.visible.get() {
+            self.unseen = false;
+        }
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
         // notified while the window draws gets no next frame of its own.
@@ -38,8 +42,19 @@ impl Render for Pane {
         )
         .absolute()
         .size_full();
-        // What a change came to stays in view when the read after it fails.
-        let strip = match (&self.notice, &self.error) {
+        // What a change came to stays in view when the read after it fails,
+        // and a refusal stays beside restarts that failed.
+        let notice = [self.notice.clone()]
+            .into_iter()
+            .flatten()
+            .chain(self.failures.iter().cloned())
+            .chain(
+                self.untracked
+                    .values()
+                    .map(|agent| words::restart_untracked(agent)),
+            )
+            .reduce(|a, b| format!("{a} {b}"));
+        let strip = match (&notice, &self.error) {
             (Some(notice), Some(error)) => {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
@@ -68,12 +83,18 @@ impl Render for Pane {
             .flex_col()
             .bg(c.surface)
             .child(tracker)
-            .children(
-                strip
-                    .filter(|_| self.snapshot.is_some())
-                    .map(|text| ui::column_strip(ui::notice("triangle-alert", text, None))),
-            )
+            // At most a third of the pane, scrolling, so many failures
+            // together leave the controls in reach.
+            .children(strip.filter(|_| self.snapshot.is_some()).map(|text| {
+                div()
+                    .id("accounts-notice")
+                    .flex_shrink_0()
+                    .max_h(relative(0.34))
+                    .overflow_y_scroll()
+                    .child(ui::column_strip(ui::notice("triangle-alert", text, None)))
+            }))
             .child(body)
+            .children(self.sign_in.as_ref().map(|(dialog, _)| dialog.clone()))
     }
 }
 
@@ -187,14 +208,38 @@ impl Pane {
             .gap(px(t.space.s2))
             .overflow_y_scroll();
         for pool in words::ordered(snapshot) {
+            let label = words::runtime_label(&pool.runtime);
+            let add = |id: String| {
+                let runtime = pool.runtime.clone();
+                ui::link(div().id(SharedString::from(id))).on_click(cx.listener(
+                    move |pane: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                        pane.add_account(Some(runtime.clone()), window, cx)
+                    },
+                ))
+            };
+            let can = pool.capabilities.sign_in;
+            let plus = (can && !pool.items.is_empty()).then(|| {
+                add(format!("account-add-{}", pool.runtime))
+                    .pr(px(t.space.s10))
+                    .child(format!("+ Add {} {label} account", words::article(label)))
+            });
             list = list.child(
-                heading(words::runtime_label(&pool.runtime).to_uppercase())
+                heading(label.to_uppercase())
                     .h(px(t.size.row))
                     .pt(px(t.space.s6))
-                    .pl(px(t.space.s10)),
+                    .pl(px(t.space.s10))
+                    .flex()
+                    .justify_between()
+                    .children(plus),
             );
             if pool.items.is_empty() {
-                list = list.child(empty_pool(pool));
+                list = list.child(empty_pool(pool).when(can, |el| {
+                    el.child(
+                        add(format!("account-sign-in-{}", pool.runtime))
+                            .pl(px(t.size.icon + t.space.s8))
+                            .child("Sign in"),
+                    )
+                }));
             }
             for account in &pool.items {
                 list = list.child(self.account_row(account, cx));
@@ -220,14 +265,98 @@ impl Pane {
                 ))
                 .into_any_element(),
         };
-        div()
+        let columns = div()
             .flex_1()
             .min_h_0()
             .flex()
             .when(self.narrow, |el| el.flex_col())
             .child(list)
-            .child(detail)
+            .child(detail);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(self.capture_card(cx))
+            .child(columns)
             .into_any_element()
+    }
+
+    /// The login made in an agent's terminal, offered to keep as an
+    /// account.
+    fn capture_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (t, c) = (tokens(), colors());
+        let capture = self.offered()?;
+        let (_, field, ..) = self.capture.as_ref()?;
+        let can = self.writable() && !field.read(cx).value().trim().is_empty();
+        let dismiss = capture.id.clone();
+        // At most half the tab, scrolling, so its buttons and the accounts
+        // stay in reach in a short panel.
+        Some(
+            div()
+                .id("capture-area")
+                .flex_shrink_0()
+                .max_h(relative(0.5))
+                .overflow_y_scroll()
+                .p(px(t.space.s8))
+                .border_b(px(t.size.hairline))
+                .border_color(ui::rule())
+                .child(
+                    div()
+                        // Keyed by the login, so a press on one offer
+                        // never lands on the next.
+                        .id(SharedString::from(format!("capture-card-{}", capture.id)))
+                        .max_w(px(t.size.list_dialog))
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .p(px(t.space.s12))
+                        .rounded(px(t.radius.row))
+                        .border(px(t.size.hairline))
+                        .border_color(c.line_strong)
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child(words::capture_title(&capture.runtime)),
+                        )
+                        .child(
+                            ui::text(div().text_color(c.text_2), &t.text.row)
+                                .child(words::capture_body(&capture.runtime, &capture.agent)),
+                        )
+                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
+                        .child(ui::field_frame(true).child(field.clone()))
+                        .children(capture.hint.clone().map(|hint| {
+                            ui::text(div().text_color(c.muted), &t.text.meta).child(hint)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(t.space.s8))
+                                .child(
+                                    ui::button("capture-dismiss", "Dismiss", Button::Quiet)
+                                        .when(!self.writable(), |el| el.opacity(c.pane_dim))
+                                        .when(self.writable(), |el| {
+                                            el.on_click(cx.listener(move |pane, _, _, cx| {
+                                                pane.send(Change::Dismiss(dismiss.clone()), cx)
+                                            }))
+                                        }),
+                                )
+                                .child(
+                                    ui::button(
+                                        "capture-keep",
+                                        "Keep as an account",
+                                        Button::Primary,
+                                    )
+                                    .when(!can, |el| el.opacity(c.pane_dim))
+                                    .when(can, |el| {
+                                        el.on_click(
+                                            cx.listener(|pane, _, _, cx| pane.keep_capture(cx)),
+                                        )
+                                    }),
+                                ),
+                        ),
+                ),
+        )
     }
 
     fn account_row(&self, account: &Account, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -578,7 +707,24 @@ impl Pane {
         }
         let id = account.id.clone();
         let writable = self.writable();
+        let renewable = snapshot
+            .runtimes
+            .iter()
+            .any(|pool| pool.runtime == account.runtime && pool.capabilities.sign_in);
+        let renew = account.clone();
         row.child(div().flex_1().child(words::kept_on(snapshot, local)))
+            .when(renewable, |el| {
+                el.child(
+                    ui::link(div().id("account-sign-in-again"))
+                        .child("Sign in again")
+                        .when(!writable, |el| el.opacity(c.pane_dim))
+                        .when(writable, |el| {
+                            el.on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.sign_in_again(&renew, window, cx)
+                            }))
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("account-remove")
@@ -726,16 +872,24 @@ impl Pane {
         } else {
             cell.opacity(c.pane_dim)
         };
-        let restart = Change::Restart {
-            registration_id: binding.registration_id.clone(),
-            runtime: binding.runtime.clone(),
-            agent: binding.agent.clone(),
-            binding: binding.binding,
-            mode: binding.mode.clone(),
-            effective_account_id: binding.effective_account_id.clone(),
-            next_account_id: binding.next_account_id.clone(),
-        };
-        let moves = pending.then(|| {
+        let restart = binding
+            .next_account_id
+            .clone()
+            .filter(|_| super::restartable(snapshot, binding))
+            .map(|next_account_id| Change::Restart {
+                agent: binding.agent.clone(),
+                effective: binding.effective_account_id.clone(),
+                selection: Selection {
+                    registration_id: binding.registration_id.clone(),
+                    runtime: binding.runtime.clone(),
+                    mode: binding.mode.clone(),
+                    next_account_id,
+                },
+            });
+        let restarting = self.restarts.contains_key(&key);
+        // A restart held shows until its job ends, whatever the binding
+        // says meanwhile.
+        let moves = (pending || restarting).then(|| {
             ui::text(
                 div()
                     .flex()
@@ -745,11 +899,21 @@ impl Pane {
                     .text_color(c.attention_text),
                 &t.text.meta,
             )
-            .child(div().min_w_0().truncate().child(follows.words()))
+            .when(pending, |el| {
+                el.child(div().min_w_0().truncate().child(follows.words()))
+            })
             .when(self.narrow, |el| el.flex_col().items_start())
-            .when(
-                self.writable() && super::restartable(snapshot, binding),
-                |el| {
+            .when(restarting, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(c.muted)
+                        .child("Restarting…"),
+                )
+            })
+            .when_some(
+                restart.filter(|_| !restarting && self.writable()),
+                |el, restart| {
                     el.child(
                         ui::link(div().id(SharedString::from(format!(
                             "agent-restart-{}",

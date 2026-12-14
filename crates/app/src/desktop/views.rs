@@ -867,6 +867,10 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).has_retained_conversations(cx))
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.read(cx).unfinished(cx))
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
@@ -1292,6 +1296,10 @@ impl ViewPane {
                     pane.show_usage_tab(show.0, cx)
                 }),
             );
+            pane._search
+                .push(cx.subscribe(&accounts, |_, _, _: &KeysBack, cx| {
+                    cx.emit(ViewEvent::Focus)
+                }));
             pane.accounts = Some(accounts);
             return pane;
         }

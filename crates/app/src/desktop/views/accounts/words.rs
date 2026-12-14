@@ -3,8 +3,8 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, Failure, Phase, Pool, Quota, QuotaState, Snapshot,
-        TransitionState, Trigger,
+        Account, Binding, BindingKind, Failure, NextAction, Phase, Pool, Quota, QuotaState, SignIn,
+        SignInState, Snapshot, TransitionState, Trigger,
     },
 };
 use chrono::{DateTime, Utc};
@@ -504,4 +504,135 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
         }
         Failure::Connection(_) => "Agent Interface Core didn't make that change.".into(),
     }
+}
+
+/// What the pane says when a restart Core took ended without starting the
+/// agent on its next account.
+pub(super) fn restart_failed(agent: &str, reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("{agent} wasn't restarted: {reason}"),
+        None => format!("{agent} wasn't restarted."),
+    }
+}
+
+/// What the pane says while a restart Core took can't be followed.
+pub(super) fn restart_untracked(agent: &str) -> String {
+    format!("Whether {agent} restarted can't be read yet.")
+}
+
+/// What the pane says when a restart Core took is no longer in its
+/// history: it ended, but how isn't known.
+pub(super) fn restart_lost(agent: &str) -> String {
+    format!("How {agent}'s restart ended can't be read; check the agent.")
+}
+
+/// Why Restart now did nothing: whether the agent still waits to move
+/// couldn't be read.
+pub(super) const RESTART_UNCHECKED: &str = "That agent couldn't be checked with Agent Interface \
+     Core, so it wasn't restarted. Try again.";
+
+/// Why Restart now did nothing: the agent no longer waits to move as shown.
+pub(super) const RESTART_CHANGED: &str =
+    "That agent changed or already moved; check it and try again.";
+
+/// Whether the RFC 3339 time `at` has passed.
+pub(super) fn past(at: Option<&str>) -> bool {
+    at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at < Utc::now())
+}
+
+/// "a" or "an" before a CLI's name.
+pub(super) fn article(name: &str) -> &'static str {
+    match name.chars().next().map(|c| c.to_ascii_lowercase()) {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
+
+/// A name for a new account of `runtime` that none of `labels` has: the
+/// CLI's name, then numbered.
+pub(super) fn suggested_label(runtime: &str, labels: &[String]) -> String {
+    let base = runtime_label(runtime);
+    let taken = |name: &str| labels.iter().any(|label| label.trim() == name);
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
+}
+
+/// A sign-in dialog's title.
+pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
+    match action.state {
+        SignInState::Waiting if action.url.is_some() => "Finish in your browser",
+        SignInState::SignedIn => "Signed in",
+        SignInState::Failed => "The sign-in failed",
+        SignInState::Expired => "The sign-in expired",
+        SignInState::Cancelled => "The sign-in was cancelled",
+        _ => "Signing in",
+    }
+}
+
+/// What a sign-in asks of the owner now, from its state and next action
+/// alone.
+pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
+    match (action.state, action.next_action) {
+        (SignInState::Waiting, _) if action.url.is_none() => {
+            format!("Starting {runtime}'s sign-in…")
+        }
+        (SignInState::Waiting, NextAction::OpenUrl) => format!(
+            "{runtime}'s sign-in page is open in your browser. Approve it there. This closes by \
+             itself as soon as you are signed in."
+        ),
+        (SignInState::Waiting, NextAction::EnterOnSite) => format!(
+            "Enter this code on {runtime}'s sign-in page, open in your browser. This closes by \
+             itself as soon as you are signed in."
+        ),
+        (SignInState::Waiting, NextAction::PasteIntoApp) => format!(
+            "{runtime}'s sign-in page is open in your browser. Approve it there, then bring \
+             the code it shows you back here."
+        ),
+        (SignInState::Waiting, NextAction::None) => format!("Waiting for {runtime}…"),
+        (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
+        (SignInState::SignedIn, _) => "Signed in.".into(),
+        (SignInState::Failed, _) => action
+            .error
+            .as_ref()
+            .map(|error| error.message.trim())
+            .filter(|message| !message.is_empty())
+            .map_or_else(|| "The sign-in failed.".to_owned(), str::to_owned),
+        (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
+        (SignInState::Cancelled, _) => "Nothing was kept.".into(),
+        (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
+    }
+}
+
+/// The status line under the account's name in a sign-in dialog.
+pub(super) fn sign_in_status(action: &SignIn, runtime: &str) -> String {
+    let status = match action.state {
+        SignInState::Waiting => "waiting for you",
+        SignInState::CodeReceived => "code received, signing in…",
+        SignInState::SigningIn | SignInState::Unknown => "signing in…",
+        SignInState::SignedIn => "signed in",
+        SignInState::Failed => "failed",
+        SignInState::Expired => "expired",
+        SignInState::Cancelled => "cancelled",
+    };
+    format!("{runtime} · {status}")
+}
+
+/// The question over a login made in an agent's terminal.
+pub(super) fn capture_title(runtime: &str) -> String {
+    format!("Keep this {} login?", runtime_label(runtime))
+}
+
+/// What keeping a login made in an agent's terminal does.
+pub(super) fn capture_body(runtime: &str, agent: &str) -> String {
+    format!(
+        "You just signed in to {} in {agent}'s terminal, with an account that isn't here \
+         yet. Keep it and every agent can use it, with no second sign-in.",
+        runtime_label(runtime)
+    )
 }

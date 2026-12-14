@@ -43,6 +43,14 @@
   },
   {
     "method": "GET",
+    "path": "/sign-ins",
+    "status": 200,
+    "response": {
+      "items": [{"id": "s1", "runtime": "codex", "state": "waiting"}]
+    }
+  },
+  {
+    "method": "GET",
     "path": "/sign-ins/s1",
     "status": 200,
     "response": {
