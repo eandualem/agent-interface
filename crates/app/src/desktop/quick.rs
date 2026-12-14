@@ -138,7 +138,7 @@ impl Quick {
             Self::Plans => "Each agent's direction, what it is on now and what follows",
             Self::Activity => "When agents worked and what was delivered",
             Self::Interactions => "Messages with each agent and how they were delivered",
-            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Usage => "Each CLI's accounts, and which agents run on them",
             Self::Team => "Start and stop agents",
             Self::Access => "What each agent and browser may reach",
             Self::Skills => "Every skill an agent can load, by where it lives",
@@ -311,9 +311,10 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
     ),
 ];
 
-/// What the status row counts beside Decisions and Responses for one
-/// profile: its open decisions and its newest responses, read every half
-/// minute while the window shows.
+/// What the status row counts beside Decisions, Responses and Usage for one
+/// profile: its open decisions, its newest responses and what this
+/// machine's accounts need of you, read every half minute while the window
+/// shows.
 struct Counts {
     owner: ConnectionKey,
     identity: Identity,
@@ -324,6 +325,12 @@ struct Counts {
     /// The newest responses, as last read. Which are unread is asked as the
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
+    /// What the accounts need of you, as Core last counted it.
+    accounts: Rc<Cell<u32>>,
+    /// Whether the accounts are read, and a nudge to read them at once.
+    accounts_active: Rc<Cell<bool>>,
+    accounts_wake: mpsc::UnboundedSender<()>,
+    _accounts: Task<()>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -364,14 +371,74 @@ impl Counts {
                 cx.notify();
             }
         });
+        let accounts = Rc::new(Cell::new(0));
+        let accounts_active = Rc::new(Cell::new(false));
+        let (accounts_wake, accounts_woken) = mpsc::unbounded();
+        let read_accounts = Self::read_accounts(
+            connection.clone(),
+            accounts.clone(),
+            accounts_active.clone(),
+            accounts_woken,
+            cx,
+        );
         Some(Self {
             owner: connection.connection_key(),
             identity: connection.identity().clone(),
             sources: Some((decisions, responses)),
             open: 0,
             responses_page: None,
+            accounts,
+            accounts_active,
+            accounts_wake,
+            _accounts: read_accounts,
             _updates: updates,
             _unread: unread,
+        })
+    }
+
+    /// Read the local machine's accounts every half minute while active,
+    /// and at once when woken. Core's `attention_count` is the whole
+    /// machine's, so the snapshot is read for every CLI.
+    fn read_accounts(
+        connection: Connection,
+        count: Rc<Cell<u32>>,
+        active: Rc<Cell<bool>>,
+        mut woken: mpsc::UnboundedReceiver<()>,
+        cx: &mut Context<Browser>,
+    ) -> Task<()> {
+        cx.spawn(async move |browser, cx| {
+            loop {
+                let timer = cx.background_executor().timer(COUNTS_EVERY);
+                if let futures::future::Either::Right((None, _)) =
+                    futures::future::select(timer, woken.next()).await
+                {
+                    return;
+                }
+                if !active.get() {
+                    continue;
+                }
+                let machine = connection.identity().installation_id.clone();
+                let connection = connection.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { connection.runtime_accounts(&machine, None) })
+                    .await;
+                // A failed read keeps the last count.
+                let Ok(snapshot) = read else {
+                    continue;
+                };
+                if count.replace(snapshot.attention_count) != snapshot.attention_count
+                    && browser
+                        .update(cx, |browser, cx| {
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+            }
         })
     }
 
@@ -382,6 +449,10 @@ impl Counts {
         if let Some((decisions, responses)) = &self.sources {
             decisions.set_active(shows(Quick::Decisions));
             responses.set_active(shows(Quick::Responses));
+        }
+        let accounts = shows(Quick::Usage);
+        if !self.accounts_active.replace(accounts) && accounts {
+            let _ = self.accounts_wake.unbounded_send(());
         }
     }
 
@@ -761,7 +832,7 @@ impl Browser {
 
     /// What the status row counts beside `kind`: the decisions, the
     /// machines asking to join and the agents asking for a site that wait
-    /// on you, or the unread responses.
+    /// on you, the unread responses, or what the accounts need of you.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
             return 0;
@@ -783,6 +854,7 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
+            Quick::Usage => counts.accounts.get() as usize,
             _ => 0,
         }
     }

@@ -1,0 +1,16 @@
+{
+  "runtime": "antigravity",
+  "default_account_id": null,
+  "effective_default_account_id": null,
+  "capabilities": {
+    "managed": false,
+    "managed_modes": [],
+    "sign_in": false,
+    "pin": false,
+    "quota": false,
+    "capture": false,
+    "auto_restart": false,
+    "reason": "runtime_unsupported"
+  },
+  "items": []
+}

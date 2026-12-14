@@ -1,0 +1,26 @@
+{
+  "default_account_id": "a",
+  "effective_default_account_id": "b",
+  "items": [
+    {
+      "id": "a",
+      "is_default": true,
+      "low_policy": {
+        "available": true,
+        "enabled": true,
+        "trigger_mode": "threshold_10pct",
+        "threshold_pct": 10,
+        "target_account_id": "b",
+        "last_fired_at": "2026-12-14T09:03:00Z",
+        "reason": null
+      }
+    },
+    {
+      "id": "b",
+      "is_default": false,
+      "covering_for": [
+        "a"
+      ]
+    }
+  ]
+}

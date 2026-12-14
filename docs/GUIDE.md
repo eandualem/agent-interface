@@ -448,15 +448,26 @@ Linux) opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** summarizes recorded token counts by agent,
-model or CLI and expands a row to show its session totals.
+**Usage** shows the accounts each CLI is signed in to on this machine.
+Its **Accounts** tab lists them by CLI with how much of the session and
+the week is left and which agents use each one; a CLI that limits what
+its accounts can do here says why under its name. Choose an account to make
+it its CLI's default, decide what its agents do when it runs low, or remove
+it. The **Agents** tab shows which account each agent runs on: keep an agent
+on the default or give it an account of its own, which takes effect when it
+next starts or when you restart it there. A CLI session cannot change
+accounts, so moving an agent is a restart, not a resume.
+A dot beside **Usage** in the status row means something there needs
+you, such as an account that is signed out or running low with nothing
+to cover it; it clears once that is dealt with, not when you open Usage.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
 workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
-each read, Usage after 15 seconds, and Skills and Policies after 30; an
+each read, and Skills and Policies after 30; Usage reads its accounts every
+10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook

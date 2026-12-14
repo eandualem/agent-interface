@@ -1,0 +1,620 @@
+//! The Usage view's Accounts and Agents tabs: each CLI's accounts on this
+//! machine, what is left on each and who uses it, what happens when one
+//! runs low, and which account every agent starts on. It reads Agent
+//! Interface Core's runtime-accounts snapshot live; every change goes to
+//! Core with the configuration revision it was drawn up against, and the
+//! pane shows what Core returns, a refusal and its reason included.
+use agent_interface_roster::profiles::{
+    Connection, Error,
+    runtime_accounts::{
+        Account, Binding, BindingKind, Changed, Failure, Refusal, Snapshot, Written,
+    },
+};
+use futures::StreamExt as _;
+use gpui::{Context, EventEmitter, Task};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+mod render;
+#[cfg(test)]
+mod tests;
+mod words;
+
+/// How often the pane reads Core again while shown, besides each change
+/// the stream announces.
+const EVERY: Duration = Duration::from_secs(10);
+
+/// How soon, and how many times, a read behind the revision an event
+/// announced is made again before the pane waits for the next read.
+const BEHIND_EVERY: Duration = Duration::from_secs(1);
+const BEHIND_TRIES: u8 = 5;
+
+/// Which tab of the Usage view is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum Tab {
+    Accounts,
+    Agents,
+}
+
+impl Tab {
+    pub(super) const ALL: [Self; 2] = [Self::Accounts, Self::Agents];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accounts",
+            Self::Agents => "Agents",
+        }
+    }
+
+    /// What the header says the tab shows.
+    pub(super) fn line(self) -> &'static str {
+        match self {
+            Self::Accounts => "what is left on each account, and who is using it",
+            Self::Agents => "which account each agent runs on",
+        }
+    }
+}
+
+/// A change the owner asked for, sent to Core with the configuration
+/// revision shown.
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    MakeDefault(String),
+    LowPolicy {
+        account: String,
+        enabled: bool,
+        target: Option<String>,
+    },
+    Remove(String),
+    /// Pin the agent's registration on its CLI to an account, or let it
+    /// follow the default.
+    Pin {
+        registration_id: String,
+        runtime: String,
+        account: Option<String>,
+    },
+    /// Restart the agent now, so it starts on its next account: the
+    /// binding as shown, rechecked with Core before the restart.
+    Restart {
+        registration_id: String,
+        runtime: String,
+        agent: String,
+        binding: BindingKind,
+        mode: String,
+        effective_account_id: Option<String>,
+        next_account_id: Option<String>,
+    },
+}
+
+/// What the controls wait to see in a snapshot after a change Core made.
+#[derive(Clone, Debug, PartialEq)]
+enum Awaiting {
+    /// The revisions Core returned.
+    Written(Written),
+    /// A removal, which returns none: the account gone, in a configuration
+    /// after the one it named.
+    Removal { account: String, expected: u64 },
+}
+
+impl Awaiting {
+    fn seen(&self, snapshot: &Snapshot) -> bool {
+        match self {
+            Self::Written(written) => {
+                snapshot.revision >= written.revision
+                    || snapshot.config_revision >= written.config_revision
+            }
+            Self::Removal { account, expected } => {
+                snapshot.config_revision > *expected && snapshot.account(account).is_none()
+            }
+        }
+    }
+}
+
+/// The pane's Accounts and Agents tabs over one machine's accounts.
+pub(in crate::desktop) struct Pane {
+    connection: Connection,
+    visible: Rc<Cell<bool>>,
+    /// The snapshot last read; kept, with actions held, when a read fails.
+    snapshot: Option<Snapshot>,
+    /// Why the last read failed.
+    error: Option<String>,
+    reading: bool,
+    again: bool,
+    /// The newest revision an event announced: a read behind it reads again,
+    /// and the controls wait.
+    wanted: u64,
+    /// How many reads in a row came back behind `wanted`.
+    behind: u8,
+    /// The configuration revision Core said is current when it refused a
+    /// change as stale: the controls wait for a read that reaches it.
+    floor: u64,
+    pub(in crate::desktop) tab: Tab,
+    /// The account shown on the right of the Accounts tab.
+    selected: Option<String>,
+    /// The agent whose account menu is open, by registration and CLI.
+    menu: Option<(String, String)>,
+    dismissed: Option<((String, String), std::time::Instant)>,
+    /// The change in flight; the controls wait while it is.
+    sending: Option<Change>,
+    /// The revisions Core gave the last change it made; the controls wait
+    /// until a snapshot shows them.
+    awaiting: Option<Awaiting>,
+    /// What Core said about the last change it did not make.
+    notice: Option<String>,
+    /// The account whose removal waits to be confirmed.
+    removing: Option<String>,
+    /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
+    narrow: bool,
+    /// The configuration revision of the snapshot last drawn, which every
+    /// change is sent against: a click lands on the controls drawn.
+    drawn: u64,
+    _poll: Option<Task<()>>,
+    _stream: Option<Stream>,
+}
+
+/// Asks the Usage view to show another tab, such as Agents from an
+/// account's "Choose its agents".
+pub(in crate::desktop) struct ShowTab(pub Tab);
+
+impl EventEmitter<ShowTab> for Pane {}
+
+/// The `account.changed` stream, followed on an I/O worker while the pane
+/// lives.
+struct Stream {
+    live: agent_interface_roster::StreamCancel,
+    _changes: Task<()>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.live.stop();
+    }
+}
+
+impl Pane {
+    pub(super) fn new(
+        connection: Connection,
+        visible: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pane = Self {
+            connection,
+            visible,
+            snapshot: None,
+            error: None,
+            reading: false,
+            again: false,
+            wanted: 0,
+            behind: 0,
+            floor: 0,
+            drawn: 0,
+            tab: Tab::Accounts,
+            selected: None,
+            menu: None,
+            dismissed: None,
+            sending: None,
+            awaiting: None,
+            notice: None,
+            removing: None,
+            narrow: false,
+            _poll: None,
+            _stream: None,
+        };
+        // Read once the caller has set the window's real visibility.
+        pane._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |pane, cx| {
+                pane._poll = None;
+                pane.wake(cx);
+            });
+        }));
+        pane
+    }
+
+    /// The machine whose accounts are shown: the one the connection is
+    /// bound to.
+    fn machine(&self) -> String {
+        self.connection.identity().installation_id.clone()
+    }
+
+    /// Whether one of its menus is open.
+    pub(in crate::desktop) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Show `tab`, closing what was open over the last one; the Usage view
+    /// says which.
+    pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.menu = None;
+            self.removing = None;
+            cx.notify();
+        }
+    }
+
+    /// Read again when shown, and keep reading, and following the stream,
+    /// while it is.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.visible.get() {
+            return;
+        }
+        if self._stream.is_none() {
+            self._stream = Some(Stream::start(self.connection.clone(), cx));
+        }
+        self.read(cx);
+        if self._poll.is_none() {
+            self._poll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(EVERY).await;
+                    let keep = this.update(cx, |pane, cx| {
+                        if !pane.visible.get() {
+                            pane._poll = None;
+                            pane._stream = None;
+                            return false;
+                        }
+                        pane.read(cx);
+                        true
+                    });
+                    if !matches!(keep, Ok(true)) {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Escape closes what is open over the tab. Returns whether it did.
+    pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_some() || self.removing.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Read the snapshot. A read asked for while one is under way follows it.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            self.again = true;
+            return;
+        }
+        let machine = self.machine();
+        self.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.runtime_accounts(&machine, None) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let behind = this.update(cx, |pane, cx| {
+                pane.reading = false;
+                let behind = pane.apply(read);
+                cx.notify();
+                if std::mem::take(&mut pane.again) {
+                    pane.read(cx);
+                    return false;
+                }
+                behind
+            });
+            if matches!(behind, Ok(true)) {
+                cx.background_executor().timer(BEHIND_EVERY).await;
+                let _ = this.update(cx, |pane, cx| pane.read(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Take a read; returns whether it is behind the newest revision an
+    /// event announced, so the pane reads again.
+    fn apply(&mut self, read: Result<Snapshot, Failure>) -> bool {
+        match read {
+            Ok(snapshot) => {
+                // An older snapshot than the one shown is ignored, and
+                // leaves a failed read's warning standing.
+                let older = self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|shown| shown.revision > snapshot.revision);
+                if !older {
+                    self.error = None;
+                    self.snapshot = Some(snapshot);
+                    self.keep_selection();
+                }
+                if let (Some(awaiting), Some(shown)) = (&self.awaiting, &self.snapshot)
+                    && awaiting.seen(shown)
+                {
+                    self.awaiting = None;
+                }
+                let revision = self.snapshot.as_ref().map_or(0, |s| s.revision);
+                // A few quick tries; after them the view stays stale, its
+                // controls held, until a later read reaches the revision.
+                let behind = revision < self.wanted;
+                if behind {
+                    self.behind = self.behind.saturating_add(1);
+                } else {
+                    (self.wanted, self.behind) = (0, 0);
+                }
+                // A menu for an agent that is gone, or can't be pinned now,
+                // closes.
+                if let Some((registration_id, runtime)) = &self.menu
+                    && !self.pinnable(registration_id, runtime)
+                {
+                    self.menu = None;
+                }
+                behind && self.behind <= BEHIND_TRIES
+            }
+            Err(failure) => {
+                self.error = Some(words::failure(&failure));
+                self.menu = None;
+                false
+            }
+        }
+    }
+
+    /// Keep the shown account while it exists, else show the first.
+    fn keep_selection(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| snapshot.account(id).is_some())
+        {
+            return;
+        }
+        self.selected = words::ordered(snapshot)
+            .flat_map(|pool| pool.items.iter())
+            .next()
+            .map(|account| account.id.clone());
+    }
+
+    fn selected_account(&self) -> Option<&Account> {
+        self.snapshot.as_ref()?.account(self.selected.as_deref()?)
+    }
+
+    /// Whether a change can be sent now: the snapshot is fresh, shows the
+    /// last change Core made, and nothing else is in flight.
+    fn writable(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
+        }) && self.error.is_none()
+            && self.sending.is_none()
+            && self.awaiting.is_none()
+    }
+
+    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_ref() != Some(&id) {
+            self.selected = Some(id);
+            self.removing = None;
+            cx.notify();
+        }
+    }
+
+    /// Send `change` to Core against the configuration revision shown,
+    /// then read again whatever Core answered.
+    fn send(&mut self, change: Change, cx: &mut Context<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let machine = self.machine();
+        let expected = self.drawn;
+        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
+        self.sending = Some(change.clone());
+        self.notice = None;
+        self.menu = None;
+        self.removing = None;
+        cx.notify();
+        let connection = self.connection.clone();
+        let request = uuid::Uuid::now_v7().simple().to_string();
+        let sent = cx.background_executor().spawn(async move {
+            let id = request.as_str();
+            match change {
+                Change::MakeDefault(account) => connection
+                    .make_default_account(&machine, &account, expected, id)
+                    .map(|written| Some(Awaiting::Written(written))),
+                Change::LowPolicy {
+                    account,
+                    enabled,
+                    target,
+                } => connection
+                    .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
+                    .map(|written| Some(Awaiting::Written(written))),
+                Change::Remove(account) => connection
+                    .remove_account(&machine, &account, expected, id)
+                    .map(|()| Some(Awaiting::Removal { account, expected })),
+                Change::Pin {
+                    registration_id,
+                    runtime,
+                    account,
+                } => connection
+                    .pin_account(
+                        &machine,
+                        &registration_id,
+                        &runtime,
+                        account.as_deref(),
+                        expected,
+                        id,
+                    )
+                    .map(|written| Some(Awaiting::Written(written))),
+                Change::Restart {
+                    registration_id,
+                    runtime,
+                    agent,
+                    binding: kind,
+                    mode,
+                    effective_account_id,
+                    next_account_id,
+                } => {
+                    // The restart names the agent alone: it goes ahead only
+                    // while Core still has the agent and the account shown.
+                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
+                        return Err(refused(
+                            "That agent couldn't be checked with Agent Interface Core, so it \
+                             wasn't restarted. Try again.",
+                        ));
+                    };
+                    // A read older than the one shown proves nothing.
+                    let same = now.revision >= shown
+                        && now.agents.iter().any(|binding| {
+                            binding.registration_id == registration_id
+                                && binding.runtime == runtime
+                                && binding.agent == agent
+                                && binding.binding == kind
+                                && binding.mode == mode
+                                && binding.effective_account_id == effective_account_id
+                                && binding.next_account_id == next_account_id
+                                && binding.pending_until_restart
+                                && restartable(&now, binding)
+                        });
+                    if !same {
+                        return Err(refused("That agent changed; check it and try again."));
+                    }
+                    // A fresh start: a CLI session can't move to another
+                    // account, so its conversation is not resumed.
+                    restarted(connection.restart_agent(&agent, false)).map(|()| None)
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.sending = None;
+                match sent {
+                    Ok(awaiting) => {
+                        if let Some(Awaiting::Written(written)) = &awaiting {
+                            pane.wanted = pane.wanted.max(written.revision);
+                        }
+                        pane.awaiting = awaiting;
+                    }
+                    Err(failure) => {
+                        if let Failure::Refused(refusal) = &failure {
+                            pane.floor = pane.floor.max(refusal.current_revision.unwrap_or(0));
+                        }
+                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()))
+                    }
+                }
+                // After success, a refusal or an unknown outcome alike, the
+                // snapshot says what holds now.
+                pane.read(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn binding(&self, registration_id: &str, runtime: &str) -> Option<&Binding> {
+        self.snapshot.as_ref()?.agents.iter().find(|binding| {
+            binding.registration_id == registration_id && binding.runtime == runtime
+        })
+    }
+
+    /// Whether the view is behind a revision Core announced, its quick
+    /// rereads spent: its controls wait for a later read.
+    fn stale(&self) -> bool {
+        self.behind > BEHIND_TRIES
+    }
+
+    /// Whether the agent's account can be chosen now: it is shown, its CLI
+    /// can pin, and a change can be sent.
+    fn pinnable(&self, registration_id: &str, runtime: &str) -> bool {
+        self.writable()
+            && self.binding(registration_id, runtime).is_some()
+            && self.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
+            })
+    }
+}
+
+/// Whether a restart can start the agent on its next account: the account
+/// is one of its CLI's, and the CLI runs agents on Core's accounts in the
+/// agent's mode.
+pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+    let next = binding.next_account_id.as_deref();
+    snapshot.runtimes.iter().any(|pool| {
+        pool.runtime == binding.runtime
+            && pool.capabilities.managed
+            && pool.capabilities.managed_modes.contains(&binding.mode)
+            && next.is_some_and(|next| pool.items.iter().any(|account| account.id == next))
+    })
+}
+
+/// A refusal of the app's own, in its words.
+fn refused(message: impl Into<String>) -> Failure {
+    Failure::Refused(Box::new(Refusal {
+        message: message.into(),
+        ..Default::default()
+    }))
+}
+
+/// A restart's outcome as a change's.
+fn restarted(outcome: agent_interface_roster::lifecycle::ActionOutcome) -> Result<(), Failure> {
+    use agent_interface_roster::lifecycle::ActionOutcome;
+    match outcome {
+        ActionOutcome::Refused(message) => Err(refused(message)),
+        ActionOutcome::Unknown => Err(Failure::Connection(Error::Unavailable)),
+        _ => Ok(()),
+    }
+}
+
+impl Stream {
+    /// Follow `account.changed` while the pane lives: a change for this
+    /// machine at a newer revision than shown, or a resync, reads again.
+    fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
+        let live = agent_interface_roster::StreamCancel::new();
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<Option<Changed>>();
+        let following = live.clone();
+        let started = std::thread::Builder::new()
+            .name("runtime accounts stream".into())
+            .spawn(move || {
+                while following.is_live() {
+                    let ended = connection.watch_accounts_with_cancel(&following, &mut |change| {
+                        let _ = sender.unbounded_send(change);
+                    });
+                    if ended == Err(Error::Unsupported) {
+                        break;
+                    }
+                    if following.is_live() {
+                        std::thread::park_timeout(Duration::from_secs(2));
+                    }
+                }
+            });
+        if let Err(error) = started {
+            tracing::debug!(event = "runtime_accounts_stream", %error, "Accounts stream did not start");
+        }
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(change) = changes.next().await {
+                let kept = this.update(cx, |pane, cx| {
+                    if !pane.visible.get() {
+                        // Read again in full once shown.
+                        return;
+                    }
+                    match change {
+                        Some(change) => {
+                            let ours = pane.machine() == change.machine;
+                            let shown = pane.snapshot.as_ref().map_or(0, |s| s.revision);
+                            if ours && change.revision > shown {
+                                if change.revision > pane.wanted {
+                                    // A newer revision earns its own tries.
+                                    pane.behind = 0;
+                                }
+                                pane.wanted = pane.wanted.max(change.revision);
+                                pane.read(cx);
+                            }
+                        }
+                        None => pane.read(cx),
+                    }
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            live,
+            _changes: task,
+        }
+    }
+}

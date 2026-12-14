@@ -1,0 +1,170 @@
+[
+  {
+    "status": 403,
+    "body": {
+      "detail": {
+        "code": "forbidden",
+        "reason": "not_operator",
+        "message": "Only the owner can manage runtime accounts."
+      }
+    }
+  },
+  {
+    "status": 404,
+    "body": {
+      "detail": {
+        "code": "not_found",
+        "reason": "account_missing",
+        "message": "This account no longer exists."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "stale_revision",
+        "message": "Refresh before editing.",
+        "current_revision": 43
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "message": "Move pinned agents before removal.",
+        "reason": "account_in_use",
+        "registration_ids": [
+          "r2"
+        ],
+        "references": [
+          "pin"
+        ],
+        "current_revision": 42
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "default_required",
+        "message": "Choose another default first."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "transition_started",
+        "message": "This restart has begun."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "sign_in_expired",
+        "message": "Start a new sign-in."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "already_completed",
+        "message": "The account was saved."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "sign_in_running",
+        "message": "Finish the active sign-in."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "identity_mismatch",
+        "message": "Sign in with the original account."
+      }
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "conflict",
+        "reason": "target_unavailable",
+        "message": "Choose a healthy account."
+      }
+    }
+  },
+  {
+    "status": 422,
+    "body": {
+      "detail": {
+        "code": "invalid_request",
+        "reason": "wrong_runtime",
+        "message": "Choose the same CLI."
+      }
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "detail": {
+        "code": "unavailable",
+        "reason": "runtime_unsupported",
+        "message": "Managed sign-in is unavailable for this CLI."
+      }
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "detail": {
+        "code": "unavailable",
+        "reason": "cli_missing",
+        "message": "Install this CLI on the selected machine."
+      }
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "detail": {
+        "code": "unavailable",
+        "reason": "local_sign_in_required",
+        "message": "Open Accounts on the selected machine."
+      }
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "detail": {
+        "code": "machine_unreachable",
+        "reason": "machine_offline",
+        "message": "Reconnect the selected machine."
+      }
+    }
+  }
+]

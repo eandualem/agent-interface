@@ -69,8 +69,6 @@ pub enum Request {
     Team,
     /// Agent chooser rows from the roster independently of swarm discovery.
     Members,
-    /// Token usage over a recent period.
-    Usage(Range),
     /// Recent deliveries and inbound events.
     Activity,
     /// Retained answers or documents, one page at a time.
@@ -114,52 +112,17 @@ pub enum Part {
     Usage,
 }
 
-/// A recent period ending now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Range {
-    /// The last hour.
-    Hour,
-    /// The last 24 hours.
-    Day,
-    /// The last seven days.
-    Week,
-}
-
-impl Range {
-    /// Every range, shortest first.
-    pub const ALL: [Self; 3] = [Self::Hour, Self::Day, Self::Week];
-
-    /// A short label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hour => "1 h",
-            Self::Day => "24 h",
-            Self::Week => "7 d",
-        }
-    }
-
-    fn seconds(self) -> u64 {
-        match self {
-            Self::Hour => 3_600,
-            Self::Day => 86_400,
-            Self::Week => 7 * 86_400,
-        }
-    }
-}
-
 /// The data for one request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
     /// See [`Team`].
     Team(Team),
-    /// See [`Usage`].
-    Usage(Usage),
     /// See [`Activity`].
     Activity(Activity),
     /// See [`ReportPage`].
     Reports(ReportPage),
     /// See [`DocumentRevision`].
-    Document(DocumentRevision),
+    Document(Box<DocumentRevision>),
     /// See [`SkillLibrary`].
     Skills(Box<SkillLibrary>),
     /// See [`PolicyLibrary`].
@@ -243,8 +206,9 @@ fn instructions(api: &Api<'_>, name: &str) -> Result<Instructions, &'static str>
     }
 }
 
-fn usage_path(range: Range) -> String {
-    let since = iso(now().saturating_sub(range.seconds()));
+/// The last 24 hours of usage.
+fn usage_path() -> String {
+    let since = iso(now().saturating_sub(86_400));
     format!("/api/usage?refresh=false&limit=1000&since={since}")
 }
 
@@ -258,9 +222,6 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
             &api.get("/api/agents")?,
             &api.get("/api/swarms")?,
         )?)),
-        bound::Request::Usage(range) => {
-            Ok(Data::Usage(Usage::decode(&api.get(&usage_path(*range))?)?))
-        }
         bound::Request::Activity => {
             // History is an addition: when it cannot be read, the timeline
             // still shows deliveries and states now, and says why.
@@ -296,7 +257,7 @@ fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
         Part::Policies => agent.brief = Some(instructions(api, name)),
         Part::Usage => {
             agent.usage = Some(
-                api.get(&usage_path(Range::Day))
+                api.get(&usage_path())
                     .and_then(|body| Usage::decode(&body))
                     .map(|usage| usage.of(name)),
             );

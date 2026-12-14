@@ -1,0 +1,11 @@
+{
+  "agent": "guest",
+  "registration_id": "r4",
+  "runtime": "codex",
+  "mode": "sandboxed",
+  "pinned_account_id": null,
+  "effective_account_id": null,
+  "next_account_id": null,
+  "pending_until_restart": false,
+  "binding": "host"
+}
