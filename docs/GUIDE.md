@@ -450,7 +450,8 @@ background runs, connections, skills, next-start policies and usage;
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
 **Usage** shows the accounts each CLI is signed in to on this machine.
 Its **Accounts** tab lists them by CLI with how much of the session and
-the week is left and which agents use each one. Choose an account to make
+the week is left and which agents use each one; a CLI whose accounts
+can't be managed here says why under its name. Choose an account to make
 it its CLI's default, decide what its agents do when it runs low, or remove
 it. The **Agents** tab shows which account each agent runs on: keep an agent
 on the default or give it an account of its own, which takes effect when it
