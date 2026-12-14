@@ -731,10 +731,10 @@ signed-in browser (`is_default`), and a named browser once it has a
 sites with the agents of each, sent per host with the `sites_revision` the
 card was drawn from, and the agents' open site requests
 (`GET /api/browser-requests?state=open`) with Sign in, Decline, and Done
-or Cancel while the owner signs in. Each poll also reads the sites of every
-browser given site by site, for the agents' Browsers rows, but only for a
-browser whose listed `sites_revision` differs from the one last read (or that
-lists none). Waiting on You shows the same requests from
+or Cancel while the owner signs in. After each poll a separate read, so a
+slow one holds up nothing else, reads the sites of every browser given site
+by site for the agents' Browsers rows, but only of a browser whose listed
+`sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
 `app::desktop::site_requests`, one source per verified profile connection
 that reads them again on `browser.request.changed` and `resync`, and on
 `browser.changed` while a sign-in runs. The pane applies each reply as Agent Interface Core returns

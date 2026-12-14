@@ -230,8 +230,9 @@ pub(super) fn site_by_site(browser: &Browser) -> bool {
 }
 
 /// The sites of `browser` that `agent` may use, by host: those given to it
-/// and those every agent on its machine may use. None for a browser given
-/// whole, or whose sites have not been read.
+/// and those every agent on its machine may use, while it runs on that
+/// machine, as Core lets only an agent there hold it. None for a browser
+/// given whole, or whose sites have not been read.
 pub(super) fn site_hosts<'a>(
     model: &'a Model,
     agent: &Agent,
@@ -240,8 +241,8 @@ pub(super) fn site_hosts<'a>(
     if !site_by_site(browser) {
         return None;
     }
-    // An agent whose machine is not reported counts as on it, so a site
-    // every agent there may use is never hidden from it.
+    // An agent whose machine is not reported counts as on it, so a site it
+    // may use is never hidden from it.
     let on_machine = agent
         .machine
         .as_ref()
@@ -251,8 +252,8 @@ pub(super) fn site_hosts<'a>(
         sites
             .iter()
             .filter(|site| {
-                site.agents.iter().any(|name| name == &agent.name)
-                    || (site.allow_all_agents && on_machine)
+                on_machine
+                    && (site.allow_all_agents || site.agents.iter().any(|name| name == &agent.name))
             })
             .map(|site| site.host.as_str())
             .collect(),
@@ -731,8 +732,13 @@ impl Model {
         self.sites.retain(|id, _| by_site.contains(id.as_str()));
         let mut changed = self.sites.len() != before;
         for (id, sites) in read {
-            if let Some(sites) = sites
+            // Never behind sites read or confirmed since this read began.
+            let older =
+                |(read, _): &ReadSites| sites.as_ref().is_some_and(|(revision, _)| revision < read);
+            if let Some(sites) = sites.clone()
+                && by_site.contains(id.as_str())
                 && self.sites.get(&id) != Some(&sites)
+                && !self.sites.get(&id).is_some_and(older)
             {
                 self.sites.insert(id, sites);
                 changed = true;
@@ -911,9 +917,11 @@ impl Model {
         }
     }
 
-    /// Leave out a browser that was deleted.
+    /// Leave out a browser that was deleted, with its sites: another made
+    /// later may take its ID.
     pub fn remove_browser(&mut self, id: &str) {
         self.browsers.items.retain(|b| b.id != id);
+        self.sites.remove(id);
     }
 
     /// Show who the agent `name` acts as on GitHub as Core returned it.
@@ -1565,8 +1573,13 @@ mod tests {
         assert_eq!(hosts("docs").unwrap(), ["video.example.org"]);
         assert_eq!(hosts("api").unwrap(), Vec::<&str>::new());
         assert_eq!(Filter::Browser.count(&model), 2);
-        // A failed read keeps the sites last read.
+        // A failed read keeps the sites last read, and so does one begun
+        // before them.
         assert!(!model.read_sites(vec![(browser.id.clone(), None)]));
+        assert!(!model.read_sites(vec![(browser.id.clone(), Some((Some(0), Vec::new())))]));
         assert_eq!(Filter::Browser.count(&model), 2);
+        // A browser deleted takes its sites along.
+        model.remove_browser(&browser.id);
+        assert!(model.sites.is_empty());
     }
 }

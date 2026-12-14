@@ -1079,7 +1079,8 @@ in** on its card later.
 Each machine of a profile can have one default signed-in browser, marked
 **Default** on its card, that agents share site by site instead of being
 given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
-and an agent's **Browsers** row says it is given site by site. Until this
+and an agent's **Browsers** row counts the sites there it may use, while it
+runs on that browser's machine. Until this
 machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
 **Add a site**, which makes it. A named browser that Agent Interface Core
 already shares site by site is shown the same way, without **All agents**.

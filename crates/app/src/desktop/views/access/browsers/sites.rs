@@ -305,16 +305,19 @@ impl Pane {
                     })),
                 )
             });
+            // The whole host, wrapped, as two long ones may differ only at
+            // their ends.
             lines = lines.child(
                 item()
+                    .h_auto()
+                    .min_h(px(t.size.browser_line))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(
                         ui::text(ui::mono(site.host.clone()), &t.text.status)
                             .text_color(c.text)
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis(),
+                            .whitespace_normal(),
                     )
                     .when(nobody, |el| el.child(meta("no agent may use it".into())))
                     .children(remove),
@@ -675,7 +678,8 @@ fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div 
     )
     .unwrap_or_else(|| "this machine".into());
     item()
-        .h(px(t.size.browser_band))
+        .h_auto()
+        .min_h(px(t.size.browser_band))
         .child(
             div()
                 .flex_1()
@@ -688,8 +692,7 @@ fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div 
                     meta(format!(
                         "Every agent on {machine}, also ones added later, may act as you on {host}."
                     ))
-                    .overflow_hidden()
-                    .text_ellipsis(),
+                    .whitespace_normal(),
                 ),
         )
         .child(switch)

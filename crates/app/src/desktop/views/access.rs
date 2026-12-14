@@ -49,7 +49,6 @@ type Read = (
     Option<Browsers>,
     Option<Detail>,
     Option<Vec<Request>>,
-    Vec<(String, Option<model::ReadSites>)>,
 );
 
 /// Which of the pane's two views is shown.
@@ -300,6 +299,8 @@ pub(super) struct Pane {
     /// whether a read of them is under way.
     newest_due: bool,
     reading_newest: bool,
+    /// Whether the sites of the browsers given site by site are being read.
+    reading_sites: bool,
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
@@ -631,6 +632,7 @@ impl Pane {
             browsing: browsers::Browsing::default(),
             newest_due: true,
             reading_newest: false,
+            reading_sites: false,
             name_field,
             opens_field,
             site_field,
@@ -714,14 +716,6 @@ impl Pane {
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
-        // The revision of the sites last read for each browser given site by
-        // site, whose sites are read again only once its listed one differs.
-        let known: HashMap<String, u64> = self
-            .model
-            .iter()
-            .flat_map(|model| &model.sites)
-            .filter_map(|(id, (revision, _))| Some((id.clone(), (*revision)?)))
-            .collect();
         let read = cx.background_executor().spawn(async move {
             let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
@@ -732,34 +726,21 @@ impl Pane {
             let detail = shown.and_then(|id| connection.browser(&id).ok());
             // As for the browsers: a failed read keeps the requests shown.
             let requests = connection.browser_requests(None).ok();
-            // Who may use each site, for the agents' rows; only a browser's
-            // detail says. None keeps the sites last read.
-            let sites = browsers
-                .iter()
-                .flat_map(|browsers| &browsers.items)
-                .filter(|browser| model::site_by_site(browser))
-                .map(|browser| {
-                    let sites = match &detail {
-                        Some(detail) if detail.browser.id == browser.id => {
-                            Some((detail.sites_revision, detail.sites.clone()))
-                        }
-                        _ if browser.sites_revision.is_some()
-                            && browser.sites_revision == known.get(&browser.id).copied() =>
-                        {
-                            None
-                        }
-                        _ => connection
-                            .browser(&browser.id)
-                            .ok()
-                            .map(|d| (d.sites_revision, d.sites)),
-                    };
-                    (browser.id.clone(), sites)
-                })
-                .collect();
-            (overview, browsers, detail, requests, sites)
+            (overview, browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests, sites): Read = read.await;
+            let (overview, browsers, detail, requests): Read = read.await;
+            // The shown browser's detail says who may use its sites.
+            let sites: Vec<_> = detail
+                .iter()
+                .filter(|detail| model::site_by_site(&detail.browser))
+                .map(|d| {
+                    (
+                        d.browser.id.clone(),
+                        Some((d.sites_revision, d.sites.clone())),
+                    )
+                })
+                .collect();
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -865,6 +846,7 @@ impl Pane {
                     pane.read(cx);
                 }
                 pane.read_newest(cx);
+                pane.read_sites(cx);
                 let now = chrono::Local::now().fixed_offset();
                 // A read that lands while hidden is kept and drawn on show.
                 if pane.visible.get()
@@ -915,6 +897,60 @@ impl Pane {
                     .is_some_and(|model| replace(&mut model.newest, newest));
                 // Due again while this read was under way.
                 pane.read_newest(cx);
+                if changed && pane.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Read who may use each site of the browsers given site by site, for
+    /// the agents' rows: only a browser's detail says, so only one whose
+    /// listed sites revision differs from the one last read (or that lists
+    /// none) is read. It runs beside the pane's own read, as a detail may
+    /// wait on its machine.
+    fn read_sites(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        if self.reading_sites {
+            return;
+        }
+        let ids: Vec<String> = model
+            .browsers
+            .items
+            .iter()
+            .filter(|browser| {
+                model::site_by_site(browser)
+                    && (browser.sites_revision.is_none()
+                        || model.sites.get(&browser.id).map(|(read, _)| *read)
+                            != Some(browser.sites_revision))
+            })
+            .map(|browser| browser.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.reading_sites = true;
+        let connection = self.connection.clone();
+        let read = cx.background_executor().spawn(async move {
+            ids.into_iter()
+                .map(|id| {
+                    let sites = connection
+                        .browser(&id)
+                        .ok()
+                        .map(|d| (d.sites_revision, d.sites));
+                    (id, sites)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let sites = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.reading_sites = false;
+                let changed = pane
+                    .model
+                    .as_mut()
+                    .is_some_and(|model| model.read_sites(sites));
                 if changed && pane.visible.get() {
                     cx.notify();
                 }

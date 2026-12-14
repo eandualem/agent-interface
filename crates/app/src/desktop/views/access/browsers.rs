@@ -695,6 +695,13 @@ impl Pane {
                     .sites
                     .insert(id.clone(), (detail.sites_revision, detail.sites.clone()));
             }
+            // The request a sign-in begun answers is signed in for now.
+            if let Some(request) = detail.sign_in.as_ref().and_then(|s| s.request_id.as_ref())
+                && let Some(requests) = model.requests.as_mut()
+                && let Some(open) = requests.iter_mut().find(|r| &r.id == request)
+            {
+                open.state = RequestState::SigningIn;
+            }
         }
         // A sign-in begun shows its card in its browser's, opened.
         if key == "access-browser-sign-in" || key == "access-browser-add-site" {
