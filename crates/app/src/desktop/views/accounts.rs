@@ -29,8 +29,8 @@ const EVERY: Duration = Duration::from_secs(10);
 
 /// How soon, and how many times, a read behind the revision an event
 /// announced is made again before the pane waits for the next read.
-const BEHIND_EVERY: Duration = Duration::from_secs(1);
-const BEHIND_TRIES: u8 = 5;
+pub(in crate::desktop) const BEHIND_EVERY: Duration = Duration::from_secs(1);
+pub(in crate::desktop) const BEHIND_TRIES: u8 = 5;
 
 /// Which tab of the Usage view is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

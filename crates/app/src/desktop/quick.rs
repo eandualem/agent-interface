@@ -347,6 +347,8 @@ struct Counts {
     /// Agents restarted on another account by a move the reads saw under
     /// way, said until dismissed.
     moved: Rc<RefCell<Option<views::running_low::Moved>>>,
+    /// Where that notice was last drawn, cut out of native pages under it.
+    moved_drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The owner's answers to running-low cards, by move and registration.
     answers: HashMap<(String, String), Answer>,
     _updates: Task<()>,
@@ -405,6 +407,8 @@ impl Counts {
         let accounts_failed = Rc::new(Cell::new(false));
         let accounts_active = Rc::new(Cell::new(false));
         let moved = Rc::new(RefCell::new(None));
+        // The newest revision Core announced that no read has reached.
+        let wanted = Rc::new(Cell::new(0));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
@@ -412,11 +416,17 @@ impl Counts {
             accounts_failed.clone(),
             accounts_active.clone(),
             moved.clone(),
+            wanted.clone(),
             accounts_woken,
             cx,
         );
-        let (accounts_live, accounts_changed) =
-            Self::follow_accounts(connection, accounts.clone(), accounts_wake.clone(), cx);
+        let (accounts_live, accounts_changed) = Self::follow_accounts(
+            connection,
+            accounts.clone(),
+            wanted,
+            accounts_wake.clone(),
+            cx,
+        );
         Some(Self {
             owner: connection.connection_key(),
             connection: connection.clone(),
@@ -432,6 +442,7 @@ impl Counts {
             accounts_live,
             _accounts_changed: accounts_changed,
             moved,
+            moved_drawn: Rc::default(),
             answers: HashMap::new(),
             _updates: updates,
             _unread: unread,
@@ -448,17 +459,28 @@ impl Counts {
         failed: Rc<Cell<bool>>,
         active: Rc<Cell<bool>>,
         moved: Rc<RefCell<Option<views::running_low::Moved>>>,
+        wanted: Rc<Cell<u64>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
         cx.spawn(async move |browser, cx| {
+            // Reads made again since one came back behind the announced
+            // revision, and whether to try once more soon.
+            let (mut behind, mut again) = (0u8, false);
             loop {
-                let timer = cx.background_executor().timer(COUNTS_EVERY);
+                let every = if again {
+                    views::BEHIND_EVERY
+                } else {
+                    COUNTS_EVERY
+                };
+                let timer = cx.background_executor().timer(every);
                 if let futures::future::Either::Right((None, _)) =
                     futures::future::select(timer, woken.next()).await
                 {
                     return;
                 }
+                // Wakes that came together make one read.
+                while woken.try_recv().is_ok() {}
                 if !active.get() {
                     continue;
                 }
@@ -472,8 +494,13 @@ impl Counts {
                 // moved since, so panes stop naming its account.
                 let changed = match read {
                     Ok(snapshot) => {
-                        let was_failed = failed.replace(false);
-                        let same = shown.borrow().as_deref() == Some(&snapshot);
+                        // An older snapshot than the one shown is ignored.
+                        let older = shown
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|shown| shown.revision > snapshot.revision);
+                        let was_failed = !older && failed.replace(false);
+                        let same = older || shown.borrow().as_deref() == Some(&snapshot);
                         if !same {
                             let before = shown.replace(Some(Rc::new(snapshot)));
                             let after = shown.borrow();
@@ -487,6 +514,16 @@ impl Counts {
                     }
                     Err(_) => !failed.replace(true),
                 };
+                // A few quick tries for the revision Core announced; after
+                // them the half-minute read catches up.
+                let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
+                if revision < wanted.get() {
+                    behind = behind.saturating_add(1);
+                } else {
+                    behind = 0;
+                    wanted.set(0);
+                }
+                again = behind > 0 && behind <= views::BEHIND_TRIES;
                 if changed
                     && browser
                         .update(cx, |browser, cx| {
@@ -508,6 +545,7 @@ impl Counts {
     fn follow_accounts(
         connection: &Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
+        wanted: Rc<Cell<u64>>,
         wake: mpsc::UnboundedSender<()>,
         cx: &mut Context<Browser>,
     ) -> (agent_interface_roster::StreamCancel, Task<()>) {
@@ -517,7 +555,11 @@ impl Counts {
             while let Some(change) = changes.next().await {
                 let newer = change.is_none_or(|change| {
                     let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
-                    change.machine == machine && change.revision > revision
+                    let newer = change.machine == machine && change.revision > revision;
+                    if newer {
+                        wanted.set(wanted.get().max(change.revision));
+                    }
+                    newer
                 });
                 if newer && wake.unbounded_send(()).is_err() {
                     return;

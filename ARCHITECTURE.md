@@ -3152,7 +3152,9 @@ shows that agent's own token usage from `GET /api/usage`.
 The status row's counts read the same snapshot, for the machine the shown
 workspace's profile is bound to, every 30 seconds while the window shows,
 whether or not the row shows Usage, and at once on an `account.changed`
-event for that machine past the revision read (or a resync). That stream's
+event for that machine past the revision read (or a resync); a read behind
+the announced revision is made again up to five times a second apart, and
+one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
 account follows a restart onto another account within a read. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
@@ -3169,15 +3171,19 @@ While a transition in `handoff` or `restarting` lists an agent on this
 machine as `notified` or `saving`, a card over its pane (below the header,
 over the terminal, so the agent's rows do not change) says where it is
 restarting and what is left on the account it leaves, in the window that
-ran low. **Restart now** and **Keep it here** send
+ran low (a figure only for a window Core names). **Restart now** and
+**Keep it here** send
 `POST /transitions/{id}/restart-now` or `/keep` once, with the registration
-and the snapshot's `config_revision`; the buttons wait until a read shows
+and the `config_revision` of the snapshot the card was drawn from (nothing
+once a read has moved past it or no longer lists the agent as saving); the
+buttons wait until a read shows
 the revision Core returned, and Core's refusal is shown on the card and
 never sent again. Only the agents Core lists move: followers, never pinned
 agents. A transition the reads saw under way that a later read shows
 `covering`, `partial` or `done` with agents restarted raises a notice at
 the top right of the panes ("N agents restarted on …", what is left on the
-account left and when it resets); **See usage** opens Usage on its Accounts
+account left and when it resets), cut out of a native page under it like
+a quick view; **See usage** opens Usage on its Accounts
 tab with the account they moved to. A move never seen under way, as at
 launch, raises none.
 

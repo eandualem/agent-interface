@@ -13,6 +13,10 @@ pub(in crate::desktop) struct LowCard {
     pub transition: String,
     /// The agent's registration in it.
     pub registration_id: String,
+    /// The machine, and the owner's choices' revision the card was drawn
+    /// from, which an answer names.
+    pub machine: String,
+    pub expected: u64,
     /// "Restarting on Work Max".
     pub title: String,
     /// "Personal has 9% left this week. It is saving its place first."
@@ -36,13 +40,12 @@ pub(in crate::desktop) fn low_card(
             transition.state,
             TransitionState::Handoff | TransitionState::Restarting
         );
-        let saving = transition.agents.iter().any(|moved| {
-            moved.registration_id == registration_id
-                && matches!(moved.phase, Phase::Notified | Phase::Saving)
-        });
+        let saving = saving(transition, registration_id);
         (under_way && saving && transition.runtime == runtime).then(|| LowCard {
             transition: transition.id.clone(),
             registration_id: registration_id.to_owned(),
+            machine: snapshot.machine.clone(),
+            expected: snapshot.config_revision,
             title: format!(
                 "Restarting on {}",
                 words::label(snapshot, &transition.to_account_id)
@@ -57,18 +60,28 @@ pub(in crate::desktop) fn low_card(
     })
 }
 
+/// Whether `transition` lists the agent registered as `registration_id` as
+/// told to save its place or saving it.
+pub(in crate::desktop) fn saving(transition: &Transition, registration_id: &str) -> bool {
+    transition.agents.iter().any(|moved| {
+        moved.registration_id == registration_id
+            && matches!(moved.phase, Phase::Notified | Phase::Saving)
+    })
+}
+
 /// What is left on the account a move leaves, in the window that ran low:
 /// "Personal has 9% left this week."
 fn left_on(snapshot: &Snapshot, transition: &Transition) -> String {
     let from = words::label(snapshot, &transition.from_account_id);
-    let session = transition.window.as_deref() == Some("session");
-    let window = if session { "this session" } else { "this week" };
-    let left = snapshot
-        .account(&transition.from_account_id)
-        .map(|account| match session {
-            true => words::session_left(&account.quota),
-            false => words::week_left(&account.quota),
-        });
+    // A figure only for a window Core names.
+    let account = snapshot.account(&transition.from_account_id);
+    let (left, window) = match (transition.window.as_deref(), account) {
+        (Some("session"), Some(account)) => {
+            (Some(words::session_left(&account.quota)), "this session")
+        }
+        (Some("week"), Some(account)) => (Some(words::week_left(&account.quota)), "this week"),
+        _ => (None, ""),
+    };
     match left {
         Some(left) if left.text == "Used up" => format!("{from} is used up {window}."),
         Some(left) if left.fraction.is_some() => format!("{from} has {} {window}.", left.text),

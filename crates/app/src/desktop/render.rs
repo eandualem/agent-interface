@@ -899,16 +899,17 @@ impl Render for Browser {
                 .quick
                 .shown()
                 .is_some_and(|quick| quick.read(cx).menu_open(cx));
-        // A quick view and Settings are cut out of the pages they lie over,
-        // which stay shown around them; both open, the space they span is.
+        // A quick view, Settings and the notice that agents moved are cut
+        // out of the pages they lie over, which stay shown around them; more
+        // than one open, the space they span is.
         let settings = self
             .settings
             .as_ref()
             .and_then(|(settings, _)| settings.read(cx).drawn());
-        let lifted = match (self.quick_panel_bounds(), settings) {
-            (Some(quick), Some(settings)) => Some(quick.union(&settings)),
-            (quick, settings) => quick.or(settings),
-        };
+        let lifted = [self.quick_panel_bounds(), settings, self.moved_bounds()]
+            .into_iter()
+            .flatten()
+            .reduce(|lifted, over| lifted.union(&over));
         let mut shown = Vec::new();
         for (view, _) in self.views.values() {
             let pane = view.read(cx);

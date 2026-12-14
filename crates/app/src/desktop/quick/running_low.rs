@@ -9,11 +9,10 @@ use crate::desktop::{
         running_low::{LowCard, Moved},
     },
 };
-use agent_interface_roster::profiles::runtime_accounts::Phase;
 use gpui::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 
 impl Browser {
@@ -39,9 +38,10 @@ impl Browser {
     }
 
     /// Restart the card's agent on the target now, or keep it where it is,
-    /// against the owner's choices as last read. Core's refusal is said on
-    /// the card and never sent again; the accounts are read again either
-    /// way.
+    /// against the owner's choices the card was drawn from; nothing is sent
+    /// once a read has moved past them or no longer lists the agent as
+    /// saving. Core's refusal is said on the card and never sent again; the
+    /// accounts are read again either way.
     pub(in crate::desktop) fn answer_low(
         &mut self,
         card: &LowCard,
@@ -51,7 +51,13 @@ impl Browser {
         let Some(snapshot) = self.accounts_read() else {
             return;
         };
-        let Some(counts) = &mut self.quick.counts else {
+        let current = snapshot.machine == card.machine
+            && snapshot.config_revision == card.expected
+            && snapshot.transitions.iter().any(|transition| {
+                transition.id == card.transition
+                    && views::running_low::saving(transition, &card.registration_id)
+            });
+        let Some(counts) = self.quick.counts.as_mut().filter(|_| current) else {
             return;
         };
         let key = (card.transition.clone(), card.registration_id.clone());
@@ -60,7 +66,7 @@ impl Browser {
         }
         counts.answers.insert(key.clone(), Answer::Sending);
         let (connection, owner) = (counts.connection.clone(), counts.owner.clone());
-        let (machine, expected) = (snapshot.machine.clone(), snapshot.config_revision);
+        let (machine, expected) = (card.machine.clone(), card.expected);
         let request = uuid::Uuid::now_v7().simple().to_string();
         cx.notify();
         cx.spawn(async move |browser, cx| {
@@ -111,11 +117,7 @@ impl Browser {
         counts.answers.retain(|(id, registration_id), answer| {
             matches!(answer, Answer::Sending)
                 || snapshot.transitions.iter().any(|transition| {
-                    transition.id == *id
-                        && transition.agents.iter().any(|moved| {
-                            moved.registration_id == *registration_id
-                                && matches!(moved.phase, Phase::Notified | Phase::Saving)
-                        })
+                    transition.id == *id && views::running_low::saving(transition, registration_id)
                 })
         });
     }
@@ -124,6 +126,13 @@ impl Browser {
     /// dismissed.
     pub(in crate::desktop) fn moved(&self) -> Option<Moved> {
         self.quick.counts.as_ref()?.moved.borrow().clone()
+    }
+
+    /// Where the notice was last drawn, while it shows.
+    pub(in crate::desktop) fn moved_bounds(&self) -> Option<Bounds<Pixels>> {
+        let counts = self.quick.counts.as_ref()?;
+        counts.moved.borrow().as_ref()?;
+        counts.moved_drawn.get()
     }
 
     fn dismiss_moved(&mut self, cx: &mut Context<Self>) {
@@ -206,9 +215,7 @@ impl Browser {
                                 div().text_color(c.text_2).child(card.body.clone()),
                                 &t.text.body,
                             )),
-                    )
-                    .child(restart)
-                    .child(keep),
+                    ),
             )
             .children(card.error.clone().map(|error| {
                 ui::text(
@@ -219,6 +226,16 @@ impl Browser {
                     &t.text.meta,
                 )
             }))
+            // Below the words, wrapping in a narrow pane, so both stay in
+            // reach.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(t.space.s8))
+                    .child(restart)
+                    .child(keep),
+            )
             .into_any_element()
     }
 
@@ -226,6 +243,7 @@ impl Browser {
     /// right of the panes.
     pub(in crate::desktop) fn moved_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let moved = self.moved()?;
+        let drawn = self.quick.counts.as_ref()?.moved_drawn.clone();
         let (t, c) = (tokens(), colors());
         let account = moved.to_account_id.clone();
         Some(
@@ -248,6 +266,19 @@ impl Browser {
                 .border_color(c.line_strong)
                 .shadow(ui::popover_shadow())
                 .occlude()
+                .child(
+                    gpui::canvas(
+                        // Drawn again once moved, so the cut follows.
+                        move |area, window, _| {
+                            if drawn.replace(Some(area)) != Some(area) {
+                                window.refresh();
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .child(ui::icon("refresh-cw", t.size.icon, c.info))
                 .child(
                     div()

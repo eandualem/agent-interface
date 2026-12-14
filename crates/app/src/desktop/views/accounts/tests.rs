@@ -825,6 +825,15 @@ fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
     snapshot.transitions[0].agents[0].phase = Phase::Notified;
     snapshot.transitions[0].state = TransitionState::Kept;
     assert_eq!(low_card(&snapshot, "r1", "codex"), None);
+    // No window named: no figure is given for one.
+    snapshot.transitions[0].state = TransitionState::Handoff;
+    snapshot.transitions[0].window = None;
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal is running low.")
+    );
     // A session that ran low, then one the provider stopped with no figure.
     snapshot.transitions[0].state = TransitionState::Handoff;
     snapshot.transitions[0].window = Some("session".into());

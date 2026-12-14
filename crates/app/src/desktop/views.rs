@@ -34,7 +34,9 @@ use super::{
     name::{NameEvent, NameField},
 };
 pub(super) use access::refusal as access_refusal;
-pub(super) use accounts::{PaneAccount, follow_accounts, low as running_low, pane_account};
+pub(super) use accounts::{
+    BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, low as running_low, pane_account,
+};
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
