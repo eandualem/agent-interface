@@ -97,6 +97,10 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
         .core
         .route("POST", &path("/sign-ins/s1/code"), FakeReply::ok(signed_in));
 
+    // What the clipboard holds before the page opens is never taken.
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("old".into()));
     // The name suggested is one none of Codex's accounts has.
     add(&mut harness, &accounts, None);
     let dialog = dialog(&harness, &accounts);
@@ -119,12 +123,23 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
         Some("https://example.org/login")
     );
 
-    // What the clipboard held before the step showed is never taken.
+    assert_eq!(
+        harness.read(|_, cx| dialog.read(cx).clipboard.clone()),
+        Some(Some("old".into()))
+    );
+    beat(&mut harness);
+    assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
+
+    // Nothing copied while Usage is hidden is taken, even once it shows
+    // again.
+    let visible = harness.read(|_, cx| accounts.read(cx).visible.clone());
+    visible.set(false);
     harness
         .visual
-        .write_to_clipboard(ClipboardItem::new_string("old".into()));
+        .write_to_clipboard(ClipboardItem::new_string("unrelated".into()));
     beat(&mut harness);
-    harness.wait_until(|_, cx| dialog.read(cx).clipboard.is_some());
+    visible.set(true);
+    beat(&mut harness);
     assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
     harness
         .visual
@@ -183,6 +198,50 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     harness.update(|_, _, cx| first.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
 
+    // Told one is already running, the dialog takes it up only when it is
+    // the same kind: a renewal of another account is never taken for a new
+    // one.
+    harness.core.route(
+        "POST",
+        &path("/sign-ins"),
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "sign_in_running",
+                "message": "Finish the active sign-in."
+            }}),
+        ),
+    );
+    harness.core.route(
+        "GET",
+        &path("/sign-ins"),
+        FakeReply::ok(json!({"items": [{"id": "s9", "runtime": "codex", "state": "waiting"}]})),
+    );
+    let mut renewal = sign_in(
+        "s9",
+        "waiting",
+        "enter_on_site",
+        Some("https://example.org/device"),
+    );
+    renewal["account_id"] = "a".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s9"), FakeReply::ok(renewal));
+    add(&mut harness, &accounts, Some("codex"));
+    let refused = dialog(&harness, &accounts);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.drive_until_request(since, "GET", &path("/sign-ins/s9"));
+    harness.wait_until(|_, cx| refused.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = refused.read(cx);
+        assert!(dialog.action().is_none());
+        assert_eq!(dialog.note.as_deref(), Some("Finish the active sign-in."));
+    });
+    harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
     // A code to enter on the site is shown, never looked for on the
     // clipboard; closing cancels the sign-in under way.
     let mut device = sign_in(
@@ -229,5 +288,26 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.close(cx)));
     harness.drive_until_request(since, "DELETE", &path("/sign-ins/s3"));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // A sign-in Core no longer knows is over, and closes without a cancel.
+    let not_found = FakeReply::json(
+        404,
+        json!({"detail": {"code": "not_found", "message": "No such sign-in."}}),
+    );
+    harness.core.route("GET", &path("/sign-ins/s3"), not_found);
+    add(&mut harness, &accounts, Some("codex"));
+    let third = dialog(&harness, &accounts);
+    harness.update(|_, _, cx| third.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| third.read(cx).action().is_some());
+    beat(&mut harness);
+    harness.wait_until(|_, cx| third.read(cx).gone);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| third.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "DELETE")
+    );
     harness.finish();
 }

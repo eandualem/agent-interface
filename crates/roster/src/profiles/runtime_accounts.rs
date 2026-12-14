@@ -567,9 +567,11 @@ pub struct Selection {
     pub next_account_id: String,
 }
 
-/// How many of an agent's latest restarts are read to find one: Core's
-/// most, so a later restart asked for meanwhile does not hide it.
-const RESTARTS_READ: u8 = 50;
+/// How many of an agent's latest restarts are read to find one. Each
+/// carries its message and evidence, so a long page could pass the
+/// response limit and never be read; one pushed out by later restarts is
+/// taken as ended.
+const RESTARTS_READ: u8 = 10;
 
 /// Where a restart stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

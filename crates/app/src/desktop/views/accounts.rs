@@ -340,8 +340,15 @@ impl Pane {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
                 pane.reading = false;
-                for (key, agent, restarted) in restarts {
-                    pane.follow_restart(key, &agent, restarted);
+                // Every restart that failed is named, not only the last.
+                let failed: Vec<String> = restarts
+                    .into_iter()
+                    .filter_map(|(key, agent, restarted)| {
+                        pane.follow_restart(key, &agent, restarted)
+                    })
+                    .collect();
+                if !failed.is_empty() {
+                    pane.notice = Some(failed.join(" "));
                 }
                 let behind = pane.apply(read);
                 cx.notify();
@@ -406,29 +413,30 @@ impl Pane {
         }
     }
 
-    /// Let go of a held restart once it ended, saying why one failed. One
+    /// Let go of a held restart once it ended; returns why one failed. One
     /// that can't be read is held on.
     fn follow_restart(
         &mut self,
         key: (String, String),
         agent: &str,
         restarted: Result<Option<Restarted>, Failure>,
-    ) {
+    ) -> Option<String> {
         match restarted {
             Ok(Some(Restarted {
                 status: RestartStatus::Pending,
                 ..
             }))
-            | Err(_) => {}
+            | Err(_) => None,
             Ok(Some(Restarted {
                 status: RestartStatus::Failed,
                 result,
             })) => {
                 self.restarts.remove(&key);
-                self.notice = Some(words::restart_failed(agent, result.reason.as_deref()));
+                Some(words::restart_failed(agent, result.reason.as_deref()))
             }
             Ok(_) => {
                 self.restarts.remove(&key);
+                None
             }
         }
     }
@@ -479,9 +487,13 @@ impl Pane {
             .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
             .collect();
         let suggested = words::suggested_label(&runtime, &labels);
-        let field = cx.new(|cx| NameField::new(&suggested, window, cx).without_cancel_on_blur());
+        // It arrives on its own: it never takes the keyboard from what has it.
+        let field = cx.new(|cx| NameField::bare(&suggested, window, cx));
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
-            NameEvent::Save => pane.keep_capture(cx),
+            NameEvent::Save if pane.tab == Tab::Accounts && pane.sign_in.is_none() => {
+                pane.keep_capture(cx)
+            }
+            NameEvent::Save => {}
             NameEvent::Changed(_) => cx.notify(),
             NameEvent::Cancel => {}
         });
@@ -515,8 +527,10 @@ impl Pane {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
-        let dialog =
-            cx.new(|cx| sign_in::Dialog::add(connection, machine, snapshot, runtime, window, cx));
+        let visible = self.visible.clone();
+        let dialog = cx.new(|cx| {
+            sign_in::Dialog::add(connection, machine, visible, snapshot, runtime, window, cx)
+        });
         self.open_sign_in(dialog, cx);
     }
 
@@ -531,7 +545,9 @@ impl Pane {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
-        let dialog = cx.new(|cx| sign_in::Dialog::renew(connection, machine, account, window, cx));
+        let visible = self.visible.clone();
+        let dialog =
+            cx.new(|cx| sign_in::Dialog::renew(connection, machine, visible, account, window, cx));
         self.open_sign_in(dialog, cx);
     }
 

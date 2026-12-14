@@ -426,7 +426,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
 
     // A restart Core took is held, with no second Restart now, until Core
     // says it ended; a failed one says why.
-    let history = "/api/agents/editor/restarts?limit=50";
+    let history = "/api/agents/editor/restarts?limit=10";
     harness
         .core
         .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));

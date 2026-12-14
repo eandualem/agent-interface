@@ -23,7 +23,7 @@ use gpui::{
     AnyWindowHandle, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +71,9 @@ pub(super) struct Dialog {
     /// The window it shows in: the clipboard is looked at only while that
     /// window is the active one.
     window: AnyWindowHandle,
+    /// Whether the Usage view is shown: while it isn't, nothing is taken
+    /// from the clipboard and no page opens.
+    visible: Rc<Cell<bool>>,
     choices: Vec<Choice>,
     /// The CLI chosen.
     pub(super) runtime: Option<String>,
@@ -82,8 +85,15 @@ pub(super) struct Dialog {
     /// The account's name, once the sign-in starts.
     name: String,
     stage: Stage,
-    /// A request is under way.
+    /// A start, code or cancel is under way.
     busy: bool,
+    /// The sign-in is being read again.
+    reading: bool,
+    /// Moved on by each code sent and each cancel, so an answer asked
+    /// for before one is not applied after it.
+    generation: u64,
+    /// Core no longer knows the sign-in: it is over.
+    gone: bool,
     /// The owner asked to cancel.
     cancelling: bool,
     /// What went wrong, in the person's words.
@@ -105,6 +115,7 @@ impl Dialog {
     pub(super) fn add(
         connection: Connection,
         machine: String,
+        visible: Rc<Cell<bool>>,
         snapshot: &Snapshot,
         runtime: Option<String>,
         window: &mut Window,
@@ -144,7 +155,8 @@ impl Dialog {
             NameEvent::Changed(_) => cx.notify(),
         });
         Self::with(
-            connection, machine, choices, runtime, scoped, label, suggested, events, window,
+            connection, machine, visible, choices, runtime, scoped, label, suggested, events,
+            window,
         )
     }
 
@@ -152,6 +164,7 @@ impl Dialog {
     pub(super) fn renew(
         connection: Connection,
         machine: String,
+        visible: Rc<Cell<bool>>,
         account: &Account,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -161,6 +174,7 @@ impl Dialog {
         let mut dialog = Self::with(
             connection,
             machine,
+            visible,
             Vec::new(),
             Some(account.runtime.clone()),
             true,
@@ -184,6 +198,7 @@ impl Dialog {
     fn with(
         connection: Connection,
         machine: String,
+        visible: Rc<Cell<bool>>,
         choices: Vec<Choice>,
         runtime: Option<String>,
         scoped: bool,
@@ -196,6 +211,7 @@ impl Dialog {
             connection,
             machine,
             window: window.window_handle(),
+            visible,
             choices,
             runtime,
             scoped,
@@ -204,6 +220,9 @@ impl Dialog {
             name: String::new(),
             stage: Stage::Choose,
             busy: false,
+            reading: false,
+            generation: 0,
+            gone: false,
             cancelling: false,
             note: None,
             clipboard: None,
@@ -270,9 +289,6 @@ impl Dialog {
     /// after a lost reply, the one under way for the CLI is picked up
     /// instead of starting another.
     fn start(&mut self, start: Start, cx: &mut Context<Self>) {
-        let runtime = match &start {
-            Start::New { runtime, .. } | Start::Renew { runtime, .. } => runtime.clone(),
-        };
         let (connection, machine) = (self.connection.clone(), self.machine.clone());
         let new = matches!(start, Start::New { .. });
         self.busy = true;
@@ -280,8 +296,8 @@ impl Dialog {
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if under_way(&failure) => {
-                    recover(&connection, &machine, &runtime).ok_or(failure)
+                Err(failure) if maybe_started(&failure) => {
+                    recover(&connection, &machine, &start).ok_or(failure)
                 }
                 started => started,
             }
@@ -323,6 +339,11 @@ impl Dialog {
         if ended {
             self._poll = None;
         } else {
+            // What the clipboard holds before the page opens is never
+            // taken: the code is copied after.
+            if self.wants_code() && self.clipboard.is_none() {
+                self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
+            }
             self.open_page(false, cx);
             self.follow(cx);
         }
@@ -338,7 +359,10 @@ impl Dialog {
         let Some(url) = action.url.clone().filter(|url| web_page(url)) else {
             return;
         };
-        if action.state != SignInState::Waiting || action.next_action == NextAction::None {
+        if action.state != SignInState::Waiting
+            || action.next_action == NextAction::None
+            || !self.visible.get()
+        {
             return;
         }
         if again || self.opened.as_ref() != Some(&url) {
@@ -374,12 +398,24 @@ impl Dialog {
             self._poll = None;
             return false;
         }
+        if self.gone {
+            self._poll = None;
+            return false;
+        }
         let id = action.id.clone();
-        self.pick_up(cx);
-        if self.busy {
+        if self.visible.get() {
+            self.pick_up(cx);
+        } else if self.clipboard.is_some() || self.picked.is_some() {
+            // Hidden, nothing copied meanwhile is taken: the clipboard is
+            // looked at afresh once it shows again.
+            (self.clipboard, self.picked) = (None, None);
+            cx.notify();
+        }
+        if self.reading || self.busy {
             return true;
         }
-        self.busy = true;
+        self.reading = true;
+        let generation = self.generation;
         let (connection, machine) = (self.connection.clone(), self.machine.clone());
         let read = cx
             .background_executor()
@@ -387,11 +423,17 @@ impl Dialog {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |dialog, cx| {
-                dialog.busy = false;
-                // A failed read leaves the sign-in as last read; the next
-                // beat reads again.
-                if let Ok(action) = read {
-                    dialog.take(action, cx);
+                dialog.reading = false;
+                // A code sent or a cancel since says more than this read.
+                if dialog.generation != generation || dialog.cancelling {
+                    return;
+                }
+                match read {
+                    Ok(action) => dialog.take(action, cx),
+                    Err(failure) if missing(&failure) => dialog.lose(cx),
+                    // Otherwise the sign-in stays as last read; the next
+                    // beat reads again.
+                    Err(_) => {}
                 }
             });
         })
@@ -399,9 +441,26 @@ impl Dialog {
         true
     }
 
+    /// Core no longer knows the sign-in: nothing is left to follow or
+    /// cancel.
+    fn lose(&mut self, cx: &mut Context<Self>) {
+        self.gone = true;
+        self._poll = None;
+        self.picked = None;
+        self.typing = None;
+        self.note = Some("This sign-in is no longer under way.".into());
+        cx.notify();
+    }
+
+    /// The sign-in, while it is still under way.
+    fn under_way(&self) -> Option<&SignIn> {
+        self.action()
+            .filter(|action| !action.state.ended() && !self.gone)
+    }
+
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
-        self.action().is_some_and(|action| {
+        self.under_way().is_some_and(|action| {
             action.state == SignInState::Waiting && action.next_action == NextAction::PasteIntoApp
         })
     }
@@ -411,6 +470,7 @@ impl Dialog {
     /// with a code.
     fn pick_up(&mut self, cx: &mut Context<Self>) {
         if !self.wants_code()
+            || !self.visible.get()
             || self.typing.is_some()
             || self.picked.is_some()
             || cx.active_window() != Some(self.window)
@@ -469,6 +529,8 @@ impl Dialog {
             return;
         }
         self.busy = true;
+        self.generation += 1;
+        let generation = self.generation;
         self.note = None;
         self.picked = None;
         self.typing = None;
@@ -479,9 +541,14 @@ impl Dialog {
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |dialog, cx| {
+                // Cancelled meanwhile: the cancel's answer decides.
+                if dialog.generation != generation {
+                    return;
+                }
                 dialog.busy = false;
                 match sent {
                     Ok(action) => dialog.take(action, cx),
+                    Err(failure) if missing(&failure) => dialog.lose(cx),
                     // The next beat reads where it stands.
                     Err(failure) => dialog.note = Some(words::refusal(failure, None)),
                 }
@@ -494,10 +561,7 @@ impl Dialog {
     /// Close the dialog; a sign-in under way is cancelled first, and the
     /// dialog closes once Core says it was.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
-        let under_way = self
-            .action()
-            .filter(|action| !action.state.ended())
-            .map(|action| action.id.clone());
+        let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
             if !(self.busy && self.stage == Stage::Starting) {
                 cx.emit(Ended::Closed);
@@ -509,6 +573,9 @@ impl Dialog {
         }
         self.cancelling = true;
         self.busy = true;
+        self.generation += 1;
+        self.picked = None;
+        self.typing = None;
         self.note = None;
         let (connection, machine) = (self.connection.clone(), self.machine.clone());
         let cancelled = cx
@@ -519,7 +586,9 @@ impl Dialog {
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match cancelled {
+                    // Core no longer knowing it is as good as cancelled.
                     Ok(()) => cx.emit(Ended::Closed),
+                    Err(failure) if missing(&failure) => cx.emit(Ended::Closed),
                     // It finished first, or the answer was lost: the next
                     // beat reads what holds.
                     Err(failure) => {
@@ -542,7 +611,7 @@ impl Dialog {
 
 /// Whether Core may have a sign-in under way for the CLI already: it said
 /// so, or its answer was lost or unreadable.
-fn under_way(failure: &Failure) -> bool {
+fn maybe_started(failure: &Failure) -> bool {
     match failure {
         Failure::Refused(refusal) => refusal.reason.as_deref() == Some("sign_in_running"),
         Failure::Connection(error) => {
@@ -554,14 +623,32 @@ fn under_way(failure: &Failure) -> bool {
     }
 }
 
-/// The sign-in under way for `runtime`, read again by its ID.
-fn recover(connection: &Connection, machine: &str, runtime: &str) -> Option<SignIn> {
-    let active = connection
+/// The sign-in under way for what `start` asked: of its CLI, and of the
+/// same account when it signs in again, or of a new one. Another sign-in
+/// of the CLI is never taken for it.
+fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<SignIn> {
+    let (runtime, account) = match start {
+        Start::New { runtime, .. } => (runtime, None),
+        Start::Renew {
+            runtime,
+            account_id,
+        } => (runtime, Some(account_id.as_str())),
+    };
+    connection
         .account_sign_ins(machine)
         .ok()?
         .into_iter()
-        .find(|active| active.runtime == runtime && !active.state.ended())?;
-    connection.account_sign_in(machine, &active.id).ok()
+        .filter(|active| active.runtime == *runtime && !active.state.ended())
+        .filter_map(|active| connection.account_sign_in(machine, &active.id).ok())
+        .find(|action| !action.state.ended() && action.account_id.as_deref() == account)
+}
+
+/// Whether Core says it doesn't know the sign-in.
+fn missing(failure: &Failure) -> bool {
+    match failure {
+        Failure::Refused(refusal) => refusal.code == "not_found",
+        Failure::Connection(error) => matches!(error, Error::Refused(404)),
+    }
 }
 
 /// Only a web page is opened in the browser.
@@ -756,7 +843,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
-        let ended = action.state.ended();
+        let ended = action.state.ended() || self.gone;
         let status_color = match action.state {
             SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
             SignInState::Failed | SignInState::Expired => c.attention_text,
@@ -764,11 +851,16 @@ impl Dialog {
         };
         let page = action.url.clone().filter(|url| {
             web_page(url)
+                && !self.gone
                 && action.state == SignInState::Waiting
                 && action.next_action != NextAction::None
         });
         let mut card = card
-            .child(title(words::sign_in_title(action)))
+            .child(title(if self.gone {
+                "The sign-in ended"
+            } else {
+                words::sign_in_title(action)
+            }))
             .child(line(words::sign_in_body(action, runtime)))
             .children(
                 action
@@ -823,9 +915,12 @@ impl Dialog {
                                 )
                                 .child(
                                     ui::button("sign-in-send-picked", "Send code", Button::Primary)
-                                        .on_click(cx.listener(move |dialog, _, _, cx| {
-                                            dialog.send_code(send.clone(), cx)
-                                        })),
+                                        .when(self.busy, |el| el.opacity(c.pane_dim))
+                                        .when(!self.busy, |el| {
+                                            el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                                dialog.send_code(send.clone(), cx)
+                                            }))
+                                        }),
                                 ),
                         ),
                 );
@@ -843,10 +938,13 @@ impl Dialog {
                         )
                         .child(
                             ui::button("sign-in-send-typed", "Send code", Button::Primary)
-                                .on_click(cx.listener(move |dialog, _, _, cx| {
-                                    let code = field.read(cx).value().trim().to_owned();
-                                    dialog.send_code(code, cx)
-                                })),
+                                .when(self.busy, |el| el.opacity(c.pane_dim))
+                                .when(!self.busy, |el| {
+                                    el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                        let code = field.read(cx).value().trim().to_owned();
+                                        dialog.send_code(code, cx)
+                                    }))
+                                }),
                         ),
                 );
             } else {

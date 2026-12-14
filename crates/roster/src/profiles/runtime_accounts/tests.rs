@@ -389,5 +389,5 @@ fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id()
             "start": true
         })
     );
-    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=50 HTTP/1.1"));
+    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10 HTTP/1.1"));
 }
