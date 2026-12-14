@@ -3149,9 +3149,15 @@ kept login made is selected once a read has it. The view has no token or
 cost table: Usage is accounts and agents only. An agent's card still
 shows that agent's own token usage from `GET /api/usage`.
 
-The status row's Usage dot reads the same snapshot, for the same bound
-machine, every 30 seconds with the row's other counts, and shows Core's
+The status row's counts read the same snapshot, for the machine the shown
+workspace's profile is bound to, every 30 seconds while the window shows,
+whether or not the row shows Usage. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
+Each agent pane's header names the account from that read: the binding
+for the agent's registration and CLI, by its `effective_account_id` (the
+account its running launch was verified on, never the default or the next
+account), or "Host login" for a `host` binding. An agent Core has no
+account for shows none.
 
 ### Pro
 

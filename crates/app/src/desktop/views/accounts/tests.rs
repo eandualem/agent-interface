@@ -33,6 +33,39 @@ fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
 }
 
 #[test]
+fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
+    let mut snapshot = snapshot();
+    let account = |snapshot: &Snapshot, registration_id| {
+        super::pane_account(snapshot, registration_id, "codex")
+    };
+    // Low this week: in the attention colour.
+    assert_eq!(
+        account(&snapshot, "r1"),
+        Some(super::PaneAccount {
+            label: "Personal".into(),
+            tip: "Runs on Personal · 9% left this week".into(),
+            low: true,
+        })
+    );
+    // Pinned to Personal from its next start, it still runs on Work Max.
+    let editor = account(&snapshot, "r2").unwrap();
+    assert_eq!((editor.label.as_str(), editor.low), ("Work Max", false));
+    // Low this session alone: the session is named.
+    snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
+    assert_eq!(
+        account(&snapshot, "r2").unwrap().tip,
+        "Runs on Work Max · 5% left this session"
+    );
+    // Another CLI's binding, or none known: no badge.
+    assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
+    snapshot.agents[0].effective_account_id = None;
+    assert_eq!(account(&snapshot, "r1"), None);
+    // On the machine's own login.
+    snapshot.agents[0].binding = BindingKind::Host;
+    assert_eq!(account(&snapshot, "r1").unwrap().label, "Host login");
+}
+
+#[test]
 fn resets_read_as_a_countdown_for_the_session_and_a_date_for_the_week() {
     let snapshot = snapshot();
     let quota = &snapshot.account("a").unwrap().quota;

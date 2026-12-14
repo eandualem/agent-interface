@@ -8,8 +8,8 @@ use crate::desktop::name::{NameEvent, NameField};
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, Binding, Capture, Changed, Failure, Refusal, RestartStatus, Restarted, Selection,
-        Snapshot, Written,
+        Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
+        Restarted, Selection, Snapshot, Written,
     },
 };
 use futures::StreamExt as _;
@@ -880,6 +880,59 @@ impl Pane {
                     .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
             })
     }
+}
+
+/// What an agent's pane header says of the account it runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::desktop) struct PaneAccount {
+    /// The account's name.
+    pub label: String,
+    /// Said on hover: what is left on it.
+    pub tip: String,
+    /// Drawn in the attention colour: signed out, used up or low.
+    pub low: bool,
+}
+
+/// The account the agent registered as `registration_id` runs `runtime` on,
+/// as Core verified its running launch; none while Core does not know it.
+/// Never the default: an agent may run on another account until it
+/// restarts.
+pub(in crate::desktop) fn pane_account(
+    snapshot: &Snapshot,
+    registration_id: &str,
+    runtime: &str,
+) -> Option<PaneAccount> {
+    let binding = snapshot
+        .agents
+        .iter()
+        .find(|binding| binding.registration_id == registration_id && binding.runtime == runtime)?;
+    let Some(id) = binding.effective_account_id.as_deref() else {
+        return (binding.binding == BindingKind::Host).then(|| PaneAccount {
+            label: "Host login".into(),
+            tip: "Runs on this machine's own login".into(),
+            low: false,
+        });
+    };
+    let account = snapshot.account(id)?;
+    let (week, session) = (
+        words::week_left(&account.quota),
+        words::session_left(&account.quota),
+    );
+    // The window that is low, else the week.
+    let (left, window) = if session.low && !week.low {
+        (session, "this session")
+    } else {
+        (week, "this week")
+    };
+    let tip = match left.fraction {
+        Some(_) => format!("Runs on {} · {} {window}", account.label, left.text),
+        None => format!("Runs on {} · {}", account.label, left.text),
+    };
+    Some(PaneAccount {
+        label: account.label.clone(),
+        tip,
+        low: words::needs_attention(&account.quota),
+    })
 }
 
 /// Whether a restart can start the agent on its next account: the account

@@ -6,11 +6,16 @@
 //! Notes is the window's notes pad, kept on this computer, so it opens with
 //! or without a profile.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::Duration,
+};
 
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::{
-    profiles::{Connection, ConnectionKey, Identity},
+    profiles::{Connection, ConnectionKey, Identity, runtime_accounts::Snapshot},
     views::{
         Data, ReportPage, ReportQuery, Request,
         decisions::{DecisionQuery, DecisionState},
@@ -314,7 +319,7 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
 /// What the status row counts beside Decisions, Responses and Usage for one
 /// profile: its open decisions, its newest responses and what this
 /// machine's accounts need of you, read every half minute while the window
-/// shows.
+/// shows. The accounts' read also names each agent pane's account.
 struct Counts {
     owner: ConnectionKey,
     identity: Identity,
@@ -325,8 +330,8 @@ struct Counts {
     /// The newest responses, as last read. Which are unread is asked as the
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
-    /// What the accounts need of you, as Core last counted it.
-    accounts: Rc<Cell<u32>>,
+    /// This machine's accounts, as last read.
+    accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
@@ -371,7 +376,7 @@ impl Counts {
                 cx.notify();
             }
         });
-        let accounts = Rc::new(Cell::new(0));
+        let accounts = Rc::new(RefCell::new(None));
         let accounts_active = Rc::new(Cell::new(false));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
@@ -401,7 +406,7 @@ impl Counts {
     /// machine's, so the snapshot is read for every CLI.
     fn read_accounts(
         connection: Connection,
-        count: Rc<Cell<u32>>,
+        shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
         active: Rc<Cell<bool>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
@@ -423,18 +428,21 @@ impl Counts {
                     .background_executor()
                     .spawn(async move { connection.runtime_accounts(&machine, None) })
                     .await;
-                // A failed read keeps the last count.
+                // A failed read keeps the last one.
                 let Ok(snapshot) = read else {
                     continue;
                 };
-                if count.replace(snapshot.attention_count) != snapshot.attention_count
-                    && browser
-                        .update(cx, |browser, cx| {
-                            if !browser.window_hidden {
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
+                if shown.borrow().as_deref() == Some(&snapshot) {
+                    continue;
+                }
+                shown.replace(Some(Rc::new(snapshot)));
+                if browser
+                    .update(cx, |browser, cx| {
+                        if !browser.window_hidden {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
                 {
                     return;
                 }
@@ -442,7 +450,8 @@ impl Counts {
         })
     }
 
-    /// Read while `active`, each count only while the status row shows it.
+    /// Read while `active`, each count only while the status row shows it;
+    /// the accounts always, since agent panes name theirs.
     fn set_active(&self, active: bool) {
         let chosen = super::settings::status_row();
         let shows = |kind| active && chosen.shown().any(|shown| shown == kind);
@@ -450,8 +459,7 @@ impl Counts {
             decisions.set_active(shows(Quick::Decisions));
             responses.set_active(shows(Quick::Responses));
         }
-        let accounts = shows(Quick::Usage);
-        if !self.accounts_active.replace(accounts) && accounts {
+        if !self.accounts_active.replace(active) && active {
             let _ = self.accounts_wake.unbounded_send(());
         }
     }
@@ -793,6 +801,12 @@ impl Browser {
         }
     }
 
+    /// This machine's accounts, as last read for the profile the counts
+    /// follow.
+    pub(super) fn accounts_read(&self) -> Option<Rc<Snapshot>> {
+        self.quick.counts.as_ref()?.accounts.borrow().clone()
+    }
+
     /// Read the counts for `connection`'s profile while the window shows,
     /// and none for another's.
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
@@ -854,7 +868,11 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
-            Quick::Usage => counts.accounts.get() as usize,
+            Quick::Usage => counts
+                .accounts
+                .borrow()
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.attention_count as usize),
             _ => 0,
         }
     }
