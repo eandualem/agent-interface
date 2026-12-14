@@ -661,10 +661,10 @@ pub fn choice_pill(
             .text_color(c.text)
             .font_weight(t.text.row_selected.weight())
     })
-    .when(!on, |el| {
-        el.text_color(c.muted)
-            .hover(|el| el.text_color(colors().text))
-    })
+    .when(!on, |el| el.text_color(c.muted))
+    // Registered when on too, so GPUI keeps tracking the hover: a choice
+    // turned off while unhovered would otherwise keep a stale hover colour.
+    .hover(|el| el.text_color(colors().text))
     .child(label.into())
 }
 
@@ -687,10 +687,9 @@ pub fn segment(
         &t.text.meta,
     )
     .when(on, |el| el.bg(c.selected).text_color(c.text))
-    .when(!on, |el| {
-        el.text_color(c.muted)
-            .hover(|el| el.text_color(colors().text))
-    })
+    .when(!on, |el| el.text_color(c.muted))
+    // As in `choice_pill`: always registered, so the hover stays tracked.
+    .hover(|el| el.text_color(colors().text))
     .child(label.into())
 }
 
