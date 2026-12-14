@@ -526,6 +526,11 @@ pub(super) fn restart_lost(agent: &str) -> String {
     format!("How {agent}'s restart ended can't be read; check the agent.")
 }
 
+/// Why Restart now did nothing: whether the agent still waits to move
+/// couldn't be read.
+pub(super) const RESTART_UNCHECKED: &str = "That agent couldn't be checked with Agent Interface \
+     Core, so it wasn't restarted. Try again.";
+
 /// Why Restart now did nothing: the agent no longer waits to move as shown.
 pub(super) const RESTART_CHANGED: &str =
     "That agent changed or already moved; check it and try again.";

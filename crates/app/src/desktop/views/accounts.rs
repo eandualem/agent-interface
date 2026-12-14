@@ -764,20 +764,21 @@ impl Pane {
                     // Core checks the selection, not whether the agent still
                     // waits to move: one another window restarted onto its
                     // account would be restarted again.
-                    let waits = connection
-                        .runtime_accounts(&machine, None)
-                        .ok()
-                        .is_some_and(|now| {
-                            now.revision >= shown
-                                && now.agents.iter().any(|binding| {
-                                    binding.registration_id == selection.registration_id
-                                        && binding.runtime == selection.runtime
-                                        && binding.mode == selection.mode
-                                        && binding.effective_account_id == effective
-                                        && binding.pending_until_restart
-                                        && binding.next_account_id.as_deref()
-                                            == Some(selection.next_account_id.as_str())
-                                })
+                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
+                        return Err(Failure::Refused(Box::new(Refusal {
+                            message: words::RESTART_UNCHECKED.into(),
+                            ..Refusal::default()
+                        })));
+                    };
+                    let waits = now.revision >= shown
+                        && now.agents.iter().any(|binding| {
+                            binding.registration_id == selection.registration_id
+                                && binding.runtime == selection.runtime
+                                && binding.mode == selection.mode
+                                && binding.effective_account_id == effective
+                                && binding.pending_until_restart
+                                && binding.next_account_id.as_deref()
+                                    == Some(selection.next_account_id.as_str())
                         });
                     if !waits {
                         return Err(Failure::Refused(Box::new(Refusal {

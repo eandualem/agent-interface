@@ -98,6 +98,9 @@ pub(super) struct Dialog {
     cancelling: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
+    /// A code was sent and Core's answer was lost: no other is taken until
+    /// a read says Core still wants one.
+    unanswered: bool,
     /// Core said the sign-in already completed: its challenge is over while
     /// its outcome is read, and closing leaves it.
     finished: bool,
@@ -220,6 +223,7 @@ impl Dialog {
             cancelling: false,
             unconfirmed: false,
             finished: false,
+            unanswered: false,
             held: false,
             unreachable: false,
             note: None,
@@ -382,6 +386,7 @@ impl Dialog {
             self.typing = None;
         }
         let ended = action.state.ended();
+        self.unanswered = false;
         self.stage = Stage::Running(action);
         if ended {
             self._poll = None;
@@ -411,6 +416,8 @@ impl Dialog {
             || !self.visible.get()
             || self.lapsed()
             || self.finished
+            || self.cancelling
+            || self.unconfirmed
         {
             return;
         }
@@ -465,7 +472,9 @@ impl Dialog {
             self.pick_up(cx);
             self.open_page(false, cx);
         }
-        if self.reading || self.busy {
+        // Hidden past its deadline, it waits to be shown before asking
+        // Core again.
+        if self.reading || self.busy || (!self.visible.get() && self.lapsed()) {
             return true;
         }
         self.reading = true;
@@ -525,6 +534,9 @@ impl Dialog {
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
         !self.lapsed()
+            && !self.unanswered
+            && !self.cancelling
+            && !self.unconfirmed
             && self.under_way().is_some_and(|action| {
                 action.state == SignInState::Waiting
                     && action.next_action == NextAction::PasteIntoApp
@@ -614,8 +626,12 @@ impl Dialog {
                 match sent {
                     Ok(action) => dialog.take(action, cx),
                     Err(failure) if missing(&failure) => dialog.lose(cx),
-                    // The next beat reads where it stands.
-                    Err(failure) => dialog.note = Some(words::refusal(failure, None)),
+                    // The next beat reads where it stands; a code Core may
+                    // have taken holds the next until then.
+                    Err(failure) => {
+                        dialog.unanswered = lost(&failure);
+                        dialog.note = Some(words::refusal(failure, None));
+                    }
                 }
                 cx.notify();
             });
@@ -694,13 +710,16 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
     }
     match failure {
         Failure::Refused(refusal) => refusal.reason.as_deref() == Some("sign_in_running"),
-        Failure::Connection(error) => {
-            matches!(
-                error,
-                Error::Unavailable | Error::Invalid | Error::Refused(500..)
-            )
-        }
+        Failure::Connection(_) => lost(failure),
     }
+}
+
+/// Whether Core's answer was lost or unreadable, so it may have acted.
+fn lost(failure: &Failure) -> bool {
+    matches!(
+        failure,
+        Failure::Connection(Error::Unavailable | Error::Invalid | Error::Refused(500..))
+    )
 }
 
 /// The sign-in under way for the account `start` signs in to again. A new
