@@ -1081,7 +1081,9 @@ Each machine of a profile can have one default signed-in browser, marked
 given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
 and an agent's **Browsers** row says it is given site by site. Until this
 machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
-**Add a site**, which makes it. Its open card has these parts:
+**Add a site**, which makes it. A named browser that Agent Interface Core
+already shares site by site is shown the same way, without **All agents**.
+Its open card has these parts:
 
 - **REQUESTS**: agents asking you to sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;

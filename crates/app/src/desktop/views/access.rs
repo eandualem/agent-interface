@@ -70,9 +70,10 @@ enum Menu {
     BrowserGiver,
     /// The agents a new browser's sheet can offer besides its chips.
     BrowserAnother,
-    /// The agents that can be let use a browser's site, by its place in
-    /// the browser's sites; what is chosen there names the site's host.
-    SiteAgent(usize),
+    /// The agents that can be let use a browser's site, by a hash of the
+    /// browser's ID and the site's host, so a site added before it in the
+    /// list never takes over the open menu.
+    SiteAgent(u64),
     /// The agents a sign-in's Done can let use its site.
     SignInAgent,
     /// The machines a new secret can be stored on.
@@ -573,6 +574,7 @@ impl Pane {
                 NameEvent::Save => pane.add_site(cx),
                 NameEvent::Cancel => pane.close_add_site(window, cx),
                 NameEvent::Changed(_) => {
+                    pane.browsing.site_draft += 1;
                     if let Some((_, error)) = &mut pane.browsing.adding_site {
                         *error = None;
                     }
@@ -956,6 +958,11 @@ impl Pane {
         self.placing = self.placing.take().filter(|p| other(&p.agent));
         self.secret = self.secret.take().filter(|f| other(&f.agent));
         self.add_drafts.retain(|(agent, _), _| other(agent));
+        // Done names agents, so another registered under the name is
+        // chosen again, not given the site.
+        if let Some(done) = &mut self.browsing.done {
+            done.agents.retain(other);
+        }
         // An add still in flight for it keeps no draft when it ends.
         self.add_pending = self.add_pending.take().filter(|p| other(&p.agent));
         if let Some(bulk) = &mut self.bulk {
@@ -1171,7 +1178,12 @@ impl Pane {
                         | "access-browser-window"
                 )
                 .then(|| pane.browsing.pending_browser_draft.take())
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    (key == "access-browser-add-site")
+                        .then(|| pane.browsing.pending_site_draft.take())
+                        .flatten()
+                });
                 // A browser cancelled that is gone already is as good as
                 // deleted.
                 let result = match result {
@@ -1561,7 +1573,8 @@ impl Pane {
                     }
                     Err(failure)
                         if key == "access-browser-add-site"
-                            && pane.browsing.adding_site.is_some() =>
+                            && pane.browsing.adding_site.is_some()
+                            && pending_draft == Some(pane.browsing.site_draft) =>
                     {
                         if let Some((_, error)) = &mut pane.browsing.adding_site {
                             *error = Some(refusal(failure));

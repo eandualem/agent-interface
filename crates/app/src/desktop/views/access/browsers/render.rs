@@ -138,8 +138,8 @@ impl Pane {
                     .children(self.waiting_part(detail, &now))
                     .child(self.signed_in_to(detail, &now, cx))
                     .children(self.sites_part(detail, model, cx));
-                // The default browser is given site by site, never whole.
-                if !detail.browser.is_default {
+                // A browser given site by site is never given whole.
+                if !site_by_site(detail) {
                     card = card
                         .child(self.who_may_use(detail, model, cx))
                         .child(self.who_may_give(detail, model, cx));
@@ -333,7 +333,7 @@ impl Pane {
                 {
                     head = head.child("Taking it back…");
                 } else if holder.agent.is_some() {
-                    let id = id.clone();
+                    let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
                         self.busy(
                             "access-browser-take-back",
@@ -344,6 +344,8 @@ impl Pane {
                             ))
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
+                                    pane.browsing.pending_take_back =
+                                        Some((id.clone(), since.clone()));
                                     pane.send(
                                         "access-browser-take-back".into(),
                                         Change::Browser(BrowserChange::TakeBack(id.clone())),
@@ -365,6 +367,10 @@ impl Pane {
                         .when(warn, |el| el.text_color(c.attention_text))
                         .child(label),
                 );
+                // Between two holds the next agent is still waiting.
+                if let Some(n) = browser.waiting.filter(|n| *n > 0) {
+                    head = head.child(format!("{n} waiting"));
+                }
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(

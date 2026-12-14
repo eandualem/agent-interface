@@ -3031,6 +3031,42 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
 }
 
 #[gpui::test]
+fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-done-again", SIGNING_IN_FIXTURE);
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing.done_for(sign_in).agents.push("worker".into());
+            // The worker shown is another registration than the one read next.
+            let model = pane.model.as_mut().unwrap();
+            let worker = model
+                .overview
+                .agents
+                .iter_mut()
+                .find(|a| a.name == "worker");
+            worker.unwrap().registration_id = Some("reg-worker-old".into());
+            pane.read(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing
+            .done
+            .as_ref()
+            .is_some_and(|d| d.agents.is_empty())
+    });
+    h.finish();
+}
+
+#[gpui::test]
 fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_default_browser(cx, "browser-reauth", SIGNING_IN_FIXTURE);
     let sign_in = "019a7c105c407a108b203c40d5e60006";

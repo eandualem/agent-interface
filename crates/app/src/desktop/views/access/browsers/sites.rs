@@ -282,7 +282,7 @@ impl Pane {
                     .flex_col()
                     .gap(px(t.space.s4))
                     .child(self.agent_picks(
-                        Pick::Site(at, site.host.clone()),
+                        Pick::Site(site.host.clone()),
                         &site.agents,
                         None,
                         browser,
@@ -459,7 +459,11 @@ impl Pane {
             .map(|agent| agent.name.clone())
             .collect();
         let menu = match &pick {
-            Pick::Site(at, _) => Menu::SiteAgent(*at),
+            Pick::Site(host) => Menu::SiteAgent({
+                let mut hasher = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(&(&browser.id, host), &mut hasher);
+                std::hash::Hasher::finish(&hasher)
+            }),
             Pick::Done(_) => Menu::SignInAgent,
         };
         let label = if chosen.is_empty() && requester.is_none() {
@@ -511,7 +515,7 @@ impl Pane {
                 cx.notify();
             }
             // By its host, as the sites may have changed since it was drawn.
-            Pick::Site(_, host) => {
+            Pick::Site(host) => {
                 let Some(detail) = &self.browsing.detail else {
                     return;
                 };
@@ -559,14 +563,14 @@ impl Pane {
 /// its place and host, or the Done of a sign-in, by its ID.
 #[derive(Clone)]
 enum Pick {
-    Site(usize, String),
+    Site(String),
     Done(String),
 }
 
 impl Pick {
     fn key(&self) -> String {
         match self {
-            Self::Site(_, host) => format!("access-site-agent-{host}"),
+            Self::Site(host) => format!("access-site-agent-{host}"),
             Self::Done(_) => "access-sign-in-agent".into(),
         }
     }
@@ -579,7 +583,12 @@ impl Pick {
 /// "All agents" on the default browser, with what turning it on means.
 fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
-    let machine = browser.machine_name.as_deref().unwrap_or("this machine");
+    let machine = model::machine_label(
+        Some(browser.machine.as_str()),
+        browser.machine_name.as_deref(),
+        None,
+    )
+    .unwrap_or_else(|| "this machine".into());
     item()
         .h(px(t.size.browser_band))
         .child(

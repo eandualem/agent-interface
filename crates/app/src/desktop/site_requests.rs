@@ -10,7 +10,9 @@ use super::{
 use agent_interface_roster::profiles::{
     Connection, ConnectionKey, Error,
     access::Failure,
-    browsers::{Change, Complete, Detail, Request, RequestState, SignIn, SignInState, SignInTo},
+    browsers::{
+        Change, Complete, Detail, Request, RequestState, SignIn, SignInState, SignInTo, State,
+    },
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -183,7 +185,9 @@ impl SiteRequests {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to
             // this app, has none to answer here.
-            Err(Error::Unsupported | Error::Refused(403 | 404)) => Default::default(),
+            Err(Error::Unsupported | Error::Refused(403 | 404)) => {
+                (Vec::new(), HashMap::new(), true)
+            }
             Err(_) => return self.read_again(cx),
         };
         if !whole {
@@ -280,7 +284,7 @@ impl SiteRequests {
 }
 
 /// The open requests, oldest first, and the owner's sign-in for each one
-/// being signed in for, from its machine's default browser. Runs on an I/O
+/// being signed in for, from its machine's browsers signing in. Runs on an I/O
 /// worker.
 fn read(c: &Connection) -> Read {
     let mut open: Vec<Request> = c
@@ -300,20 +304,23 @@ fn read(c: &Connection) -> Read {
             whole = false;
             continue;
         };
-        let Some(default) = browsers.items.iter().find(|b| b.is_default) else {
-            continue;
-        };
-        match c.browser(&default.id) {
-            Ok(Detail {
-                sign_in: Some(sign_in),
-                ..
-            }) => {
-                if let Some(request) = sign_in.request_id.clone() {
-                    sign_ins.insert(request, sign_in);
+        for browser in browsers
+            .items
+            .iter()
+            .filter(|b| b.state == State::SigningIn)
+        {
+            match c.browser(&browser.id) {
+                Ok(Detail {
+                    sign_in: Some(sign_in),
+                    ..
+                }) => {
+                    if let Some(request) = sign_in.request_id.clone() {
+                        sign_ins.insert(request, sign_in);
+                    }
                 }
+                Ok(_) => {}
+                Err(_) => whole = false,
             }
-            Ok(_) => {}
-            Err(_) => whole = false,
         }
     }
     Ok((open, sign_ins, whole))
@@ -483,12 +490,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn open_requests_come_oldest_first_with_the_owners_sign_in_and_answer_alone(
+    fn open_requests_come_oldest_first_with_the_owners_sign_in_in_any_browser_and_answer_alone(
         cx: &mut TestAppContext,
     ) {
         cx.executor().allow_parking();
         let core = FakeCore::start("site-requests");
+        // The sign-in is in a named browser renewing a site it gave, not
+        // in the machine's default browser, which is held.
         let held: Value = serde_json::from_str(HELD).unwrap();
+        let mut studio: Value = serde_json::from_str(SIGNING_IN).unwrap();
+        studio["browser"]["id"] = json!("studio");
+        studio["browser"]["is_default"] = json!(false);
+        studio["sign_in"]["browser"] = json!("studio");
         core.route(
             "GET",
             "/api/browser-requests",
@@ -497,13 +510,14 @@ mod tests {
         core.route_prefix(
             "GET",
             "/api/browsers?machine=",
-            FakeReply::ok(json!({ "items": [held["browser"]] })),
+            FakeReply::ok(json!({ "items": [held["browser"], studio["browser"]] })),
         );
         core.route(
             "GET",
             "/api/browsers/signed-in-browser",
-            FakeReply::raw(200, SIGNING_IN),
+            FakeReply::raw(200, HELD),
         );
+        core.route("GET", "/api/browsers/studio", FakeReply::ok(studio));
         let connection = core.connection();
         let entity = cx.update(|cx| SiteRequests::shared(&connection, cx));
         wait(cx, &entity, |r| r.sign_ins.contains_key(SIGNING));

@@ -65,6 +65,14 @@ pub(super) struct Browsing {
     /// The browser being taken back, by ID, with since when the hold
     /// taken back began, until that hold is no longer shown.
     pub taking_back: Option<(String, String)>,
+    /// The hold Take it back was pressed on, `(browser_id, since)`, while
+    /// that is sent: the next hold can be shown before the reply.
+    pub pending_take_back: Option<(String, String)>,
+    /// Counts the "Add a site" drafts: opening, closing or editing one
+    /// makes a new one.
+    pub site_draft: u64,
+    /// The draft whose sign-in is being sent.
+    pub pending_site_draft: Option<u64>,
 }
 
 /// Who Done gives a sign-in's site to, besides the agent that asked.
@@ -656,7 +664,7 @@ impl Pane {
         }
         // A sign-in begun shows its card in its browser's, opened.
         if key == "access-browser-sign-in" || key == "access-browser-add-site" {
-            if key == "access-browser-add-site" {
+            if key == "access-browser-add-site" && pending_draft == Some(self.browsing.site_draft) {
                 self.browsing.adding_site = None;
                 self.site_field.update(cx, |field, cx| field.clear(cx));
             }
@@ -669,6 +677,7 @@ impl Pane {
             self.browsing.done = None;
         }
         let same_draft = pending_draft.is_some()
+            && key != "access-browser-add-site"
             && self.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft;
         if same_draft {
             match (key, &mut self.browsing.new) {
@@ -704,11 +713,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         if !deleted {
-            let since = self.model.as_ref().and_then(|model| {
-                let browser = model.browsers.items.iter().find(|b| b.id == id)?;
-                held_since(browser).cloned()
-            });
-            self.browsing.taking_back = since.map(|since| (id.to_owned(), since));
+            self.browsing.taking_back = self
+                .browsing
+                .pending_take_back
+                .take()
+                .filter(|(taken, _)| taken == id);
             return;
         }
         if let Some(model) = self.model.as_mut() {
@@ -754,6 +763,7 @@ impl Pane {
     /// Open the "Add a site" line of the browser `id`.
     pub(super) fn open_add_site(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.browsing.adding_site = Some((id.to_owned(), None));
+        self.browsing.site_draft += 1;
         self.site_field.update(cx, |field, cx| field.clear(cx));
         let field = self.site_field.read(cx).focus.clone();
         self.enter_field(field, window, cx);
@@ -762,6 +772,7 @@ impl Pane {
     /// Close the "Add a site" line, dropping what was typed.
     pub(super) fn close_add_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browsing.adding_site = None;
+        self.browsing.site_draft += 1;
         self.site_field.update(cx, |field, cx| field.clear(cx));
         self.leave_field(window, cx);
     }
@@ -802,6 +813,7 @@ impl Pane {
                 browser_id: (!browser.is_default).then(|| browser.id.clone()),
             }
         };
+        self.browsing.pending_site_draft = Some(self.browsing.site_draft);
         self.send(
             "access-browser-add-site".into(),
             Change::Browser(BrowserChange::SignIn(to)),
@@ -988,6 +1000,12 @@ pub(super) fn held_since(browser: &Browser) -> Option<&String> {
         .as_ref()
         .filter(|holder| holder.agent.is_some())
         .map(|holder| &holder.since)
+}
+
+/// Whether agents are given the browser of `detail` site by site, as the
+/// default browser and one signed in to a site are, so never whole.
+pub(super) fn site_by_site(detail: &Detail) -> bool {
+    detail.browser.is_default || detail.sites_revision.is_some()
 }
 
 /// Whether a browser in `SigningIn` is one made and not saved yet, rather
