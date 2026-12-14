@@ -637,7 +637,7 @@ pub fn set_conversation_width(width: u32) {
 /// The main window's last unmaximized width and height, if one was kept.
 pub fn window_size() -> Option<(u32, u32)> {
     let packed = WINDOW_SIZE.load(Ordering::Relaxed);
-    (packed != 0).then(|| ((packed >> 32) as u32, packed as u32))
+    (packed != 0).then_some(((packed >> 32) as u32, packed as u32))
 }
 
 /// Whether the main window was last maximized.

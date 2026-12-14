@@ -1761,7 +1761,8 @@ mod tests {
             cx: &mut gpui::TestAppContext,
         ) {
             // As the panel's Connect a profile opens a new pane: the popover
-            // is asked for before the list it hangs from can draw.
+            // is asked for before the list it hangs from can draw, and the
+            // window gives the keys elsewhere when its field is not drawn.
             let mut harness = BoundViewHarness::open_configured(
                 "conn-connect-keys",
                 View::of(ViewKind::Connections),
@@ -1778,7 +1779,17 @@ mod tests {
                         FakeReply::ok(peer_reviews()),
                     );
                 },
-                |pane, window, cx| pane.open_connect(window, cx),
+                |pane, window, cx| {
+                    pane.open_connect(window, cx);
+                    let root = pane
+                        .connections
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .root_focus
+                        .clone();
+                    window.focus(&root, cx);
+                },
                 cx,
             );
             harness.wait_until(|pane, cx| {
