@@ -2670,7 +2670,12 @@ pub(super) fn fold_summary(
                     _ => None,
                 })
                 .chain(model.browsers.items.iter().filter_map(|browser| {
-                    match model::site_hosts(model, agent, browser)?.len() {
+                    // Sites not read yet are not known to be none.
+                    let Some(hosts) = model::site_hosts(model, agent, browser) else {
+                        return model::site_by_site(browser)
+                            .then(|| format!("{} · site by site", browser.name));
+                    };
+                    match hosts.len() {
                         0 => None,
                         1 => Some(format!("{} · 1 site", browser.name)),
                         n => Some(format!("{} · {n} sites", browser.name)),

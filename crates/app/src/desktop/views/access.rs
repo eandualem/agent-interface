@@ -158,7 +158,7 @@ enum Applied {
     Browser(Box<Detail>),
     /// A browser taken back or deleted, by its ID and whether it was
     /// deleted.
-    Released(String, bool),
+    Released(String, bool, bool),
     /// A change whose reply carries nothing: what it changed is read again.
     Settled,
 }
@@ -931,6 +931,7 @@ impl Pane {
             return;
         }
         self.reading_sites = true;
+        let writes = self.writes;
         let connection = self.connection.clone();
         let read = cx.background_executor().spawn(async move {
             ids.into_iter()
@@ -947,10 +948,13 @@ impl Pane {
             let sites = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_sites = false;
-                let changed = pane
-                    .model
-                    .as_mut()
-                    .is_some_and(|model| model.read_sites(sites));
+                // A change settled since may have shown newer sites; the next
+                // poll reads them again.
+                let changed = pane.writes == writes
+                    && pane
+                        .model
+                        .as_mut()
+                        .is_some_and(|model| model.read_sites(sites));
                 if changed && pane.visible.get() {
                     cx.notify();
                 }
@@ -1216,10 +1220,10 @@ impl Pane {
                         .map(|detail| Applied::Browser(Box::new(detail))),
                     BrowserChange::TakeBack(id) => connection
                         .take_back_browser(&id)
-                        .map(|()| Applied::Released(id, false)),
+                        .map(|confirmed| Applied::Released(id, false, confirmed)),
                     BrowserChange::Delete(id) => connection
                         .delete_browser(&id)
-                        .map(|()| Applied::Released(id, true)),
+                        .map(|()| Applied::Released(id, true, true)),
                     BrowserChange::SignIn(to) => connection
                         .sign_in_browser(&to)
                         .map(|detail| Applied::Browser(Box::new(detail))),
@@ -1268,7 +1272,7 @@ impl Pane {
                             .as_ref()
                             .filter(|new| Some(new.draft_id) == pending_draft)
                             .and_then(|new| new.id.clone());
-                        Ok(Applied::Released(gone.unwrap_or_default(), true))
+                        Ok(Applied::Released(gone.unwrap_or_default(), true, true))
                     }
                     other => other,
                 };
@@ -1645,8 +1649,8 @@ impl Pane {
                         pane.browsed(&key, *detail, pending_draft, cx);
                         None
                     }
-                    Ok(Applied::Released(id, deleted)) => {
-                        pane.released(&id, deleted, pending_draft, cx);
+                    Ok(Applied::Released(id, deleted, confirmed)) => {
+                        pane.released(&id, deleted, confirmed, pending_draft, cx);
                         None
                     }
                     Ok(Applied::Settled) => {
@@ -2542,6 +2546,11 @@ impl BrowserStream {
                         served::Change::Read => {
                             if let Some(name) = pane.selected.clone() {
                                 pane.read_record(name, cx);
+                            }
+                            // A browser deleted and made again under its ID
+                            // meanwhile starts its sites revision over.
+                            if let Some(model) = pane.model.as_mut() {
+                                model.sites.clear();
                             }
                         }
                     }

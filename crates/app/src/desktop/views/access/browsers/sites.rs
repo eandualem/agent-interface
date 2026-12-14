@@ -313,11 +313,16 @@ impl Pane {
                     .min_h(px(t.size.browser_line))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(
-                        ui::text(ui::mono(site.host.clone()), &t.text.status)
-                            .text_color(c.text)
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal(),
+                        ui::text(
+                            div()
+                                .font_family(t.font.mono.clone())
+                                .child(site.host.clone()),
+                            &t.text.status,
+                        )
+                        .text_color(c.text)
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal(),
                     )
                     .when(nobody, |el| el.child(meta("no agent may use it".into())))
                     .children(remove),
@@ -658,7 +663,12 @@ enum Pick {
 impl Pick {
     fn key(&self) -> String {
         match self {
-            Self::Site { host, .. } => format!("access-site-agent-{host}"),
+            // A click made on sites since changed is never applied to them.
+            Self::Site {
+                browser,
+                host,
+                drawn,
+            } => format!("access-site-agent-{browser}-{host}-{drawn}"),
             Self::Done { sign_in, .. } => format!("access-sign-in-agent-{sign_in}"),
         }
     }

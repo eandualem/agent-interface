@@ -1739,8 +1739,10 @@ pub(super) fn item() -> Div {
 /// A limit: what it is, what it does, and its switch.
 fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
+    // The note wraps: one says what sharing the browser's sign-ins means.
     item()
-        .h(px(t.size.browser_band))
+        .h_auto()
+        .min_h(px(t.size.browser_band))
         .child(
             div()
                 .flex_1()
@@ -1749,7 +1751,7 @@ fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
                 .flex_col()
                 .gap(px(t.space.s2 + 1.0))
                 .child(div().text_color(c.text).child(label))
-                .child(meta(note).overflow_hidden().text_ellipsis()),
+                .child(meta(note).whitespace_normal()),
         )
         .child(switch)
 }

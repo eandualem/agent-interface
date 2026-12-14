@@ -1,7 +1,9 @@
 //! Boards F and F2: the browsers the owner signed in to, a chosen one's
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
-use super::{super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::meta, model};
+use super::{
+    super::WatchBrowser, BrowserChange, Change, Menu, Notice, Pane, Shown, agents::meta, model,
+};
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
@@ -742,11 +744,13 @@ impl Pane {
         self.browsing.read(Some(detail));
     }
 
-    /// A browser was taken back or, when `deleted`, deleted.
+    /// A browser was taken back or, when `deleted`, deleted; `confirmed`
+    /// unless the holder's Chrome is not known to have stopped yet.
     pub(super) fn released(
         &mut self,
         id: &str,
         deleted: bool,
+        confirmed: bool,
         pending_draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
@@ -756,6 +760,21 @@ impl Pane {
                 .pending_take_back
                 .take()
                 .filter(|(taken, _)| taken == id);
+            // The holder is gone from the list before its Chrome stops.
+            if !confirmed {
+                let name = self
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.browsers.items.iter().find(|b| b.id == id))
+                    .map_or_else(|| id.to_owned(), |b| b.name.clone());
+                self.notice = Some(Notice {
+                    text: format!(
+                        "{name} was taken back, but its machine hasn't confirmed that the \
+                         agent's Chrome stopped. Agent Interface Core keeps trying."
+                    ),
+                    refused: true,
+                });
+            }
             return;
         }
         if let Some(model) = self.model.as_mut() {

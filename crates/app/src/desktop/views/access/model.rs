@@ -732,13 +732,9 @@ impl Model {
         self.sites.retain(|id, _| by_site.contains(id.as_str()));
         let mut changed = self.sites.len() != before;
         for (id, sites) in read {
-            // Never behind sites read or confirmed since this read began.
-            let older =
-                |(read, _): &ReadSites| sites.as_ref().is_some_and(|(revision, _)| revision < read);
-            if let Some(sites) = sites.clone()
+            if let Some(sites) = sites
                 && by_site.contains(id.as_str())
                 && self.sites.get(&id) != Some(&sites)
-                && !self.sites.get(&id).is_some_and(older)
             {
                 self.sites.insert(id, sites);
                 changed = true;
@@ -1573,10 +1569,8 @@ mod tests {
         assert_eq!(hosts("docs").unwrap(), ["video.example.org"]);
         assert_eq!(hosts("api").unwrap(), Vec::<&str>::new());
         assert_eq!(Filter::Browser.count(&model), 2);
-        // A failed read keeps the sites last read, and so does one begun
-        // before them.
+        // A failed read keeps the sites last read.
         assert!(!model.read_sites(vec![(browser.id.clone(), None)]));
-        assert!(!model.read_sites(vec![(browser.id.clone(), Some((Some(0), Vec::new())))]));
         assert_eq!(Filter::Browser.count(&model), 2);
         // A browser deleted takes its sites along.
         model.remove_browser(&browser.id);

@@ -20,6 +20,9 @@ fn text(name: &str) -> &'static str {
         "browser-signing-in" => include_str!("../browsers/fixtures/browser-signing-in.json"),
         "browser-window-closed" => include_str!("../browsers/fixtures/browser-window-closed.json"),
         "browser-requests" => include_str!("../browsers/fixtures/browser-requests.json"),
+        "browser-release-pending" => {
+            include_str!("../browsers/fixtures/browser-release-pending.json")
+        }
         "browser-default-changed" => {
             include_str!("../browsers/fixtures/browser-default-changed.json")
         }
@@ -119,7 +122,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         (200, fixture("browser")),
         (200, fixture("browser")),
         (200, fixture("browser")),
-        (200, json!({})),
+        (200, fixture("browser-release-pending")),
         (200, json!({})),
         (
             409,
@@ -173,7 +176,9 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
         .unwrap();
     assert!(pol.policies.keep_on_sites);
 
-    c.take_back_browser("youtube").unwrap();
+    // Taken back, but its machine has not confirmed the holder's Chrome
+    // stopped.
+    assert!(!c.take_back_browser("youtube").unwrap());
     c.delete_browser("youtube").unwrap();
 
     match c.delete_browser("youtube").unwrap_err() {
