@@ -1894,7 +1894,9 @@ impl super::Browser {
             // No row lists them, as while the agents panel is hidden: what was
             // read may be another browser's once it shows again.
             self.browser_pages.clear();
-            self.pages_reading.clear();
+            for asked in self.pages_reading.values_mut() {
+                *asked = 0;
+            }
             return;
         }
         let Some(space) = self
@@ -1927,6 +1929,7 @@ impl super::Browser {
                     .spawn(async move { connection.agent_browser(&agent) })
                     .await;
                 let _ = this.update(cx, |browser, cx| {
+                    // No other read of it starts while this one is counted.
                     // Its row went meanwhile: what it found may be another
                     // browser's.
                     if browser.pages_reading.remove(&key) != Some(asked) {
