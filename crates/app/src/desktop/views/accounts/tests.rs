@@ -107,6 +107,12 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         (now.as_str(), follows.words().as_str()),
         ("Not known yet", "next: Personal")
     );
+    // Restart now only where its CLI runs agents on Core's accounts in
+    // the agent's mode.
+    assert!(super::restartable(&snapshot, editor));
+    let mut sandboxed_only = snapshot.clone();
+    sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
+    assert!(!super::restartable(&sandboxed_only, editor));
     // While Work Max covers, the default is still Personal.
     let mut covered = snapshot.clone();
     covered.runtimes[0].effective_default_account_id = Some("b".into());
@@ -163,6 +169,12 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/transition-partial.json"
     ))
     .unwrap();
+    assert_eq!(
+        meta(&snapshot),
+        "Only some of its agents moved to Work Max. Not moved: helper."
+    );
+    // Still said once no other account can take its agents.
+    snapshot.runtimes[0].items[0].low_policy.available = false;
     assert_eq!(
         meta(&snapshot),
         "Only some of its agents moved to Work Max. Not moved: helper."

@@ -64,8 +64,24 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
 
     // Another machine's snapshot is never taken for this one's.
     let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
-    assert_eq!(c.runtime_accounts("m2", None), Err(Error::Invalid));
+    assert_eq!(
+        c.runtime_accounts("m2", None),
+        Err(Failure::Connection(Error::Invalid))
+    );
     server.join().unwrap();
+    // Nor one of another schema; and a refusal keeps Core's reason.
+    let mut newer = fixture("runtime-accounts");
+    newer["schema_version"] = 2.into();
+    let offline = json!({"detail": {"code": "unavailable", "message": "Reconnect that machine."}});
+    let (c, _server) = served(vec![(200, newer), (503, offline)]);
+    assert_eq!(
+        c.runtime_accounts("m1", None),
+        Err(Failure::Connection(Error::Unsupported))
+    );
+    let Err(Failure::Refused(refused)) = c.runtime_accounts("m1", None) else {
+        panic!("a refusal")
+    };
+    assert_eq!(refused.message, "Reconnect that machine.");
 }
 
 #[test]

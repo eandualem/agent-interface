@@ -14,7 +14,7 @@
 //! against, and Core refuses it once that has moved on. The stream says only
 //! that a machine's accounts changed (`account.changed`); the snapshot is read
 //! again for what changed. Every route is the owner's alone.
-use super::{Connection, Error, successful};
+use super::{Connection, Error, parse, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -613,24 +613,24 @@ pub struct Changed {
 
 impl Connection {
     /// Read the machine `machine`'s accounts, those of `runtime` only when
-    /// given; a snapshot of another machine is `Invalid`. Runs on an I/O
+    /// given. A refusal keeps Core's reason; a snapshot of another schema is
+    /// `Unsupported`, and of another machine `Invalid`. Runs on an I/O
     /// worker.
     pub fn runtime_accounts(
         &self,
         machine: &str,
         runtime: Option<&str>,
-    ) -> Result<Snapshot, Error> {
+    ) -> Result<Snapshot, Failure> {
         let mut path = accounts_path(machine, "")?;
         if let Some(runtime) = runtime {
             path = format!("{path}&runtime={}", encode(runtime));
         }
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        successful(&response)?;
-        let snapshot: Snapshot =
-            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        refusal(&response)?;
+        let snapshot: Snapshot = parse(&response.body)?;
         // Another machine's accounts are never shown, or changed, as these.
         if snapshot.machine != machine {
-            return Err(Error::Invalid);
+            return Err(Error::Invalid.into());
         }
         Ok(snapshot)
     }

@@ -37,11 +37,14 @@ impl Render for Pane {
         )
         .absolute()
         .size_full();
-        let strip = self
-            .error
-            .as_ref()
-            .map(|error| format!("{error} Showing the last accounts read."))
-            .or_else(|| self.notice.clone());
+        // What a change came to stays in view when the read after it fails.
+        let strip = match (&self.notice, &self.error) {
+            (Some(notice), Some(error)) => {
+                Some(format!("{notice} {error} Showing the last accounts read."))
+            }
+            (None, Some(error)) => Some(format!("{error} Showing the last accounts read.")),
+            (notice, None) => notice.clone(),
+        };
         let body = match (&self.snapshot, self.tab) {
             (None, _) => waiting(self.error.as_deref()),
             (Some(_), Tab::Accounts) => self.accounts_tab(cx),
@@ -718,17 +721,23 @@ impl Pane {
                 &t.text.meta,
             )
             .child(div().min_w_0().truncate().child(follows.words()))
-            .when(self.writable(), |el| {
-                el.child(
-                    ui::link(div().id(SharedString::from(format!(
-                        "agent-restart-{}",
-                        binding.registration_id
-                    ))))
-                    .flex_shrink_0()
-                    .child("Restart now")
-                    .on_click(cx.listener(move |pane, _, _, cx| pane.send(restart.clone(), cx))),
-                )
-            })
+            .when(self.narrow, |el| el.flex_col().items_start())
+            .when(
+                self.writable() && super::restartable(snapshot, binding),
+                |el| {
+                    el.child(
+                        ui::link(div().id(SharedString::from(format!(
+                            "agent-restart-{}",
+                            binding.registration_id
+                        ))))
+                        .flex_shrink_0()
+                        .child("Restart now")
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.send(restart.clone(), cx)),
+                        ),
+                    )
+                },
+            )
         });
         let account = div()
             .relative()

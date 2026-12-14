@@ -21,6 +21,11 @@ mod words;
 /// the stream announces.
 const EVERY: Duration = Duration::from_secs(10);
 
+/// How soon, and how many times, a read behind the revision an event
+/// announced is made again before the pane waits for the next read.
+const BEHIND_EVERY: Duration = Duration::from_secs(1);
+const BEHIND_TRIES: u8 = 5;
+
 /// Which tab of the Usage view is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::desktop) enum Tab {
@@ -85,8 +90,11 @@ pub(in crate::desktop) struct Pane {
     error: Option<String>,
     reading: bool,
     again: bool,
-    /// The newest revision an event announced: a read behind it reads again.
+    /// The newest revision an event announced: a read behind it reads again,
+    /// and the controls wait.
     wanted: u64,
+    /// How many reads in a row came back behind `wanted`.
+    behind: u8,
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
@@ -141,6 +149,7 @@ impl Pane {
             reading: false,
             again: false,
             wanted: 0,
+            behind: 0,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
@@ -239,21 +248,27 @@ impl Pane {
             .spawn(async move { connection.runtime_accounts(&machine, None) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
-            let _ = this.update(cx, |pane, cx| {
+            let behind = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 let behind = pane.apply(read);
                 cx.notify();
-                if std::mem::take(&mut pane.again) || behind {
+                if std::mem::take(&mut pane.again) {
                     pane.read(cx);
+                    return false;
                 }
+                behind
             });
+            if matches!(behind, Ok(true)) {
+                cx.background_executor().timer(BEHIND_EVERY).await;
+                let _ = this.update(cx, |pane, cx| pane.read(cx));
+            }
         })
         .detach();
     }
 
     /// Take a read; returns whether it is behind the newest revision an
     /// event announced, so the pane reads again.
-    fn apply(&mut self, read: Result<Snapshot, Error>) -> bool {
+    fn apply(&mut self, read: Result<Snapshot, Failure>) -> bool {
         match read {
             Ok(snapshot) => {
                 self.error = None;
@@ -265,13 +280,6 @@ impl Pane {
                 if !older {
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
-                    // A menu for an agent that is gone, or can't be pinned
-                    // now, closes.
-                    if let Some((registration_id, runtime)) = &self.menu
-                        && !self.pinnable(registration_id, runtime)
-                    {
-                        self.menu = None;
-                    }
                 }
                 if let (Some(written), Some(shown)) = (self.awaiting, &self.snapshot)
                     && (shown.revision >= written.revision
@@ -280,14 +288,25 @@ impl Pane {
                     self.awaiting = None;
                 }
                 let revision = self.snapshot.as_ref().map_or(0, |s| s.revision);
-                // Only once: an event that never arrives in a read is not
+                // A few tries: an event that never arrives in a read is not
                 // waited for again until the next event.
                 let behind = revision < self.wanted;
-                self.wanted = 0;
-                behind
+                self.behind = if behind { self.behind + 1 } else { 0 };
+                if !behind || self.behind > BEHIND_TRIES {
+                    (self.wanted, self.behind) = (0, 0);
+                }
+                // A menu for an agent that is gone, or can't be pinned now,
+                // closes.
+                if let Some((registration_id, runtime)) = &self.menu
+                    && !self.pinnable(registration_id, runtime)
+                {
+                    self.menu = None;
+                }
+                self.wanted != 0
             }
-            Err(error) => {
-                self.error = Some(words::failure(&error));
+            Err(failure) => {
+                self.error = Some(words::failure(&failure));
+                self.menu = None;
                 false
             }
         }
@@ -318,7 +337,9 @@ impl Pane {
     /// Whether a change can be sent now: the snapshot is fresh, shows the
     /// last change Core made, and nothing else is in flight.
     fn writable(&self) -> bool {
-        self.snapshot.is_some()
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.revision >= self.wanted)
             && self.error.is_none()
             && self.sending.is_none()
             && self.awaiting.is_none()
@@ -343,6 +364,12 @@ impl Pane {
             return;
         };
         let expected = snapshot.config_revision;
+        // A removal answers with no revisions: it is a change of the owner's
+        // choices, so the controls wait for the next configuration.
+        let removed = Written {
+            revision: snapshot.revision + 1,
+            config_revision: expected + 1,
+        };
         self.sending = Some(change.clone());
         self.notice = None;
         self.menu = None;
@@ -365,7 +392,7 @@ impl Pane {
                     .map(Some),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)
-                    .map(|()| None),
+                    .map(|()| Some(removed)),
                 Change::Pin {
                     registration_id,
                     runtime,
@@ -400,6 +427,7 @@ impl Pane {
                             && binding.agent == agent
                             && binding.next_account_id == next_account_id
                             && binding.pending_until_restart
+                            && restartable(&now, binding)
                     });
                     if !same {
                         return Err(refused("That agent changed; check it and try again."));
@@ -452,6 +480,16 @@ impl Pane {
                     .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
             })
     }
+}
+
+/// Whether a restart can start the agent on its next account: its CLI runs
+/// agents on Core's accounts in the agent's mode.
+pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+    snapshot.runtimes.iter().any(|pool| {
+        pool.runtime == binding.runtime
+            && pool.capabilities.managed
+            && pool.capabilities.managed_modes.contains(&binding.mode)
+    })
 }
 
 /// A refusal of the app's own, in its words.

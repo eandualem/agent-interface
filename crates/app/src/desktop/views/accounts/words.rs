@@ -192,9 +192,13 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         .map_or(0, |pool| {
             pool.items.iter().filter(|a| a.id != account.id).count()
         });
+    // A move from it that went wrong says so, whatever can be set up now.
+    let troubled = troubled_move(account, snapshot);
     let target = policy.target_account_id.as_deref();
     let Some(target) = target.filter(|_| policy.available && others > 0) else {
-        let meta = if others == 0 {
+        let meta = if let Some(troubled) = troubled {
+            troubled
+        } else if others == 0 {
             format!(
                 "Add a second {cli} account and they restart on it instead of waiting for the reset."
             )
@@ -220,36 +224,12 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         }
         _ => format!("Agents following the default restart on {name}"),
     };
-    // A move from it that went wrong says so; "Done" only while the target
-    // covers for it now.
-    let troubled = snapshot.transitions.iter().find(|move_| {
-        move_.from_account_id == account.id
-            && matches!(
-                move_.state,
-                TransitionState::Partial | TransitionState::Failed
-            )
-    });
+    // "Done" only while the target covers for it now.
     let covered = snapshot
         .account(target)
         .is_some_and(|to| to.covering_for.contains(&account.id));
-    let meta = if let Some(move_) = troubled {
-        let to = label(snapshot, &move_.to_account_id);
-        let failed: Vec<&str> = move_
-            .agents
-            .iter()
-            .filter(|moved| moved.phase == Phase::Failed)
-            .map(|moved| moved.agent.as_str())
-            .collect();
-        let who = if failed.is_empty() {
-            String::new()
-        } else {
-            format!(" Not moved: {}.", failed.join(", "))
-        };
-        if move_.state == TransitionState::Partial {
-            format!("Only some of its agents moved to {to}.{who}")
-        } else {
-            format!("Its agents couldn't move to {to}.{who}")
-        }
+    let meta = if let Some(troubled) = troubled {
+        troubled
     } else if let Some(at) = policy
         .last_fired_at
         .as_deref()
@@ -284,6 +264,35 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         meta,
         switch: Some(policy.enabled),
     }
+}
+
+/// What a failed or partial move from `account` says, naming the agents it
+/// did not move.
+fn troubled_move(account: &Account, snapshot: &Snapshot) -> Option<String> {
+    let move_ = snapshot.transitions.iter().find(|move_| {
+        move_.from_account_id == account.id
+            && matches!(
+                move_.state,
+                TransitionState::Partial | TransitionState::Failed
+            )
+    })?;
+    let to = label(snapshot, &move_.to_account_id);
+    let failed: Vec<&str> = move_
+        .agents
+        .iter()
+        .filter(|moved| moved.phase == Phase::Failed)
+        .map(|moved| moved.agent.as_str())
+        .collect();
+    let who = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(" Not moved: {}.", failed.join(", "))
+    };
+    Some(if move_.state == TransitionState::Partial {
+        format!("Only some of its agents moved to {to}.{who}")
+    } else {
+        format!("Its agents couldn't move to {to}.{who}")
+    })
 }
 
 /// Where the login is kept, for the shown account's footer.
@@ -407,8 +416,12 @@ pub(super) fn initial(name: &str) -> String {
         .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
-/// Why a read failed.
-pub(super) fn failure(error: &Error) -> String {
+/// Why a read failed: Core's reason when it gave one.
+pub(super) fn failure(failure: &Failure) -> String {
+    let error = match failure {
+        Failure::Refused(refused) => return refused.message.clone(),
+        Failure::Connection(error) => error,
+    };
     match error {
         Error::Unsupported | Error::Refused(404) => {
             "This Agent Interface Core doesn't keep accounts yet.".into()
