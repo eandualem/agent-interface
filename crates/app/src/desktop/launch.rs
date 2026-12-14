@@ -453,12 +453,13 @@ impl Browser {
                     return;
                 }
                 let maximized = window.is_maximized();
-                // The size before the interface size scales it, as the
-                // screen measures it, with the shadow a window drawing its
-                // own frame leaves around it, as a window opens.
+                // The size before the interface size scales it, with the
+                // shadow a window drawing its own frame leaves around it, as
+                // a window opens. Not with the display's correction: the
+                // first window applies it again as it opens.
                 let size = (!maximized).then(|| {
                     let size = window.window_bounds().get_bounds().size;
-                    let z = zoom::factor();
+                    let z = zoom::interface();
                     (
                         (f32::from(size.width) * z).round() as u32,
                         (f32::from(size.height) * z).round() as u32,
@@ -488,7 +489,7 @@ pub(super) fn open_browser_with_status(
     let initial = settings::window_size().map_or(
         size(px(t.size.window_width), px(t.size.window_height)),
         |(width, height)| {
-            let z = zoom::factor();
+            let z = zoom::interface();
             size(px(width as f32 / z), px(height as f32 / z)).max(&min)
         },
     );
@@ -516,7 +517,9 @@ pub(super) fn open_browser_with_status(
                     environment.map_err(|error| error.to_string())
                 }),
                 navigation: Some(cx.focus_handle()),
-                maximize_when_shown: maximize,
+                // macOS maximizes as asked, and zooming again there would
+                // undo it.
+                maximize_when_shown: maximize && cfg!(target_os = "linux"),
                 ..Browser::default()
             };
             browser.open(directory, cx);

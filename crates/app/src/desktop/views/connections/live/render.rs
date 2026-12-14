@@ -97,7 +97,13 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        if self.connect_keys.take() {
+        // Only while the keys are still with this pane or what holds it:
+        // something opened meanwhile, such as Settings, keeps them.
+        if self.connect_keys.take()
+            && (window.focused(cx).is_none()
+                || self.root_focus.contains_focused(window, cx)
+                || self.root_focus.within_focused(window, cx))
+        {
             let focus = self.input.read(cx).focus.clone();
             window.focus(&focus, cx);
         }
