@@ -653,17 +653,19 @@ impl Connection {
     /// can't read is never taken for confirmation. A service before that
     /// answer says nothing either way. Runs on an I/O worker.
     pub fn take_back_browser(&self, id: &str) -> Result<bool, Failure> {
-        #[derive(Deserialize)]
-        struct Released {
-            #[serde(default)]
-            revocation: Option<String>,
-        }
         let response =
             self.send_change_within("DELETE", &browser_path(id, "/hold")?, None, ONE_ORDER)?;
-        let revocation = serde_json::from_slice::<Released>(&response.body)
-            .ok()
-            .and_then(|released| released.revocation);
-        Ok(revocation.is_none_or(|r| r == "confirmed" || r == "not_held"))
+        if response.body.trim_ascii().is_empty() {
+            return Ok(true);
+        }
+        let Ok(serde_json::Value::Object(released)) = serde_json::from_slice(&response.body) else {
+            return Ok(false);
+        };
+        Ok(match released.get("revocation") {
+            None => true,
+            Some(serde_json::Value::String(r)) => r == "confirmed" || r == "not_held",
+            Some(_) => false,
+        })
     }
 
     /// Set who may use the browser `id` on the site `host`, as a change to

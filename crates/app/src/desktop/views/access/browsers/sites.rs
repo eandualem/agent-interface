@@ -35,12 +35,13 @@ impl Pane {
             let mut line = item()
                 .child(ui::agent_mark(&request.agent, t.space.s20))
                 .child(agent_name(&request.agent))
+                // Whole, so two requests for long hosts that differ at
+                // their ends tell apart.
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
+                        .whitespace_normal()
                         .child(format!("{asks}{at}")),
                 )
                 .when(!self.on_this_machine(Some(&request.machine)), |el| {
@@ -120,11 +121,14 @@ impl Pane {
         let unread = sign_in.request_id.is_some() && request.is_none();
         let alone = unread || request.is_some_and(|request| request.reauth);
         let done = self.browsing.done.get(&sign_in.id);
+        let unknown = sign_in.state == SignInState::Unknown;
         let title = match sign_in.state {
             SignInState::WindowClosed => format!("The sign-in window for {} closed", sign_in.host),
             _ => format!("Signing in to {}…", sign_in.host),
         };
         let body = match sign_in.state {
+            // A state from a newer Core is never offered as one to finish.
+            SignInState::Unknown => crate::desktop::site_requests::UNKNOWN_SIGN_IN.to_owned(),
             SignInState::WindowClosed => {
                 "If you signed in before closing it, press Done. Otherwise press Cancel.".to_owned()
             }
@@ -182,8 +186,10 @@ impl Pane {
                     .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title)),
             )
             .child(meta(body))
-            .child(ui::text(div().text_color(c.text), &t.text.row).child(who));
-        if !alone {
+            .when(!unknown, |el| {
+                el.child(ui::text(div().text_color(c.text), &t.text.row).child(who))
+            });
+        if !alone && !unknown {
             let requester = request.map(|r| r.agent.as_str());
             let fixed: Vec<&str> = requester
                 .into_iter()
@@ -254,19 +260,21 @@ impl Pane {
                         ),
                     ),
                 )
-                .child(
-                    self.busy(
-                        "access-browser-done",
-                        small(ui::button(
-                            format!("access-browser-done-{}", sign_in.id),
-                            "Done",
-                            Button::Primary,
-                        ))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.complete(&done_sign_in, alone, cx)
-                        })),
-                    ),
-                ),
+                .when(!unknown, |el| {
+                    el.child(
+                        self.busy(
+                            "access-browser-done",
+                            small(ui::button(
+                                format!("access-browser-done-{}", sign_in.id),
+                                "Done",
+                                Button::Primary,
+                            ))
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| pane.complete(&done_sign_in, alone, cx),
+                            )),
+                        ),
+                    )
+                }),
         );
         Some(card)
     }

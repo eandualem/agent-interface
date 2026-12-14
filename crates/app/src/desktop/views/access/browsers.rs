@@ -745,7 +745,8 @@ impl Pane {
     }
 
     /// A browser was taken back or, when `deleted`, deleted; `confirmed`
-    /// unless the holder's Chrome is not known to have stopped yet.
+    /// unless the holder's Chrome is not known to have stopped yet, when
+    /// the notice saying so is returned.
     pub(super) fn released(
         &mut self,
         id: &str,
@@ -753,7 +754,7 @@ impl Pane {
         confirmed: bool,
         pending_draft: Option<u64>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<Notice> {
         if !deleted {
             self.browsing.taking_back = self
                 .browsing
@@ -761,21 +762,21 @@ impl Pane {
                 .take()
                 .filter(|(taken, _)| taken == id);
             // The holder is gone from the list before its Chrome stops.
-            if !confirmed {
-                let name = self
-                    .model
-                    .as_ref()
-                    .and_then(|m| m.browsers.items.iter().find(|b| b.id == id))
-                    .map_or_else(|| id.to_owned(), |b| b.name.clone());
-                self.notice = Some(Notice {
-                    text: format!(
-                        "{name} was taken back, but its machine hasn't confirmed that the \
-                         agent's Chrome stopped. Agent Interface Core keeps trying."
-                    ),
-                    refused: true,
-                });
+            if confirmed {
+                return None;
             }
-            return;
+            let name = self
+                .model
+                .as_ref()
+                .and_then(|m| m.browsers.items.iter().find(|b| b.id == id))
+                .map_or_else(|| id.to_owned(), |b| b.name.clone());
+            return Some(Notice {
+                text: format!(
+                    "{name} was taken back, but its machine hasn't confirmed that the \
+                     agent's Chrome stopped. Agent Interface Core keeps trying."
+                ),
+                refused: true,
+            });
         }
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
@@ -794,6 +795,7 @@ impl Pane {
             self.browsing.choose(None);
         }
         self.keep_browser();
+        None
     }
 
     /// Open the request `id`'s site in its machine's signed-in browser for

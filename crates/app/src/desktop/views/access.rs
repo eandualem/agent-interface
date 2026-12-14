@@ -1641,6 +1641,7 @@ impl Pane {
                     requests.retain(|r| &r.id != request);
                 }
                 // A browser's reply is shown in the browsers view itself.
+                let mut released = None;
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
                         if let Some(id) = &done_id {
@@ -1650,7 +1651,7 @@ impl Pane {
                         None
                     }
                     Ok(Applied::Released(id, deleted, confirmed)) => {
-                        pane.released(&id, deleted, confirmed, pending_draft, cx);
+                        released = pane.released(&id, deleted, confirmed, pending_draft, cx);
                         None
                     }
                     Ok(Applied::Settled) => {
@@ -1780,7 +1781,7 @@ impl Pane {
                 };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     (Some(result), Some(model)) => settle(model, result),
-                    _ => None,
+                    _ => released,
                 }
                 .or(stale_policies.map(|text| Notice {
                     text,

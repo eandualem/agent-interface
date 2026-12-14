@@ -247,7 +247,12 @@ pub(super) fn site_hosts<'a>(
         .machine
         .as_ref()
         .is_none_or(|machine| machine.id == browser.machine);
-    let (_, sites) = model.sites.get(&browser.id)?;
+    // Sites read at another revision than the browser now reports are not
+    // current: none until a read at its revision arrives.
+    let (read, sites) = model.sites.get(&browser.id)?;
+    if browser.sites_revision.is_some() && *read != browser.sites_revision {
+        return None;
+    }
     Some(
         sites
             .iter()

@@ -109,6 +109,23 @@ fn the_browsers_their_detail_and_older_use_are_read() {
 }
 
 #[test]
+fn taking_back_counts_only_a_readable_answer_as_confirmed() {
+    use crate::profiles::secrets::tests::served;
+
+    let (c, _server) = served(vec![
+        (200, json!({"revocation": 7})),
+        (200, json!({"revocation": "unknown"})),
+        (200, Value::Null),
+        (200, json!({})),
+    ]);
+    assert!(!c.take_back_browser("youtube").unwrap());
+    assert!(!c.take_back_browser("youtube").unwrap());
+    assert!(!c.take_back_browser("youtube").unwrap());
+    // A Core before the answer says nothing either way.
+    assert!(c.take_back_browser("youtube").unwrap());
+}
+
+#[test]
 fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     use crate::profiles::{
         access::Failure,

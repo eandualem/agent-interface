@@ -383,6 +383,12 @@ pub(crate) fn sign_in_step(window: &str, here: bool) -> String {
     }
 }
 
+/// What a sign-in in a state this version does not know says instead of
+/// offering Done.
+pub(crate) const UNKNOWN_SIGN_IN: &str = "This sign-in is in a state this version of Agent \
+                                          Interface doesn't know. Cancel it, or update Agent \
+                                          Interface to finish it.";
+
 pub(super) fn heading(request: &Request) -> String {
     if request.reauth {
         format!(
@@ -437,6 +443,16 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
     };
     let sign_in = requests.sign_ins.get(&request.id);
     let (status, answers) = match (request.state, sign_in) {
+        // A state from a newer Core is never offered as one to finish.
+        (RequestState::SigningIn, Some(sign_in)) if sign_in.state == SignInState::Unknown => (
+            Some(UNKNOWN_SIGN_IN.to_owned()),
+            Some(div().flex().child(button(
+                "cancel",
+                "Cancel",
+                ui::Button::Secondary,
+                Answer::Cancel,
+            ))),
+        ),
         (RequestState::SigningIn, Some(sign_in)) => (
             Some(match sign_in.state {
                 SignInState::WindowClosed => "The sign-in window closed. If you signed in before \
@@ -502,11 +518,11 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                 .justify_between()
                 .gap(px(t.space.s8))
                 .child(
+                    // Whole, so two requests for long hosts that differ
+                    // at their ends tell apart.
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
+                        .whitespace_normal()
                         .text_color(c.text)
                         .child(heading(request)),
                 )

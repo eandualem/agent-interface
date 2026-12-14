@@ -2329,6 +2329,48 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-take-back-pending");
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/youtube/hold",
+        FakeReply::ok(json!({"revocation": "pending"})),
+    );
+
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-browser-take-back".into(),
+                Change::Browser(BrowserChange::TakeBack("youtube".into())),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        "/api/browsers/youtube/hold",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    draw_window(&mut h.visual);
+
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let notice = pane.notice.as_ref().expect("pending notice kept");
+            assert!(notice.text.contains("hasn't confirmed"), "{}", notice.text);
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
 fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
     cx: &mut gpui::TestAppContext,
 ) {
