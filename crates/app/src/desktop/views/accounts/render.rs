@@ -15,9 +15,13 @@ use gpui::{
 impl Render for Pane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
-        let strip = self.error.clone().or_else(|| self.notice.clone());
+        let strip = self
+            .error
+            .as_ref()
+            .map(|error| format!("{error} Showing the last accounts read."))
+            .or_else(|| self.notice.clone());
         let body = match (&self.snapshot, self.tab) {
-            (None, _) => waiting(self.error.is_some()),
+            (None, _) => waiting(self.error.as_deref()),
             (Some(_), Tab::Accounts) => self.accounts_tab(cx),
             (Some(_), Tab::Agents) => self.agents_tab(cx),
         };
@@ -36,16 +40,13 @@ impl Render for Pane {
     }
 }
 
-/// While nothing has been read yet, or a read failed before anything was.
-fn waiting(failed: bool) -> AnyElement {
+/// While nothing has been read yet, or a read failed, and why, before
+/// anything was.
+fn waiting(failed: Option<&str>) -> AnyElement {
     let c = colors();
-    let (title, body) = if failed {
-        (
-            "Accounts unavailable",
-            "Agent Interface Core couldn't be read.",
-        )
-    } else {
-        ("Reading Agent Interface Core…", "")
+    let (title, body) = match failed {
+        Some(why) => ("Accounts unavailable", why.to_owned()),
+        None => ("Reading Agent Interface Core…", String::new()),
     };
     div()
         .flex_1()
@@ -126,7 +127,7 @@ impl Pane {
     fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let Some(snapshot) = &self.snapshot else {
-            return waiting(false);
+            return waiting(None);
         };
         let mut list = div()
             .id("accounts-list")
@@ -530,7 +531,7 @@ impl Pane {
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let Some(snapshot) = &self.snapshot else {
-            return waiting(false);
+            return waiting(None);
         };
         let mut table = div()
             .id("accounts-agents")
@@ -606,7 +607,7 @@ impl Pane {
         let pinnable = pool.capabilities.pin && self.writable();
         let sub_color = match follows {
             words::Follows::Own => c.accent_text,
-            words::Follows::NextStart => c.attention_text,
+            words::Follows::NextStart(_) => c.attention_text,
             _ => c.muted,
         };
         let cell = div()
@@ -615,7 +616,8 @@ impl Pane {
                 binding.registration_id, binding.runtime
             )))
             .flex()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(t.space.s8))
             .h(px(t.size.icon_button + t.space.s2))
@@ -626,8 +628,17 @@ impl Pane {
             .border_color(if open { c.focus } else { c.line_strong })
             .bg(c.panel)
             .child(ui::icon("user", t.size.icon - 2.0, c.muted))
-            .child(ui::text(div().text_color(c.text), &t.text.status).child(name.to_owned()))
-            .child(ui::text(div().text_color(sub_color), &t.text.meta).child(follows.words()))
+            .child(
+                ui::text(div().flex_shrink_0().text_color(c.text), &t.text.status)
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                ui::text(div().min_w_0().text_color(sub_color), &t.text.meta)
+                    .truncate()
+                    .child(follows.words()),
+            )
+            .child(div().flex_1())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted));
         let cell = if pinnable {
             let key = key.clone();
@@ -644,10 +655,16 @@ impl Pane {
         } else {
             cell.opacity(c.pane_dim)
         };
-        let registration = binding.registration_id.clone();
+        let restart = Change::Restart {
+            registration_id: binding.registration_id.clone(),
+            runtime: binding.runtime.clone(),
+            agent: binding.agent.clone(),
+            next_account_id: binding.next_account_id.clone(),
+        };
         let account = div()
             .relative()
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(t.space.s10))
             .child(cell)
@@ -658,9 +675,7 @@ impl Pane {
                         binding.registration_id
                     ))))
                     .child("Restart now")
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.send(Change::Restart(registration.clone()), cx)
-                    })),
+                    .on_click(cx.listener(move |pane, _, _, cx| pane.send(restart.clone(), cx))),
                 )
             })
             .when(open, |el| {
@@ -675,7 +690,9 @@ impl Pane {
                 .min_w_0()
                 .child(mark(&binding.agent))
                 .child(ui::mono(binding.agent.clone()).text_color(c.text)),
-            ui::text(div().text_color(c.muted), &t.text.meta).child(binding.mode.clone()),
+            ui::text(div().text_color(c.muted), &t.text.meta)
+                .truncate()
+                .child(binding.mode.clone()),
             account,
             div()
                 .flex()
@@ -762,31 +779,41 @@ impl Pane {
             );
         }
         let close = key.clone();
+        // Kept inside the window: the last agent's row sits near its foot.
         gpui::deferred(
-            ui::menu()
-                .id("accounts-pin-menu")
-                .occlude()
+            div()
                 .absolute()
                 .top(px(t.size.icon_button + t.space.s6))
                 .left_0()
-                .max_h(px(t.size.access_menu))
-                .overflow_y_scroll()
-                .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.dismissed = Some((close.clone(), std::time::Instant::now()));
-                    cx.notify();
-                }))
-                .child(ui::menu_heading(format!(
-                    "{} ACCOUNT",
-                    words::runtime_label(&pool.runtime).to_uppercase()
-                )))
-                .children(items),
+                .child(
+                    gpui::anchored()
+                        .snap_to_window_with_margin(px(t.space.s8))
+                        .child(
+                            ui::menu()
+                                .id("accounts-pin-menu")
+                                .occlude()
+                                .max_h(px(t.size.access_menu))
+                                .overflow_y_scroll()
+                                .on_mouse_down_out(cx.listener(move |pane, _, _, cx| {
+                                    pane.menu = None;
+                                    pane.dismissed =
+                                        Some((close.clone(), std::time::Instant::now()));
+                                    cx.notify();
+                                }))
+                                .child(ui::menu_heading(format!(
+                                    "{} ACCOUNT",
+                                    words::runtime_label(&pool.runtime).to_uppercase()
+                                )))
+                                .children(items),
+                        ),
+                ),
         )
         .with_priority(1)
     }
 }
 
-/// The Agents tab's four columns.
+/// The Agents tab's four columns. In a narrow panel the last three give
+/// way together, their text cut short, while the agent's name keeps room.
 fn columns(
     agent: impl IntoElement,
     starts: impl IntoElement,
@@ -794,30 +821,22 @@ fn columns(
     share: impl IntoElement,
 ) -> Div {
     let t = tokens();
+    let column = |width: f32| div().flex_basis(px(width)).flex_shrink(1.0).min_w_0();
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(t.space.s16))
-        .child(div().flex_1().min_w_0().child(agent))
         .child(
             div()
-                .w(px(t.size.accounts_starts))
-                .flex_shrink_0()
-                .child(starts),
+                .flex_1()
+                .min_w(px(t.size.accounts_starts))
+                .overflow_hidden()
+                .child(agent),
         )
-        .child(
-            div()
-                .w(px(t.size.accounts_cell))
-                .flex_shrink_0()
-                .child(account),
-        )
-        .child(
-            div()
-                .w(px(t.size.accounts_used))
-                .flex_shrink_0()
-                .child(share),
-        )
+        .child(column(t.size.accounts_starts).child(starts))
+        .child(column(t.size.accounts_cell).child(account))
+        .child(column(t.size.accounts_used).child(share))
 }
 
 /// A CLI with no account: what stands in for its rows.

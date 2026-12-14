@@ -613,7 +613,8 @@ pub struct Changed {
 
 impl Connection {
     /// Read the machine `machine`'s accounts, those of `runtime` only when
-    /// given. Runs on an I/O worker.
+    /// given; a snapshot of another machine is `Invalid`. Runs on an I/O
+    /// worker.
     pub fn runtime_accounts(
         &self,
         machine: &str,
@@ -625,7 +626,13 @@ impl Connection {
         }
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
+        let snapshot: Snapshot =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        // Another machine's accounts are never shown, or changed, as these.
+        if snapshot.machine != machine {
+            return Err(Error::Invalid);
+        }
+        Ok(snapshot)
     }
 
     /// Rename the account `id` to `label`. Runs on an I/O worker.

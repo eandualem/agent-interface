@@ -61,6 +61,11 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
         (Reason::Low, TransitionState::Handoff, Phase::Saving)
     );
     assert_eq!(snapshot.attention_count, 1);
+
+    // Another machine's snapshot is never taken for this one's.
+    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    assert_eq!(c.runtime_accounts("m2", None), Err(Error::Invalid));
+    server.join().unwrap();
 }
 
 #[test]

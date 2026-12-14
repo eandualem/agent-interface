@@ -2,7 +2,10 @@
 //! so it can be checked without drawing.
 use agent_interface_roster::profiles::{
     Error,
-    runtime_accounts::{Account, Binding, Failure, Pool, Quota, QuotaState, Snapshot, Trigger},
+    runtime_accounts::{
+        Account, Binding, BindingKind, Failure, Pool, Quota, QuotaState, Snapshot, TransitionState,
+        Trigger,
+    },
 };
 use chrono::{DateTime, Utc};
 
@@ -54,9 +57,20 @@ fn left(state: QuotaState, left: Option<f64>) -> Left {
             fraction: None,
             low: true,
         },
-        (QuotaState::Limited, _) => Left {
-            text: "Used up".into(),
-            fraction: Some(0.0),
+        // The provider stopped work on it; each window keeps its own
+        // reading, which may be unknown.
+        (QuotaState::Limited, None) => Left {
+            text: "Limited".into(),
+            fraction: None,
+            low: true,
+        },
+        (QuotaState::Limited, Some(pct)) => Left {
+            text: if pct < 0.5 {
+                "Used up".into()
+            } else {
+                format!("{}% left", pct.round() as i64)
+            },
+            fraction: Some((pct / 100.0) as f32),
             low: true,
         },
         // Never 0%: an unknown figure is said to be unknown.
@@ -95,14 +109,10 @@ fn parse(at: &str) -> Option<DateTime<Utc>> {
 }
 
 /// When the session's window resets, from `now`: "resets in 1 h 40 min",
-/// or "not started" before its first use.
+/// or nothing when not known.
 pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
     let Some(at) = quota.session_resets_at.as_deref().and_then(parse) else {
-        return if quota.session_used_pct.is_some() {
-            String::new()
-        } else {
-            "not started".into()
-        };
+        return String::new();
     };
     let minutes = (at - now).num_minutes().max(0);
     match (minutes / 60, minutes % 60) {
@@ -114,14 +124,16 @@ pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
     }
 }
 
-/// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or "starts with
-/// its first use" for an account not yet used.
+/// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or nothing when
+/// not known.
 pub(super) fn week_reset(quota: &Quota) -> String {
-    match quota.week_resets_at.as_deref().and_then(parse) {
-        Some(at) => format!("resets {}", at.format("%a %-d %b, %H:%M UTC")),
-        None if quota.week_used_pct.is_none() => "starts with its first use".into(),
-        None => String::new(),
-    }
+    quota
+        .week_resets_at
+        .as_deref()
+        .and_then(parse)
+        .map_or_else(String::new, |at| {
+            format!("resets {}", at.format("%a %-d %b, %H:%M UTC"))
+        })
 }
 
 /// The short tag on an account's row.
@@ -203,11 +215,30 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         Some(Trigger::OnLimit) => format!("When it runs out, they restart on {name}"),
         _ => format!("Restart its agents on {name}"),
     };
-    let meta = if let Some(at) = policy
+    // A move from it that went wrong says so; "Done" only while the target
+    // covers for it now.
+    let troubled = snapshot.transitions.iter().find(|move_| {
+        move_.from_account_id == account.id
+            && matches!(
+                move_.state,
+                TransitionState::Partial | TransitionState::Failed
+            )
+    });
+    let covered = snapshot
+        .account(target)
+        .is_some_and(|to| to.covering_for.contains(&account.id));
+    let meta = if let Some(move_) = troubled {
+        let to = label(snapshot, &move_.to_account_id);
+        if move_.state == TransitionState::Partial {
+            format!("Only some of its agents moved to {to}. Check them on the Agents tab.")
+        } else {
+            format!("Its agents couldn't move to {to}. Check them on the Agents tab.")
+        }
+    } else if let Some(at) = policy
         .last_fired_at
         .as_deref()
         .and_then(parse)
-        .filter(|_| policy.enabled)
+        .filter(|_| policy.enabled && covered)
     {
         let when = if at.date_naive() == now.date_naive() {
             format!("today at {}", at.format("%H:%M"))
@@ -249,7 +280,7 @@ pub(super) fn kept_on(snapshot: &Snapshot, local: bool) -> String {
 }
 
 /// How an agent's account cell reads beside the account's name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Follows {
     /// It follows the CLI's default.
     Default,
@@ -257,30 +288,47 @@ pub(super) enum Follows {
     Covering,
     /// It always starts on its own account.
     Own,
-    /// A change waits for its next start.
-    NextStart,
+    /// It moves to the account named when it next starts.
+    NextStart(String),
+    /// It runs on its machine's own login, outside Core's accounts.
+    Host,
 }
 
 impl Follows {
-    pub(super) fn words(self) -> &'static str {
+    pub(super) fn words(&self) -> String {
         match self {
-            Self::Default => "default",
-            Self::Covering => "covering",
-            Self::Own => "its own",
-            Self::NextStart => "at next start",
+            Self::Default => "default".into(),
+            Self::Covering => "covering".into(),
+            Self::Own => "its own".into(),
+            Self::NextStart(next) => format!("{next} at next start"),
+            Self::Host => "not managed".into(),
         }
     }
 }
 
-/// The account an agent starts on next and how it chose it.
-pub(super) fn agent_account<'a>(binding: &Binding, snapshot: &'a Snapshot) -> (&'a str, Follows) {
-    let name = binding
-        .next_account_id
-        .as_deref()
-        .and_then(|id| snapshot.account(id))
-        .map_or("No account", |account| account.label.as_str());
-    let follows = if binding.pending_until_restart {
-        Follows::NextStart
+/// The account an agent runs on now (or starts on, while stopped), and how
+/// it chose it or what it moves to next.
+pub(super) fn agent_account(binding: &Binding, snapshot: &Snapshot) -> (String, Follows) {
+    let named = |id: Option<&str>| {
+        id.and_then(|id| snapshot.account(id))
+            .map_or("No account", |account| account.label.as_str())
+            .to_owned()
+    };
+    let next = binding.next_account_id.as_deref();
+    let running = match binding.binding {
+        BindingKind::Managed => binding.effective_account_id.as_deref(),
+        _ => None,
+    };
+    let host = binding.binding == BindingKind::Host;
+    let (name, moves) = match running {
+        Some(id) => (named(Some(id)), Some(id) != next),
+        None if host => ("Host login".to_owned(), true),
+        None => (named(next), false),
+    };
+    let follows = if binding.pending_until_restart && moves {
+        Follows::NextStart(named(next))
+    } else if host {
+        Follows::Host
     } else if binding.pinned_account_id.is_some() {
         Follows::Own
     } else if snapshot
@@ -296,17 +344,16 @@ pub(super) fn agent_account<'a>(binding: &Binding, snapshot: &'a Snapshot) -> (&
     (name, follows)
 }
 
-/// The agent's share of its running account's use this week, if measured.
+/// The agent's share this week of the account it is verified running on,
+/// in the mode it runs in, if measured.
 pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
-    let account = binding
-        .effective_account_id
-        .as_deref()
-        .or(binding.next_account_id.as_deref())
-        .and_then(|id| snapshot.account(id))?;
+    let account = snapshot.account(binding.effective_account_id.as_deref()?)?;
     account
         .usage_by_agent
         .iter()
-        .find(|share| share.registration_id == binding.registration_id)
+        .find(|share| {
+            share.registration_id == binding.registration_id && share.mode == binding.mode
+        })
         .and_then(|share| share.share_pct)
 }
 
@@ -329,28 +376,26 @@ pub(super) fn initial(name: &str) -> String {
         .map_or_else(|| "?".into(), |c| c.to_uppercase().collect())
 }
 
-/// What the pane says when a read fails, over the accounts still drawn.
+/// Why a read failed.
 pub(super) fn failure(error: &Error) -> String {
     match error {
         Error::Unsupported | Error::Refused(404) => {
             "This Agent Interface Core doesn't keep accounts yet.".into()
         }
         Error::Refused(503) => "This machine's accounts can't be read now.".into(),
-        Error::Unavailable => {
-            "Agent Interface Core is not answering. Showing the last accounts read.".into()
-        }
-        _ => format!(
-            "{} Showing the last accounts read.",
-            agent_interface_roster::views::UNAVAILABLE
-        ),
+        Error::Unavailable => "Agent Interface Core is not answering.".into(),
+        _ => agent_interface_roster::views::UNAVAILABLE.into(),
     }
 }
 
-/// What the pane says for a change Core did not make.
+/// What the pane says for a change Core refused, or may not have made.
 pub(super) fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused.message,
-        Failure::Connection(Error::Unavailable) => {
+        // No answer, an answer this version can't read, or a failure on
+        // Core's side: the change may have been made.
+        Failure::Connection(Error::Unavailable | Error::Invalid)
+        | Failure::Connection(Error::Refused(500..)) => {
             "Whether that change was made isn't known yet. Showing what Agent Interface Core \
              holds now."
                 .into()

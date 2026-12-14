@@ -3106,8 +3106,14 @@ and carries a fresh request ID so a retry is not applied twice.
 for the local machine (`LiveAgents::local_machine_id`). It reads the
 snapshot every 10 seconds while shown and again on each `account.changed`
 event from `GET /api/stream`, which says only that the machine's accounts
-changed. A refusal is shown as Core's own message, and a change whose
-outcome is unknown says so and shows what Core holds now. The view has no
+changed. A snapshot naming another machine is refused as invalid. A
+refusal is shown as Core's own message, and a change whose outcome is
+unknown (no answer, an unreadable answer, or a 5xx) says so and shows what
+Core holds now. After a change Core made, the controls wait until a
+snapshot shows its revision. Restart now uses the existing agent restart,
+which names the agent alone, so the view first reads the snapshot again
+and restarts only while the same registration, CLI, name and next account
+still wait for a restart. The view has no
 token or cost table: Usage is accounts and agents only. An agent's card
 still shows that agent's own token usage from `GET /api/usage`.
 
