@@ -3134,12 +3134,13 @@ sign-in's `next_action`, `state` and `error`, never from the CLI's name. For
 `paste_into_app` it takes a code typed or a clipboard change made while its
 window is active (never what the clipboard held before), and sends it only
 on the owner's confirmation, and nothing is read from the clipboard while
-Usage is hidden. A start whose answer was lost picks up the sign-in under
-way from the machine's list instead of starting another; a renewal refused
-as `sign_in_running` picks up that same account's, while a new account's
-says so, since the one running may be under another name. Closing cancels
-one under way; when Core can't confirm the cancel, closing again leaves it
-to expire. A sign-in Core no longer knows (404) ends the dialog. Where
+Usage is hidden. A renewal whose answer was lost, or refused as
+`sign_in_running`, picks up that same account's sign-in from the machine's
+list instead of starting another; a new account's never takes one up,
+since nothing ties a running one to the dialog. Past its `expires_at`, a
+sign-in's page and code are no longer offered. Closing cancels one under
+way; when Core can't confirm the cancel, closing again leaves it to
+expire. A sign-in Core no longer knows (404) ends the dialog. Where
 `capabilities.capture` is set, a login made in an agent's terminal is offered
 to keep (`POST /captures/{id}/keep`, with a label and the configuration
 revision) or dismiss (`DELETE /captures/{id}`). An account a sign-in or a

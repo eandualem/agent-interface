@@ -22,7 +22,7 @@ fn sign_in(id: &str, state: &str, next_action: &str, url: Option<&str>) -> Value
         "next_action": next_action,
         "url": url,
         "user_code": null,
-        "expires_at": "2026-12-14T09:10:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
         "error": null
     })
 }

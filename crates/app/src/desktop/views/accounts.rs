@@ -170,8 +170,8 @@ pub(in crate::desktop) struct Pane {
     notice: Option<String>,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
-    /// A login dismissed, offered no more while a read still shows it.
-    let_go: Option<String>,
+    /// Logins dismissed, offered no more while a read still shows them.
+    let_go: std::collections::HashSet<String>,
     /// Restarts Core took, by registration and CLI, with the agent and the
     /// restart's ID: held, with no second Restart now, until it ends.
     restarts: HashMap<(String, String), (String, i64)>,
@@ -236,7 +236,7 @@ impl Pane {
             sign_in: None,
             capture: None,
             showing: None,
-            let_go: None,
+            let_go: Default::default(),
             narrow: false,
             _poll: None,
             _stream: None,
@@ -278,6 +278,9 @@ impl Pane {
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
+        }
+        if let Some((dialog, _)) = &self.sign_in {
+            dialog.update(cx, |dialog, cx| dialog.shown(cx));
         }
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
@@ -362,6 +365,10 @@ impl Pane {
                     pane.notice = Some(failed.join(" "));
                 }
                 let behind = pane.apply(read);
+                if let (Some((dialog, _)), Some(snapshot)) = (&pane.sign_in, &pane.snapshot) {
+                    let writable = pane.writable();
+                    dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
+                }
                 cx.notify();
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
@@ -397,11 +404,8 @@ impl Pane {
                                 && binding.runtime == *runtime
                         })
                     });
-                    if let Some(id) = &self.let_go
-                        && !snapshot.captures.iter().any(|capture| capture.id == *id)
-                    {
-                        self.let_go = None;
-                    }
+                    self.let_go
+                        .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
                     self.error = None;
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
@@ -465,9 +469,12 @@ impl Pane {
         }
     }
 
-    /// Whether a sign-in is open, which a profile switch must not drop.
-    pub(in crate::desktop) fn signing_in(&self) -> bool {
+    /// Whether a sign-in is open, or a restart is being asked for or
+    /// followed: a profile switch must not drop the pane.
+    pub(in crate::desktop) fn unfinished(&self) -> bool {
         self.sign_in.is_some()
+            || !self.restarts.is_empty()
+            || matches!(self.sending, Some(Change::Restart { .. }))
     }
 
     /// Whether an account of some CLI can be signed in to from here.
@@ -485,7 +492,7 @@ impl Pane {
     fn offered(&self) -> Option<&Capture> {
         let snapshot = self.snapshot.as_ref()?;
         snapshot.captures.iter().find(|capture| {
-            self.let_go.as_ref() != Some(&capture.id)
+            !self.let_go.contains(&capture.id)
                 && snapshot
                     .runtimes
                     .iter()
@@ -722,9 +729,7 @@ impl Pane {
                         select,
                         let_go,
                     }) => {
-                        if let_go.is_some() {
-                            pane.let_go = let_go;
-                        }
+                        pane.let_go.extend(let_go);
                         if let Some((key, held)) = restart {
                             pane.restarts.insert(key, held);
                         }

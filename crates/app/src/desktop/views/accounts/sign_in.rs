@@ -98,6 +98,10 @@ pub(super) struct Dialog {
     cancelling: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
+    /// The pane can't send changes now: nothing new starts.
+    held: bool,
+    /// The last read of the sign-in failed.
+    unreachable: bool,
     /// What went wrong, in the person's words.
     note: Option<String>,
     /// The clipboard's text when the paste step was first shown, and at
@@ -123,22 +127,7 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let choices: Vec<Choice> = words::ordered(snapshot)
-            .map(|pool| Choice {
-                runtime: pool.runtime.clone(),
-                labels: pool.items.iter().map(|a| a.label.clone()).collect(),
-                unavailable: (!pool.capabilities.sign_in).then(|| {
-                    pool.capabilities
-                        .reason
-                        .as_deref()
-                        .map_or(
-                            "Signing in from the app isn't available for it yet.",
-                            |reason| words::pool_reason(reason),
-                        )
-                        .to_owned()
-                }),
-            })
-            .collect();
+        let choices = choices(snapshot);
         let scoped = runtime.is_some();
         let runtime = runtime.or_else(|| {
             choices
@@ -227,6 +216,8 @@ impl Dialog {
             gone: false,
             cancelling: false,
             unconfirmed: false,
+            held: false,
+            unreachable: false,
             note: None,
             clipboard: None,
             picked: None,
@@ -261,8 +252,43 @@ impl Dialog {
         cx.notify();
     }
 
+    /// Take the accounts as the pane now reads them: a CLI that can no
+    /// longer be signed in to, or a pane that can't send changes, starts
+    /// nothing new.
+    pub(super) fn sync(&mut self, snapshot: &Snapshot, writable: bool, cx: &mut Context<Self>) {
+        let now = choices(snapshot);
+        for choice in &mut self.choices {
+            choice.unavailable = now
+                .iter()
+                .find(|fresh| fresh.runtime == choice.runtime)
+                .map_or_else(
+                    || Some("Signing in from the app isn't available for it yet.".into()),
+                    |fresh| fresh.unavailable.clone(),
+                );
+        }
+        self.held = !writable;
+        cx.notify();
+    }
+
+    /// Usage was shown again: what the clipboard holds now is looked at
+    /// afresh, whatever was copied while it was hidden.
+    pub(super) fn shown(&mut self, cx: &mut Context<Self>) {
+        (self.clipboard, self.picked) = (None, None);
+        cx.notify();
+    }
+
+    /// The sign-in's deadline passed: its page and code are no longer
+    /// offered until Core says where it stands.
+    fn lapsed(&self) -> bool {
+        self.action()
+            .and_then(|action| action.expires_at.as_deref())
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at < chrono::Utc::now())
+    }
+
     fn can_continue(&self, cx: &Context<Self>) -> bool {
         !self.busy
+            && !self.held
             && !self.label.read(cx).value().trim().is_empty()
             && self.runtime.as_ref().is_some_and(|runtime| {
                 self.choices
@@ -431,12 +457,16 @@ impl Dialog {
                 if dialog.generation != generation || dialog.cancelling {
                     return;
                 }
+                dialog.unreachable = false;
                 match read {
                     Ok(action) => dialog.take(action, cx),
                     Err(failure) if missing(&failure) => dialog.lose(cx),
-                    // Otherwise the sign-in stays as last read; the next
-                    // beat reads again.
-                    Err(_) => {}
+                    // Otherwise the sign-in stays as last read, said to be
+                    // unconfirmed; the next beat reads again.
+                    Err(_) => {
+                        dialog.unreachable = true;
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -469,9 +499,11 @@ impl Dialog {
 
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
-        self.under_way().is_some_and(|action| {
-            action.state == SignInState::Waiting && action.next_action == NextAction::PasteIntoApp
-        })
+        !self.lapsed()
+            && self.under_way().is_some_and(|action| {
+                action.state == SignInState::Waiting
+                    && action.next_action == NextAction::PasteIntoApp
+            })
     }
 
     /// Take a new clipboard text as the code to confirm, while the paste
@@ -627,16 +659,14 @@ impl Dialog {
     }
 }
 
-/// Whether the sign-in `start` asked for may be under way already: its
-/// answer was lost or unreadable, or, signing in to an account again, Core
-/// says one is running. Told one is running for a new account, it may be
-/// another name's, which this dialog never takes for its own.
+/// Whether the renewal `start` asked for may be under way already: its
+/// answer was lost or unreadable, or Core says one is running.
 fn maybe_started(failure: &Failure, start: &Start) -> bool {
+    if !matches!(start, Start::Renew { .. }) {
+        return false;
+    }
     match failure {
-        Failure::Refused(refusal) => {
-            matches!(start, Start::Renew { .. })
-                && refusal.reason.as_deref() == Some("sign_in_running")
-        }
+        Failure::Refused(refusal) => refusal.reason.as_deref() == Some("sign_in_running"),
         Failure::Connection(error) => {
             matches!(
                 error,
@@ -646,16 +676,15 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
     }
 }
 
-/// The sign-in under way for what `start` asked: of its CLI, and of the
-/// same account when it signs in again, or of a new one. Another sign-in
-/// of the CLI is never taken for it.
+/// The sign-in under way for the account `start` signs in to again. A new
+/// account's is never taken up: nothing ties one running to this dialog.
 fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<SignIn> {
-    let (runtime, account) = match start {
-        Start::New { runtime, .. } => (runtime, None),
-        Start::Renew {
-            runtime,
-            account_id,
-        } => (runtime, Some(account_id.as_str())),
+    let Start::Renew {
+        runtime,
+        account_id,
+    } = start
+    else {
+        return None;
     };
     connection
         .account_sign_ins(machine)
@@ -663,7 +692,7 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
         .into_iter()
         .filter(|active| active.runtime == *runtime && !active.state.ended())
         .filter_map(|active| connection.account_sign_in(machine, &active.id).ok())
-        .find(|action| !action.state.ended() && action.account_id.as_deref() == account)
+        .find(|action| !action.state.ended() && action.account_id.as_ref() == Some(account_id))
 }
 
 /// Whether Core says it doesn't know the sign-in.
@@ -672,6 +701,26 @@ fn missing(failure: &Failure) -> bool {
         Failure::Refused(refusal) => refusal.code == "not_found",
         Failure::Connection(error) => matches!(error, Error::Refused(404)),
     }
+}
+
+/// The CLIs a dialog offers, as `snapshot` shows them.
+fn choices(snapshot: &Snapshot) -> Vec<Choice> {
+    words::ordered(snapshot)
+        .map(|pool| Choice {
+            runtime: pool.runtime.clone(),
+            labels: pool.items.iter().map(|a| a.label.clone()).collect(),
+            unavailable: (!pool.capabilities.sign_in).then(|| {
+                pool.capabilities
+                    .reason
+                    .as_deref()
+                    .map_or(
+                        "Signing in from the app isn't available for it yet.",
+                        |reason| words::pool_reason(reason),
+                    )
+                    .to_owned()
+            }),
+        })
+        .collect()
 }
 
 /// Only a web page is opened in the browser.
@@ -866,6 +915,19 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
+        // Gone, or past its deadline, its last challenge is shown no more.
+        let over;
+        let action = if (self.gone || self.lapsed()) && !action.state.ended() {
+            over = SignIn {
+                state: SignInState::Expired,
+                url: None,
+                user_code: None,
+                ..action.clone()
+            };
+            &over
+        } else {
+            action
+        };
         let ended = action.state.ended() || self.gone;
         let status_color = match action.state {
             SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
@@ -884,7 +946,11 @@ impl Dialog {
             } else {
                 words::sign_in_title(action)
             }))
-            .child(line(words::sign_in_body(action, runtime)))
+            .child(line(if self.gone {
+                "It is no longer under way.".to_owned()
+            } else {
+                words::sign_in_body(action, runtime)
+            }))
             .children(
                 action
                     .user_code
@@ -913,8 +979,13 @@ impl Dialog {
                     .border_color(c.line_strong)
                     .child(ui::text(div().text_color(c.text), &t.text.row).child(self.name.clone()))
                     .child(
-                        ui::text(div().text_color(status_color), &t.text.meta)
-                            .child(words::sign_in_status(action, runtime)),
+                        ui::text(div().text_color(status_color), &t.text.meta).child(
+                            if self.gone {
+                                format!("{runtime} · ended")
+                            } else {
+                                words::sign_in_status(action, runtime)
+                            },
+                        ),
                     ),
             );
         if self.wants_code() {
@@ -1008,6 +1079,11 @@ impl Dialog {
             )
         });
         card.child(links)
+            .children(self.unreachable.then(|| {
+                warning(
+                    "Can't reach Agent Interface Core to follow the sign-in. Trying again.".into(),
+                )
+            }))
             .children(self.note.clone().map(warning))
             .when(ended, |el| {
                 el.child(
