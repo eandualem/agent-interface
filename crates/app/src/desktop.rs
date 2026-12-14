@@ -700,8 +700,9 @@ struct Browser {
     pages_reading: HashMap<String, u64>,
     /// How many page reads were started.
     pages_asked: u64,
-    /// How many times each agent's clean browser was asked to open, so only
-    /// the latest answer opens it.
+    /// How many times each agent's clean browser was asked to open, from the
+    /// sidebar or from each chooser's pane, so only the latest answer for
+    /// each opens it.
     clean_asks: HashMap<String, u64>,
     _browser_pages: Option<Task<()>>,
     /// Saves the window's size once it stops changing.

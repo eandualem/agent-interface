@@ -2285,7 +2285,9 @@ impl super::Browser {
             page.map(str::to_owned),
         );
         let generation = self.library_generation;
-        let ask = self.clean_asks.entry(agent.clone()).or_default();
+        // A chooser's pane, or the sidebar, asks on its own.
+        let asker = format!("{agent}\0{}", pane.as_deref().unwrap_or_default());
+        let ask = self.clean_asks.entry(asker.clone()).or_default();
         *ask += 1;
         let ask = *ask;
         cx.spawn_in(window, async move |this, cx| {
@@ -2298,7 +2300,7 @@ impl super::Browser {
                 // The person moved on, or asked again, or the agent did, or
                 // its browser closed, while it was read.
                 let current = browser.library_generation == generation
-                    && browser.clean_asks.get(&agent) == Some(&ask)
+                    && browser.clean_asks.get(&asker) == Some(&ask)
                     && browser.selected_origin_is_current(Some(&origin))
                     && pane
                         .as_deref()
