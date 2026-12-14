@@ -708,6 +708,11 @@ impl Pane {
             self.refresh_live(cx);
         } else {
             self.live.status = inbox.error.clone();
+            // A popover asked for before Core could be read draws only once
+            // it can, maybe long after: it does not take the keys then.
+            if self.live.status.is_some() {
+                self.connect_keys.set(false);
+            }
             if self.live.visible.get() {
                 cx.notify();
             }
@@ -961,13 +966,7 @@ impl Pane {
                             live.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                             live.status = None;
                         }
-                        Err(e) => {
-                            live.status = Some(failure(e));
-                            // The popover was asked for with the pane: once
-                            // its read fails, a later one does not take
-                            // the keys from wherever they went meanwhile.
-                            pane.connect_keys.set(false);
-                        }
+                        Err(e) => live.status = Some(failure(e)),
                     }
                 }
                 if std::mem::take(&mut live.dirty) {

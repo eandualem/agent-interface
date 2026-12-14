@@ -81,7 +81,10 @@ impl Pane {
                 window.focus(&field.focus, cx);
             });
         }
-        self.connect_keys.set(matches!(&form, Form::Connect));
+        // Not while Agent Interface Core cannot be read: the popover would
+        // draw only once it can, maybe long after.
+        self.connect_keys
+            .set(matches!(&form, Form::Connect) && self.live.inbox.read(cx).error.is_none());
         self.live.form = Some(form);
         cx.notify();
     }
