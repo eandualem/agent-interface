@@ -654,6 +654,15 @@ impl Render for BrowserView {
         {
             let _ = window.drop_image(old.image);
         }
+        // A closed page's picture is never drawn again.
+        if self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.state() == State::Closed)
+            && let Some(old) = self.frame.take()
+        {
+            let _ = window.drop_image(old.image);
+        }
         if !self.attached && self.frame.is_some() {
             self.attached = true;
             self.claim(false, cx);
@@ -1716,7 +1725,7 @@ impl super::Browser {
             loop {
                 cx.background_executor().timer(DISCOVERY).await;
                 if this
-                    .update(cx, |browser, cx| browser.read_browser_pages(cx))
+                    .update(cx, |browser, cx| browser.read_browser_pages(false, cx))
                     .is_err()
                 {
                     break;
@@ -1851,17 +1860,21 @@ impl super::Browser {
                     .collect()
             })
             .unwrap_or_default();
-        // Pages no row lists are not kept, nor is a read of them under way,
-        // so a browser opened anew is read anew.
+        // Pages no row lists are not kept, nor is what a read of them under
+        // way finds, so a browser opened anew is read anew.
         self.browser_pages.retain(|key, _| keys.contains(key));
-        self.pages_reading.retain(|key, _| keys.contains(key));
+        for (key, asked) in &mut self.pages_reading {
+            if !keys.contains(key) {
+                *asked = 0;
+            }
+        }
         let unread = keys.iter().any(|key| {
             !self.browser_pages.contains_key(key) && !self.pages_reading.contains_key(key)
         });
         self.page_rows = listed;
         if unread {
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |browser, cx| browser.read_browser_pages(cx));
+                let _ = this.update(cx, |browser, cx| browser.read_browser_pages(true, cx));
             })
             .detach();
         }
@@ -1870,8 +1883,9 @@ impl super::Browser {
     /// Read the pages of the clean browsers whose rows are listed, from the
     /// active workspace's profile, each on its own and one read at a time
     /// for each. What cannot be read keeps what was read before, or is
-    /// unknown, and is read again on the next turn.
-    fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
+    /// unknown, and is read again on the next turn. With `unread`, only
+    /// browsers not read yet are.
+    fn read_browser_pages(&mut self, unread: bool, cx: &mut Context<Self>) {
         // A hidden window draws no rows: they are read once it shows.
         if self.window_hidden {
             return;
@@ -1898,7 +1912,9 @@ impl super::Browser {
         let profile = connection.identity().profile_id.clone();
         for agent in self.page_rows.clone() {
             let key = clean_key(&profile, &agent);
-            if self.pages_reading.contains_key(&key) {
+            if self.pages_reading.contains_key(&key)
+                || (unread && self.browser_pages.contains_key(&key))
+            {
                 continue;
             }
             self.pages_asked += 1;
@@ -1911,11 +1927,11 @@ impl super::Browser {
                     .spawn(async move { connection.agent_browser(&agent) })
                     .await;
                 let _ = this.update(cx, |browser, cx| {
-                    // Its row went, or a newer read took its place.
-                    if browser.pages_reading.get(&key) != Some(&asked) {
+                    // Its row went meanwhile: what it found may be another
+                    // browser's.
+                    if browser.pages_reading.remove(&key) != Some(asked) {
                         return;
                     }
-                    browser.pages_reading.remove(&key);
                     let pages = match read {
                         Ok(read) => read.pages.filter(|_| read.open),
                         Err(error) => {
