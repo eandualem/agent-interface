@@ -81,6 +81,10 @@ impl Pane {
                 window.focus(&field.focus, cx);
             });
         }
+        // Not while Agent Interface Core cannot be read: the popover would
+        // draw only once it can, maybe long after.
+        self.connect_keys
+            .set(matches!(&form, Form::Connect) && self.live.inbox.read(cx).error.is_none());
         self.live.form = Some(form);
         cx.notify();
     }
@@ -96,6 +100,16 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        // Only while the keys are still with this pane or what holds it:
+        // something opened meanwhile, such as Settings, keeps them.
+        if self.connect_keys.take()
+            && (window.focused(cx).is_none()
+                || self.root_focus.contains_focused(window, cx)
+                || self.root_focus.within_focused(window, cx))
+        {
+            let focus = self.input.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        }
         let (t, c) = (tokens(), colors());
         let scroll = self.list_scroll("connect-panel-scroll", window, cx);
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);

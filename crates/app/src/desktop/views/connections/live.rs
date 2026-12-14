@@ -708,6 +708,11 @@ impl Pane {
             self.refresh_live(cx);
         } else {
             self.live.status = inbox.error.clone();
+            // A popover asked for before Core could be read draws only once
+            // it can, maybe long after: it does not take the keys then.
+            if self.live.status.is_some() {
+                self.connect_keys.set(false);
+            }
             if self.live.visible.get() {
                 cx.notify();
             }
@@ -1754,6 +1759,79 @@ mod tests {
             });
             harness.draw();
             harness.finish();
+        }
+
+        /// Whether the connect popover's ID field has the keys once the
+        /// list first draws, after the panel asked for it before the first
+        /// read and the keys went `elsewhere` meanwhile or fell back to the
+        /// pane, as the window does when the field is not drawn.
+        fn connect_field_has_keys(
+            label: &str,
+            elsewhere: bool,
+            cx: &mut gpui::TestAppContext,
+        ) -> bool {
+            let other = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let kept = other.clone();
+            let mut harness = BoundViewHarness::open_configured(
+                label,
+                View::of(ViewKind::Connections),
+                |core| {
+                    core.enable_peer_stream();
+                    core.route(
+                        "GET",
+                        "/api/peer-connections",
+                        FakeReply::ok(peer_overview()),
+                    );
+                    core.route(
+                        "GET",
+                        "/api/peer-connections/reviews",
+                        FakeReply::ok(peer_reviews()),
+                    );
+                },
+                move |pane, window, cx| {
+                    pane.open_connect(window, cx);
+                    let focus = if elsewhere {
+                        kept.borrow_mut().insert(cx.focus_handle()).clone()
+                    } else {
+                        let connections = pane.connections.as_ref().unwrap().read(cx);
+                        connections.root_focus.clone()
+                    };
+                    window.focus(&focus, cx);
+                },
+                cx,
+            );
+            harness.wait_until(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).live.snapshot.is_some())
+            });
+            harness.draw();
+            let focused = harness.update(|pane, window, cx| {
+                let conn = pane.connections.as_ref().unwrap().read(cx);
+                assert!(conn.connecting());
+                conn.input.read(cx).focus.is_focused(window)
+            });
+            harness.finish();
+            drop(other);
+            focused
+        }
+
+        #[gpui::test]
+        fn connect_popover_opened_before_the_first_read_takes_the_keys(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            assert!(connect_field_has_keys("conn-connect-keys", false, cx));
+        }
+
+        #[gpui::test]
+        fn connect_popover_leaves_keys_that_went_elsewhere_before_it_drew(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            assert!(!connect_field_has_keys(
+                "conn-connect-keys-elsewhere",
+                true,
+                cx
+            ));
         }
 
         #[gpui::test]

@@ -687,6 +687,12 @@ struct Browser {
     /// The agent-browser sessions running on this machine, read every two seconds.
     agent_browsers: Vec<crate::agent_browser::Session>,
     _agent_browsers: Option<Task<()>>,
+    /// Saves the window's size once it stops changing.
+    window_save: Option<Task<()>>,
+    /// The window opens maximized, as it was left, once it is on screen.
+    maximize_when_shown: bool,
+    /// This window's last unmaximized size, saved with it when maximized.
+    unmaximized_size: Option<(u32, u32)>,
     /// The agent whose browser each empty pane shows. Kept only in memory:
     /// the pane is saved as an empty pane.
     browser_panes: HashMap<String, String>,

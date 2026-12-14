@@ -50,6 +50,10 @@ pub(super) struct Pane {
     connect_failure: Option<String>,
     /// The connect popover.
     connect_focus: gpui::FocusHandle,
+    /// The popover was opened before the list could draw it, as from the
+    /// panel while the pane first reads: its ID field takes the keys once
+    /// it is drawn.
+    connect_keys: std::cell::Cell<bool>,
     /// The open menu's frame, and the ⋯ and folded gates buttons that open
     /// a menu; Connect a profile uses `entry`, a row's ⋯ `list_focus`.
     menu_focus: gpui::FocusHandle,
@@ -245,6 +249,7 @@ impl Pane {
             focus_new: None,
             connect_failure: None,
             connect_focus: cx.focus_handle(),
+            connect_keys: std::cell::Cell::new(false),
             more_focus: cx.focus_handle().tab_stop(true),
             gates_focus: cx.focus_handle().tab_stop(true),
             withdraw_focus: cx.focus_handle().tab_stop(true),

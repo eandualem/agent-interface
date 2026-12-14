@@ -427,6 +427,66 @@ pub(super) fn window_options(
     }
 }
 
+/// The browser window last made active, which alone saves its geometry for
+/// the next launch: changing the interface size moves every window. A
+/// document's page taking the X focus leaves its window inactive, but makes
+/// no other window active.
+static ACTIVE_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn window_id(window: &gpui::Window) -> u64 {
+    window.window_handle().window_id().as_u64()
+}
+
+impl Browser {
+    /// Keep the window's size and whether it is maximized for the next
+    /// launch, once it has stopped changing. A maximized window keeps the
+    /// size it had before, which it opens at when restored.
+    fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // A minimized window no longer says whether it is maximized.
+        if window.is_fullscreen() || !window.is_visible() {
+            return;
+        }
+        // A window manager such as Mutter ignores a request to maximize a
+        // window that is not yet on screen: ask again once it is.
+        if std::mem::take(&mut self.maximize_when_shown) && !window.is_maximized() {
+            window.zoom_window();
+            return;
+        }
+        // Read once settled: X11 says a window is no longer maximized only
+        // after the resize that unmaximizes it.
+        self.window_save = Some(cx.spawn_in(window, async move |browser, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = browser.update_in(cx, |browser, window, cx| {
+                if window.is_fullscreen() || !window.is_visible() {
+                    return;
+                }
+                let maximized = window.is_maximized();
+                // The size before the interface size scales it, with the
+                // shadow a window drawing its own frame leaves around it, as
+                // a window opens. Not with the display's correction: the
+                // first window applies it again as it opens.
+                if !maximized {
+                    let size = window.window_bounds().get_bounds().size;
+                    let z = zoom::interface();
+                    browser.unmaximized_size = Some((
+                        (f32::from(size.width) * z).round() as u32,
+                        (f32::from(size.height) * z).round() as u32,
+                    ));
+                }
+                // This window's own size, not one another window left; and
+                // only from the window in use.
+                if ACTIVE_WINDOW.load(std::sync::atomic::Ordering::Relaxed) == window_id(window)
+                    && settings::set_window(browser.unmaximized_size, maximized)
+                {
+                    browser.save_panel_settings("Window size not saved", cx);
+                }
+            });
+        }));
+    }
+}
+
 /// Open a native window. Another window takes the originating window's verified
 /// profile connections and profile client, without resolving a different
 /// provider during creation.
@@ -438,13 +498,22 @@ pub(super) fn open_browser_with_status(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = design::tokens();
-    let options = window_options(
-        "Agent Interface",
+    let min = size(px(t.size.window_min_width), px(t.size.window_min_height));
+    // As the window last was: its unmaximized size, and maximized if it was.
+    let initial = settings::window_size().map_or(
         size(px(t.size.window_width), px(t.size.window_height)),
-        size(px(t.size.window_min_width), px(t.size.window_min_height)),
-        t.size.controls_row_y,
-        cx,
+        |(width, height)| {
+            let z = zoom::interface();
+            size(px(width as f32 / z), px(height as f32 / z)).max(&min)
+        },
     );
+    let maximize = settings::window_maximized();
+    let mut options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
+    if maximize {
+        options.window_bounds = options
+            .window_bounds
+            .map(|bounds| WindowBounds::Maximized(bounds.get_bounds()));
+    }
     cx.open_window(options, |window, cx| {
         onboarding::note_renderer(window, cx);
         cx.new(|cx| {
@@ -462,6 +531,10 @@ pub(super) fn open_browser_with_status(
                     environment.map_err(|error| error.to_string())
                 }),
                 navigation: Some(cx.focus_handle()),
+                // macOS maximizes as asked, and zooming again there would
+                // undo it.
+                maximize_when_shown: maximize && cfg!(target_os = "linux"),
+                unmaximized_size: settings::window_size(),
                 ..Browser::default()
             };
             browser.open(directory, cx);
@@ -481,6 +554,17 @@ pub(super) fn open_browser_with_status(
                     // Told while the window draws, the new focus would not be
                     // drawn, and a second loss before the next frame would go unseen.
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
+            })
+            .detach();
+            cx.observe_window_bounds(window, |browser, window, cx| {
+                browser.remember_window(window, cx)
+            })
+            .detach();
+            ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
+            cx.observe_window_activation(window, |_, window, _| {
+                if window.is_window_active() {
+                    ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
                 }
             })
             .detach();
