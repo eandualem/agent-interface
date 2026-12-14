@@ -740,11 +740,9 @@ fn hide(latest: &mut Latest) {
 /// The screenshots asked for on one connection.
 #[derive(Default)]
 struct Shots {
-    /// The one awaited, and when it was asked for.
+    /// The one not answered yet, and when it was asked for: an answer to
+    /// it, even a refusal, is never the screencast's.
     awaited: Option<(u64, Instant)>,
-    /// Every one not answered yet, awaited or given up on: an answer to
-    /// any, even a refusal, is never the screencast's.
-    unanswered: HashSet<u64>,
 }
 
 /// Leave a connection in `state`: nothing it left is acknowledged, and
@@ -870,10 +868,7 @@ fn watch(
         {
             *due = now + SHOT;
             match send(socket, Outgoing::Shot) {
-                Some(id) => {
-                    shots.awaited = Some((id, now));
-                    shots.unanswered.insert(id);
-                }
+                Some(id) => shots.awaited = Some((id, now)),
                 None => return Ended::Lost,
             }
         }
@@ -950,9 +945,6 @@ fn watch(
                     Received::Shown(true) => {
                         hidden = None;
                         lock(shared).hidden = false;
-                        // A screenshot answered now would replace the live
-                        // frame that follows.
-                        shots.awaited = None;
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
@@ -1138,27 +1130,26 @@ enum Received {
 
 /// Take in one message from Chrome. A refused input request is logged once
 /// and leaves the screencast as it is, as does a refused screenshot. The
-/// answer to the screenshot awaited is shown while the page is still
-/// hidden.
+/// answer to the screenshot awaited is shown while Chrome still says the
+/// page is hidden.
 fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) -> Received {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return Received::Nothing;
     };
     let id = message.get("id").and_then(Value::as_u64);
-    if let Some(id) = id.filter(|id| shots.unanswered.remove(id)) {
-        if shots
-            .awaited
-            .take_if(|(awaited, _)| *awaited == id)
-            .is_none()
-        {
-            return Received::Nothing;
-        }
+    if shots
+        .awaited
+        .take_if(|(awaited, _)| Some(*awaited) == id)
+        .is_some()
+    {
         let taken = message["result"]["data"]
             .as_str()
             .and_then(|data| decode(None, data, &Value::Null));
         let mut latest = lock(shared);
         return match taken {
-            Some(taken) if latest.still => {
+            // A screenshot answered once the page shows would replace the
+            // live frame that follows.
+            Some(taken) if latest.hidden => {
                 if let Some(replaced) = latest.frame.replace(taken).and_then(|frame| frame.id) {
                     latest.replaced.push(replaced);
                 }

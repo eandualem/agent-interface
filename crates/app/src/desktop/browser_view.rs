@@ -436,6 +436,13 @@ impl BrowserView {
                 .is_some_and(|stream| !stream.still() && matches!(stream.state(), State::Live))
     }
 
+    /// Whether the page watched strictly is no longer in its browser.
+    fn page_closed(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.state() == State::Closed)
+    }
+
     /// Send `input` to the page shown, if one is.
     /// A release, as one the pointer's state makes up, goes even to a
     /// view-only page, so it holds no button once it shows.
@@ -657,10 +664,7 @@ impl Render for BrowserView {
             let _ = window.drop_image(old.image);
         }
         // A closed page's picture is never drawn again.
-        if self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| stream.state() == State::Closed)
+        if self.page_closed()
             && let Some(old) = self.frame.take()
         {
             let _ = window.drop_image(old.image);
@@ -2347,8 +2351,13 @@ impl super::Browser {
                 let chosen = page.or_else(|| {
                     let watched = browser.watched_browsers.get(&key)?;
                     let target = watched.target.as_ref()?;
+                    let closed = browser.browser_views.values().any(|view| {
+                        let view = view.read(cx);
+                        view.agent == key && view.page_closed()
+                    });
                     (watched.strict
                         && !watched.ended
+                        && !closed
                         && watched.endpoint == endpoint
                         && read
                             .pages
