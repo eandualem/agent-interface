@@ -11,10 +11,11 @@ use agent_interface_roster::profiles::{
     },
 };
 use futures::StreamExt as _;
-use gpui::{Context, EventEmitter, Task};
+use gpui::{AppContext as _, Context, EventEmitter, Task};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 mod render;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
@@ -140,6 +141,8 @@ pub(in crate::desktop) struct Pane {
     /// Restarts Core took, by registration and CLI, with the agent and the
     /// restart's ID: held, with no second Restart now, until it ends.
     restarts: HashMap<(String, String), (String, i64)>,
+    /// The sign-in dialog, while open.
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, gpui::Subscription)>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
     /// The configuration revision of the snapshot last drawn, which every
@@ -194,6 +197,7 @@ impl Pane {
             notice: None,
             removing: None,
             restarts: HashMap::new(),
+            sign_in: None,
             narrow: false,
             _poll: None,
             _stream: None,
@@ -263,6 +267,10 @@ impl Pane {
 
     /// Escape closes what is open over the tab. Returns whether it did.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some((dialog, _)) = &self.sign_in {
+            dialog.update(cx, |dialog, cx| dialog.close(cx));
+            return true;
+        }
         if self.menu.take().is_some() || self.removing.take().is_some() {
             cx.notify();
             return true;
@@ -389,6 +397,66 @@ impl Pane {
                 self.restarts.remove(&key);
             }
         }
+    }
+
+    /// Whether an account of some CLI can be signed in to from here.
+    pub(in crate::desktop) fn can_sign_in(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .runtimes
+                .iter()
+                .any(|pool| pool.capabilities.sign_in)
+        })
+    }
+
+    /// Open the Add an account dialog: for `runtime` alone, or for a CLI
+    /// the owner picks.
+    pub(in crate::desktop) fn add_account(
+        &mut self,
+        runtime: Option<String>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        if self.sign_in.is_some() {
+            return;
+        }
+        let (connection, machine) = (self.connection.clone(), self.machine());
+        let dialog =
+            cx.new(|cx| sign_in::Dialog::add(connection, machine, snapshot, runtime, window, cx));
+        self.open_sign_in(dialog, cx);
+    }
+
+    /// Sign in to `account` again.
+    fn sign_in_again(
+        &mut self,
+        account: &Account,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sign_in.is_some() {
+            return;
+        }
+        let (connection, machine) = (self.connection.clone(), self.machine());
+        let dialog = cx.new(|cx| sign_in::Dialog::renew(connection, machine, account, window, cx));
+        self.open_sign_in(dialog, cx);
+    }
+
+    fn open_sign_in(&mut self, dialog: gpui::Entity<sign_in::Dialog>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.removing = None;
+        let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
+            pane.sign_in = None;
+            if let sign_in::Ended::SignedIn(account) = ended {
+                pane.selected = account.clone().or(pane.selected.take());
+                pane.read(cx);
+            }
+            cx.notify();
+        });
+        self.sign_in = Some((dialog, ended));
+        cx.notify();
     }
 
     /// Keep the shown account while it exists, else show the first.

@@ -213,6 +213,14 @@ fn changes_are_sent_as_the_contract_has_them() {
         },
     )
     .unwrap();
+    assert_eq!(
+        c.account_sign_ins("m1").unwrap(),
+        [Active {
+            id: "s1".into(),
+            runtime: "codex".into(),
+            state: SignInState::Waiting
+        }]
+    );
     c.account_sign_in("m1", "s1").unwrap();
     assert_eq!(
         c.send_sign_in_code("m1", "s2", "EXAMPLE-ONLY")

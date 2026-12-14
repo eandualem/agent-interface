@@ -32,6 +32,26 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
                 .truncate()
                 .child(pane.usage_tab.line()),
         )
+        .when(
+            pane.usage_tab == Tab::Accounts
+                && pane
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|accounts| accounts.read(cx).can_sign_in()),
+            |el| {
+                el.child(
+                    ui::button("usage-add-account", "Add account", ui::Button::Secondary).on_click(
+                        cx.listener(|pane, _, window, cx| {
+                            if let Some(accounts) = &pane.accounts {
+                                accounts.update(cx, |accounts, cx| {
+                                    accounts.add_account(None, window, cx)
+                                });
+                            }
+                        }),
+                    ),
+                )
+            },
+        )
         .child(div().flex_shrink_0().child(tabs))
 }
 

@@ -74,6 +74,7 @@ impl Render for Pane {
                     .map(|text| ui::column_strip(ui::notice("triangle-alert", text, None))),
             )
             .child(body)
+            .children(self.sign_in.as_ref().map(|(dialog, _)| dialog.clone()))
     }
 }
 
@@ -187,14 +188,38 @@ impl Pane {
             .gap(px(t.space.s2))
             .overflow_y_scroll();
         for pool in words::ordered(snapshot) {
+            let label = words::runtime_label(&pool.runtime);
+            let add = |id: String| {
+                let runtime = pool.runtime.clone();
+                ui::link(div().id(SharedString::from(id))).on_click(cx.listener(
+                    move |pane: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                        pane.add_account(Some(runtime.clone()), window, cx)
+                    },
+                ))
+            };
+            let can = pool.capabilities.sign_in;
+            let plus = (can && !pool.items.is_empty()).then(|| {
+                add(format!("account-add-{}", pool.runtime))
+                    .pr(px(t.space.s10))
+                    .child(format!("+ Add {} {label} account", words::article(label)))
+            });
             list = list.child(
-                heading(words::runtime_label(&pool.runtime).to_uppercase())
+                heading(label.to_uppercase())
                     .h(px(t.size.row))
                     .pt(px(t.space.s6))
-                    .pl(px(t.space.s10)),
+                    .pl(px(t.space.s10))
+                    .flex()
+                    .justify_between()
+                    .children(plus),
             );
             if pool.items.is_empty() {
-                list = list.child(empty_pool(pool));
+                list = list.child(empty_pool(pool).when(can, |el| {
+                    el.child(
+                        add(format!("account-sign-in-{}", pool.runtime))
+                            .pl(px(t.size.icon + t.space.s8))
+                            .child("Sign in"),
+                    )
+                }));
             }
             for account in &pool.items {
                 list = list.child(self.account_row(account, cx));
@@ -578,7 +603,21 @@ impl Pane {
         }
         let id = account.id.clone();
         let writable = self.writable();
+        let renewable = snapshot
+            .runtimes
+            .iter()
+            .any(|pool| pool.runtime == account.runtime && pool.capabilities.sign_in);
+        let renew = account.clone();
         row.child(div().flex_1().child(words::kept_on(snapshot, local)))
+            .when(renewable, |el| {
+                el.child(
+                    ui::link(div().id("account-sign-in-again"))
+                        .child("Sign in again")
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.sign_in_again(&renew, window, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("account-remove")

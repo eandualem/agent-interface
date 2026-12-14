@@ -517,6 +517,17 @@ pub struct SignIn {
     pub error: Option<SignInError>,
 }
 
+/// A sign-in under way, as the machine's list names it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Active {
+    /// Its ID.
+    pub id: String,
+    /// The CLI.
+    pub runtime: String,
+    /// Where it stands.
+    pub state: SignInState,
+}
+
 /// What a sign-in is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -782,6 +793,19 @@ impl Connection {
         let body = serde_json::to_value(start).map_err(|_| Error::Invalid)?;
         let path = accounts_path(machine, "/sign-ins")?;
         self.account_write("POST", &path, Some(body), None)
+    }
+
+    /// The sign-ins under way on the machine, to pick one up again after
+    /// its dialog lost track of it. Runs on an I/O worker.
+    pub fn account_sign_ins(&self, machine: &str) -> Result<Vec<Active>, Failure> {
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<Active>,
+        }
+        let path = accounts_path(machine, "/sign-ins")?;
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode::<Page>(&response.body).map(|page| page.items)
     }
 
     /// Read the sign-in `id`. Runs on an I/O worker.
