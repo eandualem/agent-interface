@@ -635,7 +635,10 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
     let t = tokens();
     let widths = [0.22, 0.09, 0.09, 0.17, 0.0, 0.12];
     let mut row = ui::text(
-        row.flex_shrink_0()
+        // Full width: a list row is laid out on its own and would otherwise
+        // shrink to its cells, leaving the relative widths nothing to share.
+        row.w_full()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(t.space.s14))
