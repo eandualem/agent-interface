@@ -441,7 +441,7 @@ impl Pane {
             )
             .children(switch);
         div()
-            .id("account-detail")
+            .id(SharedString::from(format!("account-detail-{}", account.id)))
             .flex_1()
             .min_w_0()
             .h_full()

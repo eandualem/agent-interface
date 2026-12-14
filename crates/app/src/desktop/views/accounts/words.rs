@@ -454,6 +454,9 @@ pub(super) fn failure(failure: &Failure) -> String {
     }
 }
 
+/// How many of the agents holding an account a refusal names.
+const HOLDERS_NAMED: usize = 3;
+
 /// What the pane says for a change Core refused, or may not have made;
 /// a refusal names the agents that still hold the account.
 pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
@@ -468,11 +471,18 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
                         .map_or(id.as_str(), |binding| binding.agent.as_str())
                 })
                 .collect();
-            if holders.is_empty() {
-                refused.message
-            } else {
-                format!("{} Still used by: {}.", refused.message, holders.join(", "))
-            }
+            // A few names keep the notice short enough to leave the
+            // controls in view.
+            let named = match holders.len() {
+                0 => return refused.message,
+                1..=HOLDERS_NAMED => holders.join(", "),
+                n => format!(
+                    "{} and {} more",
+                    holders[..HOLDERS_NAMED].join(", "),
+                    n - HOLDERS_NAMED
+                ),
+            };
+            format!("{} Still used by: {named}.", refused.message)
         }
         // No answer, an answer this version can't read, or a failure on
         // Core's side: the change may have been made.

@@ -252,10 +252,20 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/error-account-in-use.json"
     ))
     .unwrap();
-    let refusal = serde_json::from_value(in_use["detail"].clone()).unwrap();
+    let mut refusal: agent_interface_roster::profiles::runtime_accounts::Refusal =
+        serde_json::from_value(in_use["detail"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(refusal)), Some(&snapshot())),
+        words::refusal(
+            Failure::Refused(Box::new(refusal.clone())),
+            Some(&snapshot())
+        ),
         "Move pinned agents before removal. Still used by: editor."
+    );
+    // Many holders: a few named, so the notice leaves the controls in view.
+    refusal.registration_ids = ["x1", "x2", "x3", "x4", "x5"].map(String::from).to_vec();
+    assert_eq!(
+        words::refusal(Failure::Refused(Box::new(refusal)), None),
+        "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
     );
 }
 

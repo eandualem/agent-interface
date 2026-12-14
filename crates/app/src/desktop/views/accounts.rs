@@ -308,13 +308,14 @@ impl Pane {
     fn apply(&mut self, read: Result<Snapshot, Failure>) -> bool {
         match read {
             Ok(snapshot) => {
-                self.error = None;
-                // An older snapshot than the one shown is ignored.
+                // An older snapshot than the one shown is ignored, and
+                // leaves a failed read's warning standing.
                 let older = self
                     .snapshot
                     .as_ref()
                     .is_some_and(|shown| shown.revision > snapshot.revision);
                 if !older {
+                    self.error = None;
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
                 }
@@ -397,6 +398,7 @@ impl Pane {
         }
         let machine = self.machine();
         let expected = self.drawn;
+        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
         self.sending = Some(change.clone());
         self.notice = None;
         self.menu = None;
@@ -451,17 +453,19 @@ impl Pane {
                              wasn't restarted. Try again.",
                         ));
                     };
-                    let same = now.agents.iter().any(|binding| {
-                        binding.registration_id == registration_id
-                            && binding.runtime == runtime
-                            && binding.agent == agent
-                            && binding.binding == kind
-                            && binding.mode == mode
-                            && binding.effective_account_id == effective_account_id
-                            && binding.next_account_id == next_account_id
-                            && binding.pending_until_restart
-                            && restartable(&now, binding)
-                    });
+                    // A read older than the one shown proves nothing.
+                    let same = now.revision >= shown
+                        && now.agents.iter().any(|binding| {
+                            binding.registration_id == registration_id
+                                && binding.runtime == runtime
+                                && binding.agent == agent
+                                && binding.binding == kind
+                                && binding.mode == mode
+                                && binding.effective_account_id == effective_account_id
+                                && binding.next_account_id == next_account_id
+                                && binding.pending_until_restart
+                                && restartable(&now, binding)
+                        });
                     if !same {
                         return Err(refused("That agent changed; check it and try again."));
                     }
