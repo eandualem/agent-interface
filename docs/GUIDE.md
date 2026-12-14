@@ -1083,15 +1083,16 @@ and an agent's **Browsers** row says it is given site by site. Until this
 machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
 **Add a site**, which makes it. A named browser that Agent Interface Core
 already shares site by site is shown the same way, without **All agents**.
-On both, **Keep agents on these sites** is always on: each agent stays on
-the sites it may use. Its open card has these parts:
+On both, **Keep agents on these sites** is always on: an agent's pages open
+only on the sites it may use. Every site shares the browser's sign-ins, so
+keep an account you want apart in a browser of its own. Its open card has these parts:
 
 - **REQUESTS**: agents asking you to sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;
   **Decline** refuses it. A request to **Sign in again** renews a sign-in the
   agent already uses and lets nobody new use the site.
-- The sign-in card, while you sign in: sign in in the Chrome window, then
-  press **Done**; no agent uses the browser meanwhile. **Done** lets the agent
+- The sign-in card, while you sign in: sign in in the Chrome window, quit
+  that Chrome, then press **Done**; no agent uses the browser meanwhile. **Done** lets the agent
   that asked use the site, plus any agents you pick on the card, or, on the
   default browser, **All agents**, which starts as the site already has it.
   If you closed the window, **Done** still
@@ -1102,7 +1103,8 @@ the sites it may use. Its open card has these parts:
   Add an agent from its menu. **All agents** lets every agent on that machine,
   including ones added later, act as you on that site; it's off unless you
   turn it on. **Remove access** stops every agent from using the site but
-  never signs the browser out of it. **Add a site** takes an address, opens
+  never signs the browser out of it. While you sign in, the sites can't be
+  changed and no other site can be added. **Add a site** takes an address, opens
   Chrome there for you to sign in, and adds its site when you press **Done**.
   If another window changed a site's agents after its card was drawn, the
   change is not made and the card waits until it shows the sites as they are

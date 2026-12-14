@@ -425,7 +425,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                 SignInState::WindowClosed => "The sign-in window closed. If you signed in before \
                                               closing it, press Done. Otherwise press Cancel."
                     .to_owned(),
-                _ => format!("Sign in in {window}, then press Done."),
+                _ => format!("Sign in in {window}, quit that Chrome, then press Done."),
             }),
             Some(
                 div()

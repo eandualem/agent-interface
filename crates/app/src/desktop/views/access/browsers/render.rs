@@ -344,6 +344,10 @@ impl Pane {
                             ))
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
+                                    // As `send` does: one change at a time.
+                                    if pane.sending.is_some() {
+                                        return;
+                                    }
                                     pane.browsing.pending_take_back =
                                         Some((id.clone(), since.clone()));
                                     pane.send(
@@ -941,10 +945,14 @@ impl Pane {
                 .flex()
                 .flex_col()
                 .child(if site_by_site(detail) {
-                    // Core keeps each agent on the sites it may use.
+                    // Core keeps each agent's pages on the sites it may use;
+                    // the sites still share one Chrome profile.
                     limit(
                         "Keep agents on these sites",
-                        "Each agent stays on the sites it may use, listed under SITES.".into(),
+                        "An agent's pages open only on the sites it may use, listed under SITES. \
+                         Every site shares this Chrome's sign-ins: keep an account you want apart \
+                         in a browser of its own."
+                            .into(),
                         div().id("access-browser-keep-sites"),
                     )
                 } else {

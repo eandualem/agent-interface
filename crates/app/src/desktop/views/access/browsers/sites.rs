@@ -133,8 +133,8 @@ impl Pane {
                 "If you signed in before closing it, press Done. Otherwise press Cancel."
             }
             _ => {
-                "Sign in in the Chrome window that opened, then press Done. No agent uses this \
-                 browser meanwhile."
+                "Sign in in the Chrome window that opened, quit that Chrome, then press Done. No \
+                 agent uses this browser meanwhile."
             }
         };
         let who = match request {
@@ -189,18 +189,20 @@ impl Pane {
                 card = card.child(all_agents_line(
                     &detail.browser,
                     &sign_in.host,
-                    ui::switch("access-sign-in-all-agents", allow_all).on_click(cx.listener(
-                        move |pane, _, _, cx| {
-                            // As sent, while Done is on its way.
-                            if pane.browsing.pending_done.as_ref() == Some(&id) {
-                                return;
-                            }
-                            let done = pane.browsing.done_for(&id);
-                            done.allow_all = Some(!allow_all);
-                            done.error = None;
-                            cx.notify();
-                        },
-                    )),
+                    ui::switch(
+                        SharedString::from(format!("access-sign-in-all-agents-{id}")),
+                        allow_all,
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        // As sent, while Done is on its way.
+                        if pane.browsing.pending_done.as_ref() == Some(&id) {
+                            return;
+                        }
+                        let done = pane.browsing.done_for(&id);
+                        done.allow_all = Some(!allow_all);
+                        done.error = None;
+                        cx.notify();
+                    })),
                 ));
             }
         }
@@ -219,7 +221,7 @@ impl Pane {
                     self.busy(
                         "access-browser-cancel-sign-in",
                         small(ui::button(
-                            "access-browser-cancel-sign-in",
+                            format!("access-browser-cancel-sign-in-{}", sign_in.id),
                             "Cancel",
                             Button::Secondary,
                         ))
@@ -228,12 +230,19 @@ impl Pane {
                         ),
                     ),
                 )
-                .child(self.busy(
-                    "access-browser-done",
-                    small(ui::button("access-browser-done", "Done", Button::Primary)).on_click(
-                        cx.listener(move |pane, _, _, cx| pane.complete(&done_sign_in, alone, cx)),
+                .child(
+                    self.busy(
+                        "access-browser-done",
+                        small(ui::button(
+                            format!("access-browser-done-{}", sign_in.id),
+                            "Done",
+                            Button::Primary,
+                        ))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.complete(&done_sign_in, alone, cx)
+                        })),
                     ),
-                )),
+                ),
         );
         Some(card)
     }
@@ -249,7 +258,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let drawn = detail.sites_revision?;
         let browser = &detail.browser;
-        let fresh = self.browsing.detail_fresh;
+        let fresh = self.sites_editable();
         let mut lines = div().flex().flex_col().gap(px(t.space.s4));
         for site in &detail.sites {
             let id = browser.id.clone();
@@ -325,10 +334,13 @@ impl Pane {
         if detail.sites.is_empty() {
             lines = lines.child(item().child("No site added yet."));
         }
-        lines = lines.child(self.add_site_line(&browser.id, cx));
+        // Core takes no other sign-in until the owner's ends.
+        if detail.sign_in.is_none() {
+            lines = lines.child(self.add_site_line(&browser.id, cx));
+        }
         Some(part(
             "SITES",
-            Some(if fresh {
+            Some(if self.browsing.detail_fresh {
                 "who may use it as you, site by site"
             } else {
                 "waiting for a fresh read"
@@ -421,6 +433,17 @@ impl Pane {
             .children(error.clone().map(super::super::inline_error))
     }
 
+    /// Whether the sites can be changed: drawn from a fresh read, and with
+    /// no sign-in of the owner's under way, until which Core refuses them.
+    fn sites_editable(&self) -> bool {
+        self.browsing.detail_fresh
+            && self
+                .browsing
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.sign_in.is_none())
+    }
+
     /// The agents chosen for a site, or for a sign-in's Done, each with ×,
     /// and a menu of the browser's machine's agents to add another;
     /// `requester`, which gets it anyway, is named first and fixed.
@@ -434,7 +457,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens();
-        let fresh = matches!(pick, Pick::Done(_)) || self.browsing.detail_fresh;
+        let fresh = matches!(pick, Pick::Done(_)) || self.sites_editable();
         let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         if let Some(requester) = requester {
             row = row.child(agent_chip(
@@ -587,7 +610,7 @@ impl Pick {
     fn key(&self) -> String {
         match self {
             Self::Site(host) => format!("access-site-agent-{host}"),
-            Self::Done(_) => "access-sign-in-agent".into(),
+            Self::Done(id) => format!("access-sign-in-agent-{id}"),
         }
     }
 

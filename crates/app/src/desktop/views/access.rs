@@ -1581,6 +1581,19 @@ impl Pane {
                             && detail.sign_in.as_ref().map(|s| &s.id) == done_id.as_ref()
                         {
                             detail.sign_in = None;
+                            // Its state after the sign-in is unknown until the
+                            // next read; left as signing in, a saved browser
+                            // would read as unsaved, whose Discard deletes it.
+                            let id = detail.browser.id.clone();
+                            detail.browser.state = served::State::Unknown;
+                            if let Some(model) = pane.model.as_mut() {
+                                for browser in &mut model.browsers.items {
+                                    if browser.id == id && browser.state == served::State::SigningIn
+                                    {
+                                        browser.state = served::State::Unknown;
+                                    }
+                                }
+                            }
                         }
                         if let Some(id) = key.strip_prefix("access-request-decline-")
                             && let Some(requests) =
