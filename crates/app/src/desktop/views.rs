@@ -33,6 +33,7 @@ use super::{
     design::{colors, tokens},
     name::{NameEvent, NameField},
 };
+pub(super) use access::refusal as access_refusal;
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};

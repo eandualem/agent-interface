@@ -759,22 +759,28 @@ impl Browser {
         }
     }
 
-    /// What the status row counts beside `kind`: the decisions and the
-    /// machines asking to join that wait on you, or the unread responses.
+    /// What the status row counts beside `kind`: the decisions, the
+    /// machines asking to join and the agents asking for a site that wait
+    /// on you, or the unread responses.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
             return 0;
         };
         match kind {
             Quick::Decisions => {
-                let joining = self
+                let space = self
                     .layout
                     .as_ref()
-                    .and_then(|layout| layout.model().workspace())
+                    .and_then(|layout| layout.model().workspace());
+                let joining = space
                     .and_then(|space| self.join_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).waiting.len());
-                counts.open + joining
+                let asking = space
+                    .and_then(|space| self.site_requests.get(&space.id))
+                    .filter(|(key, _, _)| *key == counts.owner)
+                    .map_or(0, |(_, requests, _)| requests.read(cx).open.len());
+                counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
             _ => 0,

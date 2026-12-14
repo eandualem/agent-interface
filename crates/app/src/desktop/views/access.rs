@@ -2166,7 +2166,7 @@ fn failure(error: Error) -> String {
 
 /// What the pane says for a change Core did not make: its own message,
 /// or what is known when it gave none.
-pub(super) fn refusal(failure: Failure) -> String {
+pub(in crate::desktop) fn refusal(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused_words(refused),
         Failure::Stale(current) => stale(&current.name, current.complete().then_some(&[])).message,
