@@ -1074,6 +1074,41 @@ whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
 
+### The machine's signed-in browser
+
+Each machine of a profile can have one default signed-in browser, marked
+**Default** on its card, that agents share site by site instead of being
+given the whole browser. Its open card has these parts:
+
+- **REQUESTS**: agents asking you to sign in to a site, with why and when
+  they asked. **Sign in** opens that site in the browser's own Chrome window;
+  **Decline** refuses it. A request to **Sign in again** renews a sign-in the
+  agent already uses and lets nobody new use the site.
+- The sign-in card, while you sign in: sign in in the Chrome window, then
+  press **Done**; no agent uses the browser meanwhile. **Done** lets the agent
+  that asked use the site, plus any agents you pick on the card, or, on the
+  default browser, **All agents**. If you closed the window, **Done** still
+  works when you signed in before closing it; otherwise press **Cancel**,
+  which lets nobody use the site. If Agent Interface Core can't confirm the
+  sign-in yet, the card stays and says why.
+- **SITES**: each site by its exact address, with the agents that may use it.
+  Add an agent from its menu. **All agents** lets every agent on that machine,
+  including ones added later, act as you on that site; it's off unless you
+  turn it on. **Remove access** stops every agent from using the site but
+  never signs the browser out of it. **Add a site** takes an address, opens
+  Chrome there for you to sign in, and adds its site when you press **Done**.
+  If another window changed a site's agents after its card was drawn, the
+  change is not made and the card waits until it shows the sites as they are
+  now.
+- **WAITING**: the agents waiting to hold the browser, in the order they
+  asked. An agent holding it that stays idle (10 minutes by default) lets it
+  go to the next one, and the card says when. **Take it back** ends the hold at once; the card says **Taking it
+  back…** until no agent holds it. The card's head counts the agents waiting.
+
+Agents' requests also wait in [Waiting on You](#waiting-on-you), where
+**Done** lets only the agent that asked use the site; give it to more agents
+here.
+
 The agent's **GitHub** row starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
 **You** set this agent apart from it. Agent Interface Core enforces who may change it
@@ -1263,7 +1298,13 @@ responses** reads further back.
 
 **Waiting on You** holds the decisions your orchestrators put to you, oldest
 first, as one queue, under any machines asking to join the profile (see
-[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join)).
+[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join))
+and any agents asking you to sign in to a site in their machine's signed-in
+browser. **Sign in** opens the site in that browser's Chrome window and
+**Decline** refuses it; once you have signed in, **Done** lets the agent that
+asked use the site, and **Cancel** lets nobody. A refused answer stays on its
+card with the reason. To let more agents use the site, see
+[The machine's signed-in browser](#the-machines-signed-in-browser).
 Each card says who asks and what it is about, the question and a short
 outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
