@@ -30,7 +30,7 @@ impl Browser {
         let mut card = views::running_low::low_card(&snapshot, registration_id, runtime)?;
         let key = (card.transition.clone(), card.registration_id.clone());
         let answer = self.answers().and_then(|answers| answers.get(&key));
-        card.busy = busy(answer, snapshot.revision) || self.behind_choices(&snapshot);
+        card.busy = busy(answer, snapshot.revision) || self.behind(&snapshot);
         if let Some(Answer::Failed(why)) = answer {
             card.error = Some(why.clone());
         }
@@ -58,6 +58,7 @@ impl Browser {
         let (Some(snapshot), Some(counts)) = (self.accounts_read(), &self.quick.counts) else {
             return;
         };
+        let behind = self.behind(&snapshot);
         let key = (card.transition.clone(), card.registration_id.clone());
         let answers = self.quick.answers.entry(counts.owner.clone()).or_default();
         let current = snapshot.machine == card.machine
@@ -66,7 +67,6 @@ impl Browser {
                 transition.id == card.transition
                     && views::running_low::answerable(transition, &card.registration_id)
             });
-        let behind = snapshot.config_revision < counts.config_floor.get();
         if !current || behind || busy(answers.get(&key), snapshot.revision) {
             return;
         }
@@ -110,10 +110,10 @@ impl Browser {
                     if let Answer::Taken(revision) = answer {
                         counts.wanted.set(counts.wanted.get().max(revision));
                     }
-                    let floor = counts.config_floor.get().max(choices.unwrap_or(0));
-                    counts.config_floor.set(floor);
                     let _ = counts.accounts_wake.unbounded_send(());
                 }
+                let floor = browser.quick.floors.entry(owner.clone()).or_default();
+                floor.set(floor.get().max(choices.unwrap_or(0)));
                 browser
                     .quick
                     .answers
@@ -182,13 +182,13 @@ impl Browser {
         counts.moved_drawn.get()
     }
 
-    /// Whether the latest read is behind the owner's choices' revision Core
-    /// said it has reached.
-    fn behind_choices(&self, snapshot: &Snapshot) -> bool {
-        self.quick
-            .counts
-            .as_ref()
-            .is_some_and(|counts| snapshot.config_revision < counts.config_floor.get())
+    /// Whether the latest read is behind a revision Core announced, or the
+    /// owner's choices' revision Core said it has reached.
+    fn behind(&self, snapshot: &Snapshot) -> bool {
+        self.quick.counts.as_ref().is_some_and(|counts| {
+            snapshot.revision < counts.wanted.get()
+                || snapshot.config_revision < counts.config_floor.get()
+        })
     }
 
     /// Dismiss the notice of the move `transition`, unless another has

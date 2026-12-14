@@ -235,6 +235,9 @@ pub(super) struct QuickViews {
     /// then move and registration: kept across a switch of profile, so one
     /// still on its way is not sent again and Core's refusal is still said.
     answers: HashMap<ConnectionKey, HashMap<(String, String), Answer>>,
+    /// The owner's choices' revision Core said it has reached, by profile
+    /// connection: cards answer against it only once a read has too.
+    floors: HashMap<ConnectionKey, Rc<Cell<u64>>>,
 }
 
 /// Which edges of the lifted panel a press holds; none moves it whole.
@@ -356,9 +359,9 @@ struct Counts {
     /// The newest revision Core announced or took an answer at that no
     /// read has reached.
     wanted: Rc<Cell<u64>>,
-    /// The owner's choices' revision Core said it has reached, which a card
-    /// answers against only once a read has too.
-    config_floor: Cell<u64>,
+    /// The owner's choices' revision Core said it has reached, shared with
+    /// [`QuickViews::floors`].
+    config_floor: Rc<Cell<u64>>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -385,7 +388,11 @@ impl Drop for Counts {
 }
 
 impl Counts {
-    fn start(connection: &Connection, cx: &mut Context<Browser>) -> Option<Self> {
+    fn start(
+        connection: &Connection,
+        config_floor: Rc<Cell<u64>>,
+        cx: &mut Context<Browser>,
+    ) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
         let source = |request| {
             let wake = wake.clone();
@@ -425,6 +432,7 @@ impl Counts {
             accounts_active.clone(),
             moved.clone(),
             wanted.clone(),
+            config_floor.clone(),
             accounts_woken,
             cx,
         );
@@ -452,7 +460,7 @@ impl Counts {
             moved,
             moved_drawn: Rc::default(),
             wanted,
-            config_floor: Cell::new(0),
+            config_floor,
             _updates: updates,
             _unread: unread,
         })
@@ -469,14 +477,15 @@ impl Counts {
         active: Rc<Cell<bool>>,
         moved: Rc<RefCell<Option<views::running_low::Moved>>>,
         wanted: Rc<Cell<u64>>,
+        floor: Rc<Cell<u64>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
         cx.spawn(async move |browser, cx| {
             // Reads made again since one came back behind the announced
-            // revision, and whether to try once more soon.
-            // A newer revision announced earns its own tries.
-            let (mut behind, mut again, mut target) = (0u8, false, 0);
+            // revision or the owner's choices Core said it has, and whether
+            // to try once more soon. A newer goal earns its own tries.
+            let (mut behind, mut again, mut target) = (0u8, false, (0, 0));
             loop {
                 let every = if again {
                     views::BEHIND_EVERY
@@ -491,7 +500,9 @@ impl Counts {
                 }
                 // Wakes that came together make one read.
                 while woken.try_recv().is_ok() {}
+                // Hidden, it reads again only once shown.
                 if !active.get() {
+                    again = false;
                     continue;
                 }
                 let machine = connection.identity().installation_id.clone();
@@ -524,16 +535,20 @@ impl Counts {
                     }
                     Err(_) => !failed.replace(true),
                 };
-                // A few quick tries for the revision Core announced; after
-                // them the half-minute read catches up.
-                let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
-                if wanted.get() > target {
-                    (target, behind) = (wanted.get(), 0);
+                // A few quick tries for what Core said it has; after them the
+                // half-minute read catches up.
+                let read = shown
+                    .borrow()
+                    .as_ref()
+                    .map_or((0, 0), |shown| (shown.revision, shown.config_revision));
+                let goal = (wanted.get(), floor.get());
+                if goal != target {
+                    (target, behind) = (goal, 0);
                 }
-                if revision < wanted.get() {
+                if read.0 < goal.0 || read.1 < goal.1 {
                     behind = behind.saturating_add(1);
                 } else {
-                    (behind, target) = (0, 0);
+                    behind = 0;
                     wanted.set(0);
                 }
                 again = behind > 0 && behind <= views::BEHIND_TRIES;
@@ -564,7 +579,7 @@ impl Counts {
     ) -> (agent_interface_roster::StreamCancel, Task<()>) {
         let machine = connection.identity().installation_id.clone();
         let (live, mut changes) = views::follow_accounts(connection.clone());
-        let task = cx.spawn(async move |_, _| {
+        let task = cx.spawn(async move |browser, cx| {
             while let Some(change) = changes.next().await {
                 let newer = change.is_none_or(|change| {
                     let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
@@ -574,7 +589,16 @@ impl Counts {
                     }
                     newer
                 });
-                if newer && wake.unbounded_send(()).is_err() {
+                if !newer {
+                    continue;
+                }
+                // Cards wait while the read is behind it.
+                let shown = browser.update(cx, |browser, cx| {
+                    if !browser.window_hidden {
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() || wake.unbounded_send(()).is_err() {
                     return;
                 }
             }
@@ -948,7 +972,15 @@ impl Browser {
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
-            self.quick.counts = connection.and_then(|connection| Counts::start(connection, cx));
+            self.quick.counts = connection.and_then(|connection| {
+                let floor = self
+                    .quick
+                    .floors
+                    .entry(connection.connection_key())
+                    .or_default()
+                    .clone();
+                Counts::start(connection, floor, cx)
+            });
             // Back on a profile with answers Core took that no read has
             // reached: catch up with them as with an announced revision.
             if let Some(counts) = &self.quick.counts

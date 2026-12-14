@@ -898,10 +898,11 @@ fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut T
     agent
         .core
         .route("GET", &agent.accounts_path, FakeReply::ok(&chosen));
+    // Read again a second later, not at the half-minute read.
     agent
         .vcx
         .executor()
-        .advance_clock(std::time::Duration::from_secs(30));
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
     wait_until(&mut agent.vcx, window, |browser, _| {
         browser
             .low_card(&worker, "codex")

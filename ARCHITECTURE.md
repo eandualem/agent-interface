@@ -3153,7 +3153,8 @@ The status row's counts read the same snapshot, for the machine the shown
 workspace's profile is bound to, every 30 seconds while the window shows,
 whether or not the row shows Usage, and at once on an `account.changed`
 event for that machine past the revision read (or a resync); a read behind
-the announced revision is made again up to five times a second apart, and
+the announced revision is made again up to five times a second apart
+(while the window shows), and
 one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
 account follows a restart onto another account within a read. Its Usage dot shows Core's
@@ -3179,7 +3180,8 @@ unless the latest read still draws that card with its buttons ready); the
 buttons wait until a read shows the revision Core returned, which is read
 for again as an announced one is, and every card waits for a read of the
 owner's choices' revision Core said it has (after an answer or in a
-refusal); Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
+refusal, kept by profile connection and read for the same quick way) and
+of any revision Core announced; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
 its way or refused survives a switch to another profile and back, and one
 taken is read for again on the way back. The card
 keeps to the pane, scrolling when the pane is too short, and is not drawn
