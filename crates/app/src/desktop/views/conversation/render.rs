@@ -553,7 +553,13 @@ impl Conversation {
                         .iter()
                         .map(|cell| cell.label.as_str())
                         .collect();
-                    let mut subject = revision.label.clone();
+                    // A document names its revisions by ID everywhere else
+                    // (toolbar, composer, anchors); Core's label is an ordinal.
+                    let mut subject = if stored.kind == Kind::Document {
+                        format!("rev #{}", revision.revision_id)
+                    } else {
+                        revision.label.clone()
+                    };
                     if !changed.is_empty() {
                         subject.push_str(&format!(" · {}", changed.join(", ")));
                     }
