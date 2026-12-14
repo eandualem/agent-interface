@@ -702,7 +702,8 @@ struct Browser {
     pages_asked: u64,
     /// How many times each agent's clean browser was asked to open, from the
     /// sidebar or from each chooser's pane, so only the latest answer for
-    /// each opens it.
+    /// each opens it, and in all, so an older chooser's answer changes no
+    /// page chosen since.
     clean_asks: HashMap<String, u64>,
     _browser_pages: Option<Task<()>>,
     /// Saves the window's size once it stops changing.

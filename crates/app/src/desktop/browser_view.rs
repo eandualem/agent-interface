@@ -425,13 +425,15 @@ impl BrowserView {
     }
 
     /// Whether the view draws the page live, as its frame, now, so it takes
-    /// input: a hidden page's screenshot takes none.
+    /// input: a hidden page's screenshot takes none, nor does a picture kept
+    /// from an earlier connection until Chrome sends a frame on this one.
     fn showing(&self) -> bool {
         (self.session.is_some() || self.watched.is_some())
             && self.frame.is_some()
-            && self.stream.as_ref().is_some_and(|stream| {
-                !stream.still() && !matches!(stream.state(), State::Unreachable | State::Closed)
-            })
+            && self
+                .stream
+                .as_ref()
+                .is_some_and(|stream| !stream.still() && matches!(stream.state(), State::Live))
     }
 
     /// Send `input` to the page shown, if one is.
@@ -2285,11 +2287,14 @@ impl super::Browser {
             page.map(str::to_owned),
         );
         let generation = self.library_generation;
-        // A chooser's pane, or the sidebar, asks on its own.
+        // A chooser's pane, or the sidebar, asks on its own; the agent's own
+        // count says which ask of any is the latest.
         let asker = format!("{agent}\0{}", pane.as_deref().unwrap_or_default());
-        let ask = self.clean_asks.entry(asker.clone()).or_default();
-        *ask += 1;
-        let ask = *ask;
+        let [ask, latest] = [asker.clone(), agent.clone()].map(|key| {
+            let ask = self.clean_asks.entry(key).or_default();
+            *ask += 1;
+            *ask
+        });
         cx.spawn_in(window, async move |this, cx| {
             let asked = agent.clone();
             let read = cx
@@ -2324,6 +2329,19 @@ impl super::Browser {
                     return;
                 };
                 let key = clean_key(&profile, &agent);
+                // A chooser's answer read before a later ask changes no
+                // choice: it shows the browser as it is now watched.
+                let later = page.is_none() && browser.clean_asks.get(&agent) != Some(&latest);
+                if later
+                    && let Some(watched) = browser
+                        .watched_browsers
+                        .get(&key)
+                        .filter(|watched| !watched.ended)
+                {
+                    let watched = watched.clone();
+                    browser.watch(key, watched, pane.as_deref(), window, cx);
+                    return;
+                }
                 // Shown without a page, as a chooser shows it, it keeps the
                 // page another pane chose while that page is still open.
                 let chosen = page.or_else(|| {

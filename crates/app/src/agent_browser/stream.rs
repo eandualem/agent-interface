@@ -99,7 +99,7 @@ const REFRESH: Duration = Duration::from_millis(1500);
 const ANSWER: Duration = Duration::from_secs(1);
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
-/// How long a screenshot is awaited before another is asked for.
+/// How long a screenshot is awaited before the page is connected to anew.
 const SHOT_WAIT: Duration = Duration::from_secs(5);
 
 /// The modifier keys held, as bits of the page's `modifiers`.
@@ -853,11 +853,13 @@ fn watch(
             }
             restarting = true;
         }
+        // A page that does not answer its screenshot is connected to anew,
+        // so unanswered requests never pile up.
         if shots
             .awaited
             .is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT)
         {
-            shots.awaited = None;
+            return Ended::Lost;
         }
         // One screenshot at a time, and none while the view leaves a picture
         // untaken: it is not painting.
