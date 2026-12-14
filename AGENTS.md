@@ -98,6 +98,14 @@ with a body saying why. Once the workspace exists, keep `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` and `cargo nextest run` passing
 before each commit.
 
+CodeRabbit skips pull requests opened by the project's GitHub App
+(`agentinterface-agents[bot]`) as bot-authored. The maintainer has waived
+CodeRabbit review for those pull requests in this repository: the completed
+independent review rounds are their review gate. Before relying on the
+waiver, confirm CodeRabbit posted its bot-author skip notice, not an error,
+a rate limit or a pending review. If CodeRabbit reviews one anyway, address
+its valid findings.
+
 ## Trying a feature in the installed app
 
 When the maintainer asks to try a feature before it merges, build its branch
