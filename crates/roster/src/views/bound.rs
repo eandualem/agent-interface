@@ -2,7 +2,7 @@
 //! records are read by `content` instead.
 
 pub use super::content::Error;
-use super::{Api, Data, Range};
+use super::{Api, Data};
 use crate::profiles::{Connection, Identity};
 
 /// GET-only view families of the profile's own API.
@@ -12,8 +12,6 @@ pub enum Request {
     Team,
     /// Agent chooser rows from the roster independently of swarm discovery.
     Members,
-    /// Token usage over a recent period.
-    Usage(Range),
     /// Recorded deliveries, events and optional state history.
     Activity,
     /// The provider's skill catalog and bounded agent previews.

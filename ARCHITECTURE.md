@@ -772,8 +772,8 @@ Team read changes what they list. A window hidden
 that way keeps its panes' Document pages. A pane the layout hides keeps its
 open Document's page hidden. Revealing a
 chooser refreshes session availability and Team data, preserving its text and
-selection while those reads finish. Agent Usage refreshes every 15 seconds, like
-the team-wide Usage view. Skill previews keep their 256 KiB limit.
+selection while those reads finish. Agent Usage refreshes every 15 seconds.
+Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
 Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
@@ -1435,8 +1435,7 @@ so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
 Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
-live-status ownership). Usage range changes and Activity refreshes share the
-bound content worker, including generation checks, hidden-pane cancellation and
+live-status ownership). Activity refreshes share the bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
 
@@ -1451,7 +1450,7 @@ repository/runtime-local previews show unavailable; they do not fall back to loc
 SKILL.md files.
 
 The general read-only adapter in `roster::views::bound` captures the same
-verified connection for Team, Usage, Activity, Skills and Policies. Its
+verified connection for Team, Activity, Skills and Policies. Its
 closed request set excludes Agent inspection and local runtime or skill-file
 reads. Optional history or per-agent enrichment cannot hide a connection
 refusal; cancellation discards the complete observation. Native navigation and
@@ -3091,6 +3090,26 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 ### Bound native Team
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+
+### Runtime accounts
+
+`roster::profiles::runtime_accounts` reads one machine's runtime accounts
+(`GET /api/runtime-accounts?machine=`): each CLI's subscription logins,
+what is left of their session and weekly quota, which account every agent
+uses, and the moves between accounts. Core owns all of it, including quota
+measurement, low-account policy and restarts; the app keeps no copy beyond
+the last snapshot it shows. Every change names the snapshot's
+`config_revision`, so Core refuses one drawn up against an older state,
+and carries a fresh request ID so a retry is not applied twice.
+
+`desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
+for the local machine (`LiveAgents::local_machine_id`). It reads the
+snapshot every 10 seconds while shown and again on each `account.changed`
+event from `GET /api/stream`, which says only that the machine's accounts
+changed. A refusal is shown as Core's own message, and a change whose
+outcome is unknown says so and shows what Core holds now. The view has no
+token or cost table: Usage is accounts and agents only. An agent's card
+still shows that agent's own token usage from `GET /api/usage`.
 
 ### Pro
 

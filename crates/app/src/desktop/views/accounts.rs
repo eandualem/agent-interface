@@ -26,18 +26,15 @@ const EVERY: Duration = Duration::from_secs(10);
 pub(in crate::desktop) enum Tab {
     Accounts,
     Agents,
-    /// Tokens and cost, drawn by the Usage view itself.
-    Tokens,
 }
 
 impl Tab {
-    pub(super) const ALL: [Self; 3] = [Self::Accounts, Self::Agents, Self::Tokens];
+    pub(super) const ALL: [Self; 2] = [Self::Accounts, Self::Agents];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Accounts => "Accounts",
             Self::Agents => "Agents",
-            Self::Tokens => "Tokens",
         }
     }
 
@@ -46,7 +43,6 @@ impl Tab {
         match self {
             Self::Accounts => "what is left on each account, and who is using it",
             Self::Agents => "which account each agent runs on",
-            Self::Tokens => "tokens and cost by agent, model or CLI",
         }
     }
 }

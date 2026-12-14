@@ -138,7 +138,7 @@ impl Quick {
             Self::Plans => "Each agent's direction, what it is on now and what follows",
             Self::Activity => "When agents worked and what was delivered",
             Self::Interactions => "Messages with each agent and how they were delivered",
-            Self::Usage => "Tokens and cost by agent, model and CLI",
+            Self::Usage => "Each CLI's accounts, and which agents run on them",
             Self::Team => "Start and stop agents",
             Self::Access => "What each agent and browser may reach",
             Self::Skills => "Every skill an agent can load, by where it lives",

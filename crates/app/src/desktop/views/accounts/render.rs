@@ -17,7 +17,7 @@ impl Render for Pane {
         let c = colors();
         let strip = self.error.clone().or_else(|| self.notice.clone());
         let body = match (&self.snapshot, self.tab) {
-            (None, _) | (_, Tab::Tokens) => waiting(self.error.is_some()),
+            (None, _) => waiting(self.error.is_some()),
             (Some(_), Tab::Accounts) => self.accounts_tab(cx),
             (Some(_), Tab::Agents) => self.agents_tab(cx),
         };

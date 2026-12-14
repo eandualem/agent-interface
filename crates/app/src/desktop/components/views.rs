@@ -710,25 +710,6 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()))
 }
 
-/// A short bar filled to `fraction` of its width.
-pub fn meter(fraction: f32, color: Rgba) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(t.size.meter))
-        .rounded(px(t.size.meter / 2.0))
-        .bg(c.selected)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative(fraction.clamp(0.0, 1.0)))
-                .rounded(px(t.size.meter / 2.0))
-                .bg(color),
-        )
-}
-
 /// A bar split into coloured parts by their shares of the whole.
 pub fn stacked_meter(parts: &[(f32, Rgba)]) -> Div {
     let t = tokens();
