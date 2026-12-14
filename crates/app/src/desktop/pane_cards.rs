@@ -775,7 +775,12 @@ impl Browser {
             let tip = account.tip;
             ui::text(
                 div()
-                    .id(SharedString::from(format!("pane-account-{}", leaf.id)))
+                    // Named by what it says, so a tooltip shown while it
+                    // changes is drawn again.
+                    .id(SharedString::from(format!(
+                        "pane-account-{}-{tip}",
+                        leaf.id
+                    )))
                     .debug_selector(|| "pane-account".into())
                     .flex()
                     .items_center()

@@ -3153,7 +3153,9 @@ The status row's counts read the same snapshot, for the machine the shown
 workspace's profile is bound to, every 30 seconds while the window shows,
 whether or not the row shows Usage. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
-Each agent pane's header names the account from that read: the binding
+Each pane of an agent on this machine names the account from that read
+(an agent on another machine names none, as Usage shows this machine's
+accounts alone): the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
