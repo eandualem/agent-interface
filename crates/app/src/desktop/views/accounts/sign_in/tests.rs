@@ -198,9 +198,9 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     harness.update(|_, _, cx| first.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
 
-    // Told one is already running, the dialog takes it up only when it is
-    // the same kind: a renewal of another account is never taken for a new
-    // one.
+    // Told one is already running, a new account's dialog says so and
+    // never takes it up: it may be another name's. Signing in to an account
+    // again takes up that account's own.
     harness.core.route(
         "POST",
         &path("/sign-ins"),
@@ -232,14 +232,43 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     let refused = dialog(&harness, &accounts);
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
-    harness.drive_until_request(since, "GET", &path("/sign-ins/s9"));
     harness.wait_until(|_, cx| refused.read(cx).note.is_some());
     harness.read(|_, cx| {
         let dialog = refused.read(cx);
         assert!(dialog.action().is_none());
         assert_eq!(dialog.note.as_deref(), Some("Finish the active sign-in."));
     });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "GET" && request.path.contains("/sign-ins"))
+    );
     harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    let personal = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .account("a")
+            .unwrap()
+            .clone()
+    });
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| pane.sign_in_again(&personal, window, cx))
+    });
+    let renewing = dialog(&harness, &accounts);
+    harness.wait_until(|_, cx| {
+        renewing
+            .read(cx)
+            .action()
+            .is_some_and(|action| action.id == "s9")
+    });
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/s9"), FakeReply::raw(204, ""));
+    harness.update(|_, _, cx| renewing.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
 
     // A code to enter on the site is shown, never looked for on the
@@ -284,10 +313,21 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         )
     });
     assert_eq!((picked, clipboard), (None, None));
+    // A cancel Core can't confirm says so; closing again leaves it.
+    harness.core.enqueue(
+        "DELETE",
+        &path("/sign-ins/s3"),
+        FakeReply::json(
+            503,
+            json!({"detail": {"code": "unavailable", "message": "Core is restarting."}}),
+        ),
+    );
+    harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| second.read(cx).unconfirmed);
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.close(cx)));
-    harness.drive_until_request(since, "DELETE", &path("/sign-ins/s3"));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(harness.core.requests()[since..].is_empty());
 
     // A sign-in Core no longer knows is over, and closes without a cancel.
     let not_found = FakeReply::json(

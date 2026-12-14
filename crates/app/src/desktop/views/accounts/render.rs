@@ -691,9 +691,12 @@ impl Pane {
                 el.child(
                     ui::link(div().id("account-sign-in-again"))
                         .child("Sign in again")
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.sign_in_again(&renew, window, cx)
-                        })),
+                        .when(!writable, |el| el.opacity(c.pane_dim))
+                        .when(writable, |el| {
+                            el.on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.sign_in_again(&renew, window, cx)
+                            }))
+                        }),
                 )
             })
             .child(

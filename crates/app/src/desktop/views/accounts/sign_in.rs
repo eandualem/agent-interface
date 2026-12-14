@@ -96,6 +96,8 @@ pub(super) struct Dialog {
     gone: bool,
     /// The owner asked to cancel.
     cancelling: bool,
+    /// A cancel Core did not confirm: closing again leaves the sign-in.
+    unconfirmed: bool,
     /// What went wrong, in the person's words.
     note: Option<String>,
     /// The clipboard's text when the paste step was first shown, and at
@@ -224,6 +226,7 @@ impl Dialog {
             generation: 0,
             gone: false,
             cancelling: false,
+            unconfirmed: false,
             note: None,
             clipboard: None,
             picked: None,
@@ -296,7 +299,7 @@ impl Dialog {
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if maybe_started(&failure) => {
+                Err(failure) if maybe_started(&failure, &start) => {
                     recover(&connection, &machine, &start).ok_or(failure)
                 }
                 started => started,
@@ -341,7 +344,7 @@ impl Dialog {
         } else {
             // What the clipboard holds before the page opens is never
             // taken: the code is copied after.
-            if self.wants_code() && self.clipboard.is_none() {
+            if self.wants_code() && self.clipboard.is_none() && self.eligible(cx) {
                 self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
             }
             self.open_page(false, cx);
@@ -458,6 +461,12 @@ impl Dialog {
             .filter(|action| !action.state.ended() && !self.gone)
     }
 
+    /// Whether the clipboard may be looked at: Usage is shown, in the
+    /// window that is the active one.
+    fn eligible(&self, cx: &Context<Self>) -> bool {
+        self.visible.get() && cx.active_window() == Some(self.window)
+    }
+
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
         self.under_way().is_some_and(|action| {
@@ -470,10 +479,9 @@ impl Dialog {
     /// with a code.
     fn pick_up(&mut self, cx: &mut Context<Self>) {
         if !self.wants_code()
-            || !self.visible.get()
+            || !self.eligible(cx)
             || self.typing.is_some()
             || self.picked.is_some()
-            || cx.active_window() != Some(self.window)
         {
             return;
         }
@@ -568,6 +576,12 @@ impl Dialog {
             }
             return;
         };
+        // Core can't be reached to cancel it: it ends by itself when it
+        // expires, and the owner isn't held here meanwhile.
+        if self.unconfirmed && !self.busy {
+            cx.emit(Ended::Closed);
+            return;
+        }
         if self.cancelling && self.busy {
             return;
         }
@@ -598,7 +612,11 @@ impl Dialog {
                             Failure::Refused(refusal)
                                 if refusal.reason.as_deref() == Some("already_completed")
                         ) {
-                            dialog.note = Some(words::refusal(failure, None));
+                            dialog.unconfirmed = true;
+                            dialog.note = Some(format!(
+                                "{} Close again to leave it; it ends when it expires.",
+                                words::refusal(failure, None)
+                            ));
                         }
                     }
                 }
@@ -609,11 +627,16 @@ impl Dialog {
     }
 }
 
-/// Whether Core may have a sign-in under way for the CLI already: it said
-/// so, or its answer was lost or unreadable.
-fn maybe_started(failure: &Failure) -> bool {
+/// Whether the sign-in `start` asked for may be under way already: its
+/// answer was lost or unreadable, or, signing in to an account again, Core
+/// says one is running. Told one is running for a new account, it may be
+/// another name's, which this dialog never takes for its own.
+fn maybe_started(failure: &Failure, start: &Start) -> bool {
     match failure {
-        Failure::Refused(refusal) => refusal.reason.as_deref() == Some("sign_in_running"),
+        Failure::Refused(refusal) => {
+            matches!(start, Start::Renew { .. })
+                && refusal.reason.as_deref() == Some("sign_in_running")
+        }
         Failure::Connection(error) => {
             matches!(
                 error,

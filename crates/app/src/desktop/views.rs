@@ -867,6 +867,10 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).has_retained_conversations(cx))
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.read(cx).signing_in())
     }
 
     /// Read the shown section again now that the pane can be seen: plans,

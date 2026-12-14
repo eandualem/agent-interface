@@ -98,6 +98,8 @@ struct Sent {
     restart: Option<((String, String), (String, i64))>,
     /// The account to show.
     select: Option<String>,
+    /// A login dismissed.
+    let_go: Option<String>,
 }
 
 impl Sent {
@@ -168,6 +170,8 @@ pub(in crate::desktop) struct Pane {
     notice: Option<String>,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
+    /// A login dismissed, offered no more while a read still shows it.
+    let_go: Option<String>,
     /// Restarts Core took, by registration and CLI, with the agent and the
     /// restart's ID: held, with no second Restart now, until it ends.
     restarts: HashMap<(String, String), (String, i64)>,
@@ -232,6 +236,7 @@ impl Pane {
             sign_in: None,
             capture: None,
             showing: None,
+            let_go: None,
             narrow: false,
             _poll: None,
             _stream: None,
@@ -321,10 +326,16 @@ impl Pane {
         let machine = self.machine();
         self.reading = true;
         let connection = self.connection.clone();
+        // Under the agent's name now: it may have been renamed since.
         let held: Vec<_> = self
             .restarts
             .iter()
-            .map(|(key, (agent, id))| (key.clone(), agent.clone(), *id))
+            .map(|(key, (agent, id))| {
+                let agent = self
+                    .binding(&key.0, &key.1)
+                    .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
+                (key.clone(), agent, *id)
+            })
             .collect();
         let read = cx.background_executor().spawn(async move {
             let restarts: Vec<_> = held
@@ -378,6 +389,19 @@ impl Pane {
                     .as_ref()
                     .is_some_and(|shown| shown.revision > snapshot.revision);
                 if !older {
+                    // A restart of an agent no longer there, or a dismissed
+                    // login now gone, is let go.
+                    self.restarts.retain(|(registration_id, runtime), _| {
+                        snapshot.agents.iter().any(|binding| {
+                            binding.registration_id == *registration_id
+                                && binding.runtime == *runtime
+                        })
+                    });
+                    if let Some(id) = &self.let_go
+                        && !snapshot.captures.iter().any(|capture| capture.id == *id)
+                    {
+                        self.let_go = None;
+                    }
                     self.error = None;
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
@@ -441,6 +465,11 @@ impl Pane {
         }
     }
 
+    /// Whether a sign-in is open, which a profile switch must not drop.
+    pub(in crate::desktop) fn signing_in(&self) -> bool {
+        self.sign_in.is_some()
+    }
+
     /// Whether an account of some CLI can be signed in to from here.
     pub(in crate::desktop) fn can_sign_in(&self) -> bool {
         self.snapshot.as_ref().is_some_and(|snapshot| {
@@ -456,10 +485,11 @@ impl Pane {
     fn offered(&self) -> Option<&Capture> {
         let snapshot = self.snapshot.as_ref()?;
         snapshot.captures.iter().find(|capture| {
-            snapshot
-                .runtimes
-                .iter()
-                .any(|pool| pool.runtime == capture.runtime && pool.capabilities.capture)
+            self.let_go.as_ref() != Some(&capture.id)
+                && snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.runtime == capture.runtime && pool.capabilities.capture)
         })
     }
 
@@ -523,7 +553,9 @@ impl Pane {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        if self.sign_in.is_some() {
+        // Held, like every other change, while the accounts shown may be
+        // behind or another change is under way.
+        if self.sign_in.is_some() || !self.writable() {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
@@ -541,7 +573,7 @@ impl Pane {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sign_in.is_some() {
+        if self.sign_in.is_some() || !self.writable() {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
@@ -673,7 +705,10 @@ impl Pane {
                     }),
                 Change::Dismiss(capture) => connection
                     .dismiss_capture(&machine, &capture, expected, id)
-                    .map(|()| Sent::default()),
+                    .map(|()| Sent {
+                        let_go: Some(capture),
+                        ..Sent::default()
+                    }),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -685,7 +720,11 @@ impl Pane {
                         awaiting,
                         restart,
                         select,
+                        let_go,
                     }) => {
+                        if let_go.is_some() {
+                            pane.let_go = let_go;
+                        }
                         if let Some((key, held)) = restart {
                             pane.restarts.insert(key, held);
                         }
