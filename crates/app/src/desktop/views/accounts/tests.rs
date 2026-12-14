@@ -182,6 +182,36 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
 }
 
 #[test]
+fn core_reason_codes_read_as_words() {
+    assert_eq!(
+        words::pool_reason("runtime_unsupported"),
+        "Managed accounts aren't available for this CLI here."
+    );
+    assert_eq!(
+        words::pool_reason("a_code_from_a_newer_core"),
+        "Accounts can't be managed for this CLI here yet."
+    );
+    let mut snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let policy = &mut snapshot.runtimes[0].items[0].low_policy;
+    policy.available = false;
+    policy.reason = Some("quota_unavailable".into());
+    assert_eq!(
+        words::policy(snapshot.account("a").unwrap(), &snapshot, now).meta,
+        "No verified usage limit is available."
+    );
+    // Nothing is promised, nor offered, where Core can't restart agents.
+    snapshot.runtimes[0].capabilities.auto_restart = false;
+    snapshot.runtimes[0].items[0].low_policy.available = true;
+    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
+    assert_eq!(
+        policy.meta,
+        "Codex agents can't restart on another account by themselves yet."
+    );
+    assert_eq!(policy.switch, None);
+}
+
+#[test]
 fn a_removal_is_seen_once_the_account_is_gone_from_a_later_configuration() {
     let mut snapshot = snapshot();
     let removal = super::Awaiting::Removal {
@@ -325,6 +355,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         agent: "editor".into(),
         binding: agent_interface_roster::profiles::runtime_accounts::BindingKind::Managed,
         mode: "unsandboxed".into(),
+        effective_account_id: Some("b".into()),
         next_account_id: Some(next.into()),
     };
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("b"), cx)));

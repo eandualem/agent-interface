@@ -80,6 +80,7 @@ enum Change {
         agent: String,
         binding: BindingKind,
         mode: String,
+        effective_account_id: Option<String>,
         next_account_id: Option<String>,
     },
 }
@@ -140,6 +141,9 @@ pub(in crate::desktop) struct Pane {
     removing: Option<String>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
+    /// The configuration revision of the snapshot last drawn, which every
+    /// change is sent against: a click lands on the controls drawn.
+    drawn: u64,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
@@ -178,6 +182,7 @@ impl Pane {
             again: false,
             wanted: 0,
             behind: 0,
+            drawn: 0,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
@@ -388,10 +393,7 @@ impl Pane {
             return;
         }
         let machine = self.machine();
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return;
-        };
-        let expected = snapshot.config_revision;
+        let expected = self.drawn;
         self.sending = Some(change.clone());
         self.notice = None;
         self.menu = None;
@@ -435,6 +437,7 @@ impl Pane {
                     agent,
                     binding: kind,
                     mode,
+                    effective_account_id,
                     next_account_id,
                 } => {
                     // The restart names the agent alone: it goes ahead only
@@ -451,6 +454,7 @@ impl Pane {
                             && binding.agent == agent
                             && binding.binding == kind
                             && binding.mode == mode
+                            && binding.effective_account_id == effective_account_id
                             && binding.next_account_id == next_account_id
                             && binding.pending_until_restart
                             && restartable(&now, binding)

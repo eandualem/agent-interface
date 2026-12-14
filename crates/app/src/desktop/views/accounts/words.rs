@@ -185,28 +185,29 @@ pub(super) struct Policy {
 pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Policy {
     let cli = runtime_label(&account.runtime);
     let policy = &account.low_policy;
-    let others = snapshot
+    let pool = snapshot
         .runtimes
         .iter()
-        .find(|pool| pool.runtime == account.runtime)
-        .map_or(0, |pool| {
-            pool.items.iter().filter(|a| a.id != account.id).count()
-        });
+        .find(|pool| pool.runtime == account.runtime);
+    let others = pool.map_or(0, |pool| {
+        pool.items.iter().filter(|a| a.id != account.id).count()
+    });
+    // Only a CLI Core can restart on another account by itself.
+    let restarts = pool.is_some_and(|pool| pool.capabilities.auto_restart);
     // A move from it that went wrong says so, whatever can be set up now.
     let troubled = troubled_move(account, snapshot);
     let target = policy.target_account_id.as_deref();
-    let Some(target) = target.filter(|_| policy.available && others > 0) else {
+    let Some(target) = target.filter(|_| restarts && policy.available && others > 0) else {
         let meta = if let Some(troubled) = troubled {
             troubled
+        } else if !restarts {
+            format!("{cli} agents can't restart on another account by themselves yet.")
         } else if others == 0 {
             format!(
                 "Add a second {cli} account and they restart on it instead of waiting for the reset."
             )
         } else {
-            policy
-                .reason
-                .clone()
-                .unwrap_or_else(|| "They can't restart on another account yet.".into())
+            policy_reason(policy.reason.as_deref()).into()
         };
         return Policy {
             title: "Its agents stop when it runs out".into(),
@@ -406,6 +407,26 @@ pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
         ),
         (Some(id), _) | (None, Some(id)) => format!("default: {}", label(snapshot, id)),
         (None, None) => "no default yet".into(),
+    }
+}
+
+/// Why a CLI's accounts can't be managed here, from Core's reason code.
+pub(super) fn pool_reason(code: &str) -> &'static str {
+    match code {
+        "runtime_unsupported" => "Managed accounts aren't available for this CLI here.",
+        "file_store_required" => "Only sandboxed agents can use this CLI's accounts here.",
+        "account_switch_unavailable" => "This CLI keeps using the account it started with.",
+        _ => "Accounts can't be managed for this CLI here yet.",
+    }
+}
+
+/// Why agents can't restart on another account, from Core's reason code.
+fn policy_reason(code: Option<&str>) -> &'static str {
+    match code {
+        Some("no_alternative") => "Add another account first.",
+        Some("quota_unavailable") => "No verified usage limit is available.",
+        Some("target_unavailable") => "The replacement account isn't ready.",
+        _ => "They can't restart on another account yet.",
     }
 }
 

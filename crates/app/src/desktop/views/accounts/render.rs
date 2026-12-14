@@ -15,6 +15,7 @@ use gpui::{
 impl Render for Pane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
         // notified while the window draws gets no next frame of its own.
@@ -193,6 +194,15 @@ impl Pane {
             }
             for account in &pool.items {
                 list = list.child(self.account_row(account, cx));
+            }
+            if !pool.items.is_empty() {
+                // Under the names, past each row's mark.
+                list = list.children(pool_reason(pool).map(|reason| {
+                    reason
+                        .pl(px(t.space.s10 + t.size.icon + t.space.s8))
+                        .pr(px(t.space.s10))
+                        .pb(px(t.space.s6))
+                }));
             }
         }
         let detail = match self.selected_account() {
@@ -715,6 +725,7 @@ impl Pane {
             agent: binding.agent.clone(),
             binding: binding.binding,
             mode: binding.mode.clone(),
+            effective_account_id: binding.effective_account_id.clone(),
             next_account_id: binding.next_account_id.clone(),
         };
         let moves = pending.then(|| {
@@ -948,19 +959,16 @@ fn empty_pool(pool: &Pool) -> Div {
                 )
                 .child(ui::text(div().text_color(c.text_2), &t.text.row).child("No account yet")),
         )
-        .children(
-            pool.capabilities
-                .reason
-                .clone()
-                .filter(|_| !pool.capabilities.sign_in)
-                .map(|reason| {
-                    ui::text(
-                        div().pl(px(t.size.icon + t.space.s8)).text_color(c.muted),
-                        &t.text.meta,
-                    )
-                    .child(reason)
-                }),
-        )
+        .children(pool_reason(pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
+}
+
+/// Why no account can be added to a CLI here, under its rows.
+fn pool_reason(pool: &Pool) -> Option<Div> {
+    let (t, c) = (tokens(), colors());
+    let reason = pool.capabilities.reason.as_deref();
+    reason.filter(|_| !pool.capabilities.sign_in).map(|reason| {
+        ui::text(div().text_color(c.muted), &t.text.meta).child(words::pool_reason(reason))
+    })
 }
 
 /// The attention mark: "!" on the attention fill.
