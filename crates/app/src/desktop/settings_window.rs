@@ -502,13 +502,6 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = window.window_handle().window_id();
-        // Closing the window under Settings asks about unsaved theme edits.
-        let closing = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            closing
-                .update(cx, |view: &mut SettingsWindow, cx| view.may_close(cx))
-                .unwrap_or(true)
-        });
         // Record before shortcut dispatch, so keys such as Command-W are
         // assigned instead of closing the window.
         let view = cx.entity().downgrade();

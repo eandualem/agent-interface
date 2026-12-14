@@ -66,9 +66,10 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             views::artifact_web::pump_linux(cx);
             configure_menu(cx);
             let quit_logging = Rc::clone(&logging);
-            cx.on_app_quit(move |_| {
+            cx.on_app_quit(move |cx| {
                 // The synchronous observer runs before GPUI's short async quit
                 // deadline. These workers finish without a foreground update.
+                flush_windows(cx);
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 notes::flush();
@@ -133,6 +134,11 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 if let Some(window) = cx.active_window() {
                     cx.defer(move |cx| {
                         if settings_window::may_close_window(window, cx) {
+                            if let Some(browser) = window.downcast::<Browser>() {
+                                let _ = browser.update(cx, |browser, window, cx| {
+                                    browser.flush_window(window, cx)
+                                });
+                            }
                             let _ = window.update(cx, |_, window, _| window.remove_window());
                         }
                     });
@@ -459,31 +465,56 @@ impl Browser {
                 .timer(std::time::Duration::from_millis(500))
                 .await;
             let _ = browser.update_in(cx, |browser, window, cx| {
-                if window.is_fullscreen() || !window.is_visible() {
-                    return;
+                // Saved now: nothing is left for a close to save.
+                if let Some(task) = browser.window_save.take() {
+                    task.detach();
                 }
-                let maximized = window.is_maximized();
-                // The size before the interface size scales it, with the
-                // shadow a window drawing its own frame leaves around it, as
-                // a window opens. Not with the display's correction: the
-                // first window applies it again as it opens.
-                if !maximized {
-                    let size = window.window_bounds().get_bounds().size;
-                    let z = zoom::interface();
-                    browser.unmaximized_size = Some((
-                        (f32::from(size.width) * z).round() as u32,
-                        (f32::from(size.height) * z).round() as u32,
-                    ));
-                }
-                // This window's own size, not one another window left; and
-                // only from the window in use.
-                if ACTIVE_WINDOW.load(std::sync::atomic::Ordering::Relaxed) == window_id(window)
-                    && settings::set_window(browser.unmaximized_size, maximized)
-                {
-                    browser.save_panel_settings("Window size not saved", cx);
-                }
+                browser.save_window(window, cx)
             });
         }));
+    }
+
+    /// Save a size or state still settling now, as the window closes or the
+    /// app quits.
+    pub(super) fn flush_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.window_save.take().is_some() {
+            self.save_window(window, cx);
+        }
+    }
+
+    fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() || !window.is_visible() {
+            return;
+        }
+        let maximized = window.is_maximized();
+        // The size before the interface size scales it, with the
+        // shadow a window drawing its own frame leaves around it, as
+        // a window opens. Not with the display's correction: the
+        // first window applies it again as it opens.
+        if !maximized {
+            let size = window.window_bounds().get_bounds().size;
+            let z = zoom::interface();
+            self.unmaximized_size = Some((
+                (f32::from(size.width) * z).round() as u32,
+                (f32::from(size.height) * z).round() as u32,
+            ));
+        }
+        // This window's own size, not one another window left; and
+        // only from the window in use.
+        if ACTIVE_WINDOW.load(std::sync::atomic::Ordering::Relaxed) == window_id(window)
+            && settings::set_window(self.unmaximized_size, maximized)
+        {
+            self.save_panel_settings("Window size not saved", cx);
+        }
+    }
+}
+
+/// Save every window's size or state still settling, before the app quits.
+fn flush_windows(cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(browser) = window.downcast::<Browser>() {
+            let _ = browser.update(cx, |browser, window, cx| browser.flush_window(window, cx));
+        }
     }
 }
 
@@ -561,6 +592,16 @@ pub(super) fn open_browser_with_status(
                 browser.remember_window(window, cx)
             })
             .detach();
+            // Closed by its window manager: ask about Settings' unsaved theme
+            // edits, then keep a size still settling.
+            let (handle, closing) = (window.window_handle(), cx.entity().downgrade());
+            window.on_window_should_close(cx, move |window, cx| {
+                let may = settings_window::may_close_window(handle, cx);
+                if may {
+                    let _ = closing.update(cx, |browser, cx| browser.flush_window(window, cx));
+                }
+                may
+            });
             ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
             cx.observe_window_activation(window, |_, window, _| {
                 if window.is_window_active() {
