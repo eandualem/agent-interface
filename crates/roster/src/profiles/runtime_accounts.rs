@@ -700,8 +700,11 @@ impl Connection {
     ) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
-        self.account_send("DELETE", &path, None, Some(request_id))
-            .map(drop)
+        // Only 204 says it is gone; any other success leaves it unknown.
+        match self.account_send("DELETE", &path, None, Some(request_id))? {
+            response if response.status == 204 => Ok(()),
+            _ => Err(Error::Invalid.into()),
+        }
     }
 
     /// Turn on restarting the account `id`'s followers on `target` when it
