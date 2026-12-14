@@ -2,9 +2,8 @@
 //! that Agent Interface Core opens for the agent itself, for public websites. It
 //! holds none of the owner's sign-ins and is removed once it is closed.
 //!
-//! It is read with `GET /api/agents/{name}/browser` and closed, by the
-//! owner, with `DELETE /api/agents/{name}/browser`, which answers as the
-//! read does. Only the agent may open it. The agent's record in the agents
+//! It is read with `GET /api/agents/{name}/browser`. Only the agent opens
+//! and closes it. The agent's record in the agents
 //! list carries it in short ([`crate::AgentBrowserLink`]) while it has one,
 //! and each open and close is pushed on the stream as
 //! `agent.browser.changed`.
@@ -38,6 +37,10 @@ pub struct AgentBrowser {
     /// How many tabs are open, while it is open and its machine answers.
     #[serde(default, deserialize_with = "lenient")]
     pub tabs: Option<u32>,
+    /// Its open pages, in Chrome's order, to the owner while it is open and
+    /// its machine answers: none while unknown, empty when it has none.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pages: Option<Vec<BrowserPage>>,
     /// The owner's own DevTools endpoint for it, on the agent's machine,
     /// while it is open.
     #[serde(default, deserialize_with = "lenient")]
@@ -46,6 +49,19 @@ pub struct AgentBrowser {
     /// to show, which may have closed since.
     #[serde(default, deserialize_with = "lenient")]
     pub target: Option<String>,
+}
+
+/// One open page of an agent's clean browser.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct BrowserPage {
+    /// Its DevTools target id.
+    pub id: String,
+    /// Its address, empty while it has none.
+    #[serde(default)]
+    pub url: String,
+    /// Its title, empty while it has none.
+    #[serde(default)]
+    pub title: String,
 }
 
 fn path(agent: &str) -> Result<String, Error> {
@@ -71,15 +87,6 @@ impl Connection {
         refusal(&response)?;
         Ok(decode(&response.body)?)
     }
-
-    /// Close `agent`'s clean browser and answer it as it is now. A browser
-    /// that is not open is refused with Core's `conflict`. Runs on an
-    /// I/O worker.
-    pub fn close_agent_browser(&self, agent: &str) -> Result<AgentBrowser, Failure> {
-        let response = self.write("DELETE", &path(agent)?, None, None)?;
-        refusal(&response)?;
-        Ok(decode(&response.body)?)
-    }
 }
 
 #[cfg(test)]
@@ -101,6 +108,15 @@ mod tests {
         );
         assert!(open.open && !open.window);
         assert_eq!(open.tabs, Some(2));
+        let pages = open.pages.as_deref().unwrap_or_default();
+        assert_eq!(
+            pages
+                .iter()
+                .map(|page| (page.url.as_str(), page.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("https://example.com/", "Example"), ("about:blank", "")]
+        );
+        assert_eq!(open.target.as_deref(), Some(pages[0].id.as_str()));
         assert_eq!(open.started_at.as_deref(), Some("2026-12-06T10:12:00Z"));
         assert!(
             open.devtools
@@ -111,10 +127,11 @@ mod tests {
             open.target.as_deref(),
             Some("8E2C1F0B7A94D3E56C0B1A2F3E4D5C6B")
         );
-        // The agent's own read has no owner's endpoint.
+        // The agent's own read has no owner's endpoint, and an older
+        // service lists no pages.
         let agent = read(include_str!(
             "agent_browser/fixtures/agent-browser-open-agent.json"
         ));
-        assert_eq!(agent.devtools, None);
+        assert_eq!((agent.devtools, agent.pages), (None, None));
     }
 }

@@ -527,6 +527,8 @@ impl Browser {
     }
 
     pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The agents block lists them again when it shows.
+        self.page_rows.clear();
         if self.railed() {
             return self.rail(window, cx);
         }
