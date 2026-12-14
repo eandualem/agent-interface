@@ -1,7 +1,7 @@
 use super::*;
 use crate::profiles::{
     access::Role,
-    browsers::{End, State},
+    browsers::{Detail, End, State},
 };
 
 fn text(name: &str) -> &'static str {
@@ -338,7 +338,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
     let expected = [
         "GET /api/browsers/signed-in-browser HTTP/1.1\r\n",
         "GET /api/browsers/signed-in-browser HTTP/1.1\r\n",
-        "GET /api/browser-requests?machine=laptop HTTP/1.1\r\n",
+        "GET /api/browser-requests?state=open&machine=laptop HTTP/1.1\r\n",
         "DELETE /api/browser-requests/019a7c105c407a108b203c40d5e60001 HTTP/1.1\r\n",
         "POST /api/browser-sign-ins HTTP/1.1\r\n",
         "POST /api/browser-sign-ins HTTP/1.1\r\n",
@@ -397,4 +397,14 @@ fn a_default_browser_change_and_a_request_change_are_read_from_the_stream() {
         change(b"browser.request.changed", b"{}"),
         Some(Change::Read)
     );
+}
+
+#[test]
+fn a_site_record_missing_who_may_use_it_is_refused() {
+    // An edit sends both fields, so one read as empty would drop the other.
+    for field in ["agents", "allow_all_agents"] {
+        let mut held = fixture("browser-default-held");
+        held["sites"][0].as_object_mut().unwrap().remove(field);
+        assert!(serde_json::from_value::<Detail>(held).is_err(), "{field}");
+    }
 }

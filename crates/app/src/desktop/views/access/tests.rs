@@ -2866,7 +2866,7 @@ impl AccessHarness {
         let mut h = Self::open(cx, label, &list);
         h.core.route(
             "GET",
-            "/api/browser-requests",
+            "/api/browser-requests?state=open",
             FakeReply::raw(200, REQUESTS_FIXTURE),
         );
         h.core
@@ -3095,6 +3095,12 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
 
     let cancel = format!("/api/browser-sign-ins/{sign_in}");
     h.core.enqueue("DELETE", &cancel, FakeReply::raw(204, ""));
+    // The requests can't be read after Cancel: its request ends anyway.
+    h.core.enqueue(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::raw(500, "{}"),
+    );
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
@@ -3116,7 +3122,7 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
         &mut h.visual,
         cursor,
         "GET",
-        "/api/browser-requests",
+        "/api/browser-requests?state=open",
         TEST_TIMEOUT,
     );
     h.settled();
@@ -3124,6 +3130,12 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
         .read_with(&h.visual, |pane, _| {
             assert!(pane.browsing.done.is_none());
             assert!(pane.notice.is_none());
+            let requests = pane.model.as_ref().unwrap().requests.as_ref().unwrap();
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.id != "019a7c105c407a108b203c40d5e60002")
+            );
         })
         .unwrap();
 
@@ -3200,7 +3212,7 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
         &mut h.visual,
         cursor,
         "GET",
-        "/api/browser-requests",
+        "/api/browser-requests?state=open",
         TEST_TIMEOUT,
     );
     h.settled();

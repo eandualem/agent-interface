@@ -790,7 +790,7 @@ impl Connection {
         check_response(response, limit)
     }
 
-    fn write_within(
+    pub(crate) fn write_within(
         &self,
         method: &'static str,
         path: &str,

@@ -107,7 +107,6 @@ impl Pane {
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let agents = &model.overview.agents;
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
                 model::Filter::All => "All",
@@ -117,7 +116,7 @@ impl Pane {
             };
             ui::chip(
                 SharedString::from(format!("access-filter-{label}")),
-                format!("{label} · {}", filter.count(agents)),
+                format!("{label} · {}", filter.count(model)),
                 self.filter == filter,
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
@@ -168,7 +167,7 @@ impl Pane {
     fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let query = self.query.read(cx).value().to_owned();
-        let groups = model::matching(&model.overview, self.filter, &query);
+        let groups = model::matching(model, self.filter, &query);
         let heading = |label: &'static str, note: String, first: bool| {
             ui::text(
                 div()
@@ -1603,6 +1602,14 @@ impl Pane {
             };
             let browser_machine =
                 model::grant_machine_chip_label(Some(effective_id), effective_name, agent);
+            let by_site = model::site_by_site(browser);
+            let site_note = match model::site_hosts(model, agent, browser) {
+                Some(hosts) if !hosts.is_empty() => {
+                    format!("{}, under Browsers", hosts.join(", "))
+                }
+                Some(_) => "no site, under Browsers".to_owned(),
+                None => "site by site, under Browsers".to_owned(),
+            };
             card = card.child(
                 line(at == 0)
                     .pr(px(t.space.s12))
@@ -1620,14 +1627,14 @@ impl Pane {
                     .children(granted.map(status_tag))
                     .child(status_detail(granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
-                    // The default browser is given site by site, in its card.
-                    .when(browser.is_default && granted.is_none(), |el| {
+                    // A browser given site by site is given in its card.
+                    .when(by_site && granted.is_none(), |el| {
                         el.child(
                             ui::text(div().text_color(c.muted), &t.text.meta)
-                                .child("site by site, under Browsers"),
+                                .child(site_note.clone()),
                         )
                     })
-                    .when(!browser.is_default || granted.is_some(), |el| {
+                    .when(!by_site || granted.is_some(), |el| {
                         el.child(self.busy(&key, {
                             let switch =
                                 ui::switch(SharedString::from(key.clone()), granted.is_some());
@@ -2662,6 +2669,13 @@ pub(super) fn fold_summary(
                         .map(|b| b.name.clone()),
                     _ => None,
                 })
+                .chain(model.browsers.items.iter().filter_map(|browser| {
+                    match model::site_hosts(model, agent, browser)?.len() {
+                        0 => None,
+                        1 => Some(format!("{} · 1 site", browser.name)),
+                        n => Some(format!("{} · {n} sites", browser.name)),
+                    }
+                }))
                 .collect(),
             "None",
         ),

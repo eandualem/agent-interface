@@ -130,13 +130,24 @@ impl Pane {
         };
         let body = match sign_in.state {
             SignInState::WindowClosed => {
-                "If you signed in before closing it, press Done. Otherwise press Cancel."
+                "If you signed in before closing it, press Done. Otherwise press Cancel.".to_owned()
             }
-            _ => {
-                "Sign in in the Chrome window that opened, quit that Chrome, then press Done. No \
-                 agent uses this browser meanwhile."
-            }
+            _ => format!(
+                "{} No agent uses this browser meanwhile.",
+                crate::desktop::site_requests::sign_in_step(
+                    "the Chrome window that opened",
+                    self.on_this_machine(Some(&detail.browser.machine)),
+                )
+            ),
         };
+        // Done adds to the agents a site has already; it never takes one
+        // away.
+        let kept: Vec<String> = detail
+            .sites
+            .iter()
+            .find(|site| site.host == sign_in.host)
+            .map(|site| site.agents.clone())
+            .unwrap_or_default();
         let who = match request {
             None if unread => format!("Done lets the agent that asked use {}.", sign_in.host),
             Some(request) if request.reauth => format!(
@@ -144,7 +155,13 @@ impl Pane {
                 request.agent, sign_in.host
             ),
             Some(request) => format!("Done lets {} use {}.", request.agent, sign_in.host),
-            None => format!("Done adds {}. Choose who may use it.", sign_in.host),
+            None if kept.is_empty() => {
+                format!("Done adds {}. Choose who may use it.", sign_in.host)
+            }
+            None => format!(
+                "Done keeps who may use {} and adds anyone you choose.",
+                sign_in.host
+            ),
         };
         let mut card = div()
             .flex()
@@ -168,10 +185,18 @@ impl Pane {
                     })
                     .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title)),
             )
-            .child(meta(body.into()))
+            .child(meta(body))
             .child(ui::text(div().text_color(c.text), &t.text.row).child(who));
         if !alone {
-            let requester = request.map(|request| request.agent.as_str());
+            let requester = request.map(|r| r.agent.as_str());
+            let fixed: Vec<&str> = requester
+                .into_iter()
+                .chain(
+                    kept.iter()
+                        .map(String::as_str)
+                        .filter(|a| Some(*a) != requester),
+                )
+                .collect();
             let chosen = done.map(|d| d.agents.as_slice()).unwrap_or_default();
             let allow_all = done
                 .and_then(|d| d.allow_all)
@@ -179,7 +204,7 @@ impl Pane {
             card = card.child(self.agent_picks(
                 Pick::Done(sign_in.id.clone()),
                 chosen,
-                requester,
+                &fixed,
                 &detail.browser,
                 model,
                 cx,
@@ -304,7 +329,7 @@ impl Pane {
                     .child(self.agent_picks(
                         Pick::Site(site.host.clone()),
                         &site.agents,
-                        None,
+                        &[],
                         browser,
                         model,
                         cx,
@@ -451,7 +476,7 @@ impl Pane {
         &self,
         pick: Pick,
         chosen: &[String],
-        requester: Option<&str>,
+        fixed: &[&str],
         browser: &Browser,
         model: &model::Model,
         cx: &mut Context<Self>,
@@ -459,15 +484,20 @@ impl Pane {
         let t = tokens();
         let fresh = matches!(pick, Pick::Done(_)) || self.sites_editable();
         let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
-        if let Some(requester) = requester {
-            row = row.child(agent_chip(
-                SharedString::from(format!("access-pick-asked-{requester}")),
-                requester,
-                true,
-            ));
+        // The agent that asked, and those a site keeps, are not the card's
+        // to take out.
+        for agent in fixed {
+            row = row.child(
+                agent_chip(
+                    SharedString::from(format!("access-pick-asked-{agent}")),
+                    agent,
+                    true,
+                )
+                .cursor_default(),
+            );
         }
         let key = pick.key();
-        for agent in chosen.iter().filter(|a| Some(a.as_str()) != requester) {
+        for agent in chosen.iter().filter(|a| !fixed.contains(&a.as_str())) {
             let chip = agent_chip(SharedString::from(format!("{key}-{agent}")), agent, true);
             row = row.child(if fresh {
                 let (pick, agent) = (pick.clone(), agent.clone());
@@ -488,7 +518,7 @@ impl Pane {
                     .as_ref()
                     .is_none_or(|machine| machine.id == browser.machine)
                     && !chosen.contains(&agent.name)
-                    && Some(agent.name.as_str()) != requester
+                    && !fixed.contains(&agent.name.as_str())
             })
             .map(|agent| agent.name.clone())
             .collect();
@@ -500,7 +530,7 @@ impl Pane {
             }),
             Pick::Done(_) => Menu::SignInAgent,
         };
-        let label = if chosen.is_empty() && requester.is_none() {
+        let label = if chosen.is_empty() && fixed.is_empty() {
             "Let an agent use it"
         } else {
             "Another agent"

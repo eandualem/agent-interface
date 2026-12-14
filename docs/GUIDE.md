@@ -1091,8 +1091,11 @@ keep an account you want apart in a browser of its own. Its open card has these 
   they asked. **Sign in** opens that site in the browser's own Chrome window;
   **Decline** refuses it. A request to **Sign in again** renews a sign-in the
   agent already uses and lets nobody new use the site.
-- The sign-in card, while you sign in: sign in in the Chrome window, quit
-  that Chrome, then press **Done**; no agent uses the browser meanwhile. **Done** lets the agent
+- The sign-in card, while you sign in: sign in in the Chrome window, then
+  press **Done**. On macOS, **Done** quits that Chrome so it keeps the
+  sign-in; if it can't, the card asks you to quit it (⌘Q) and press **Done**
+  again. On Linux, close that Chrome's last window before **Done**. No agent
+  uses the browser meanwhile. **Done** lets the agent
   that asked use the site, plus any agents you pick on the card, or, on the
   default browser, **All agents**, which starts as the site already has it.
   If you closed the window, **Done** still

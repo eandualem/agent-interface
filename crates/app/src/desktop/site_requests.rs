@@ -366,6 +366,21 @@ fn read(c: &Connection) -> Read {
 }
 
 /// The card's heading: who asks for which site.
+/// What the owner does in a sign-in's Chrome `window` before Done, by the
+/// platform of that Chrome's machine: on macOS Done itself asks that Chrome
+/// to quit so it keeps the sign-in; on Linux the owner closes its last
+/// window first. Another machine's platform is not known here.
+pub(crate) fn sign_in_step(window: &str, here: bool) -> String {
+    match here {
+        true if cfg!(target_os = "macos") => format!("Sign in in {window}, then press Done."),
+        true => format!("Sign in in {window}, close that Chrome's last window, then press Done."),
+        false => format!(
+            "Sign in in {window}, then press Done. If that machine runs Linux, close that \
+             Chrome's last window first."
+        ),
+    }
+}
+
 pub(super) fn heading(request: &Request) -> String {
     if request.reauth {
         format!(
@@ -425,7 +440,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                 SignInState::WindowClosed => "The sign-in window closed. If you signed in before \
                                               closing it, press Done. Otherwise press Cancel."
                     .to_owned(),
-                _ => format!("Sign in in {window}, quit that Chrome, then press Done."),
+                _ => sign_in_step(&window, remote.is_none()),
             }),
             Some(
                 div()
@@ -577,7 +592,7 @@ mod tests {
         studio["sign_in"]["browser"] = json!("studio");
         core.route(
             "GET",
-            "/api/browser-requests",
+            "/api/browser-requests?state=open",
             FakeReply::raw(200, REQUESTS),
         );
         core.route_prefix(

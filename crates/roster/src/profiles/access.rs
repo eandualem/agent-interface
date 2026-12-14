@@ -1016,13 +1016,24 @@ impl Connection {
         path: &str,
         body: Option<Value>,
     ) -> Result<local::Response, Failure> {
+        self.send_change_within(method, path, body, std::time::Duration::from_secs(15))
+    }
+
+    /// [`Self::send_change`], waiting at most `wait` for the reply.
+    pub(super) fn send_change_within(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        wait: std::time::Duration,
+    ) -> Result<local::Response, Failure> {
         let body = body
             .map(|body| serde_json::to_vec(&body))
             .transpose()
             .map_err(|_| Error::Invalid)?;
         // The access routes take no request ID: a repeated change records
         // the same state.
-        let response = self.write(method, path, body, None)?;
+        let response = self.write_within(method, path, body, None, wait)?;
         refusal(&response)?;
         Ok(response)
     }

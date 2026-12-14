@@ -23,6 +23,15 @@ use super::{
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
+use std::time::Duration;
+
+// Core's own budgets for these routes are 80 s to start a sign-in (Chrome
+// starts first), 125 s to finish one or keep a new browser, and 50 s to
+// cancel; each wait here outlasts Core's so a slow success is not read as a
+// failure.
+const SIGN_IN_START: Duration = Duration::from_secs(90);
+const SIGN_IN_FINISH: Duration = Duration::from_secs(135);
+const SIGN_IN_CANCEL: Duration = Duration::from_secs(60);
 
 /// Where a browser stands, the first of these that holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -86,6 +95,11 @@ pub struct Browser {
     /// Whether it is this profile's shared default on its machine.
     #[serde(default)]
     pub is_default: bool,
+    /// The revision of its sites when it is managed site by site, the
+    /// default or a named one; none where whole-browser grants apply or
+    /// from a service before it.
+    #[serde(default)]
+    pub sites_revision: Option<u64>,
     /// How many agents wait to hold it; none where its machine keeps no
     /// queue.
     #[serde(default)]
@@ -193,12 +207,12 @@ pub struct Waiter {
 pub struct Site {
     /// The exact host the owner approved.
     pub host: String,
-    /// The agents given it, kept while every agent may use it.
-    #[serde(default)]
+    /// The agents given it, kept while every agent may use it. Required, as
+    /// is `allow_all_agents`: an edit sends both, so a record missing one is
+    /// refused rather than read as empty.
     pub agents: Vec<String>,
     /// Every agent of the profile on the browser's machine may use it, also
     /// those registered later; only on the default browser.
-    #[serde(default)]
     pub allow_all_agents: bool,
 }
 
@@ -589,7 +603,12 @@ impl Connection {
 
     /// Keep the browser `id` that is signing in. Runs on an I/O worker.
     pub fn save_browser(&self, id: &str, save: &Save) -> Result<Detail, Failure> {
-        self.browser_change("POST", browser_path(id, "/save")?, Some(json(save)?))
+        self.browser_change_within(
+            "POST",
+            browser_path(id, "/save")?,
+            Some(json(save)?),
+            SIGN_IN_FINISH,
+        )
     }
 
     /// Check the browser `id`'s sign-in now. Runs on an I/O worker.
@@ -668,6 +687,8 @@ impl Connection {
 
     /// Read the agents' site requests on `machine` (by ID), every machine's
     /// when none. Runs on an I/O worker.
+    /// Only open requests (pending or signing in) are asked for; a service
+    /// before that filter ignores it and sends them all.
     pub fn browser_requests(&self, machine: Option<&str>) -> Result<Vec<Request>, Error> {
         #[derive(Deserialize)]
         struct Document<'a> {
@@ -675,8 +696,11 @@ impl Connection {
             items: Vec<&'a RawValue>,
         }
         let path = match machine {
-            Some(machine) => format!("/api/browser-requests?machine={}", encode(machine)),
-            None => "/api/browser-requests".to_owned(),
+            Some(machine) => format!(
+                "/api/browser-requests?state=open&machine={}",
+                encode(machine)
+            ),
+            None => "/api/browser-requests?state=open".to_owned(),
         };
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         successful(&response)?;
@@ -694,20 +718,30 @@ impl Connection {
     /// Open a browser's own Chrome window for the owner to sign in to
     /// `to`. Runs on an I/O worker.
     pub fn sign_in_browser(&self, to: &SignInTo) -> Result<Detail, Failure> {
-        self.browser_change("POST", "/api/browser-sign-ins".to_owned(), Some(json(to)?))
+        self.browser_change_within(
+            "POST",
+            "/api/browser-sign-ins".to_owned(),
+            Some(json(to)?),
+            SIGN_IN_START,
+        )
     }
 
     /// Done: the owner signed in, so approve the sign-in `id`'s site for
     /// its requester and `complete`'s agents. Runs on an I/O worker.
     pub fn complete_sign_in(&self, id: &str, complete: &Complete) -> Result<Detail, Failure> {
         let path = request_path("/api/browser-sign-ins", id)? + "/complete";
-        self.browser_change("POST", path, Some(json(complete)?))
+        self.browser_change_within("POST", path, Some(json(complete)?), SIGN_IN_FINISH)
     }
 
     /// Cancel the sign-in `id`, approving nothing. Runs on an I/O worker.
     pub fn cancel_sign_in(&self, id: &str) -> Result<(), Failure> {
-        self.send_change("DELETE", &request_path("/api/browser-sign-ins", id)?, None)
-            .map(drop)
+        self.send_change_within(
+            "DELETE",
+            &request_path("/api/browser-sign-ins", id)?,
+            None,
+            SIGN_IN_CANCEL,
+        )
+        .map(drop)
     }
 
     /// Sign the browser `id` out and delete its Chrome profile. Runs on an
@@ -747,6 +781,16 @@ impl Connection {
         body: Option<serde_json::Value>,
     ) -> Result<Detail, Failure> {
         detail(&self.send_change(method, &path, body)?)
+    }
+
+    fn browser_change_within(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<serde_json::Value>,
+        wait: Duration,
+    ) -> Result<Detail, Failure> {
+        detail(&self.send_change_within(method, &path, body, wait)?)
     }
 }
 

@@ -75,6 +75,8 @@ pub(super) struct Browsing {
     pub pending_site_draft: Option<u64>,
     /// The sign-in whose Done or Cancel is being sent.
     pub pending_done: Option<String>,
+    /// The agent's request that sign-in answers, which its success ends.
+    pub pending_done_request: Option<String>,
 }
 
 /// Who Done gives a sign-in's site to, besides the agent that asked.
@@ -858,6 +860,7 @@ impl Pane {
             .as_ref()
             .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
         self.browsing.pending_done = Some(sign_in.id.clone());
+        self.browsing.pending_done_request = sign_in.request_id.clone();
         let done = self.browsing.done_for(&sign_in.id);
         done.error = None;
         let complete = if alone {
@@ -882,6 +885,13 @@ impl Pane {
             return;
         }
         self.browsing.pending_done = Some(id.to_owned());
+        self.browsing.pending_done_request = self
+            .browsing
+            .detail
+            .as_ref()
+            .and_then(|d| d.sign_in.as_ref())
+            .filter(|s| s.id == id)
+            .and_then(|s| s.request_id.clone());
         self.send(
             "access-browser-cancel-sign-in".into(),
             Change::Browser(BrowserChange::CancelSignIn(id.to_owned())),

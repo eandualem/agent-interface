@@ -42,12 +42,14 @@ mod tests;
 const EVERY: Duration = Duration::from_secs(3);
 
 /// What one read of the pane returns: the agents, the browsers, the shown
-/// browser's detail and the agents' site requests.
+/// browser's detail, the agents' site requests and the sites of each
+/// browser given site by site (none where its read failed).
 type Read = (
     Result<Overview, Error>,
     Option<Browsers>,
     Option<Detail>,
     Option<Vec<Request>>,
+    Vec<(String, Option<Vec<Site>>)>,
 );
 
 /// Which of the pane's two views is shown.
@@ -722,10 +724,26 @@ impl Pane {
             let detail = shown.and_then(|id| connection.browser(&id).ok());
             // As for the browsers: a failed read keeps the requests shown.
             let requests = connection.browser_requests(None).ok();
-            (overview, browsers, detail, requests)
+            // Who may use each site, for the agents' rows; only a browser's
+            // detail says.
+            let sites = browsers
+                .iter()
+                .flat_map(|browsers| &browsers.items)
+                .filter(|browser| model::site_by_site(browser))
+                .map(|browser| {
+                    let sites = match &detail {
+                        Some(detail) if detail.browser.id == browser.id => {
+                            Some(detail.sites.clone())
+                        }
+                        _ => connection.browser(&browser.id).ok().map(|d| d.sites),
+                    };
+                    (browser.id.clone(), sites)
+                })
+                .collect();
+            (overview, browsers, detail, requests, sites)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail, requests): Read = read.await;
+            let (overview, browsers, detail, requests, sites): Read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -756,6 +774,7 @@ impl Pane {
                                 let complete = !browsers.incomplete;
                                 model.browsers = browsers;
                                 model.browsers_read = complete;
+                                model.read_sites(sites);
                             } else {
                                 model.browsers_read = false;
                             }
@@ -798,6 +817,7 @@ impl Pane {
                             let complete = !browsers.incomplete;
                             changed |= replace(&mut model.browsers, browsers);
                             changed |= replace(&mut model.browsers_read, complete);
+                            changed |= model.read_sites(sites);
                         } else {
                             changed |= replace(&mut model.browsers_read, false);
                         }
@@ -986,7 +1006,7 @@ impl Pane {
         {
             return;
         }
-        let groups = model::matching(&model.overview, model::Filter::All, "");
+        let groups = model::matching(model, model::Filter::All, "");
         // Main agents in the list's own order, those running first.
         let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
         self.newest_due = true;
@@ -1549,6 +1569,10 @@ impl Pane {
                 )
                 .then(|| pane.browsing.pending_done.take())
                 .flatten();
+                let done_request = done_id
+                    .is_some()
+                    .then(|| pane.browsing.pending_done_request.take())
+                    .flatten();
                 let same_done = done_id.as_ref().is_some_and(|id| {
                     pane.browsing
                         .done
@@ -1558,6 +1582,14 @@ impl Pane {
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
+                // Done or Cancel ended its request, as Core confirmed, even
+                // if the next read of the requests fails.
+                if matches!(result, Ok(Applied::Browser(_) | Applied::Settled))
+                    && let Some(request) = &done_request
+                    && let Some(requests) = pane.model.as_mut().and_then(|m| m.requests.as_mut())
+                {
+                    requests.retain(|r| &r.id != request);
+                }
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
