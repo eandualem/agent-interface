@@ -139,7 +139,7 @@ it instead and is never closed. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
-an agent on another machine without a pane opens in a new tab named after it,
+an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on

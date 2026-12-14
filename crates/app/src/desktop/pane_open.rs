@@ -361,6 +361,8 @@ impl Browser {
             source_socket: source,
         };
         let taken = if let Some(proposal) = destination.propose(layout, attachment) {
+            // The keys stay in the pane once its terminal connects, as for a shell.
+            self.terminal_to_focus = proposal.1.pane().map(|leaf| leaf.id.clone());
             self.pending_save = Some(proposal);
             self.save(cx);
             true
@@ -575,6 +577,7 @@ impl Browser {
         if let Some(proposal) = chooser.destination.propose(layout, attachment) {
             // The displayed model retains its original terminal until saving
             // completes. Failed or conflicting edits never start a replacement.
+            self.terminal_to_focus = proposal.1.pane().map(|leaf| leaf.id.clone());
             self.pending_save = Some(proposal);
             self.save(cx);
         } else {
