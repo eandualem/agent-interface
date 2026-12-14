@@ -43,6 +43,11 @@ impl Render for Pane {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
             (None, Some(error)) => Some(format!("{error} Showing the last accounts read.")),
+            (None, None) if self.stale() => Some(
+                "Agent Interface Core has newer accounts than this read. Changes wait until \
+                 they arrive."
+                    .into(),
+            ),
             (notice, None) => notice.clone(),
         };
         let body = match (&self.snapshot, self.tab) {
@@ -708,6 +713,8 @@ impl Pane {
             registration_id: binding.registration_id.clone(),
             runtime: binding.runtime.clone(),
             agent: binding.agent.clone(),
+            binding: binding.binding,
+            mode: binding.mode.clone(),
             next_account_id: binding.next_account_id.clone(),
         };
         let moves = pending.then(|| {

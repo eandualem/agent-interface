@@ -3107,22 +3107,28 @@ for the machine its connection is bound to (the identity's
 `installation_id`). It reads the snapshot every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The stream's thread runs only
-while Usage is shown: a closed Usage view stays kept but stops it. A snapshot naming another machine is refused as invalid. A
-refusal is shown as Core's own message, and a change whose outcome is
+while Usage is shown: a closed Usage view stays kept but stops it. A
+snapshot of another schema or naming another machine is refused. A read
+behind an announced revision is made again up to five times a second
+apart; after that the view stays stale, its controls held, until a later
+read reaches the revision.
+
+A refusal is shown as Core's own message, and a change whose outcome is
 unknown (no answer, an unreadable answer, or a 5xx other than Core's
-explained 503) says so and shows what
-Core holds now. After a change Core made, the controls wait until a
-snapshot shows its revision. Restart now uses the existing agent restart,
-which names the agent alone, so the view first reads the snapshot again
-and restarts only while the same registration, CLI, name and next account
-still wait for a restart. The view has no
-token or cost table: Usage is accounts and agents only. An agent's card
-still shows that agent's own token usage from `GET /api/usage`.
+explained 503) says so and shows what Core holds now. After a change Core
+made, the controls wait until a snapshot shows its revision; a removal,
+which returns none, waits until the account is gone from a configuration
+after the one it named. Restart now uses the existing agent restart, which
+names the agent alone, so it is offered only where the CLI runs the
+agent's mode on Core's accounts, and the view first reads the snapshot
+again and restarts only while the same registration, CLI, name, binding,
+mode and next account still wait for a restart. The view has no token or
+cost table: Usage is accounts and agents only. An agent's card still
+shows that agent's own token usage from `GET /api/usage`.
 
 The status row's Usage dot reads the same snapshot, for the same bound
-machine, every 30 seconds, with
-the row's other counts, and shows Core's `attention_count` for the whole
-machine; opening Usage does not clear it.
+machine, every 30 seconds with the row's other counts, and shows Core's
+`attention_count` for the whole machine; opening Usage does not clear it.
 
 ### Pro
 

@@ -6,7 +6,9 @@
 //! pane shows what Core returns, a refusal and its reason included.
 use agent_interface_roster::profiles::{
     Connection, Error,
-    runtime_accounts::{Account, Binding, Changed, Failure, Refusal, Snapshot, Written},
+    runtime_accounts::{
+        Account, Binding, BindingKind, Changed, Failure, Refusal, Snapshot, Written,
+    },
 };
 use futures::StreamExt as _;
 use gpui::{Context, EventEmitter, Task};
@@ -76,8 +78,34 @@ enum Change {
         registration_id: String,
         runtime: String,
         agent: String,
+        binding: BindingKind,
+        mode: String,
         next_account_id: Option<String>,
     },
+}
+
+/// What the controls wait to see in a snapshot after a change Core made.
+#[derive(Clone, Debug, PartialEq)]
+enum Awaiting {
+    /// The revisions Core returned.
+    Written(Written),
+    /// A removal, which returns none: the account gone, in a configuration
+    /// after the one it named.
+    Removal { account: String, expected: u64 },
+}
+
+impl Awaiting {
+    fn seen(&self, snapshot: &Snapshot) -> bool {
+        match self {
+            Self::Written(written) => {
+                snapshot.revision >= written.revision
+                    || snapshot.config_revision >= written.config_revision
+            }
+            Self::Removal { account, expected } => {
+                snapshot.config_revision > *expected && snapshot.account(account).is_none()
+            }
+        }
+    }
 }
 
 /// The pane's Accounts and Agents tabs over one machine's accounts.
@@ -105,7 +133,7 @@ pub(in crate::desktop) struct Pane {
     sending: Option<Change>,
     /// The revisions Core gave the last change it made; the controls wait
     /// until a snapshot shows them.
-    awaiting: Option<Written>,
+    awaiting: Option<Awaiting>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
     /// The account whose removal waits to be confirmed.
@@ -281,18 +309,18 @@ impl Pane {
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
                 }
-                if let (Some(written), Some(shown)) = (self.awaiting, &self.snapshot)
-                    && (shown.revision >= written.revision
-                        || shown.config_revision >= written.config_revision)
+                if let (Some(awaiting), Some(shown)) = (&self.awaiting, &self.snapshot)
+                    && awaiting.seen(shown)
                 {
                     self.awaiting = None;
                 }
                 let revision = self.snapshot.as_ref().map_or(0, |s| s.revision);
-                // A few tries: an event that never arrives in a read is not
-                // waited for again until the next event.
+                // A few quick tries; after them the view stays stale, its
+                // controls held, until a later read reaches the revision.
                 let behind = revision < self.wanted;
-                self.behind = if behind { self.behind + 1 } else { 0 };
-                if !behind || self.behind > BEHIND_TRIES {
+                if behind {
+                    self.behind = self.behind.saturating_add(1);
+                } else {
                     (self.wanted, self.behind) = (0, 0);
                 }
                 // A menu for an agent that is gone, or can't be pinned now,
@@ -302,7 +330,7 @@ impl Pane {
                 {
                     self.menu = None;
                 }
-                self.wanted != 0
+                behind && self.behind <= BEHIND_TRIES
             }
             Err(failure) => {
                 self.error = Some(words::failure(&failure));
@@ -364,12 +392,6 @@ impl Pane {
             return;
         };
         let expected = snapshot.config_revision;
-        // A removal answers with no revisions: it is a change of the owner's
-        // choices, so the controls wait for the next configuration.
-        let removed = Written {
-            revision: snapshot.revision + 1,
-            config_revision: expected + 1,
-        };
         self.sending = Some(change.clone());
         self.notice = None;
         self.menu = None;
@@ -382,17 +404,17 @@ impl Pane {
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
-                    .map(Some),
+                    .map(|written| Some(Awaiting::Written(written))),
                 Change::LowPolicy {
                     account,
                     enabled,
                     target,
                 } => connection
                     .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
-                    .map(Some),
+                    .map(|written| Some(Awaiting::Written(written))),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)
-                    .map(|()| Some(removed)),
+                    .map(|()| Some(Awaiting::Removal { account, expected })),
                 Change::Pin {
                     registration_id,
                     runtime,
@@ -406,11 +428,13 @@ impl Pane {
                         expected,
                         id,
                     )
-                    .map(Some),
+                    .map(|written| Some(Awaiting::Written(written))),
                 Change::Restart {
                     registration_id,
                     runtime,
                     agent,
+                    binding: kind,
+                    mode,
                     next_account_id,
                 } => {
                     // The restart names the agent alone: it goes ahead only
@@ -425,6 +449,8 @@ impl Pane {
                         binding.registration_id == registration_id
                             && binding.runtime == runtime
                             && binding.agent == agent
+                            && binding.binding == kind
+                            && binding.mode == mode
                             && binding.next_account_id == next_account_id
                             && binding.pending_until_restart
                             && restartable(&now, binding)
@@ -443,11 +469,11 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
                 match sent {
-                    Ok(written) => {
-                        if let Some(written) = written {
+                    Ok(awaiting) => {
+                        if let Some(Awaiting::Written(written)) = &awaiting {
                             pane.wanted = pane.wanted.max(written.revision);
                         }
-                        pane.awaiting = written;
+                        pane.awaiting = awaiting;
                     }
                     Err(failure) => {
                         pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()))
@@ -466,6 +492,12 @@ impl Pane {
         self.snapshot.as_ref()?.agents.iter().find(|binding| {
             binding.registration_id == registration_id && binding.runtime == runtime
         })
+    }
+
+    /// Whether the view is behind a revision Core announced, its quick
+    /// rereads spent: its controls wait for a later read.
+    fn stale(&self) -> bool {
+        self.behind > BEHIND_TRIES
     }
 
     /// Whether the agent's account can be chosen now: it is shown, its CLI
@@ -547,6 +579,10 @@ impl Stream {
                             let ours = pane.machine() == change.machine;
                             let shown = pane.snapshot.as_ref().map_or(0, |s| s.revision);
                             if ours && change.revision > shown {
+                                if change.revision > pane.wanted {
+                                    // A newer revision earns its own tries.
+                                    pane.behind = 0;
+                                }
                                 pane.wanted = pane.wanted.max(change.revision);
                                 pane.read(cx);
                             }

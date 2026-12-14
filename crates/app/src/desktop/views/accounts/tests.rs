@@ -182,6 +182,22 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
 }
 
 #[test]
+fn a_removal_is_seen_once_the_account_is_gone_from_a_later_configuration() {
+    let mut snapshot = snapshot();
+    let removal = super::Awaiting::Removal {
+        account: "b".into(),
+        expected: 42,
+    };
+    // Other changes move the revision on; the account is still there.
+    snapshot.revision = 200;
+    assert!(!removal.seen(&snapshot));
+    snapshot.runtimes[0].items.truncate(1);
+    assert!(!removal.seen(&snapshot));
+    snapshot.config_revision = 43;
+    assert!(removal.seen(&snapshot));
+}
+
+#[test]
 fn an_unknown_outcome_is_never_called_a_refusal() {
     use agent_interface_roster::profiles::{Error, runtime_accounts::Failure};
     let unknown = "Whether that change was made isn't known yet.";
@@ -307,6 +323,8 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         registration_id: "r2".into(),
         runtime: "codex".into(),
         agent: "editor".into(),
+        binding: agent_interface_roster::profiles::runtime_accounts::BindingKind::Managed,
+        mode: "unsandboxed".into(),
         next_account_id: Some(next.into()),
     };
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_on("b"), cx)));
