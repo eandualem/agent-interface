@@ -457,6 +457,14 @@ it. The **Agents** tab shows which account each agent runs on: keep an agent
 on the default or give it an account of its own, which takes effect when it
 next starts or when you restart it there. A CLI session cannot change
 accounts, so moving an agent is a restart, not a resume.
+Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
+**Sign in**, and an account's **Sign in again**) names the account and opens
+the provider's sign-in page in your browser. When the page gives you a code
+to bring back, type it, or copy it while the dialog's window is in front: the
+dialog offers what you copied and sends it only once you choose **Send
+code**. Closing the dialog cancels a sign-in under way. Where Core can keep a
+login you made in an agent's terminal, the Accounts tab asks whether to keep
+it as an account, under a name you choose, or dismiss it.
 A dot beside **Usage** in the status row means something there needs
 you, such as an account that is signed out or running low with nothing
 to cover it; it clears once that is dealt with, not when you open Usage.
