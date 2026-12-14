@@ -98,6 +98,8 @@ pub(super) struct Dialog {
     cancelling: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
+    /// Whether a start whose answer was lost began isn't known.
+    unsure: bool,
     /// A code was sent and Core's answer was lost: no other is taken until
     /// a read says Core still wants one.
     unanswered: bool,
@@ -224,6 +226,7 @@ impl Dialog {
             unconfirmed: false,
             finished: false,
             unanswered: false,
+            unsure: false,
             held: false,
             unreachable: false,
             note: None,
@@ -344,6 +347,7 @@ impl Dialog {
         let new = matches!(start, Start::New { .. });
         self.busy = true;
         self.note = None;
+        self.unsure = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             match connection.start_account_sign_in(&machine, &start) {
@@ -361,10 +365,12 @@ impl Dialog {
                     Ok(action) => dialog.take(action, cx),
                     Err(failure) => {
                         // A new account goes back to its choices; a renewal
-                        // has none, and says why it could not start.
+                        // has none, and says why it could not start, or
+                        // that whether it did isn't known.
                         if new {
                             dialog.stage = Stage::Choose;
                         }
+                        dialog.unsure = lost(&failure);
                         dialog.note = Some(words::refusal(failure, None));
                     }
                 }
@@ -709,17 +715,23 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
         return false;
     }
     match failure {
-        Failure::Refused(refusal) => refusal.reason.as_deref() == Some("sign_in_running"),
-        Failure::Connection(_) => lost(failure),
+        Failure::Refused(refusal) if refusal.reason.as_deref() == Some("sign_in_running") => true,
+        _ => lost(failure),
     }
 }
 
-/// Whether Core's answer was lost or unreadable, so it may have acted.
+/// Whether Core's answer was lost or unreadable, or Core said it could not
+/// confirm, so it may have acted.
 fn lost(failure: &Failure) -> bool {
-    matches!(
-        failure,
-        Failure::Connection(Error::Unavailable | Error::Invalid | Error::Refused(500..))
-    )
+    match failure {
+        Failure::Refused(refusal) => refusal.code == "unavailable",
+        Failure::Connection(error) => {
+            matches!(
+                error,
+                Error::Unavailable | Error::Invalid | Error::Refused(500..)
+            )
+        }
+    }
 }
 
 /// The sign-in under way for the account `start` signs in to again. A new
@@ -792,7 +804,8 @@ impl Render for Dialog {
             .map(|r| words::runtime_label(r).to_owned());
         let mut card = div()
             .id("sign-in-dialog")
-            .occlude()
+            // The cover under it blocks clicks; the wheel still scrolls it.
+            .block_mouse_except_scroll()
             .w_full()
             .max_w(px(t.size.list_dialog))
             .flex()
@@ -817,7 +830,9 @@ impl Render for Dialog {
                     Some(runtime) => format!("Signing in to {runtime}"),
                     None => "Signing in".into(),
                 }))
-                .child(line(if self.note.is_some() {
+                .child(line(if self.unsure {
+                    "Whether the sign-in started isn't known yet."
+                } else if self.note.is_some() {
                     "The sign-in didn't start."
                 } else {
                     "Starting the sign-in…"
@@ -963,11 +978,17 @@ impl Dialog {
         let (t, c) = (tokens(), colors());
         // Gone, or past its deadline, its last challenge is shown no more.
         let over;
-        let action = if (self.gone || self.lapsed() || self.finished) && !action.state.ended() {
+        // Being cancelled, its challenge is not offered either.
+        let cancelled = self.cancelling || self.unconfirmed;
+        let action = if (self.gone || self.lapsed() || self.finished || cancelled)
+            && !action.state.ended()
+        {
             over = SignIn {
                 // Completed, its outcome not read yet: being signed in.
                 state: if self.finished {
                     SignInState::SigningIn
+                } else if cancelled {
+                    SignInState::Cancelled
                 } else {
                     SignInState::Expired
                 },

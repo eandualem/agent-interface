@@ -351,16 +351,24 @@ impl Pane {
                 (key.clone(), agent, *id)
             })
             .collect();
-        let read = cx.background_executor().spawn(async move {
-            let restarts: Vec<_> = held
-                .into_iter()
-                .map(|(key, agent, id)| {
+        // Side by side, so a slow history holds the snapshot no longer
+        // than one request's limit.
+        let executor = cx.background_executor().clone();
+        let histories: Vec<_> = held
+            .into_iter()
+            .map(|(key, agent, id)| {
+                let connection = connection.clone();
+                executor.spawn(async move {
                     let restarted = connection.agent_restart(&agent, id);
                     (key, agent, restarted)
                 })
-                .collect();
-            (connection.runtime_accounts(&machine, None), restarts)
-        });
+            })
+            .collect();
+        let snapshot = executor.spawn(async move { connection.runtime_accounts(&machine, None) });
+        let read = async move {
+            let restarts = futures::future::join_all(histories).await;
+            (snapshot.await, restarts)
+        };
         cx.spawn(async move |this, cx| {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
