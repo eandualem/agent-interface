@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use agent_interface_roster::views::{Range, Tokens, Usage, epoch_seconds};
 use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative, uniform_list};
 
-use super::{UsageBy, ViewPane, count, mono, since};
+use super::{UsageBy, ViewPane, accounts::Tab, count, mono, since};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -227,13 +227,44 @@ fn ensure_cache(pane: &ViewPane, usage: &Usage) {
 
 /// The range and grouping controls in the header, drawn with or without
 /// data so a range that fails to load can be changed.
+///
+/// With a profile's accounts, the header holds the Accounts, Agents and
+/// Tokens tabs, and the token controls go on a row of their own under it.
 pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let (ranges, by, cost) = controls(pane, cx);
-    ui::quick_header("Usage")
+    if pane.accounts.is_none() {
+        let (ranges, by, cost) = controls(pane, cx);
+        return ui::quick_header("Usage")
+            .child(div().flex_1())
+            .child(ranges)
+            .child(by)
+            .child(cost.child("Cost").child(switch(pane.cost)));
+    }
+    let mut tabs = ui::segments();
+    for tab in Tab::ALL {
+        tabs = tabs.child(
+            ui::segment(
+                SharedString::from(format!("usage-tab-{}", tab.label())),
+                tab.label(),
+                tab == pane.usage_tab,
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| pane.show_usage_tab(tab, cx))),
+        );
+    }
+    let header = ui::quick_header("Usage")
+        .child(pane.usage_tab.line())
         .child(div().flex_1())
-        .child(ranges)
-        .child(by)
-        .child(cost.child("Cost").child(switch(pane.cost)))
+        .child(tabs);
+    if pane.usage_tab != Tab::Tokens {
+        return header;
+    }
+    let (ranges, by, cost) = controls(pane, cx);
+    div().flex().flex_col().flex_shrink_0().child(header).child(
+        ui::view_toolbar()
+            .child(ranges)
+            .child(by)
+            .child(div().flex_1())
+            .child(cost.child("Cost").child(switch(pane.cost))),
+    )
 }
 
 /// The range, the grouping and the cost switch, without its words.
@@ -793,6 +824,8 @@ mod tests {
             },
             cx,
         );
+        // Tokens are read once their tab shows.
+        harness.update(|pane, _, cx| pane.show_usage_tab(Tab::Tokens, cx));
         let day_req = harness.drive_until_request_prefix(
             0,
             "GET",

@@ -40,6 +40,7 @@ pub(super) use clock::{ago, ago_now};
 use source::Source;
 
 mod access;
+mod accounts;
 mod activity;
 mod additions;
 mod agent;
@@ -333,6 +334,10 @@ pub(super) struct ViewPane {
     source: Option<Source>,
     connections: Option<Entity<connections::Pane>>,
     access: Option<Entity<access::Pane>>,
+    /// The Usage view's Accounts and Agents tabs, with a profile.
+    accounts: Option<Entity<accounts::Pane>>,
+    /// The Usage view's tab; Tokens is its own read.
+    usage_tab: accounts::Tab,
     /// Immutable origin for retained content and every operation it opens.
     connection: Option<Connection>,
     /// Shares the open Document with a connected profile.
@@ -932,6 +937,9 @@ impl ViewPane {
         if let Some(access) = &self.access {
             access.update(cx, |access, cx| access.wake(cx));
         }
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.wake(cx));
+        }
         documents::wake(self, cx);
     }
 
@@ -967,6 +975,10 @@ impl ViewPane {
         self.access
             .as_ref()
             .is_some_and(|access| access.read(cx).menu_open())
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.read(cx).menu_open())
             || self
                 .interactions
                 .as_ref()
@@ -1090,6 +1102,8 @@ impl ViewPane {
             source: None,
             connections: None,
             access: None,
+            accounts: None,
+            usage_tab: accounts::Tab::Tokens,
             share: connection
                 .as_ref()
                 .filter(|_| view.kind == ViewKind::Reports)
@@ -1342,6 +1356,19 @@ impl ViewPane {
                     _ => {}
                 }));
             pane.find = Some(field);
+        }
+        if pane.view.kind == ViewKind::Usage {
+            let visible = pane.visible.clone();
+            let agents = pane.agents.clone();
+            let accounts =
+                cx.new(|cx| accounts::Pane::new(connection.clone(), visible, agents, cx));
+            pane._search.push(
+                cx.subscribe(&accounts, |pane, _, show: &accounts::ShowTab, cx| {
+                    pane.show_usage_tab(show.0, cx)
+                }),
+            );
+            pane.accounts = Some(accounts);
+            pane.usage_tab = accounts::Tab::Accounts;
         }
         // Core collects usage about once a minute, and a library gathers
         // many agents' previews and changes rarely; everything else is live.
@@ -1603,8 +1630,28 @@ impl ViewPane {
 
     /// Whether the pane draws its view source's read.
     fn feeds_drawn(&self) -> bool {
-        self.view.kind != ViewKind::Reports
-            || (self.shown == Shown::Records && !self.reports.waiting.linking)
+        match self.view.kind {
+            ViewKind::Reports => self.shown == Shown::Records && !self.reports.waiting.linking,
+            // Tokens are read only while their tab shows.
+            ViewKind::Usage => self.usage_tab == accounts::Tab::Tokens,
+            _ => true,
+        }
+    }
+
+    /// Show a tab of the Usage view.
+    pub(super) fn show_usage_tab(&mut self, tab: accounts::Tab, cx: &mut Context<Self>) {
+        if self.accounts.is_none() || self.usage_tab == tab {
+            return;
+        }
+        self.usage_tab = tab;
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| {
+                accounts.set_tab(tab, cx);
+                accounts.wake(cx);
+            });
+        }
+        self.pace();
+        cx.notify();
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -2387,6 +2434,14 @@ impl ViewPane {
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
+        // Escape closes an Accounts menu or a removal being confirmed first.
+        if key.key == "escape"
+            && !key.modifiers.modified()
+            && let Some(pane) = self.accounts.clone()
+            && pane.update(cx, |pane, cx| pane.escape(cx))
+        {
+            return true;
+        }
         if let Some(pane) = &self.connections
             && key.key == "tab"
             && !key.modifiers.modified()
@@ -2692,6 +2747,19 @@ impl ViewPane {
         }
         if let Some(access) = &self.access {
             return div().size_full().child(access.clone());
+        }
+        if let Some(accounts) = self
+            .accounts
+            .clone()
+            .filter(|_| self.usage_tab != accounts::Tab::Tokens)
+        {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(colors().surface)
+                .child(usage::toolbar(self, cx))
+                .child(div().flex_1().min_h_0().child(accounts));
         }
         if let Some(view) = self
             .interactions

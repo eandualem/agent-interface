@@ -814,6 +814,27 @@ impl Connection {
         self.account_write("POST", &path, Some(body), Some(request_id))
     }
 
+    /// Follow `account.changed` on the push stream until `cancel` is
+    /// stopped, calling `changed` with each change, or with `None` when
+    /// changes may have been missed (a stream opened again, or a resync), so
+    /// the snapshot is read again. A service without the stream is
+    /// `Unsupported`. Blocks its caller, an I/O worker of its own.
+    pub fn watch_accounts_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Option<Changed>),
+    ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=account.changed,resync",
+            cancel,
+            &mut |kind, data| match kind {
+                b"hello" | b"resync" => changed(None),
+                b"account.changed" => changed(serde_json::from_slice(data).ok()),
+                _ => {}
+            },
+        )
+    }
+
     fn account_write<T: serde::de::DeserializeOwned>(
         &self,
         method: &'static str,
