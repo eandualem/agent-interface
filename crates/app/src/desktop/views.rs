@@ -870,7 +870,7 @@ impl ViewPane {
             || self
                 .accounts
                 .as_ref()
-                .is_some_and(|accounts| accounts.read(cx).unfinished())
+                .is_some_and(|accounts| accounts.read(cx).unfinished(cx))
     }
 
     /// Read the shown section again now that the pane can be seen: plans,

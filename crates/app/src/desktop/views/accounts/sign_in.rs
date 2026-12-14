@@ -7,8 +7,8 @@
 //!
 //! A code the provider's page shows is brought back only where Core asks
 //! for one (`paste_into_app`): typed, or picked up from a clipboard change
-//! while this dialog's window is the active one, and sent only once the
-//! owner confirms it.
+//! since the step showed, the clipboard read only while this dialog's
+//! window is the active one, and sent only once the owner confirms it.
 use super::words;
 use crate::desktop::{
     components::{self as ui, Button},
@@ -288,10 +288,10 @@ impl Dialog {
         cx.notify();
     }
 
-    /// Usage was shown again: what the clipboard holds now is looked at
-    /// afresh, whatever was copied while it was hidden.
-    pub(super) fn shown(&mut self, cx: &mut Context<Self>) {
-        (self.clipboard, self.picked) = (None, None);
+    /// The accounts shown are behind Core: nothing new starts until the
+    /// next read says what holds.
+    pub(super) fn hold(&mut self, cx: &mut Context<Self>) {
+        self.held = true;
         cx.notify();
     }
 
@@ -452,13 +452,10 @@ impl Dialog {
             return false;
         }
         let id = action.id.clone();
+        // Read only while shown; the baseline outlives a browser covering
+        // the window, so a code copied there is offered on return.
         if self.visible.get() {
             self.pick_up(cx);
-        } else if self.clipboard.is_some() || self.picked.is_some() {
-            // Hidden, nothing copied meanwhile is taken: the clipboard is
-            // looked at afresh once it shows again.
-            (self.clipboard, self.picked) = (None, None);
-            cx.notify();
         }
         if self.reading || self.busy {
             return true;

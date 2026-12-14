@@ -386,6 +386,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     let since = harness.core.requests().len();
     let restart_editor = super::Change::Restart {
         agent: "editor".into(),
+        effective: Some("b".into()),
         selection: agent_interface_roster::profiles::runtime_accounts::Selection {
             registration_id: "r2".into(),
             runtime: "codex".into(),
@@ -505,7 +506,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             pane.failures,
             ["editor wasn't restarted: Its machine went offline."]
         );
-        assert!(pane.unfinished());
+        assert!(pane.unfinished(cx));
     });
     harness.finish();
 }

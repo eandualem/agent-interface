@@ -876,6 +876,7 @@ impl Pane {
             .filter(|_| super::restartable(snapshot, binding))
             .map(|next_account_id| Change::Restart {
                 agent: binding.agent.clone(),
+                effective: binding.effective_account_id.clone(),
                 selection: Selection {
                     registration_id: binding.registration_id.clone(),
                     runtime: binding.runtime.clone(),
@@ -884,7 +885,9 @@ impl Pane {
                 },
             });
         let restarting = self.restarts.contains_key(&key);
-        let moves = pending.then(|| {
+        // A restart held shows until its job ends, whatever the binding
+        // says meanwhile.
+        let moves = (pending || restarting).then(|| {
             ui::text(
                 div()
                     .flex()
@@ -894,7 +897,9 @@ impl Pane {
                     .text_color(c.attention_text),
                 &t.text.meta,
             )
-            .child(div().min_w_0().truncate().child(follows.words()))
+            .when(pending, |el| {
+                el.child(div().min_w_0().truncate().child(follows.words()))
+            })
             .when(self.narrow, |el| el.flex_col().items_start())
             .when(restarting, |el| {
                 el.child(

@@ -80,6 +80,8 @@ enum Change {
     Restart {
         agent: String,
         selection: Selection,
+        /// The account it runs on as shown, checked by the app alone.
+        effective: Option<String>,
     },
     /// Keep a login made in an agent's terminal as an account.
     Keep {
@@ -290,9 +292,6 @@ impl Pane {
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
-        }
-        if let Some((dialog, _)) = &self.sign_in {
-            dialog.update(cx, |dialog, cx| dialog.shown(cx));
         }
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
@@ -508,8 +507,14 @@ impl Pane {
     /// Whether a sign-in is open, a change is in flight, a restart is
     /// followed, or what Core answered is not yet seen: a profile switch
     /// must not drop the pane.
-    pub(in crate::desktop) fn unfinished(&self) -> bool {
-        self.sign_in.is_some()
+    pub(in crate::desktop) fn unfinished(&self, cx: &gpui::App) -> bool {
+        // A name typed for a login still offered.
+        let named = self.capture.as_ref().is_some_and(|(id, field, _, given)| {
+            field.read(cx).value() != given.as_str()
+                && self.offered().is_some_and(|offered| offered.id == *id)
+        });
+        named
+            || self.sign_in.is_some()
             || self.sending.is_some()
             || !self.restarts.is_empty()
             || self.showing.is_some()
@@ -746,7 +751,11 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart { agent, selection } => {
+                Change::Restart {
+                    agent,
+                    selection,
+                    effective,
+                } => {
                     // Core checks the selection, not whether the agent still
                     // waits to move: one another window restarted onto its
                     // account would be restarted again.
@@ -759,6 +768,7 @@ impl Pane {
                                     binding.registration_id == selection.registration_id
                                         && binding.runtime == selection.runtime
                                         && binding.mode == selection.mode
+                                        && binding.effective_account_id == effective
                                         && binding.pending_until_restart
                                         && binding.next_account_id.as_deref()
                                             == Some(selection.next_account_id.as_str())
@@ -913,6 +923,10 @@ impl Stream {
                                     pane.behind = 0;
                                 }
                                 pane.wanted = pane.wanted.max(change.revision);
+                                // Nothing new starts from the dialog either.
+                                if let Some((dialog, _)) = &pane.sign_in {
+                                    dialog.update(cx, |dialog, cx| dialog.hold(cx));
+                                }
                                 pane.read(cx);
                             }
                         }

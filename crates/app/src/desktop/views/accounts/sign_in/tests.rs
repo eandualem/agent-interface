@@ -130,20 +130,16 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
     beat(&mut harness);
     assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
 
-    // Nothing copied while Usage is hidden is taken, even once it shows
-    // again.
+    // A code copied while the browser covers Usage is not read then, but
+    // is offered once Usage shows again.
     let visible = harness.read(|_, cx| accounts.read(cx).visible.clone());
     visible.set(false);
     harness
         .visual
-        .write_to_clipboard(ClipboardItem::new_string("unrelated".into()));
-    beat(&mut harness);
-    visible.set(true);
+        .write_to_clipboard(ClipboardItem::new_string(" ABC-123 \n".into()));
     beat(&mut harness);
     assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
-    harness
-        .visual
-        .write_to_clipboard(ClipboardItem::new_string(" ABC-123 \n".into()));
+    visible.set(true);
     beat(&mut harness);
     harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some("ABC-123"));
     let since = harness.core.requests().len();
