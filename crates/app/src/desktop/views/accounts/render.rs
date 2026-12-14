@@ -17,6 +17,9 @@ impl Render for Pane {
         let c = colors();
         self.name_capture(window, cx);
         self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
+        if self.visible.get() {
+            self.unseen = false;
+        }
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
         // notified while the window draws gets no next frame of its own.
@@ -39,8 +42,14 @@ impl Render for Pane {
         )
         .absolute()
         .size_full();
-        // What a change came to stays in view when the read after it fails.
-        let strip = match (&self.notice, &self.error) {
+        // What a change came to stays in view when the read after it fails,
+        // and a refusal stays beside restarts that failed.
+        let notice = [self.notice.clone()]
+            .into_iter()
+            .flatten()
+            .chain(self.failures.iter().cloned())
+            .reduce(|a, b| format!("{a} {b}"));
+        let strip = match (&notice, &self.error) {
             (Some(notice), Some(error)) => {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
@@ -265,15 +274,20 @@ impl Pane {
 
     /// The login made in an agent's terminal, offered to keep as an
     /// account.
-    fn capture_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn capture_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (t, c) = (tokens(), colors());
         let capture = self.offered()?;
         let (_, field, _) = self.capture.as_ref()?;
         let can = self.writable() && !field.read(cx).value().trim().is_empty();
         let dismiss = capture.id.clone();
+        // At most half the tab, scrolling, so its buttons and the accounts
+        // stay in reach in a short panel.
         Some(
             div()
+                .id("capture-area")
                 .flex_shrink_0()
+                .max_h(relative(0.5))
+                .overflow_y_scroll()
                 .p(px(t.space.s8))
                 .border_b(px(t.size.hairline))
                 .border_color(ui::rule())

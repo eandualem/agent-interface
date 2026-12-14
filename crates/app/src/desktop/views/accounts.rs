@@ -168,6 +168,10 @@ pub(in crate::desktop) struct Pane {
     awaiting: Option<Awaiting>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
+    /// Why restarts Core took failed, beside any refusal.
+    failures: Vec<String>,
+    /// A refusal or failure not yet drawn while shown.
+    unseen: bool,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
     /// Logins dismissed, offered no more while a read still shows them.
@@ -231,6 +235,8 @@ impl Pane {
             sending: None,
             awaiting: None,
             notice: None,
+            failures: Vec::new(),
+            unseen: false,
             removing: None,
             restarts: HashMap::new(),
             sign_in: None,
@@ -354,17 +360,15 @@ impl Pane {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
                 pane.reading = false;
-                // Every restart that failed is named, not only the last.
-                let failed: Vec<String> = restarts
-                    .into_iter()
-                    .filter_map(|(key, agent, restarted)| {
-                        pane.follow_restart(key, &agent, restarted)
-                    })
-                    .collect();
-                if !failed.is_empty() {
-                    pane.notice = Some(failed.join(" "));
-                }
                 let behind = pane.apply(read);
+                // Against the bindings just read, so a name reused since is
+                // not taken for the agent's. Every failure is named.
+                for (key, agent, restarted) in restarts {
+                    if let Some(failed) = pane.follow_restart(key, &agent, restarted) {
+                        pane.failures.push(failed);
+                        pane.unseen = true;
+                    }
+                }
                 if let (Some((dialog, _)), Some(snapshot)) = (&pane.sign_in, &pane.snapshot) {
                     let writable = pane.writable();
                     dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
@@ -442,7 +446,8 @@ impl Pane {
     }
 
     /// Let go of a held restart once it ended; returns why one failed. One
-    /// that can't be read is held on.
+    /// that can't be read, or was read under a name the agent no longer
+    /// has, is held on.
     fn follow_restart(
         &mut self,
         key: (String, String),
@@ -462,6 +467,13 @@ impl Pane {
                 self.restarts.remove(&key);
                 Some(words::restart_failed(agent, result.reason.as_deref()))
             }
+            Ok(None)
+                if self
+                    .binding(&key.0, &key.1)
+                    .is_some_and(|binding| binding.agent != agent) =>
+            {
+                None
+            }
             Ok(_) => {
                 self.restarts.remove(&key);
                 None
@@ -469,12 +481,11 @@ impl Pane {
         }
     }
 
-    /// Whether a sign-in is open, or a restart is being asked for or
-    /// followed: a profile switch must not drop the pane.
+    /// Whether a sign-in is open, a change is in flight, a restart is
+    /// followed, or what Core answered is not yet seen: a profile switch
+    /// must not drop the pane.
     pub(in crate::desktop) fn unfinished(&self) -> bool {
-        self.sign_in.is_some()
-            || !self.restarts.is_empty()
-            || matches!(self.sending, Some(Change::Restart { .. }))
+        self.sign_in.is_some() || self.sending.is_some() || !self.restarts.is_empty() || self.unseen
     }
 
     /// Whether an account of some CLI can be signed in to from here.
@@ -660,6 +671,7 @@ impl Pane {
         let expected = self.drawn;
         self.sending = Some(change.clone());
         self.notice = None;
+        self.failures.clear();
         self.menu = None;
         self.removing = None;
         cx.notify();
@@ -745,7 +757,8 @@ impl Pane {
                         if let Failure::Refused(refusal) = &failure {
                             pane.floor = pane.floor.max(refusal.current_revision.unwrap_or(0));
                         }
-                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()))
+                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()));
+                        pane.unseen = true;
                     }
                 }
                 // After success, a refusal or an unknown outcome alike, the

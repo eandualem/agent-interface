@@ -254,17 +254,31 @@ impl Dialog {
 
     /// Take the accounts as the pane now reads them: a CLI that can no
     /// longer be signed in to, or a pane that can't send changes, starts
-    /// nothing new.
+    /// nothing new, and an untouched suggestion avoids names taken since.
     pub(super) fn sync(&mut self, snapshot: &Snapshot, writable: bool, cx: &mut Context<Self>) {
         let now = choices(snapshot);
         for choice in &mut self.choices {
-            choice.unavailable = now
-                .iter()
-                .find(|fresh| fresh.runtime == choice.runtime)
-                .map_or_else(
-                    || Some("Signing in from the app isn't available for it yet.".into()),
-                    |fresh| fresh.unavailable.clone(),
-                );
+            match now.iter().find(|fresh| fresh.runtime == choice.runtime) {
+                Some(fresh) => {
+                    choice.labels = fresh.labels.clone();
+                    choice.unavailable = fresh.unavailable.clone();
+                }
+                None => {
+                    choice.unavailable =
+                        Some("Signing in from the app isn't available for it yet.".into());
+                }
+            }
+        }
+        if self.stage == Stage::Choose
+            && let Some(runtime) = &self.runtime
+            && self.label.read(cx).value() == self.suggested
+        {
+            let suggested = suggestion(&self.choices, runtime);
+            if suggested != self.suggested {
+                self.suggested = suggested.clone();
+                self.label
+                    .update(cx, |field, cx| field.set_value(&suggested, cx));
+            }
         }
         self.held = !writable;
         cx.notify();
@@ -391,6 +405,7 @@ impl Dialog {
         if action.state != SignInState::Waiting
             || action.next_action == NextAction::None
             || !self.visible.get()
+            || self.lapsed()
         {
             return;
         }

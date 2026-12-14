@@ -453,14 +453,25 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
         ])),
     );
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    // A refusal shown stays beside it, and while hidden the failure keeps
+    // the pane through a profile switch until it is seen.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.visible.set(false);
+            pane.notice = Some("Refused.".into());
+            pane.read(cx)
+        })
+    });
     harness.wait_until(|_, cx| !accounts.read(cx).restarts.contains_key(&key));
-    assert_eq!(
-        harness
-            .read(|_, cx| accounts.read(cx).notice.clone())
-            .as_deref(),
-        Some("editor wasn't restarted: Its machine went offline.")
-    );
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.notice.as_deref(), Some("Refused."));
+        assert_eq!(
+            pane.failures,
+            ["editor wasn't restarted: Its machine went offline."]
+        );
+        assert!(pane.unfinished());
+    });
     harness.finish();
 }
 
