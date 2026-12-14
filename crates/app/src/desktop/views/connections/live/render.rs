@@ -81,6 +81,7 @@ impl Pane {
                 window.focus(&field.focus, cx);
             });
         }
+        self.connect_keys.set(matches!(&form, Form::Connect));
         self.live.form = Some(form);
         cx.notify();
     }
@@ -96,6 +97,10 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        if self.connect_keys.take() {
+            let focus = self.input.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        }
         let (t, c) = (tokens(), colors());
         let scroll = self.list_scroll("connect-panel-scroll", window, cx);
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);

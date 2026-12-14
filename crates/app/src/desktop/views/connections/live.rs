@@ -1757,6 +1757,45 @@ mod tests {
         }
 
         #[gpui::test]
+        fn connect_popover_opened_before_the_first_read_takes_the_keys(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            // As the panel's Connect a profile opens a new pane: the popover
+            // is asked for before the list it hangs from can draw.
+            let mut harness = BoundViewHarness::open_configured(
+                "conn-connect-keys",
+                View::of(ViewKind::Connections),
+                |core| {
+                    core.enable_peer_stream();
+                    core.route(
+                        "GET",
+                        "/api/peer-connections",
+                        FakeReply::ok(peer_overview()),
+                    );
+                    core.route(
+                        "GET",
+                        "/api/peer-connections/reviews",
+                        FakeReply::ok(peer_reviews()),
+                    );
+                },
+                |pane, window, cx| pane.open_connect(window, cx),
+                cx,
+            );
+            harness.wait_until(|pane, cx| {
+                pane.connections
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).live.snapshot.is_some())
+            });
+            harness.draw();
+            harness.update(|pane, window, cx| {
+                let conn = pane.connections.as_ref().unwrap().read(cx);
+                assert!(conn.connecting());
+                assert!(conn.input.read(cx).focus.is_focused(window));
+            });
+            harness.finish();
+        }
+
+        #[gpui::test]
         fn connect_popover_sends_the_name_typed_for_the_list(cx: &mut gpui::TestAppContext) {
             let reply = peer_actions()["invite"]["response"].clone();
             let target_id = "v1:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f";
