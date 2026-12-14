@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Quota, QuotaState, Snapshot, TransitionState,
+    Binding, BindingKind, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -46,7 +46,10 @@ fn the_low_card_names_the_next_account_and_its_threshold() {
     let snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
     let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
-    assert_eq!(policy.title, "Restart its agents on Work Max");
+    assert_eq!(
+        policy.title,
+        "Agents following the default restart on Work Max"
+    );
     assert!(
         policy
             .meta
@@ -96,6 +99,21 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut other_mode = writer.clone();
     other_mode.mode = "unsandboxed".into();
     assert_eq!(words::agent_share(&other_mode, &snapshot), None);
+    // Running on a login Core hasn't verified: never named by its next.
+    let mut unknown = writer.clone();
+    (unknown.binding, unknown.effective_account_id) = (BindingKind::Unknown, None);
+    let (now, follows) = words::agent_account(&unknown, &snapshot);
+    assert_eq!(
+        (now.as_str(), follows.words().as_str()),
+        ("Not known yet", "next: Personal")
+    );
+    // While Work Max covers, the default is still Personal.
+    let mut covered = snapshot.clone();
+    covered.runtimes[0].effective_default_account_id = Some("b".into());
+    assert_eq!(
+        words::default_note(&covered.runtimes[0], &covered),
+        "default: Personal · Work Max covering"
+    );
 }
 
 #[test]
@@ -115,6 +133,10 @@ fn a_limited_account_keeps_each_windows_reading_and_unknown_resets_say_nothing()
         ),
         ("Limited", None)
     );
+    // A reading stands while the account's state isn't known.
+    quota.state = QuotaState::Unknown;
+    quota.week_used_pct = Some(91.0);
+    assert_eq!(words::week_left(quota).text, "9% left");
     let unknown: Quota = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/quota-unknown.json"
     ))
@@ -135,10 +157,16 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
     snapshot.runtimes[0].items[1].covering_for = vec!["a".into()];
     assert_eq!(
         meta(&snapshot),
-        "Done today at 09:00. Its agents stay on Work Max until it resets."
+        "Done today at 09:00. Agents following the default stay on Work Max until it resets."
     );
-    snapshot.transitions[0].state = TransitionState::Partial;
-    assert!(meta(&snapshot).starts_with("Only some of its agents moved to Work Max"));
+    snapshot.transitions[0] = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/transition-partial.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        meta(&snapshot),
+        "Only some of its agents moved to Work Max. Not moved: helper."
+    );
 }
 
 #[test]
@@ -146,11 +174,21 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
     use agent_interface_roster::profiles::{Error, runtime_accounts::Failure};
     let unknown = "Whether that change was made isn't known yet.";
     for error in [Error::Unavailable, Error::Invalid, Error::Refused(502)] {
-        assert!(words::refusal(Failure::Connection(error)).starts_with(unknown));
+        assert!(words::refusal(Failure::Connection(error), None).starts_with(unknown));
     }
     assert_eq!(
-        words::refusal(Failure::Connection(Error::Refused(409))),
+        words::refusal(Failure::Connection(Error::Refused(409)), None),
         "Agent Interface Core didn't make that change."
+    );
+    // A removal refused while agents hold the account names them.
+    let in_use: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/error-account-in-use.json"
+    ))
+    .unwrap();
+    let refusal = serde_json::from_value(in_use["detail"].clone()).unwrap();
+    assert_eq!(
+        words::refusal(Failure::Refused(Box::new(refusal)), Some(&snapshot())),
+        "Move pinned agents before removal. Still used by: editor."
     );
 }
 

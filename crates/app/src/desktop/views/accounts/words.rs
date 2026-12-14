@@ -3,8 +3,8 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, Failure, Pool, Quota, QuotaState, Snapshot, TransitionState,
-        Trigger,
+        Account, Binding, BindingKind, Failure, Phase, Pool, Quota, QuotaState, Snapshot,
+        TransitionState, Trigger,
     },
 };
 use chrono::{DateTime, Utc};
@@ -73,8 +73,9 @@ fn left(state: QuotaState, left: Option<f64>) -> Left {
             fraction: Some((pct / 100.0) as f32),
             low: true,
         },
-        // Never 0%: an unknown figure is said to be unknown.
-        (_, None) | (QuotaState::Unknown, _) => Left {
+        // Never 0%: an unknown figure is said to be unknown. A reading
+        // stands even while the account's state is not known.
+        (_, None) => Left {
             text: "Not known yet".into(),
             fraction: None,
             low: false,
@@ -210,10 +211,14 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         };
     };
     let name = label(snapshot, target);
-    let restart = "A CLI session cannot change accounts, so it is a restart, not a resume.";
+    let restart = "A CLI session cannot change accounts, so it is a restart, not a resume. \
+                   Agents pinned to it stay.";
+    // Only the agents following the default move.
     let title = match policy.trigger_mode {
-        Some(Trigger::OnLimit) => format!("When it runs out, they restart on {name}"),
-        _ => format!("Restart its agents on {name}"),
+        Some(Trigger::OnLimit) => {
+            format!("When it runs out, agents following the default restart on {name}")
+        }
+        _ => format!("Agents following the default restart on {name}"),
     };
     // A move from it that went wrong says so; "Done" only while the target
     // covers for it now.
@@ -229,10 +234,21 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         .is_some_and(|to| to.covering_for.contains(&account.id));
     let meta = if let Some(move_) = troubled {
         let to = label(snapshot, &move_.to_account_id);
-        if move_.state == TransitionState::Partial {
-            format!("Only some of its agents moved to {to}. Check them on the Agents tab.")
+        let failed: Vec<&str> = move_
+            .agents
+            .iter()
+            .filter(|moved| moved.phase == Phase::Failed)
+            .map(|moved| moved.agent.as_str())
+            .collect();
+        let who = if failed.is_empty() {
+            String::new()
         } else {
-            format!("Its agents couldn't move to {to}. Check them on the Agents tab.")
+            format!(" Not moved: {}.", failed.join(", "))
+        };
+        if move_.state == TransitionState::Partial {
+            format!("Only some of its agents moved to {to}.{who}")
+        } else {
+            format!("Its agents couldn't move to {to}.{who}")
         }
     } else if let Some(at) = policy
         .last_fired_at
@@ -245,7 +261,7 @@ pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>)
         } else {
             format!("on {}", at.format("%a %-d %b at %H:%M"))
         };
-        format!("Done {when}. Its agents stay on {name} until it resets.")
+        format!("Done {when}. Agents following the default stay on {name} until it resets.")
     } else if let Some(covered) = account.covering_for.first() {
         format!(
             "Only once {} has reset. Until then they stop and wait for you.",
@@ -292,6 +308,9 @@ pub(super) enum Follows {
     NextStart(String),
     /// It runs on its machine's own login, outside Core's accounts.
     Host,
+    /// What it runs on now is not verified; the account named is the one
+    /// it starts on next.
+    Unverified(String),
 }
 
 impl Follows {
@@ -302,6 +321,7 @@ impl Follows {
             Self::Own => "its own".into(),
             Self::NextStart(next) => format!("{next} at next start"),
             Self::Host => "not managed".into(),
+            Self::Unverified(next) => format!("next: {next}"),
         }
     }
 }
@@ -320,15 +340,20 @@ pub(super) fn agent_account(binding: &Binding, snapshot: &Snapshot) -> (String, 
         _ => None,
     };
     let host = binding.binding == BindingKind::Host;
+    // Only a stopped agent is named by what it starts on next.
+    let unverified = !host && running.is_none() && binding.binding != BindingKind::Stopped;
     let (name, moves) = match running {
         Some(id) => (named(Some(id)), Some(id) != next),
         None if host => ("Host login".to_owned(), true),
+        None if unverified => ("Not known yet".to_owned(), true),
         None => (named(next), false),
     };
     let follows = if binding.pending_until_restart && moves {
         Follows::NextStart(named(next))
     } else if host {
         Follows::Host
+    } else if unverified {
+        Follows::Unverified(named(next))
     } else if binding.pinned_account_id.is_some() {
         Follows::Own
     } else if snapshot
@@ -357,15 +382,21 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
         .and_then(|share| share.share_pct)
 }
 
-/// The note beside a CLI's heading on the Agents tab: "default: Personal Max".
+/// The note beside a CLI's heading on the Agents tab: "default: Personal
+/// Max", and the account covering for it while one does.
 pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
-    match pool
-        .effective_default_account_id
-        .as_deref()
-        .or(pool.default_account_id.as_deref())
-    {
-        Some(id) => format!("default: {}", label(snapshot, id)),
-        None => "no default yet".into(),
+    let (default, effective) = (
+        pool.default_account_id.as_deref(),
+        pool.effective_default_account_id.as_deref(),
+    );
+    match (default, effective) {
+        (Some(default), Some(covering)) if covering != default => format!(
+            "default: {} · {} covering",
+            label(snapshot, default),
+            label(snapshot, covering)
+        ),
+        (Some(id), _) | (None, Some(id)) => format!("default: {}", label(snapshot, id)),
+        (None, None) => "no default yet".into(),
     }
 }
 
@@ -388,10 +419,26 @@ pub(super) fn failure(error: &Error) -> String {
     }
 }
 
-/// What the pane says for a change Core refused, or may not have made.
-pub(super) fn refusal(failure: Failure) -> String {
+/// What the pane says for a change Core refused, or may not have made;
+/// a refusal names the agents that still hold the account.
+pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
     match failure {
-        Failure::Refused(refused) => refused.message,
+        Failure::Refused(refused) => {
+            let holders: Vec<&str> = refused
+                .registration_ids
+                .iter()
+                .map(|id| {
+                    snapshot
+                        .and_then(|s| s.agents.iter().find(|b| b.registration_id == *id))
+                        .map_or(id.as_str(), |binding| binding.agent.as_str())
+                })
+                .collect();
+            if holders.is_empty() {
+                refused.message
+            } else {
+                format!("{} Still used by: {}.", refused.message, holders.join(", "))
+            }
+        }
         // No answer, an answer this version can't read, or a failure on
         // Core's side: the change may have been made.
         Failure::Connection(Error::Unavailable | Error::Invalid)

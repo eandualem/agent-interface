@@ -15,6 +15,28 @@ use gpui::{
 impl Render for Pane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        let entity = cx.entity().downgrade();
+        // A new width draws once more, in the layout it calls for: a view
+        // notified while the window draws gets no next frame of its own.
+        let tracker = gpui::canvas(
+            move |bounds, window, cx| {
+                let narrow = f32::from(bounds.size.width) < tokens().size.accounts_narrow;
+                let changed = entity
+                    .update(cx, |pane, _| {
+                        std::mem::replace(&mut pane.narrow, narrow) != narrow
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    let entity = entity.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let strip = self
             .error
             .as_ref()
@@ -26,11 +48,13 @@ impl Render for Pane {
             (Some(_), Tab::Agents) => self.agents_tab(cx),
         };
         div()
+            .relative()
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(c.surface)
+            .child(tracker)
             .children(
                 strip
                     .filter(|_| self.snapshot.is_some())
@@ -129,14 +153,22 @@ impl Pane {
         let Some(snapshot) = &self.snapshot else {
             return waiting(None);
         };
+        // Narrow, the list sits above the account, a third of the height.
         let mut list = div()
             .id("accounts-list")
-            .w(px(t.size.accounts_list))
             .flex_shrink_0()
-            .h_full()
             .p(px(t.space.s8))
-            .border_r(px(t.size.hairline))
             .border_color(ui::rule())
+            .when(!self.narrow, |el| {
+                el.w(px(t.size.accounts_list))
+                    .h_full()
+                    .border_r(px(t.size.hairline))
+            })
+            .when(self.narrow, |el| {
+                el.w_full()
+                    .max_h(relative(0.34))
+                    .border_b(px(t.size.hairline))
+            })
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
@@ -170,6 +202,7 @@ impl Pane {
             .flex_1()
             .min_h_0()
             .flex()
+            .when(self.narrow, |el| el.flex_col())
             .child(list)
             .child(detail)
             .into_any_element()
@@ -255,10 +288,11 @@ impl Pane {
         let writable = self.writable();
         let title = div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s10))
-            .h(px(t.size.view_toolbar))
+            .min_h(px(t.size.view_toolbar))
             .child(
                 ui::text(
                     div()
@@ -326,6 +360,7 @@ impl Pane {
         };
         let left = div()
             .flex()
+            .when(self.narrow, |el| el.flex_col())
             .gap(px(t.space.s10))
             .child(window(
                 "This session",
@@ -476,10 +511,11 @@ impl Pane {
 
     fn footer(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let local = self.machine().as_deref() == Some(snapshot.machine.as_str());
+        let local = self.machine() == snapshot.machine;
         let row = ui::text(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s14))
@@ -489,10 +525,16 @@ impl Pane {
         if self.removing.as_deref() == Some(account.id.as_str()) {
             let id = account.id.clone();
             return row
-                .child(div().flex_1().text_color(c.text).child(format!(
-                    "Remove {}? Its login is deleted from this machine.",
-                    account.label
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(t.size.accounts_starts))
+                        .text_color(c.text)
+                        .child(format!(
+                            "Remove {}? Its login is deleted from this machine.",
+                            account.label
+                        )),
+                )
                 .child(
                     ui::button("account-remove-cancel", "Cancel", Button::Quiet).on_click(
                         cx.listener(|pane, _, _, cx| {
@@ -603,11 +645,13 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let (name, follows) = words::agent_account(binding, snapshot);
         let key = (binding.registration_id.clone(), binding.runtime.clone());
-        let open = self.menu.as_ref() == Some(&key);
-        let pinnable = pool.capabilities.pin && self.writable();
+        let pinnable = self.pinnable(&binding.registration_id, &binding.runtime);
+        let open = pinnable && self.menu.as_ref() == Some(&key);
+        // A move at the next start gets its own line under the cell, so
+        // the account it moves to stays readable in a narrow panel.
+        let pending = matches!(follows, words::Follows::NextStart(_));
         let sub_color = match follows {
             words::Follows::Own => c.accent_text,
-            words::Follows::NextStart(_) => c.attention_text,
             _ => c.muted,
         };
         let cell = div()
@@ -629,15 +673,17 @@ impl Pane {
             .bg(c.panel)
             .child(ui::icon("user", t.size.icon - 2.0, c.muted))
             .child(
-                ui::text(div().flex_shrink_0().text_color(c.text), &t.text.status)
+                ui::text(div().min_w_0().text_color(c.text), &t.text.status)
                     .truncate()
                     .child(name),
             )
-            .child(
-                ui::text(div().min_w_0().text_color(sub_color), &t.text.meta)
-                    .truncate()
-                    .child(follows.words()),
-            )
+            .when(!pending, |el| {
+                el.child(
+                    ui::text(div().min_w_0().text_color(sub_color), &t.text.meta)
+                        .truncate()
+                        .child(follows.words()),
+                )
+            })
             .child(div().flex_1())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted));
         let cell = if pinnable {
@@ -661,23 +707,37 @@ impl Pane {
             agent: binding.agent.clone(),
             next_account_id: binding.next_account_id.clone(),
         };
-        let account = div()
-            .relative()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .child(cell)
-            .when(binding.pending_until_restart && self.writable(), |el| {
+        let moves = pending.then(|| {
+            ui::text(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .text_color(c.attention_text),
+                &t.text.meta,
+            )
+            .child(div().min_w_0().truncate().child(follows.words()))
+            .when(self.writable(), |el| {
                 el.child(
                     ui::link(div().id(SharedString::from(format!(
                         "agent-restart-{}",
                         binding.registration_id
                     ))))
+                    .flex_shrink_0()
                     .child("Restart now")
                     .on_click(cx.listener(move |pane, _, _, cx| pane.send(restart.clone(), cx))),
                 )
             })
+        });
+        let account = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(t.space.s2))
+            .child(cell)
+            .children(moves)
             .when(open, |el| {
                 el.child(self.pin_menu(binding, pool, snapshot, cx))
             });
@@ -716,7 +776,8 @@ impl Pane {
                     .child(share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round()))),
                 ),
         )
-        .h(px(t.size.slot_row))
+        .min_h(px(t.size.slot_row))
+        .py(px(t.space.s4))
     }
 
     /// The menu choosing an agent's account: follow the default, or always
@@ -735,6 +796,11 @@ impl Pane {
         let pin = |account: Option<String>| {
             let (registration_id, runtime) = key.clone();
             cx.listener(move |pane: &mut Pane, _, _, cx| {
+                if !pane.pinnable(&registration_id, &runtime) {
+                    pane.menu = None;
+                    cx.notify();
+                    return;
+                }
                 // Choosing what it already has changes nothing.
                 let now = pane
                     .binding(&registration_id, &runtime)

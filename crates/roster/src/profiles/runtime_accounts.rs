@@ -893,10 +893,16 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|_| Failure::Connection(Error::Invalid))
 }
 
-/// Core's refusal with its reason, or the status when it gave none.
+/// Core's refusal with its reason, or the status when it gave none. A
+/// server failure other than 503 (unsupported or unreachable, which Core
+/// explains) is only its status, whatever its body: the change may have
+/// been made.
 fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
+    }
+    if response.status >= 500 && response.status != 503 {
+        return Err(Error::Refused(response.status).into());
     }
     #[derive(Deserialize)]
     struct Body {

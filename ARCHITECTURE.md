@@ -3103,12 +3103,14 @@ the last snapshot it shows. Every change names the snapshot's
 and carries a fresh request ID so a retry is not applied twice.
 
 `desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
-for the local machine (`LiveAgents::local_machine_id`). It reads the
-snapshot every 10 seconds while shown and again on each `account.changed`
-event from `GET /api/stream`, which says only that the machine's accounts
-changed. A snapshot naming another machine is refused as invalid. A
+for the machine its connection is bound to (the identity's
+`installation_id`). It reads the snapshot every 10 seconds while shown and
+again on each `account.changed` event from `GET /api/stream`, which says
+only that the machine's accounts changed. The stream's thread runs only
+while Usage is shown: a closed Usage view stays kept but stops it. A snapshot naming another machine is refused as invalid. A
 refusal is shown as Core's own message, and a change whose outcome is
-unknown (no answer, an unreadable answer, or a 5xx) says so and shows what
+unknown (no answer, an unreadable answer, or a 5xx other than Core's
+explained 503) says so and shows what
 Core holds now. After a change Core made, the controls wait until a
 snapshot shows its revision. Restart now uses the existing agent restart,
 which names the agent alone, so the view first reads the snapshot again
@@ -3117,7 +3119,8 @@ still wait for a restart. The view has no
 token or cost table: Usage is accounts and agents only. An agent's card
 still shows that agent's own token usage from `GET /api/usage`.
 
-The status row's Usage dot reads the same snapshot every 30 seconds, with
+The status row's Usage dot reads the same snapshot, for the same bound
+machine, every 30 seconds, with
 the row's other counts, and shows Core's `attention_count` for the whole
 machine; opening Usage does not clear it.
 

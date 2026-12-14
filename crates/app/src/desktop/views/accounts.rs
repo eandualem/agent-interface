@@ -79,7 +79,6 @@ enum Change {
 pub(in crate::desktop) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
-    agents: crate::desktop::agent_status::LiveAgents,
     /// The snapshot last read; kept, with actions held, when a read fails.
     snapshot: Option<Snapshot>,
     /// Why the last read failed.
@@ -103,6 +102,8 @@ pub(in crate::desktop) struct Pane {
     notice: Option<String>,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
+    /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
+    narrow: bool,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
@@ -130,13 +131,11 @@ impl Pane {
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
-        agents: crate::desktop::agent_status::LiveAgents,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pane = Self {
             connection,
             visible,
-            agents,
             snapshot: None,
             error: None,
             reading: false,
@@ -150,10 +149,10 @@ impl Pane {
             awaiting: None,
             notice: None,
             removing: None,
+            narrow: false,
             _poll: None,
             _stream: None,
         };
-        pane._stream = Some(Stream::start(pane.connection.clone(), cx));
         // Read once the caller has set the window's real visibility.
         pane._poll = Some(cx.spawn(async move |this, cx| {
             let _ = this.update(cx, |pane, cx| {
@@ -164,9 +163,10 @@ impl Pane {
         pane
     }
 
-    /// The machine whose accounts are shown: the one the app runs on.
-    fn machine(&self) -> Option<String> {
-        self.agents.local_machine_id()
+    /// The machine whose accounts are shown: the one the connection is
+    /// bound to.
+    fn machine(&self) -> String {
+        self.connection.identity().installation_id.clone()
     }
 
     /// Whether one of its menus is open.
@@ -185,10 +185,14 @@ impl Pane {
         }
     }
 
-    /// Read again when shown, and keep reading while it is.
+    /// Read again when shown, and keep reading, and following the stream,
+    /// while it is.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if !self.visible.get() {
             return;
+        }
+        if self._stream.is_none() {
+            self._stream = Some(Stream::start(self.connection.clone(), cx));
         }
         self.read(cx);
         if self._poll.is_none() {
@@ -198,6 +202,7 @@ impl Pane {
                     let keep = this.update(cx, |pane, cx| {
                         if !pane.visible.get() {
                             pane._poll = None;
+                            pane._stream = None;
                             return false;
                         }
                         pane.read(cx);
@@ -226,11 +231,7 @@ impl Pane {
             self.again = true;
             return;
         }
-        let Some(machine) = self.machine() else {
-            self.error = Some("This machine isn't known to Agent Interface Core yet.".into());
-            cx.notify();
-            return;
-        };
+        let machine = self.machine();
         self.reading = true;
         let connection = self.connection.clone();
         let read = cx
@@ -264,6 +265,13 @@ impl Pane {
                 if !older {
                     self.snapshot = Some(snapshot);
                     self.keep_selection();
+                    // A menu for an agent that is gone, or can't be pinned
+                    // now, closes.
+                    if let Some((registration_id, runtime)) = &self.menu
+                        && !self.pinnable(registration_id, runtime)
+                    {
+                        self.menu = None;
+                    }
                 }
                 if let (Some(written), Some(shown)) = (self.awaiting, &self.snapshot)
                     && (shown.revision >= written.revision
@@ -330,7 +338,8 @@ impl Pane {
         if !self.writable() {
             return;
         }
-        let (Some(machine), Some(snapshot)) = (self.machine(), self.snapshot.as_ref()) else {
+        let machine = self.machine();
+        let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
         let expected = snapshot.config_revision;
@@ -379,7 +388,12 @@ impl Pane {
                 } => {
                     // The restart names the agent alone: it goes ahead only
                     // while Core still has the agent and the account shown.
-                    let now = connection.runtime_accounts(&machine, None)?;
+                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
+                        return Err(refused(
+                            "That agent couldn't be checked with Agent Interface Core, so it \
+                             wasn't restarted. Try again.",
+                        ));
+                    };
                     let same = now.agents.iter().any(|binding| {
                         binding.registration_id == registration_id
                             && binding.runtime == runtime
@@ -388,10 +402,7 @@ impl Pane {
                             && binding.pending_until_restart
                     });
                     if !same {
-                        return Err(Failure::Refused(Box::new(Refusal {
-                            message: "That agent changed; check it and try again.".into(),
-                            ..Default::default()
-                        })));
+                        return Err(refused("That agent changed; check it and try again."));
                     }
                     // A fresh start: a CLI session can't move to another
                     // account, so its conversation is not resumed.
@@ -410,7 +421,9 @@ impl Pane {
                         }
                         pane.awaiting = written;
                     }
-                    Err(failure) => pane.notice = Some(words::refusal(failure)),
+                    Err(failure) => {
+                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()))
+                    }
                 }
                 // After success, a refusal or an unknown outcome alike, the
                 // snapshot says what holds now.
@@ -426,18 +439,34 @@ impl Pane {
             binding.registration_id == registration_id && binding.runtime == runtime
         })
     }
+
+    /// Whether the agent's account can be chosen now: it is shown, its CLI
+    /// can pin, and a change can be sent.
+    fn pinnable(&self, registration_id: &str, runtime: &str) -> bool {
+        self.writable()
+            && self.binding(registration_id, runtime).is_some()
+            && self.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
+            })
+    }
+}
+
+/// A refusal of the app's own, in its words.
+fn refused(message: impl Into<String>) -> Failure {
+    Failure::Refused(Box::new(Refusal {
+        message: message.into(),
+        ..Default::default()
+    }))
 }
 
 /// A restart's outcome as a change's.
 fn restarted(outcome: agent_interface_roster::lifecycle::ActionOutcome) -> Result<(), Failure> {
     use agent_interface_roster::lifecycle::ActionOutcome;
     match outcome {
-        ActionOutcome::Refused(message) => Err(Failure::Refused(Box::new(
-            agent_interface_roster::profiles::runtime_accounts::Refusal {
-                message,
-                ..Default::default()
-            },
-        ))),
+        ActionOutcome::Refused(message) => Err(refused(message)),
         ActionOutcome::Unknown => Err(Failure::Connection(Error::Unavailable)),
         _ => Ok(()),
     }
@@ -477,7 +506,7 @@ impl Stream {
                     }
                     match change {
                         Some(change) => {
-                            let ours = pane.machine().is_some_and(|m| m == change.machine);
+                            let ours = pane.machine() == change.machine;
                             let shown = pane.snapshot.as_ref().map_or(0, |s| s.revision);
                             if ours && change.revision > shown {
                                 pane.wanted = pane.wanted.max(change.revision);

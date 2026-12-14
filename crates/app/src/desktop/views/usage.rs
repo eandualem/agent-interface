@@ -23,10 +23,16 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             .on_click(cx.listener(move |pane, _, _, cx| pane.show_usage_tab(tab, cx))),
         );
     }
+    // The line gives way first, so the tabs stay whole in a narrow panel.
     ui::quick_header("Usage")
-        .child(pane.usage_tab.line())
-        .child(div().flex_1())
-        .child(tabs)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(pane.usage_tab.line()),
+        )
+        .child(div().flex_shrink_0().child(tabs))
 }
 
 fn rank(coverage: &str) -> u8 {

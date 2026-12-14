@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use super::{
-    Beside, Browser, agent_status, components as ui,
+    Beside, Browser, components as ui,
     design::{self, colors, tokens},
     new_pane::NewPaneEvent,
     notes, peer_inbox,
@@ -34,10 +34,6 @@ use super::{
 
 /// How often the status row reads what it counts.
 const COUNTS_EVERY: Duration = Duration::from_secs(30);
-
-/// How soon the status row looks again for the machine whose accounts it
-/// marks, before the roster has said which it is.
-const UNKNOWN_MACHINE_EVERY: Duration = Duration::from_secs(1);
 
 /// A view the status row opens over the panes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -349,11 +345,7 @@ impl Drop for Counts {
 }
 
 impl Counts {
-    fn start(
-        connection: &Connection,
-        agents: Option<agent_status::LiveAgents>,
-        cx: &mut Context<Browser>,
-    ) -> Option<Self> {
+    fn start(connection: &Connection, cx: &mut Context<Browser>) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
         let source = |request| {
             let wake = wake.clone();
@@ -384,7 +376,6 @@ impl Counts {
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
-            agents,
             accounts.clone(),
             accounts_active.clone(),
             accounts_woken,
@@ -410,32 +401,23 @@ impl Counts {
     /// machine's, so the snapshot is read for every CLI.
     fn read_accounts(
         connection: Connection,
-        agents: Option<agent_status::LiveAgents>,
         count: Rc<Cell<u32>>,
         active: Rc<Cell<bool>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
         cx.spawn(async move |browser, cx| {
-            let mut every = COUNTS_EVERY;
             loop {
-                let timer = cx.background_executor().timer(every);
+                let timer = cx.background_executor().timer(COUNTS_EVERY);
                 if let futures::future::Either::Right((None, _)) =
                     futures::future::select(timer, woken.next()).await
                 {
                     return;
                 }
-                every = COUNTS_EVERY;
                 if !active.get() {
                     continue;
                 }
-                // The machine is known once the roster's first read lands:
-                // look again soon rather than in half a minute.
-                let machine = agents.as_ref().and_then(|agents| agents.local_machine_id());
-                let Some(machine) = machine else {
-                    every = UNKNOWN_MACHINE_EVERY;
-                    continue;
-                };
+                let machine = connection.identity().installation_id.clone();
                 let connection = connection.clone();
                 let read = cx
                     .background_executor()
@@ -816,9 +798,7 @@ impl Browser {
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
-            let agents = self.active_agents().cloned();
-            self.quick.counts =
-                connection.and_then(|connection| Counts::start(connection, agents, cx));
+            self.quick.counts = connection.and_then(|connection| Counts::start(connection, cx));
         }
         if let Some(counts) = &self.quick.counts {
             counts.set_active(!self.window_hidden);
