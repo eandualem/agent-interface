@@ -241,6 +241,14 @@ impl Browsing {
         })
     }
 
+    /// Stop offering changes from the shown detail of the browser `id`, which
+    /// may be gone or made again under its ID, until it is read again.
+    pub fn forget_detail(&mut self, id: &str) {
+        if self.detail.as_ref().is_some_and(|d| d.browser.id == id) {
+            self.detail_fresh = false;
+        }
+    }
+
     /// Keep a detail that was read, unless another browser is shown by now.
     /// Says whether it changed what is shown.
     pub fn read(&mut self, detail: Option<Detail>) -> bool {

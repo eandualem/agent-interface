@@ -565,7 +565,9 @@ impl Pane {
         row.child(self.with_menu(
             menu,
             add_line(SharedString::from(pick.add_key()), label),
-            fresh && !candidates.is_empty(),
+            // Core takes the added names as the agents they name when the
+            // change arrives, so only from a fresh read of the agents.
+            fresh && model.overview_fresh && !candidates.is_empty(),
             |cx| {
                 candidates
                     .into_iter()

@@ -656,7 +656,7 @@ impl Connection {
         let response =
             self.send_change_within("DELETE", &browser_path(id, "/hold")?, None, ONE_ORDER)?;
         // A service before the answer replied 204 with no body.
-        if response.body.trim_ascii().is_empty() {
+        if response.status == 204 {
             return Ok(true);
         }
         let released: serde_json::Value =

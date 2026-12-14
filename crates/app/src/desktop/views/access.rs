@@ -2535,6 +2535,7 @@ impl BrowserStream {
                                     None => {
                                         model.remove_browser(&id);
                                         pane.sites_forgotten += 1;
+                                        pane.browsing.forget_detail(&id);
                                     }
                                 }
                             }
@@ -2566,6 +2567,11 @@ impl BrowserStream {
                                 model.sites.clear();
                             }
                             pane.sites_forgotten += 1;
+                            if let Some(id) =
+                                pane.browsing.detail.as_ref().map(|d| d.browser.id.clone())
+                            {
+                                pane.browsing.forget_detail(&id);
+                            }
                         }
                     }
                     pane.newest_due = true;
