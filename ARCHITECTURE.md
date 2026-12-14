@@ -2783,9 +2783,10 @@ list means unknown and an empty one means no page. The agents panel draws
 one row per page, named by its title, else its host, else its address; with
 the list unknown it draws one row as before, and with no page one
 `Browser` row. Pages are read only for the clean browsers whose rows the
-panel lists: at once for one not read yet, then every two seconds, one read
-at a time, keeping the last list when a read fails and dropping browsers no
-longer listed. Clicking a page's row watches that page strictly: the stream
+panel lists: at once for one not read yet, then every two seconds, each
+browser on its own and one read at a time for it, keeping the last list when
+a read fails and dropping browsers no longer listed, with any read of them
+still under way. Clicking a page's row watches that page strictly: the stream
 never falls back to another page, on the first attach or on reconnecting,
 and when the browser no longer lists it the view says the page was closed.
 Every pane showing an agent's clean browser shows the same page: a page

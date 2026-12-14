@@ -694,8 +694,12 @@ struct Browser {
     /// holds for each: none while the service does not list them.
     browser_pages:
         HashMap<String, Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>>,
-    /// Set while the pages are read, so reads never overlap.
-    pages_reading: bool,
+    /// The browsers whose pages are being read, by key, each with the number
+    /// of its read: one read at a time for each, and a read whose browser
+    /// stopped being listed meanwhile is dropped.
+    pages_reading: HashMap<String, u64>,
+    /// How many page reads were started.
+    pages_asked: u64,
     /// How many times each agent's clean browser was asked to open, so only
     /// the latest answer opens it.
     clean_asks: HashMap<String, u64>,

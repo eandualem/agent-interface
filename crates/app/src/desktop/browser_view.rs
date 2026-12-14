@@ -1851,12 +1851,15 @@ impl super::Browser {
                     .collect()
             })
             .unwrap_or_default();
-        // Pages no row lists are not kept, so a browser opened anew is read
-        // anew.
+        // Pages no row lists are not kept, nor is a read of them under way,
+        // so a browser opened anew is read anew.
         self.browser_pages.retain(|key, _| keys.contains(key));
-        let unread = keys.iter().any(|key| !self.browser_pages.contains_key(key));
+        self.pages_reading.retain(|key, _| keys.contains(key));
+        let unread = keys.iter().any(|key| {
+            !self.browser_pages.contains_key(key) && !self.pages_reading.contains_key(key)
+        });
         self.page_rows = listed;
-        if unread && !self.pages_reading {
+        if unread {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |browser, cx| browser.read_browser_pages(cx));
             })
@@ -1865,9 +1868,9 @@ impl super::Browser {
     }
 
     /// Read the pages of the clean browsers whose rows are listed, from the
-    /// active workspace's profile, one read at a time. What cannot be read
-    /// keeps what was read before, or is unknown, and is read again on the
-    /// next turn.
+    /// active workspace's profile, each on its own and one read at a time
+    /// for each. What cannot be read keeps what was read before, or is
+    /// unknown, and is read again on the next turn.
     fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
         // A hidden window draws no rows: they are read once it shows.
         if self.window_hidden {
@@ -1877,9 +1880,7 @@ impl super::Browser {
             // No row lists them, as while the agents panel is hidden: what was
             // read may be another browser's once it shows again.
             self.browser_pages.clear();
-            return;
-        }
-        if self.pages_reading {
+            self.pages_reading.clear();
             return;
         }
         let Some(space) = self
@@ -1894,48 +1895,42 @@ impl super::Browser {
         else {
             return;
         };
-        let connection = connection.clone();
         let profile = connection.identity().profile_id.clone();
-        let agents = self.page_rows.clone();
-        self.pages_reading = true;
-        cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_executor()
-                .spawn(async move {
-                    agents
-                        .into_iter()
-                        .map(|agent| {
-                            let read = connection.agent_browser(&agent);
-                            (agent, read)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |browser, cx| {
-                browser.pages_reading = false;
-                let mut changed = false;
-                // A row no longer listed keeps nothing read for it.
-                for (agent, read) in read
-                    .into_iter()
-                    .filter(|(agent, _)| browser.page_rows.contains(agent))
-                {
-                    let key = clean_key(&profile, &agent);
+        for agent in self.page_rows.clone() {
+            let key = clean_key(&profile, &agent);
+            if self.pages_reading.contains_key(&key) {
+                continue;
+            }
+            self.pages_asked += 1;
+            let asked = self.pages_asked;
+            self.pages_reading.insert(key.clone(), asked);
+            let connection = connection.clone();
+            cx.spawn(async move |this, cx| {
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { connection.agent_browser(&agent) })
+                    .await;
+                let _ = this.update(cx, |browser, cx| {
+                    // Its row went, or a newer read took its place.
+                    if browser.pages_reading.get(&key) != Some(&asked) {
+                        return;
+                    }
+                    browser.pages_reading.remove(&key);
                     let pages = match read {
                         Ok(read) => read.pages.filter(|_| read.open),
                         Err(error) => {
                             tracing::debug!(event = "clean_browser_pages_failed", ?error);
                             browser.browser_pages.entry(key).or_insert(None);
-                            continue;
+                            return;
                         }
                     };
-                    changed |= browser.browser_pages.insert(key, pages.clone()) != Some(pages);
-                }
-                if changed {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+                    if browser.browser_pages.insert(key, pages.clone()) != Some(pages) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Show `agent`'s browser in the empty pane `pane`, as its chooser asked.
