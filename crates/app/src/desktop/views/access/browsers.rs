@@ -892,6 +892,21 @@ impl Pane {
         if self.sending.is_some() {
             return;
         }
+        // Core resolves the chosen agents by name when Done arrives, so
+        // only names checked against a fresh read of who they are now.
+        let stale = !alone
+            && !self.model.as_ref().is_some_and(|m| m.overview_fresh)
+            && self
+                .browsing
+                .done
+                .get(&sign_in.id)
+                .is_some_and(|d| !d.agents.is_empty());
+        if stale {
+            self.browsing.done_for(&sign_in.browser, &sign_in.id).error =
+                Some("Waiting for a fresh read of the agents. Try again in a moment.".into());
+            cx.notify();
+            return;
+        }
         let all_now = self.site_allows_all(&sign_in.host);
         let is_default = self
             .browsing

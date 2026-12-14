@@ -716,7 +716,7 @@ impl Pane {
             return;
         }
         self.reading = true;
-        let writes = self.writes;
+        let (writes, forgotten) = (self.writes, self.sites_forgotten);
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
@@ -760,9 +760,10 @@ impl Pane {
                 };
                 let before = small(pane);
                 let mut changed = false;
-                if pane.writes != writes {
-                    // Read before a change's reply was applied: the read that
-                    // follows the change shows the newer state.
+                if pane.writes != writes || pane.sites_forgotten != forgotten {
+                    // Read before a change's reply was applied, or before
+                    // sites were forgotten that this read may bring back: the
+                    // read that follows shows the newer state.
                     pane.again = true;
                 } else if pane.model.is_none() {
                     match overview {
@@ -943,6 +944,8 @@ impl Pane {
                     let sites = connection
                         .browser(&id)
                         .ok()
+                        // Another browser's sites, under this ID, are not read.
+                        .filter(|d| d.browser.id == id)
                         .map(|d| (d.sites_revision, d.sites));
                     (id, sites)
                 })

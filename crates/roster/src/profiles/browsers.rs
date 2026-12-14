@@ -651,21 +651,20 @@ impl Connection {
     /// False when its machine has not confirmed that their Chrome stopped:
     /// Core answers `pending` and keeps trying, and an answer this version
     /// can't read is never taken for confirmation. A service before that
-    /// answer says nothing either way. Runs on an I/O worker.
+    /// answer replies with no body, which is taken as before. Runs on an I/O worker.
     pub fn take_back_browser(&self, id: &str) -> Result<bool, Failure> {
         let response =
             self.send_change_within("DELETE", &browser_path(id, "/hold")?, None, ONE_ORDER)?;
+        // A service before the answer replied 204 with no body.
         if response.body.trim_ascii().is_empty() {
             return Ok(true);
         }
-        let Ok(serde_json::Value::Object(released)) = serde_json::from_slice(&response.body) else {
-            return Ok(false);
-        };
-        Ok(match released.get("revocation") {
-            None => true,
-            Some(serde_json::Value::String(r)) => r == "confirmed" || r == "not_held",
-            Some(_) => false,
-        })
+        let released: serde_json::Value =
+            serde_json::from_slice(&response.body).unwrap_or_default();
+        Ok(matches!(
+            released.get("revocation").and_then(|r| r.as_str()),
+            Some("confirmed" | "not_held")
+        ))
     }
 
     /// Set who may use the browser `id` on the site `host`, as a change to

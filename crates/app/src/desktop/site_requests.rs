@@ -146,7 +146,9 @@ impl SiteRequests {
                         .open
                         .iter()
                         .any(|r| r.state == RequestState::SigningIn);
-                    if !browser_only || signing_in {
+                    // A read under way may bring a sign-in whose browser
+                    // just changed, so it is read again after.
+                    if !browser_only || signing_in || requests.reading {
                         requests.refresh(cx);
                     }
                 });

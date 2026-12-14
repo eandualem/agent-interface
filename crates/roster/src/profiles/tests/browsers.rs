@@ -117,11 +117,12 @@ fn taking_back_counts_only_a_readable_answer_as_confirmed() {
         (200, json!({"revocation": "unknown"})),
         (200, Value::Null),
         (200, json!({})),
+        (204, Value::Null),
     ]);
-    assert!(!c.take_back_browser("youtube").unwrap());
-    assert!(!c.take_back_browser("youtube").unwrap());
-    assert!(!c.take_back_browser("youtube").unwrap());
-    // A Core before the answer says nothing either way.
+    for _ in 0..4 {
+        assert!(!c.take_back_browser("youtube").unwrap());
+    }
+    // A Core before the answer replied 204 with no body.
     assert!(c.take_back_browser("youtube").unwrap());
 }
 

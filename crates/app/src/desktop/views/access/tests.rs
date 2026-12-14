@@ -2987,6 +2987,26 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
         })
         .unwrap();
 
+    // Core resolves the chosen agents by name, so Done waits for a fresh
+    // read of who they are: nothing is sent and the choice stays.
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.model.as_mut().unwrap().overview_fresh = false;
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+            assert!(pane.sending.is_none());
+            let done = &pane.browsing.done[sign_in];
+            assert_eq!(done.agents, ["worker"]);
+            assert!(done.error.as_deref().unwrap().contains("fresh read"));
+            pane.model.as_mut().unwrap().overview_fresh = true;
+            pane.browsing.done_for(DEFAULT_ID, sign_in).agents.clear();
+        })
+        .unwrap();
+
     // Done refused: the card stays with Core's message, and the agent
     // chosen is sent besides the requester.
     let complete = format!("/api/browser-sign-ins/{sign_in}/complete");
