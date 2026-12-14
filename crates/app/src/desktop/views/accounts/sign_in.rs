@@ -414,6 +414,12 @@ impl Dialog {
         {
             return;
         }
+        // A page whose code comes back opens on its own only once the
+        // clipboard's contents before it are known, so the code copied
+        // there is told apart from them.
+        if !again && self.wants_code() && self.clipboard.is_none() {
+            return;
+        }
         if again || self.opened.as_ref() != Some(&url) {
             cx.open_url(&url);
             self.opened = Some(url);
@@ -453,9 +459,11 @@ impl Dialog {
         }
         let id = action.id.clone();
         // Read only while shown; the baseline outlives a browser covering
-        // the window, so a code copied there is offered on return.
+        // the window, so a code copied there is offered on return. A page
+        // held for its baseline opens once it is taken.
         if self.visible.get() {
             self.pick_up(cx);
+            self.open_page(false, cx);
         }
         if self.reading || self.busy {
             return true;
@@ -1021,7 +1029,14 @@ impl Dialog {
                         .flex_col()
                         .gap(px(t.space.s6))
                         .child(line("Picked up from the clipboard. Send it to sign in?"))
-                        .child(ui::mono(code.clone()).text_color(c.text))
+                        // All of it, wrapped: every character shown is sent.
+                        .child(
+                            div()
+                                .id("sign-in-picked")
+                                .font_family(tokens().font.mono.clone())
+                                .text_color(c.text)
+                                .child(code.clone()),
+                        )
                         .child(
                             buttons()
                                 .child(

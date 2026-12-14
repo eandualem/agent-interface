@@ -497,7 +497,12 @@ impl Pane {
             {
                 None
             }
-            Ok(_) => {
+            // Pushed out of the history read: how it ended isn't known.
+            Ok(None) => {
+                self.restarts.remove(&key);
+                Some(words::restart_lost(agent))
+            }
+            Ok(Some(_)) => {
                 self.restarts.remove(&key);
                 None
             }

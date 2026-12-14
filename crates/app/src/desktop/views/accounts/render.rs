@@ -303,7 +303,9 @@ impl Pane {
                 .border_color(ui::rule())
                 .child(
                     div()
-                        .id("capture-card")
+                        // Keyed by the login, so a press on one offer
+                        // never lands on the next.
+                        .id(SharedString::from(format!("capture-card-{}", capture.id)))
                         .max_w(px(t.size.list_dialog))
                         .flex()
                         .flex_col()

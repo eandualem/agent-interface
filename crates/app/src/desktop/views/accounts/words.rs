@@ -520,6 +520,12 @@ pub(super) fn restart_untracked(agent: &str) -> String {
     format!("Whether {agent} restarted can't be read yet.")
 }
 
+/// What the pane says when a restart Core took is no longer in its
+/// history: it ended, but how isn't known.
+pub(super) fn restart_lost(agent: &str) -> String {
+    format!("How {agent}'s restart ended can't be read; check the agent.")
+}
+
 /// Why Restart now did nothing: the agent no longer waits to move as shown.
 pub(super) const RESTART_CHANGED: &str =
     "That agent changed or already moved; check it and try again.";
