@@ -78,7 +78,7 @@ pub(super) struct Dialog {
     /// The CLI chosen.
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
-    scoped: bool,
+    pub(super) scoped: bool,
     label: Entity<NameField>,
     /// The suggestion the name field was given, replaced while untouched.
     suggested: String,

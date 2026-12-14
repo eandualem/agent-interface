@@ -685,3 +685,76 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness.drive_until_request(since, "DELETE", &dismiss);
     harness.finish();
 }
+
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-usage-pin-add";
+    let path = format!("/api/runtime-accounts?machine={machine}");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let mut harness = BoundViewHarness::open(
+        "usage-pin-add",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &path, FakeReply::ok(&fixture)),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable())
+    });
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let open_menu = |harness: &mut BoundViewHarness| {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.menu = Some(("r1".into(), "codex".into()));
+                cx.notify();
+            })
+        });
+        harness.draw();
+    };
+
+    open_menu(&mut harness);
+    let add = harness
+        .visual
+        .debug_bounds("pin-add-account")
+        .expect("Add a Codex account… in the menu");
+    harness
+        .visual
+        .simulate_click(add.center(), gpui::Modifiers::none());
+    harness.draw();
+    let (menu, runtime) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        let runtime = pane.sign_in.as_ref().map(|(dialog, _)| {
+            let dialog = dialog.read(cx);
+            (dialog.runtime.clone(), dialog.scoped)
+        });
+        (pane.menu.clone(), runtime)
+    });
+    assert_eq!(menu, None);
+    // Opened for the agent's CLI alone, not the list of every CLI.
+    assert_eq!(runtime, Some((Some("codex".to_owned()), true)));
+
+    // Where Core can't sign in to this CLI, the menu offers only pins.
+    harness.update(|_, _, cx| accounts.update(cx, |pane, _| pane.sign_in = None));
+    let mut refused = fixture.clone();
+    refused["runtimes"][0]["capabilities"]["sign_in"] = false.into();
+    refused["revision"] = 105.into();
+    harness.core.route("GET", &path, FakeReply::ok(&refused));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 105);
+    open_menu(&mut harness);
+    assert!(harness.visual.debug_bounds("pin-add-account").is_none());
+    harness.finish();
+}

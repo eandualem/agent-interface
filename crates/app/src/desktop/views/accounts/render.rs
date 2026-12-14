@@ -1032,16 +1032,35 @@ impl Pane {
         ];
         for account in &pool.items {
             let left = words::week_left(&account.quota);
+            let left = ui::key_hint(left.text).when(left.low, |el| el.text_color(c.attention_text));
             items.push(
                 ui::menu_item(
                     SharedString::from(format!("pin-{}", account.id)),
                     check(pinned == Some(account.id.as_str())),
                     format!("Always {}", account.label),
-                    Some(left.text),
+                    None,
                 )
+                .child(left)
                 .on_click(pin(Some(account.id.clone()))),
             );
         }
+        // Signing in is offered only where Core can do it for this CLI.
+        let add = pool.capabilities.sign_in.then(|| {
+            let runtime = pool.runtime.clone();
+            let label = words::runtime_label(&pool.runtime);
+            ui::menu_item(
+                "pin-add-account",
+                Some(ui::icon("plus", t.size.icon, c.muted)),
+                format!("Add {} {label} account…", words::article(label)),
+                None,
+            )
+            .debug_selector(|| "pin-add-account".into())
+            .on_click(cx.listener(move |pane: &mut Pane, _, window, cx| {
+                pane.menu = None;
+                cx.notify();
+                pane.add_account(Some(runtime.clone()), window, cx)
+            }))
+        });
         let close = key.clone();
         // Kept inside the window: the last agent's row sits near its foot.
         gpui::deferred(
@@ -1068,7 +1087,9 @@ impl Pane {
                                     "{} ACCOUNT",
                                     words::runtime_label(&pool.runtime).to_uppercase()
                                 )))
-                                .children(items),
+                                .children(items)
+                                .when(add.is_some(), |el| el.child(ui::menu_rule()))
+                                .children(add),
                         ),
                 ),
         )
