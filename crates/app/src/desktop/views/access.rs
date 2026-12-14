@@ -13,7 +13,10 @@ use agent_interface_roster::{
             Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
             RevocationStatus, Role, RoleDefaults, ScopeKind,
         },
-        browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
+        browsers::{
+            self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
+            SignInTo, Site,
+        },
         github_identity::{AgentGitHub, Mode as GitHubMode},
     },
 };
@@ -38,9 +41,14 @@ mod tests;
 /// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
 
-/// What one read of the pane returns: the agents, the browsers and the
-/// shown browser's detail.
-type Read = (Result<Overview, Error>, Option<Browsers>, Option<Detail>);
+/// What one read of the pane returns: the agents, the browsers, the shown
+/// browser's detail and the agents' site requests.
+type Read = (
+    Result<Overview, Error>,
+    Option<Browsers>,
+    Option<Detail>,
+    Option<Vec<Request>>,
+);
 
 /// Which of the pane's two views is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +70,11 @@ enum Menu {
     BrowserGiver,
     /// The agents a new browser's sheet can offer besides its chips.
     BrowserAnother,
+    /// The agents that can be let use a browser's site, by its place in
+    /// the browser's sites.
+    SiteAgent(usize),
+    /// The agents a sign-in's Done can let use its site.
+    SignInAgent,
     /// The machines a new secret can be stored on.
     SecretMachine,
     /// The secrets other agents hold, which can be granted to this one.
@@ -118,6 +131,16 @@ enum BrowserChange {
     Policies(String, Policies, Option<u64>),
     TakeBack(String),
     Delete(String),
+    /// Open a browser's Chrome for the owner to sign in to a site.
+    SignIn(SignInTo),
+    /// Done: approve the sign-in's site, by the sign-in's ID.
+    Complete(String, Complete),
+    /// Cancel the sign-in, by its ID.
+    CancelSignIn(String),
+    /// Who may use one of its sites, as a change to the sites' revision.
+    Site(String, Site, Option<u64>),
+    /// Decline an agent's site request, by its ID.
+    Decline(String),
 }
 
 /// What Core returned for a change.
@@ -134,6 +157,8 @@ enum Applied {
     /// A browser taken back or deleted, by its ID and whether it was
     /// deleted.
     Released(String, bool),
+    /// A change whose reply carries nothing: what it changed is read again.
+    Settled,
 }
 
 /// A line at the top of the pane about the last change: a warning Core
@@ -275,11 +300,13 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
+    /// The address of a site to add to a browser.
+    site_field: Entity<NameField>,
     /// The GitHub view, read while it is shown.
     github: Entity<github::GitHub>,
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
-    _fields: [Subscription; 4],
+    _fields: [Subscription; 5],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -464,6 +491,7 @@ impl Pane {
         let add_field = cx.new(|cx| NameField::bare("", window, cx));
         let name_field = cx.new(|cx| NameField::bare("", window, cx));
         let opens_field = cx.new(|cx| NameField::bare("", window, cx));
+        let site_field = cx.new(|cx| NameField::bare("", window, cx));
         let changed =
             cx.subscribe_in(
                 &query,
@@ -535,6 +563,21 @@ impl Pane {
                 },
             )
         };
+        // Enter in a browser's new site signs in to it; Escape closes it.
+        let sited = cx.subscribe_in(
+            &site_field,
+            window,
+            |pane, _, event: &NameEvent, window, cx| match event {
+                NameEvent::Save => pane.add_site(cx),
+                NameEvent::Cancel => pane.close_add_site(window, cx),
+                NameEvent::Changed(_) => {
+                    if let Some((_, error)) = &mut pane.browsing.adding_site {
+                        *error = None;
+                    }
+                    cx.notify();
+                }
+            },
+        );
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
@@ -584,10 +627,11 @@ impl Pane {
             reading_newest: false,
             name_field,
             opens_field,
+            site_field,
             github,
             _poll: None,
             _stream: stream,
-            _fields: [changed, added, named, opened],
+            _fields: [changed, added, named, opened, sited],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -672,10 +716,12 @@ impl Pane {
             // The poll never checks a browser: a check closes a sign-in
             // window first, so only the person's Save or check does that.
             let detail = shown.and_then(|id| connection.browser(&id).ok());
-            (overview, browsers, detail)
+            // As for the browsers: a failed read keeps the requests shown.
+            let requests = connection.browser_requests(None).ok();
+            (overview, browsers, detail, requests)
         });
         cx.spawn(async move |this, cx| {
-            let (overview, browsers, detail): Read = read.await;
+            let (overview, browsers, detail, requests): Read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading = false;
                 // The poll reads every few seconds and most reads change
@@ -709,6 +755,7 @@ impl Pane {
                             } else {
                                 model.browsers_read = false;
                             }
+                            model.requests = requests;
                             if detail.is_some() {
                                 changed |= pane.browsing.read(detail);
                             } else if requested_detail {
@@ -749,6 +796,9 @@ impl Pane {
                             changed |= replace(&mut model.browsers_read, complete);
                         } else {
                             changed |= replace(&mut model.browsers_read, false);
+                        }
+                        if requests.is_some() {
+                            changed |= replace(&mut model.requests, requests);
                         }
                     }
                     for name in &replaced {
@@ -1089,6 +1139,21 @@ impl Pane {
                     BrowserChange::Delete(id) => connection
                         .delete_browser(&id)
                         .map(|()| Applied::Released(id, true)),
+                    BrowserChange::SignIn(to) => connection
+                        .sign_in_browser(&to)
+                        .map(|detail| Applied::Browser(Box::new(detail))),
+                    BrowserChange::Complete(id, complete) => connection
+                        .complete_sign_in(&id, &complete)
+                        .map(|detail| Applied::Browser(Box::new(detail))),
+                    BrowserChange::CancelSignIn(id) => {
+                        connection.cancel_sign_in(&id).map(|()| Applied::Settled)
+                    }
+                    BrowserChange::Site(id, site, revision) => connection
+                        .set_browser_site(&id, &site, revision)
+                        .map(|detail| Applied::Browser(Box::new(detail))),
+                    BrowserChange::Decline(id) => connection
+                        .decline_browser_request(&id)
+                        .map(|()| Applied::Settled),
                 },
             }
         });
@@ -1476,6 +1541,37 @@ impl Pane {
                         pane.released(&id, deleted, pending_draft, cx);
                         None
                     }
+                    Ok(Applied::Settled) => {
+                        if key == "access-browser-cancel-sign-in" {
+                            pane.browsing.done = None;
+                        }
+                        None
+                    }
+                    // Done refused, such as a sign-in Core can't confirm
+                    // yet: its card stays, saying why.
+                    Err(failure)
+                        if key == "access-browser-done" && pane.browsing.done.is_some() =>
+                    {
+                        if let Some(done) = &mut pane.browsing.done {
+                            done.error = Some(refusal(failure));
+                        }
+                        None
+                    }
+                    Err(failure)
+                        if key == "access-browser-add-site"
+                            && pane.browsing.adding_site.is_some() =>
+                    {
+                        if let Some((_, error)) = &mut pane.browsing.adding_site {
+                            *error = Some(refusal(failure));
+                        }
+                        None
+                    }
+                    // Changed elsewhere since: no site is changed again
+                    // before the read that follows shows them as they are.
+                    Err(Failure::StaleSites) => {
+                        pane.browsing.detail_fresh = false;
+                        Some(Err(Failure::StaleSites))
+                    }
                     // Changed elsewhere since: shown as they are now, and
                     // the person decides again.
                     Err(Failure::StalePolicies(current)) => {
@@ -1774,6 +1870,7 @@ impl Pane {
             &self.add_field,
             &self.name_field,
             &self.opens_field,
+            &self.site_field,
         ]
         .into_iter()
         .chain(secret.map(|form| &form.name))
@@ -2046,7 +2143,7 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
             }
             None
         }
-        Ok(Applied::Browser(_) | Applied::Released(..)) => None,
+        Ok(Applied::Browser(_) | Applied::Released(..) | Applied::Settled) => None,
     };
     warning.map(|text| Notice {
         text,
@@ -2245,10 +2342,11 @@ impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
 impl gpui::EventEmitter<super::KeysBack> for Pane {}
 
 impl BrowserStream {
-    /// Follow `browser.changed` and `agent.access` on an I/O worker of its
-    /// own while the pane lives: a browser's change replaces it in the list,
-    /// or drops a deleted one, and the pane reads again, which reads the
-    /// shown browser anew; an agent's newer record is read and applied.
+    /// Follow `browser.changed`, `browser.request.changed` and
+    /// `agent.access` on an I/O worker of its own while the pane lives: a
+    /// browser's change replaces it in the list, or drops a deleted one, and
+    /// the pane reads again, which reads the shown browser and the requests
+    /// anew; an agent's newer record is read and applied.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let live = agent_interface_roster::StreamCancel::new();
         let (sender, mut changes) = futures::channel::mpsc::unbounded();
@@ -2296,8 +2394,8 @@ impl BrowserStream {
                             }
                             return;
                         }
-                        // Read with the requests view, which follows them.
-                        served::Change::Requests { .. } => return,
+                        // Read again with the list.
+                        served::Change::Requests { .. } => {}
                         // Events may have been missed: the chosen agent's
                         // record is read again with the list.
                         served::Change::Read => {

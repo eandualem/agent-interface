@@ -9,7 +9,7 @@ use agent_interface_roster::{
             Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
             Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
-        browsers::{Browser, Browsers, Session},
+        browsers::{Browser, Browsers, Request, Session},
         github_identity::AgentGitHub,
     },
 };
@@ -29,6 +29,9 @@ pub(super) struct Model {
     /// Each browser's newest session, by its ID, read while an agent's
     /// detail shows the browsers; a browser never used has none.
     pub newest: std::collections::HashMap<String, Session>,
+    /// The agents' site requests as last read, oldest first; none before
+    /// the first read, or from a Core that keeps none.
+    pub requests: Option<Vec<Request>>,
 }
 
 /// The agent list's groups, in the board's order.

@@ -1,0 +1,581 @@
+//! The signed-in browser's parts: the agents' site requests, the owner's
+//! sign-in with Done and Cancel, who may use each site, and the agents
+//! waiting to hold it.
+
+use super::render::{add_line, agent_chip, agent_name, card_frame, item, note_line, part};
+use super::*;
+use agent_interface_roster::profiles::browsers::{SignInState, Waiter};
+
+impl Pane {
+    /// The agents' requests for sites the owner has still to answer, each
+    /// with Sign in and Decline; none while there are none.
+    pub(super) fn requests_card(
+        &self,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (t, c) = (tokens(), colors());
+        let requests: Vec<&Request> = open_requests(model.requests.as_deref()?).collect();
+        if requests.is_empty() {
+            return None;
+        }
+        let now = chrono::Local::now().fixed_offset();
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        let mut lines = div().flex().flex_col();
+        for request in requests {
+            let asks = if request.reauth {
+                format!("Sign in again to {}", request.host)
+            } else {
+                format!("asks to use {}", request.host)
+            };
+            let at = model::time(&request.created_at, &now)
+                .map(|at| format!(" · {}", at.format("%H:%M")))
+                .unwrap_or_default();
+            let decline_key = format!("access-request-decline-{}", request.id);
+            let mut line = item()
+                .child(ui::agent_mark(&request.agent, t.space.s20))
+                .child(agent_name(&request.agent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(format!("{asks}{at}")),
+                )
+                .when(!self.on_this_machine(Some(&request.machine)), |el| {
+                    el.children(
+                        model::machine_label(Some(request.machine.as_str()), None, None)
+                            .map(ui::machine_chip),
+                    )
+                });
+            line = match request.state {
+                RequestState::SigningIn => line.child(meta("You are signing in".into())),
+                _ => {
+                    let (sign, decline) = (request.id.clone(), request.id.clone());
+                    line.child(
+                        self.busy(
+                            "access-browser-sign-in",
+                            small(ui::button(
+                                SharedString::from(format!("access-request-sign-in-{sign}")),
+                                "Sign in",
+                                Button::Primary,
+                            ))
+                            .on_click(
+                                cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
+                            ),
+                        ),
+                    )
+                    .child(self.busy(
+                        &decline_key,
+                        ui::text_action(decline_key.clone(), "Decline").on_click(
+                            cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
+                        ),
+                    ))
+                }
+            };
+            lines = lines.child(line);
+            if !request.reason.trim().is_empty() {
+                lines = lines.child(
+                    meta(format!("“{}”", request.reason.trim()))
+                        .pl(px(t.space.s20 + t.space.s10))
+                        .pb(px(t.space.s6)),
+                );
+            }
+        }
+        Some(
+            card_frame("access-browser-requests")
+                .border_color(c.attention_text)
+                .child(part(
+                    "REQUESTS",
+                    Some("agents asking you to sign in"),
+                    lines,
+                )),
+        )
+    }
+
+    /// The owner's sign-in in the browser's own Chrome window, with Done,
+    /// who gets its site, and Cancel; none while there is none.
+    pub(super) fn sign_in_card(
+        &self,
+        detail: &Detail,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (t, c) = (tokens(), colors());
+        let sign_in = detail.sign_in.as_ref()?;
+        let request = sign_in.request_id.as_deref().and_then(|id| {
+            model
+                .requests
+                .as_deref()?
+                .iter()
+                .find(|request| request.id == id)
+        });
+        let reauth = request.is_some_and(|request| request.reauth);
+        let done = self
+            .browsing
+            .done
+            .as_ref()
+            .filter(|done| done.sign_in == sign_in.id);
+        let title = match sign_in.state {
+            SignInState::WindowClosed => format!("The sign-in window for {} closed", sign_in.host),
+            _ => format!("Signing in to {}…", sign_in.host),
+        };
+        let body = match sign_in.state {
+            SignInState::WindowClosed => {
+                "If you signed in before closing it, press Done. Otherwise press Cancel."
+            }
+            _ => {
+                "Sign in in the Chrome window that opened, then press Done. No agent uses this \
+                 browser meanwhile."
+            }
+        };
+        let who = match request {
+            Some(request) if reauth => format!(
+                "This renews the sign-in {} uses. Nobody new may use {}.",
+                request.agent, sign_in.host
+            ),
+            Some(request) => format!("Done lets {} use {}.", request.agent, sign_in.host),
+            None => format!("Done adds {}. Choose who may use it.", sign_in.host),
+        };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s8))
+            .px(px(t.space.s16))
+            .py(px(t.space.s12))
+            .border_t(px(t.size.hairline))
+            .border_color(c.line)
+            .bg(c.accent_soft)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .when(sign_in.state == SignInState::SigningIn, |el| {
+                        el.child(ui::sending_spinner(SharedString::from(format!(
+                            "access-sign-in-{}",
+                            sign_in.id
+                        ))))
+                    })
+                    .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title)),
+            )
+            .child(meta(body.into()))
+            .child(ui::text(div().text_color(c.text), &t.text.row).child(who));
+        if !reauth {
+            let requester = request.map(|request| request.agent.as_str());
+            let chosen = done.map(|d| d.agents.as_slice()).unwrap_or_default();
+            let allow_all = done.is_some_and(|d| d.allow_all);
+            card = card.child(self.agent_picks(
+                Pick::Done(sign_in.id.clone()),
+                chosen,
+                requester,
+                &detail.browser,
+                model,
+                cx,
+            ));
+            if detail.browser.is_default {
+                let id = sign_in.id.clone();
+                card = card.child(all_agents_line(
+                    &detail.browser,
+                    &sign_in.host,
+                    ui::switch("access-sign-in-all-agents", allow_all).on_click(cx.listener(
+                        move |pane, _, _, cx| {
+                            let done = pane.browsing.done_for(&id);
+                            done.allow_all = !done.allow_all;
+                            done.error = None;
+                            cx.notify();
+                        },
+                    )),
+                ));
+            }
+        }
+        if let Some(error) = done.and_then(|done| done.error.clone()) {
+            card = card.child(super::super::inline_error(error));
+        }
+        let (done_sign_in, cancel) = (sign_in.clone(), sign_in.id.clone());
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(div().flex_1())
+                .child(
+                    self.busy(
+                        "access-browser-cancel-sign-in",
+                        small(ui::button(
+                            "access-browser-cancel-sign-in",
+                            "Cancel",
+                            Button::Secondary,
+                        ))
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.cancel_sign_in(&cancel, cx)),
+                        ),
+                    ),
+                )
+                .child(self.busy(
+                    "access-browser-done",
+                    small(ui::button("access-browser-done", "Done", Button::Primary)).on_click(
+                        cx.listener(move |pane, _, _, cx| pane.complete(&done_sign_in, reauth, cx)),
+                    ),
+                )),
+        );
+        Some(card)
+    }
+
+    /// Who may use the browser on each site the owner approved, and adding
+    /// one; none from a Core that keeps no sites.
+    pub(super) fn sites_part(
+        &self,
+        detail: &Detail,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (t, c) = (tokens(), colors());
+        detail.sites_revision?;
+        let browser = &detail.browser;
+        let fresh = self.browsing.detail_fresh;
+        let mut lines = div().flex().flex_col().gap(px(t.space.s4));
+        for (at, site) in detail.sites.iter().enumerate() {
+            let id = browser.id.clone();
+            let removed = Site {
+                agents: Vec::new(),
+                allow_all_agents: false,
+                ..site.clone()
+            };
+            let nobody = site.agents.is_empty() && !site.allow_all_agents;
+            let remove = (!nobody && fresh).then(|| {
+                self.busy(
+                    "access-browser-site",
+                    ui::text_action(format!("access-site-remove-{at}"), "Remove access")
+                        .text_color(c.attention_text)
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.set_site(&id, removed.clone(), cx)
+                        })),
+                )
+            });
+            lines = lines.child(
+                item()
+                    .child(ui::icon("globe", t.size.icon, c.muted))
+                    .child(
+                        ui::text(ui::mono(site.host.clone()), &t.text.status)
+                            .text_color(c.text)
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
+                    .when(nobody, |el| el.child(meta("no agent may use it".into())))
+                    .children(remove),
+            );
+            lines = lines.child(
+                div()
+                    .pl(px(t.space.s20 + t.space.s10))
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s4))
+                    .child(self.agent_picks(Pick::Site(at), &site.agents, None, browser, model, cx))
+                    .when(browser.is_default, |el| {
+                        let id = browser.id.clone();
+                        let toggled = Site {
+                            allow_all_agents: !site.allow_all_agents,
+                            ..site.clone()
+                        };
+                        let switch = ui::switch(
+                            SharedString::from(format!("access-site-all-{at}")),
+                            site.allow_all_agents,
+                        );
+                        let switch = if fresh {
+                            self.busy("access-browser-site", switch)
+                                .on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.set_site(&id, toggled.clone(), cx)
+                                }))
+                        } else {
+                            switch.cursor_default().opacity(c.pane_dim)
+                        };
+                        el.child(all_agents_line(browser, &site.host, switch))
+                    }),
+            );
+        }
+        if detail.sites.is_empty() {
+            lines = lines.child(item().child("No site added yet."));
+        }
+        lines = lines.child(self.add_site_line(browser, cx));
+        Some(part(
+            "SITES",
+            Some(if fresh {
+                "who may use it as you, site by site"
+            } else {
+                "waiting for a fresh read"
+            }),
+            lines,
+        ))
+    }
+
+    /// "Add a site", or while it is open the address to sign in to.
+    fn add_site_line(&self, browser: &Browser, cx: &mut Context<Self>) -> Div {
+        let t = tokens();
+        let id = browser.id.clone();
+        let open = self
+            .browsing
+            .adding_site
+            .as_ref()
+            .filter(|(adding, _)| *adding == browser.id);
+        let Some((_, error)) = open else {
+            return div().child(add_line("access-browser-add-site", "Add a site").on_click(
+                cx.listener(move |pane, _, window, cx| pane.open_add_site(&id, window, cx)),
+            ));
+        };
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .py(px(t.space.s4))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::field_frame(false)
+                            .flex_1()
+                            .h(px(t.size.chip + t.space.s4))
+                            .child(hinted(&self.site_field, "https://site.com/sign-in", cx)),
+                    )
+                    .child(
+                        ui::text_action("access-browser-add-site-close", "Cancel").on_click(
+                            cx.listener(|pane, _, window, cx| pane.close_add_site(window, cx)),
+                        ),
+                    )
+                    .child(
+                        self.busy(
+                            "access-browser-add-site",
+                            small(ui::button(
+                                "access-browser-add-site-go",
+                                "Sign in",
+                                Button::Primary,
+                            ))
+                            .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx))),
+                        ),
+                    ),
+            )
+            .child(meta(
+                "Chrome opens at this address for you to sign in. Done adds its site.".into(),
+            ))
+            .children(error.clone().map(super::super::inline_error))
+    }
+
+    /// The agents chosen for a site, or for a sign-in's Done, each with ×,
+    /// and a menu of the browser's machine's agents to add another;
+    /// `requester`, which gets it anyway, is named first and fixed.
+    fn agent_picks(
+        &self,
+        pick: Pick,
+        chosen: &[String],
+        requester: Option<&str>,
+        browser: &Browser,
+        model: &model::Model,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = tokens();
+        let fresh = matches!(pick, Pick::Done(_)) || self.browsing.detail_fresh;
+        let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
+        if let Some(requester) = requester {
+            row = row.child(agent_chip(
+                SharedString::from(format!("access-pick-asked-{requester}")),
+                requester,
+                true,
+            ));
+        }
+        let key = pick.key();
+        for agent in chosen.iter().filter(|a| Some(a.as_str()) != requester) {
+            let chip = agent_chip(SharedString::from(format!("{key}-{agent}")), agent, true);
+            row = row.child(if fresh {
+                let (pick, agent) = (pick.clone(), agent.clone());
+                self.busy("access-browser-site", chip).on_click(
+                    cx.listener(move |pane, _, _, cx| pane.pick(&pick, &agent, false, cx)),
+                )
+            } else {
+                chip.cursor_default()
+            });
+        }
+        let candidates: Vec<String> = model
+            .overview
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent
+                    .machine
+                    .as_ref()
+                    .is_none_or(|machine| machine.id == browser.machine)
+                    && !chosen.contains(&agent.name)
+                    && Some(agent.name.as_str()) != requester
+            })
+            .map(|agent| agent.name.clone())
+            .collect();
+        let menu = match &pick {
+            Pick::Site(at) => Menu::SiteAgent(*at),
+            Pick::Done(_) => Menu::SignInAgent,
+        };
+        let label = if chosen.is_empty() && requester.is_none() {
+            "Let an agent use it"
+        } else {
+            "Another agent"
+        };
+        row.child(self.with_menu(
+            menu,
+            add_line(pick.add_key(), label),
+            fresh && !candidates.is_empty(),
+            |cx| {
+                candidates
+                    .into_iter()
+                    .map(|name| {
+                        let pick = pick.clone();
+                        ui::menu_item(
+                            SharedString::from(format!("{key}-add-{name}")),
+                            None,
+                            name.clone(),
+                            None,
+                        )
+                        .font_family(t.font.mono.clone())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            pane.pick(&pick, &name, true, cx);
+                        }))
+                    })
+                    .collect()
+            },
+            cx,
+        ))
+    }
+
+    /// Add `agent` to, or take it out of, what `pick` chooses for.
+    fn pick(&mut self, pick: &Pick, agent: &str, on: bool, cx: &mut Context<Self>) {
+        let with = |agents: &[String]| {
+            let mut agents: Vec<String> = agents.iter().filter(|a| *a != agent).cloned().collect();
+            if on {
+                agents.push(agent.to_owned());
+            }
+            agents
+        };
+        match pick {
+            Pick::Done(id) => {
+                let done = self.browsing.done_for(id);
+                done.agents = with(&done.agents);
+                done.error = None;
+                cx.notify();
+            }
+            Pick::Site(at) => {
+                let Some(detail) = &self.browsing.detail else {
+                    return;
+                };
+                let Some(site) = detail.sites.get(*at) else {
+                    return;
+                };
+                let site = Site {
+                    agents: with(&site.agents),
+                    ..site.clone()
+                };
+                let id = detail.browser.id.clone();
+                self.set_site(&id, site, cx);
+            }
+        }
+    }
+
+    /// The agents waiting to hold it, first to last, and when an idle one
+    /// lets it go; none while nobody waits.
+    pub(super) fn waiting_part(&self, detail: &Detail, now: &DateTime<FixedOffset>) -> Option<Div> {
+        let t = tokens();
+        if detail.waiters.is_empty() {
+            return None;
+        }
+        let mut lines = div().flex().flex_col();
+        for (at, Waiter { agent, since }) in detail.waiters.iter().enumerate() {
+            let since = model::time(since, now)
+                .map(|at| format!("waiting since {}", at.format("%H:%M")))
+                .unwrap_or_default();
+            lines = lines.child(
+                item()
+                    .child(meta(format!("{}.", at + 1)).w(px(t.space.s20)))
+                    .child(ui::agent_mark(agent, t.space.s20))
+                    .child(agent_name(agent))
+                    .child(meta(since).flex_1().min_w_0()),
+            );
+        }
+        if let Some(note) = idle_note(detail, now) {
+            lines = lines.child(note_line(note));
+        }
+        Some(part("WAITING", Some("next to hold it, in turn"), lines))
+    }
+}
+
+/// What an agent's chosen agents are for: one of the browser's sites, by
+/// its place, or the Done of a sign-in, by its ID.
+#[derive(Clone)]
+enum Pick {
+    Site(usize),
+    Done(String),
+}
+
+impl Pick {
+    fn key(&self) -> String {
+        match self {
+            Self::Site(at) => format!("access-site-agent-{at}"),
+            Self::Done(_) => "access-sign-in-agent".into(),
+        }
+    }
+
+    fn add_key(&self) -> &'static str {
+        match self {
+            Self::Site(_) => "access-site-agent-add",
+            Self::Done(_) => "access-sign-in-agent-add",
+        }
+    }
+}
+
+/// "All agents" on the default browser, with what turning it on means.
+fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div {
+    let (t, c) = (tokens(), colors());
+    let machine = browser.machine_name.as_deref().unwrap_or("this machine");
+    item()
+        .h(px(t.size.browser_band))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2 + 1.0))
+                .child(div().text_color(c.text).child("All agents"))
+                .child(
+                    meta(format!(
+                        "Every agent on {machine}, also ones added later, may act as you on {host}."
+                    ))
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                ),
+        )
+        .child(switch)
+}
+
+/// When the holder lets it go if idle, or how long an idle holder keeps it.
+fn idle_note(detail: &Detail, now: &DateTime<FixedOffset>) -> Option<String> {
+    let at = detail
+        .holder
+        .as_ref()
+        .and_then(|holder| holder.idle_release_at.as_deref())
+        .and_then(|at| model::time(at, now));
+    match (at, detail.idle_timeout_seconds) {
+        (Some(at), _) => Some(format!(
+            "If its holder stays idle, the next agent gets it at {}.",
+            at.format("%H:%M")
+        )),
+        (None, Some(seconds)) => Some(format!(
+            "An agent idle for {} min lets it go to the next.",
+            seconds.div_ceil(60)
+        )),
+        (None, None) => None,
+    }
+}

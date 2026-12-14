@@ -20,6 +20,7 @@ impl Pane {
             .pt(px(t.space.s16))
             .pb(px(t.space.s20))
             .child(self.browsers_title(model, cx))
+            .children(self.requests_card(model, cx))
             .children(
                 self.browsing
                     .new
@@ -132,7 +133,10 @@ impl Pane {
             Some(detail) => {
                 let now = chrono::Local::now().fixed_offset();
                 card = card
+                    .children(self.sign_in_card(detail, model, cx))
+                    .children(self.waiting_part(detail, &now))
                     .child(self.signed_in_to(detail, &now, cx))
+                    .children(self.sites_part(detail, model, cx))
                     .child(self.who_may_use(detail, model, cx))
                     .child(self.who_may_give(detail, model, cx))
                     .child(self.limits(detail, cx))
@@ -214,6 +218,9 @@ impl Pane {
                                 ui::text(div().text_color(c.text), &t.text.row_selected)
                                     .child(browser.name.clone()),
                             )
+                            .when(browser.is_default, |el| {
+                                el.child(ui::tag("Default", ui::Tone::Tag))
+                            })
                             .when(!self.on_this_machine(Some(&browser.machine)), |el| {
                                 el.children(
                                     model::machine_label(
@@ -257,8 +264,12 @@ impl Pane {
                 let since = model::time(&holder.since, &now)
                     .map(|at| format!(" · since {}", at.format("%H:%M")))
                     .unwrap_or_default();
+                let waiting = match browser.waiting {
+                    Some(n) if n > 0 => format!(" · {n} waiting"),
+                    _ => String::new(),
+                };
                 let tabs = format!(
-                    " · {} tab{}",
+                    " · {} tab{}{waiting}",
                     holder.tabs,
                     if holder.tabs == 1 { "" } else { "s" }
                 );
@@ -307,7 +318,11 @@ impl Pane {
                     ))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
                 }));
-                if holder.agent.is_some() {
+                if holder.agent.is_some()
+                    && self.browsing.taking_back.as_deref() == Some(browser.id.as_str())
+                {
+                    head = head.child("Taking it back…");
+                } else if holder.agent.is_some() {
                     let id = id.clone();
                     head = head.child(
                         self.busy(
@@ -331,7 +346,7 @@ impl Pane {
                 }
             }
             None => {
-                let (label, warn) = state_label(browser);
+                let (label, warn) = state_label(browser, detail);
                 head = head.child(
                     div()
                         .min_w_0()
@@ -360,7 +375,7 @@ impl Pane {
         }
         // A browser left signing in, its window open or not, is finished
         // as a new browser.
-        if browser.state == State::SigningIn && toggles {
+        if unsaved(browser, detail) && toggles {
             let browser = browser.clone();
             head = head.child(
                 small(ui::button(
@@ -844,14 +859,17 @@ impl Pane {
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
         }
-        let id = browser.id.clone();
-        lines = lines.child(
-            self.busy(
-                "access-browser-window",
-                add_line("access-browser-sign-in", "Sign in to another site"),
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
-        );
+        // Where Core keeps sites, one is added under them instead.
+        if detail.sites_revision.is_none() {
+            let id = browser.id.clone();
+            lines = lines.child(
+                self.busy(
+                    "access-browser-window",
+                    add_line("access-browser-sign-in", "Sign in to another site"),
+                )
+                .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
+            );
+        }
         part(
             "SIGNED IN TO",
             Some("what an agent can act on as you"),
@@ -1420,9 +1438,12 @@ impl Pane {
 
 /// What a card's head says of a browser nobody is using: how many agents
 /// may use it, or that it is signing in or signed out, which warns.
-fn state_label(browser: &Browser) -> (String, bool) {
+fn state_label(browser: &Browser, detail: Option<&Detail>) -> (String, bool) {
     match browser.state {
         State::SignedOut => ("signed out".into(), true),
+        State::SigningIn if !unsaved(browser, detail) => {
+            ("you are signing in to a site".into(), false)
+        }
         State::SigningIn => ("signing in".into(), false),
         State::InUse => ("in use".into(), false),
         State::Unknown => (String::new(), false),
@@ -1576,7 +1597,7 @@ pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, fill
 }
 
 /// A chip that chooses an agent, ticked while it is chosen.
-fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
+pub(super) fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1606,7 +1627,7 @@ fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
 }
 
 /// A browser's card: lifted off the column, its parts below its head.
-fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
@@ -1621,7 +1642,7 @@ fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
 }
 
 /// A card's last line: a muted note and what can be done about it.
-fn card_footer() -> Div {
+pub(super) fn card_footer() -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1641,7 +1662,7 @@ fn card_footer() -> Div {
 
 /// One part of an open card: its label and what it is for at the left,
 /// under the browser's name, and its lines beside them.
-fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
+pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1671,7 +1692,7 @@ fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
 }
 
 /// A line of a card's part.
-fn item() -> Div {
+pub(super) fn item() -> Div {
     let t = tokens();
     div()
         .flex()
@@ -1701,7 +1722,7 @@ fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
 }
 
 /// An agent's name on a card.
-fn agent_name(agent: &str) -> Div {
+pub(super) fn agent_name(agent: &str) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(ui::mono(agent.to_owned()), &t.text.status)
         .text_color(c.text)
@@ -1709,7 +1730,7 @@ fn agent_name(agent: &str) -> Div {
 }
 
 /// A part's last line, which adds to it.
-fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     item()
         .id(id)
@@ -1727,7 +1748,7 @@ fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
 }
 
 /// A note Core gives for a sign-in.
-fn note_line(note: String) -> Div {
+pub(super) fn note_line(note: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
