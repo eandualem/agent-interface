@@ -961,7 +961,13 @@ impl Pane {
                             live.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                             live.status = None;
                         }
-                        Err(e) => live.status = Some(failure(e)),
+                        Err(e) => {
+                            live.status = Some(failure(e));
+                            // The popover was asked for with the pane: once
+                            // its read fails, a later one does not take
+                            // the keys from wherever they went meanwhile.
+                            pane.connect_keys.set(false);
+                        }
                     }
                 }
                 if std::mem::take(&mut live.dirty) {
