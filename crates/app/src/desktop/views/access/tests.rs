@@ -2956,7 +2956,10 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.browsing.done_for(sign_in).agents.push("worker".into());
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
             let detail = pane.browsing.detail.clone().unwrap();
             pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
         })
@@ -2980,7 +2983,7 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
             let done = pane
                 .browsing
                 .done
-                .as_ref()
+                .get(sign_in)
                 .expect("the card keeps its choices");
             assert_eq!(done.error.as_deref(), Some("Finish signing in first."));
             assert_eq!(done.agents, ["worker"]);
@@ -3022,7 +3025,7 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     h.settled();
     h.window
         .read_with(&h.visual, |pane, _| {
-            assert!(pane.browsing.done.is_none());
+            assert!(pane.browsing.done.is_empty());
             assert!(pane.browsing.detail.as_ref().unwrap().sign_in.is_none());
         })
         .unwrap();
@@ -3037,7 +3040,10 @@ fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::Te
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.browsing.done_for(sign_in).agents.push("worker".into());
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
             // The worker shown is another registration than the one read next.
             let model = pane.model.as_mut().unwrap();
             let worker = model
@@ -3060,7 +3066,7 @@ fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::Te
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
         pane.browsing
             .done
-            .as_ref()
+            .get(sign_in)
             .is_some_and(|d| d.agents.is_empty())
     });
     h.finish();
@@ -3077,7 +3083,10 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.browsing.done_for(sign_in).agents.push("worker".into());
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
             let detail = pane.browsing.detail.clone().unwrap();
             pane.complete(detail.sign_in.as_ref().unwrap(), true, cx);
         })
@@ -3104,7 +3113,7 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.browsing.done_for(sign_in);
+            pane.browsing.done_for(DEFAULT_ID, sign_in);
             pane.cancel_sign_in(sign_in, cx);
         })
         .unwrap();
@@ -3128,7 +3137,7 @@ fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpu
     h.settled();
     h.window
         .read_with(&h.visual, |pane, _| {
-            assert!(pane.browsing.done.is_none());
+            assert!(pane.browsing.done.is_empty());
             assert!(pane.notice.is_none());
             let requests = pane.model.as_ref().unwrap().requests.as_ref().unwrap();
             assert!(

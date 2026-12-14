@@ -182,10 +182,11 @@ fn sites(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
         .child(
             ui::text(div().text_color(c.text), &t.text.figure)
                 .text_size(px(t.size.decision_heading))
+                // By request: one agent may ask for several sites.
                 .child(if open == 1 {
-                    "1 agent is asking you to sign in".to_owned()
+                    "An agent is asking you to sign in".to_owned()
                 } else {
-                    format!("{open} agents are asking you to sign in")
+                    format!("{open} requests to sign in")
                 }),
         )
         .children(

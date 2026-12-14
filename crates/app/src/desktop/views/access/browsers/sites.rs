@@ -119,11 +119,7 @@ impl Pane {
         // site to the agent that asked alone, as Core does.
         let unread = sign_in.request_id.is_some() && request.is_none();
         let alone = unread || request.is_some_and(|request| request.reauth);
-        let done = self
-            .browsing
-            .done
-            .as_ref()
-            .filter(|done| done.sign_in == sign_in.id);
+        let done = self.browsing.done.get(&sign_in.id);
         let title = match sign_in.state {
             SignInState::WindowClosed => format!("The sign-in window for {} closed", sign_in.host),
             _ => format!("Signing in to {}…", sign_in.host),
@@ -202,7 +198,10 @@ impl Pane {
                 .and_then(|d| d.allow_all)
                 .unwrap_or_else(|| self.site_allows_all(&sign_in.host));
             card = card.child(self.agent_picks(
-                Pick::Done(sign_in.id.clone()),
+                Pick::Done {
+                    browser: sign_in.browser.clone(),
+                    sign_in: sign_in.id.clone(),
+                },
                 chosen,
                 &fixed,
                 &detail.browser,
@@ -210,7 +209,7 @@ impl Pane {
                 cx,
             ));
             if detail.browser.is_default {
-                let id = sign_in.id.clone();
+                let (browser, id) = (sign_in.browser.clone(), sign_in.id.clone());
                 card = card.child(all_agents_line(
                     &detail.browser,
                     &sign_in.host,
@@ -223,7 +222,7 @@ impl Pane {
                         if pane.browsing.pending_done.as_ref() == Some(&id) {
                             return;
                         }
-                        let done = pane.browsing.done_for(&id);
+                        let done = pane.browsing.done_for(&browser, &id);
                         done.allow_all = Some(!allow_all);
                         done.error = None;
                         cx.notify();
@@ -327,7 +326,11 @@ impl Pane {
                     .flex_col()
                     .gap(px(t.space.s4))
                     .child(self.agent_picks(
-                        Pick::Site(site.host.clone()),
+                        Pick::Site {
+                            browser: browser.id.clone(),
+                            host: site.host.clone(),
+                            drawn,
+                        },
                         &site.agents,
                         &[],
                         browser,
@@ -482,7 +485,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens();
-        let fresh = matches!(pick, Pick::Done(_)) || self.sites_editable();
+        let fresh = matches!(pick, Pick::Done { .. }) || self.sites_editable();
         let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         // The agent that asked, and those a site keeps, are not the card's
         // to take out.
@@ -523,12 +526,12 @@ impl Pane {
             .map(|agent| agent.name.clone())
             .collect();
         let menu = match &pick {
-            Pick::Site(host) => Menu::SiteAgent({
+            Pick::Site { host, .. } => Menu::SiteAgent({
                 let mut hasher = std::hash::DefaultHasher::new();
                 std::hash::Hash::hash(&(&browser.id, host), &mut hasher);
                 std::hash::Hasher::finish(&hasher)
             }),
-            Pick::Done(_) => Menu::SignInAgent,
+            Pick::Done { .. } => Menu::SignInAgent,
         };
         let label = if chosen.is_empty() && fixed.is_empty() {
             "Let an agent use it"
@@ -572,20 +575,27 @@ impl Pane {
             agents
         };
         match pick {
-            Pick::Done(id) => {
-                if self.browsing.pending_done.as_ref() == Some(id) {
+            Pick::Done { browser, sign_in } => {
+                if self.browsing.pending_done.as_ref() == Some(sign_in) {
                     return;
                 }
-                let done = self.browsing.done_for(id);
+                let done = self.browsing.done_for(browser, sign_in);
                 done.agents = with(&done.agents);
                 done.error = None;
                 cx.notify();
             }
-            // By its host, as the sites may have changed since it was drawn.
-            Pick::Site(host) => {
+            // Only on the browser and sites it was drawn with.
+            Pick::Site {
+                browser,
+                host,
+                drawn,
+            } => {
                 let Some(detail) = &self.browsing.detail else {
                     return;
                 };
+                if &detail.browser.id != browser || detail.sites_revision != Some(*drawn) {
+                    return;
+                }
                 let Some(site) = detail.sites.iter().find(|site| &site.host == host) else {
                     return;
                 };
@@ -593,10 +603,8 @@ impl Pane {
                     agents: with(&site.agents),
                     ..site.clone()
                 };
-                let (id, Some(drawn)) = (detail.browser.id.clone(), detail.sites_revision) else {
-                    return;
-                };
-                self.set_site(&id, site, drawn, cx);
+                let (browser, drawn) = (browser.clone(), *drawn);
+                self.set_site(&browser, site, drawn, cx);
             }
         }
     }
@@ -628,19 +636,27 @@ impl Pane {
     }
 }
 
-/// What an agent's chosen agents are for: one of the browser's sites, by
-/// its place and host, or the Done of a sign-in, by its ID.
+/// What an agent's chosen agents are for: one of a browser's sites, by
+/// its host and the sites revision it was drawn with, or the Done of a
+/// sign-in, by its ID.
 #[derive(Clone)]
 enum Pick {
-    Site(String),
-    Done(String),
+    Site {
+        browser: String,
+        host: String,
+        drawn: u64,
+    },
+    Done {
+        browser: String,
+        sign_in: String,
+    },
 }
 
 impl Pick {
     fn key(&self) -> String {
         match self {
-            Self::Site(host) => format!("access-site-agent-{host}"),
-            Self::Done(id) => format!("access-sign-in-agent-{id}"),
+            Self::Site { host, .. } => format!("access-site-agent-{host}"),
+            Self::Done { sign_in, .. } => format!("access-sign-in-agent-{sign_in}"),
         }
     }
 

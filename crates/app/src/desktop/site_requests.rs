@@ -334,6 +334,8 @@ fn read(c: &Connection) -> Read {
             whole = false;
             continue;
         };
+        // A browser it could not read may be the one signing in.
+        whole &= !browsers.incomplete;
         for browser in browsers
             .items
             .iter()

@@ -49,7 +49,7 @@ type Read = (
     Option<Browsers>,
     Option<Detail>,
     Option<Vec<Request>>,
-    Vec<(String, Option<Vec<Site>>)>,
+    Vec<(String, Option<model::ReadSites>)>,
 );
 
 /// Which of the pane's two views is shown.
@@ -714,6 +714,14 @@ impl Pane {
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
+        // The revision of the sites last read for each browser given site by
+        // site, whose sites are read again only once its listed one differs.
+        let known: HashMap<String, u64> = self
+            .model
+            .iter()
+            .flat_map(|model| &model.sites)
+            .filter_map(|(id, (revision, _))| Some((id.clone(), (*revision)?)))
+            .collect();
         let read = cx.background_executor().spawn(async move {
             let overview = connection.access_overview();
             // Browsers only add to the pane, so their own failure keeps the
@@ -725,7 +733,7 @@ impl Pane {
             // As for the browsers: a failed read keeps the requests shown.
             let requests = connection.browser_requests(None).ok();
             // Who may use each site, for the agents' rows; only a browser's
-            // detail says.
+            // detail says. None keeps the sites last read.
             let sites = browsers
                 .iter()
                 .flat_map(|browsers| &browsers.items)
@@ -733,9 +741,17 @@ impl Pane {
                 .map(|browser| {
                     let sites = match &detail {
                         Some(detail) if detail.browser.id == browser.id => {
-                            Some(detail.sites.clone())
+                            Some((detail.sites_revision, detail.sites.clone()))
                         }
-                        _ => connection.browser(&browser.id).ok().map(|d| d.sites),
+                        _ if browser.sites_revision.is_some()
+                            && browser.sites_revision == known.get(&browser.id).copied() =>
+                        {
+                            None
+                        }
+                        _ => connection
+                            .browser(&browser.id)
+                            .ok()
+                            .map(|d| (d.sites_revision, d.sites)),
                     };
                     (browser.id.clone(), sites)
                 })
@@ -980,7 +996,7 @@ impl Pane {
         self.add_drafts.retain(|(agent, _), _| other(agent));
         // Done names agents, so another registered under the name is
         // chosen again, not given the site.
-        if let Some(done) = &mut self.browsing.done {
+        for done in self.browsing.done.values_mut() {
             done.agents.retain(other);
         }
         // An add still in flight for it keeps no draft when it ends.
@@ -1573,12 +1589,6 @@ impl Pane {
                     .is_some()
                     .then(|| pane.browsing.pending_done_request.take())
                     .flatten();
-                let same_done = done_id.as_ref().is_some_and(|id| {
-                    pane.browsing
-                        .done
-                        .as_ref()
-                        .is_some_and(|d| &d.sign_in == id)
-                });
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
@@ -1593,8 +1603,8 @@ impl Pane {
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
-                        if same_done {
-                            pane.browsing.done = None;
+                        if let Some(id) = &done_id {
+                            pane.browsing.done.remove(id);
                         }
                         pane.browsed(&key, *detail, pending_draft, cx);
                         None
@@ -1604,8 +1614,8 @@ impl Pane {
                         None
                     }
                     Ok(Applied::Settled) => {
-                        if same_done {
-                            pane.browsing.done = None;
+                        if let Some(id) = &done_id {
+                            pane.browsing.done.remove(id);
                         }
                         // Ended as Core confirmed, even if the next read fails.
                         if key == "access-browser-cancel-sign-in"
@@ -1637,8 +1647,16 @@ impl Pane {
                     }
                     // Done refused, such as a sign-in Core can't confirm
                     // yet: its card stays, saying why.
-                    Err(failure) if key == "access-browser-done" && same_done => {
-                        if let Some(done) = &mut pane.browsing.done {
+                    Err(failure)
+                        if key == "access-browser-done"
+                            && done_id
+                                .as_ref()
+                                .is_some_and(|id| pane.browsing.done.contains_key(id)) =>
+                    {
+                        if let Some(done) = done_id
+                            .as_ref()
+                            .and_then(|id| pane.browsing.done.get_mut(id))
+                        {
                             done.error = Some(refusal(failure));
                         }
                         None

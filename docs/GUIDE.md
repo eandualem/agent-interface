@@ -1100,7 +1100,8 @@ keep an account you want apart in a browser of its own. Its open card has these 
   default browser, **All agents**, which starts as the site already has it.
   If you closed the window, **Done** still
   works when you signed in before closing it; otherwise press **Cancel**,
-  which lets nobody use the site. If Agent Interface Core can't confirm the
+  which lets nobody new use the site. Agents that could use it already
+  still can; to stop them, use **Remove access**. If Agent Interface Core can't confirm the
   sign-in yet, the card stays and says why.
 - **SITES**: each site by its exact address, with the agents that may use it.
   Add an agent from its menu. **All agents** lets every agent on that machine,
@@ -1315,7 +1316,8 @@ and any agents asking you to sign in to a site in their machine's signed-in
 browser; a request from another machine names it, as its Chrome window
 opens there. **Sign in** opens the site in that browser's Chrome window and
 **Decline** refuses it; once you have signed in, **Done** lets the agent that
-asked use the site, and **Cancel** lets nobody. A refused answer stays on its
+asked use the site, and **Cancel** lets nobody new use it (agents that
+could already still can). A refused answer stays on its
 card with the reason. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
 Each card says who asks and what it is about, the question and a short

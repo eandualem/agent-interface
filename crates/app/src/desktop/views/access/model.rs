@@ -33,9 +33,13 @@ pub(super) struct Model {
     /// the first read, or from a Core that keeps none.
     pub requests: Option<Vec<Request>>,
     /// The sites of each browser given site by site, by its ID, as last
-    /// read; a browser whose sites were never read has none.
-    pub sites: std::collections::HashMap<String, Vec<Site>>,
+    /// read, with the sites revision they were read at; a browser whose
+    /// sites were never read has none.
+    pub sites: std::collections::HashMap<String, ReadSites>,
 }
+
+/// A browser's sites as read, with the sites revision they were read at.
+pub type ReadSites = (Option<u64>, Vec<Site>);
 
 /// The agent list's groups, in the board's order.
 #[derive(Debug, Default, PartialEq)]
@@ -242,7 +246,7 @@ pub(super) fn site_hosts<'a>(
         .machine
         .as_ref()
         .is_none_or(|machine| machine.id == browser.machine);
-    let sites = model.sites.get(&browser.id)?;
+    let (_, sites) = model.sites.get(&browser.id)?;
     Some(
         sites
             .iter()
@@ -715,7 +719,7 @@ impl Model {
     /// Keep the sites just `read` for each browser given site by site,
     /// keeping the last ones where a read failed, and forget those of any
     /// other browser. Whether anything changed.
-    pub fn read_sites(&mut self, read: Vec<(String, Option<Vec<Site>>)>) -> bool {
+    pub fn read_sites(&mut self, read: Vec<(String, Option<ReadSites>)>) -> bool {
         let before = self.sites.len();
         let by_site: std::collections::HashSet<&str> = self
             .browsers
@@ -1544,10 +1548,13 @@ mod tests {
         assert_eq!(Filter::Browser.count(&model), 0);
         assert!(model.read_sites(vec![(
             browser.id.clone(),
-            Some(vec![
-                site("mail.example.org", &["web"], false),
-                site("video.example.org", &[], true),
-            ]),
+            Some((
+                Some(1),
+                vec![
+                    site("mail.example.org", &["web"], false),
+                    site("video.example.org", &[], true),
+                ],
+            )),
         )]));
         let hosts = |name: &str| site_hosts(&model, model.agent(name).unwrap(), &browser);
         assert_eq!(

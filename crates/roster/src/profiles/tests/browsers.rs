@@ -257,6 +257,7 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
     let held = c.browser("signed-in-browser").unwrap();
     assert!(held.browser.is_default);
     assert_eq!(held.browser.waiting, Some(1));
+    assert_eq!(held.browser.sites_revision, Some(2));
     let holder = held.holder.as_ref().unwrap();
     assert_eq!(
         holder.idle_release_at.as_deref(),
@@ -385,7 +386,10 @@ fn a_default_browser_change_and_a_request_change_are_read_from_the_stream() {
             kind: Kind::Holder,
             browser: Some(browser),
             ..
-        }) => assert!(browser.is_default && browser.waiting == Some(1)),
+        }) => assert_eq!(
+            (browser.is_default, browser.waiting, browser.sites_revision),
+            (true, Some(1), Some(2))
+        ),
         other => panic!("expected a holder change, got {other:?}"),
     }
     let data = text("browser-request-changed").as_bytes();

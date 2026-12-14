@@ -57,8 +57,9 @@ pub(super) struct Browsing {
     pub pending_browser_user: Option<(String, String)>,
     /// In-flight browser giver add target: `(browser_id, agent_name)`.
     pub pending_browser_giver: Option<(String, String)>,
-    /// What Done gives the shown sign-in's site to, as chosen on its card.
-    pub done: Option<Done>,
+    /// What Done gives each sign-in's site to, as chosen on its card, by
+    /// sign-in ID.
+    pub done: HashMap<String, Done>,
     /// The browser whose "Add a site" line is open, by ID, with why the
     /// last sign-in from it was refused.
     pub adding_site: Option<(String, Option<String>)>,
@@ -82,8 +83,8 @@ pub(super) struct Browsing {
 /// Who Done gives a sign-in's site to, besides the agent that asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Done {
-    /// The sign-in, by ID.
-    pub sign_in: String,
+    /// The browser signing in, by ID.
+    pub browser: String,
     /// The agents chosen.
     pub agents: Vec<String>,
     /// Every agent on the browser's machine, also later ones, once the
@@ -230,15 +231,12 @@ impl Browsing {
         true
     }
 
-    /// The choices on the card of the sign-in `id`, made afresh for another.
-    pub fn done_for(&mut self, id: &str) -> &mut Done {
-        if self.done.as_ref().is_none_or(|done| done.sign_in != id) {
-            self.done = Some(Done {
-                sign_in: id.to_owned(),
-                ..Done::default()
-            });
-        }
-        self.done.get_or_insert_with(Done::default)
+    /// The choices on the card of the sign-in `id` in `browser`.
+    pub fn done_for(&mut self, browser: &str, id: &str) -> &mut Done {
+        self.done.entry(id.to_owned()).or_insert_with(|| Done {
+            browser: browser.to_owned(),
+            ..Done::default()
+        })
     }
 
     /// Keep a detail that was read, unless another browser is shown by now.
@@ -256,6 +254,11 @@ impl Browsing {
                 self.older.clear();
                 self.older_before = None;
             }
+            // A sign-in of this browser that ended takes its choices along.
+            let signing_in = detail.sign_in.as_ref().map(|s| s.id.as_str());
+            self.done.retain(|id, done| {
+                done.browser != detail.browser.id || Some(id.as_str()) == signing_in
+            });
             let changed = self.detail.as_ref() != Some(&detail) || !self.detail_fresh;
             self.detail = Some(detail);
             self.detail_fresh = true;
@@ -685,6 +688,13 @@ impl Pane {
         }
         if let Some(model) = self.model.as_mut() {
             model.apply_browser(detail.browser.clone());
+            // Who may use its sites now, as Core confirmed, for the agents'
+            // rows, even if the next read fails.
+            if model::site_by_site(&detail.browser) {
+                model
+                    .sites
+                    .insert(id.clone(), (detail.sites_revision, detail.sites.clone()));
+            }
         }
         // A sign-in begun shows its card in its browser's, opened.
         if key == "access-browser-sign-in" || key == "access-browser-add-site" {
@@ -861,7 +871,7 @@ impl Pane {
             .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
         self.browsing.pending_done = Some(sign_in.id.clone());
         self.browsing.pending_done_request = sign_in.request_id.clone();
-        let done = self.browsing.done_for(&sign_in.id);
+        let done = self.browsing.done_for(&sign_in.browser, &sign_in.id);
         done.error = None;
         let complete = if alone {
             Complete::default()
