@@ -2890,6 +2890,34 @@ drawn scale moves by more than a tenth, so dragging a split does not restart
 it on every frame. The view still draws the whole page scaled into the pane,
 keeping the desktop layout rather than a narrow one.
 
+Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
+Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
+page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
+with a text field. For each setting: one still frame's size; the time from
+`Input.insertText` to the next frame (30 keys); and over five seconds of a
+scrolling animation, frames per second, bytes per frame, and the CPU time
+of Chrome and its child processes. Decode time is the client's own decode
+(`image` 0.25.10, base64 then JPEG then BGRA swap, release build, median
+of 40) on an AMD EPYC 9355P Linux host.
+
+| Quality | Frame size | Still frame | Key to frame (p50 / p90) | Moving: fps, per frame | Chrome CPU | Decode |
+|---|---|---|---|---|---|---|
+| 80 | 1440x900 (no limit) | 298 KB | 26 / 41 ms | 57, 311 KB | 83% | 4.4 ms |
+| 85 | 1440x900 | 331 KB | 25 / 32 ms | 57, 348 KB | 87% | 4.6 ms |
+| 90 | 1440x900 | 378 KB | 20 / 23 ms | 57, 403 KB | 96% | 4.9 ms |
+| 80 | 1100x688 | 185 KB | 21 / 26 ms | 57, 194 KB | 60% | 2.8 ms |
+| 80 | 960x600 | 153 KB | 20 / 25 ms | 57, 159 KB | 46% | 2.2 ms |
+| 80 | 720x450 | 91 KB | 8 / 27 ms | 57, 98 KB | 32% | 1.3 ms |
+| 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
+
+Text in a quality 80 frame looks the same as at 90 when shown at one frame
+pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
+CPU, and key-to-frame times stay within one frame interval at every
+quality. Limiting the frame to what the pane draws is the larger saving: a
+pane drawing 960x600 device pixels gets about half the bytes, half the
+decode time and nearly half of Chrome's CPU, at no visible cost, since the
+view would scale the full frame down to that size anyway.
+
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When
 a view first shows a page, is chosen, or has been resized or moved to a
