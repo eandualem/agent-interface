@@ -220,6 +220,14 @@ impl Render for Section {
                 .px(px(t.space.s14))
                 .py(px(t.space.s8))
         };
+        // A sentence on its own line: a block, so it wraps at the card's edge
+        // where a flex row would let it run past.
+        let note = |text: &'static str| {
+            div()
+                .px(px(t.space.s14))
+                .py(px(t.space.s8))
+                .child(meta(text.into()))
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -275,18 +283,13 @@ impl Render for Section {
         let starts = match (root.mode, folder) {
             (_, Folder::Unsupported) | (Mode::Unknown, _) => None,
             (Mode::Dedicated, Folder::Set(_)) => Some(
-                row()
-                    .child(meta(
-                        "New terminals start in the workspace root on its machine, and in your home folder on others or while the root is missing."
-                            .into(),
-                    ))
-                    .into_any_element(),
+                note(
+                    "New terminals start in the workspace root on its machine, and in your home folder on others or while the root is missing.",
+                )
+                .into_any_element(),
             ),
             (_, Folder::Unreadable) => Some(
-                row()
-                    .child(meta(
-                        "Agent Interface Core didn\u{2019}t say where new terminals start.".into(),
-                    ))
+                note("Agent Interface Core didn\u{2019}t say where new terminals start.")
                     .into_any_element(),
             ),
             (Mode::Flexible, Folder::Set(directory)) => {
@@ -368,9 +371,9 @@ impl Render for Section {
         if let (Mode::Flexible, Folder::Set(directory)) = (root.mode, folder)
             && !directory.is_empty()
         {
-            card = card.child(row().child(meta(
-                "Where this folder is missing, a new terminal starts in your home folder.".into(),
-            )));
+            card = card.child(note(
+                "Where this folder is missing, a new terminal starts in your home folder.",
+            ));
         }
         body = body.child(card);
         if self.busy {
