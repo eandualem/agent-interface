@@ -356,6 +356,9 @@ struct Counts {
     /// The newest revision Core announced or took an answer at that no
     /// read has reached.
     wanted: Rc<Cell<u64>>,
+    /// The owner's choices' revision Core said it has reached, which a card
+    /// answers against only once a read has too.
+    config_floor: Cell<u64>,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
@@ -449,6 +452,7 @@ impl Counts {
             moved,
             moved_drawn: Rc::default(),
             wanted,
+            config_floor: Cell::new(0),
             _updates: updates,
             _unread: unread,
         })

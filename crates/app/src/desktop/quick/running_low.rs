@@ -9,6 +9,7 @@ use crate::desktop::{
         running_low::{LowCard, Moved},
     },
 };
+use agent_interface_roster::profiles::runtime_accounts::{Failure, Snapshot};
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -29,7 +30,7 @@ impl Browser {
         let mut card = views::running_low::low_card(&snapshot, registration_id, runtime)?;
         let key = (card.transition.clone(), card.registration_id.clone());
         let answer = self.answers().and_then(|answers| answers.get(&key));
-        card.busy = busy(answer, snapshot.revision);
+        card.busy = busy(answer, snapshot.revision) || self.behind_choices(&snapshot);
         if let Some(Answer::Failed(why)) = answer {
             card.error = Some(why.clone());
         }
@@ -65,7 +66,8 @@ impl Browser {
                 transition.id == card.transition
                     && views::running_low::answerable(transition, &card.registration_id)
             });
-        if !current || busy(answers.get(&key), snapshot.revision) {
+        let behind = snapshot.config_revision < counts.config_floor.get();
+        if !current || behind || busy(answers.get(&key), snapshot.revision) {
             return;
         }
         answers.insert(key.clone(), Answer::Sending);
@@ -89,6 +91,13 @@ impl Browser {
                 })
                 .await;
             let _ = browser.update(cx, |browser, cx| {
+                // The owner's choices' revision Core has now: every card
+                // waits for a read that reaches it.
+                let choices = match &answered {
+                    Ok(written) => Some(written.config_revision),
+                    Err(Failure::Refused(refusal)) => refusal.current_revision,
+                    Err(_) => None,
+                };
                 let answer = match answered {
                     Ok(written) => Answer::Taken(written.revision),
                     Err(failure) => Answer::Failed(views::running_low::answer_failed(failure)),
@@ -101,6 +110,8 @@ impl Browser {
                     if let Answer::Taken(revision) = answer {
                         counts.wanted.set(counts.wanted.get().max(revision));
                     }
+                    let floor = counts.config_floor.get().max(choices.unwrap_or(0));
+                    counts.config_floor.set(floor);
                     let _ = counts.accounts_wake.unbounded_send(());
                 }
                 browser
@@ -116,7 +127,8 @@ impl Browser {
     }
 
     /// Forget the shown profile's answers to cards the latest read no
-    /// longer shows, keeping those still on their way.
+    /// longer shows, keeping those on their way or taken at a revision no
+    /// read has reached.
     pub(super) fn forget_answers(&mut self) {
         let (Some(snapshot), Some(counts)) = (self.accounts_read(), &self.quick.counts) else {
             return;
@@ -126,7 +138,7 @@ impl Browser {
             return;
         };
         answers.retain(|(id, registration_id), answer| {
-            matches!(answer, Answer::Sending)
+            busy(Some(answer), snapshot.revision)
                 || snapshot.transitions.iter().any(|transition| {
                     transition.id == *id
                         && views::running_low::answerable(transition, registration_id)
@@ -170,17 +182,44 @@ impl Browser {
         counts.moved_drawn.get()
     }
 
-    fn dismiss_moved(&mut self, cx: &mut Context<Self>) {
-        if let Some(counts) = &self.quick.counts
-            && counts.moved.take().is_some()
-        {
-            cx.notify();
-        }
+    /// Whether the latest read is behind the owner's choices' revision Core
+    /// said it has reached.
+    fn behind_choices(&self, snapshot: &Snapshot) -> bool {
+        self.quick
+            .counts
+            .as_ref()
+            .is_some_and(|counts| snapshot.config_revision < counts.config_floor.get())
     }
 
-    /// Open Usage on its Accounts tab with the account agents moved to.
-    fn see_usage(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_moved(cx);
+    /// Dismiss the notice of the move `transition`, unless another has
+    /// taken its place; whether it was dismissed.
+    fn dismiss_moved(&mut self, transition: &str, cx: &mut Context<Self>) -> bool {
+        let Some(counts) = &self.quick.counts else {
+            return false;
+        };
+        let mut moved = counts.moved.borrow_mut();
+        if moved
+            .take_if(|moved| moved.transition == transition)
+            .is_none()
+        {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Open Usage on its Accounts tab with the account agents moved to by
+    /// `transition`, while its notice shows.
+    fn see_usage(
+        &mut self,
+        transition: &str,
+        account: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dismiss_moved(transition, cx) {
+            return;
+        }
         self.open_quick(Quick::Usage, window, cx);
         if self.quick.open == Some(Quick::Usage)
             && let Some(pane) = self.quick.shown()
@@ -292,7 +331,8 @@ impl Browser {
         let moved = self.moved()?;
         let drawn = self.quick.counts.as_ref()?.moved_drawn.clone();
         let (t, c) = (tokens(), colors());
-        let account = moved.to_account_id.clone();
+        let (account, transition) = (moved.to_account_id.clone(), moved.transition.clone());
+        let dismissed = transition.clone();
         // Named by the move, so a press begun on one notice never lands on
         // another drawn in its place.
         let named = |name: &str| SharedString::from(format!("{name}-{}", moved.transition));
@@ -357,7 +397,7 @@ impl Browser {
                                 .debug_selector(|| "moved-see-usage".into())
                                 .child("See usage")
                                 .on_click(cx.listener(move |browser, _, window, cx| {
-                                    browser.see_usage(account.clone(), window, cx)
+                                    browser.see_usage(&transition, account.clone(), window, cx)
                                 })),
                         )),
                 )
@@ -365,7 +405,9 @@ impl Browser {
                     ui::icon_button(named("moved-dismiss"), "x")
                         .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Dismiss")).into())
                         .debug_selector(|| "moved-dismiss".into())
-                        .on_click(cx.listener(|browser, _, _, cx| browser.dismiss_moved(cx))),
+                        .on_click(cx.listener(move |browser, _, _, cx| {
+                            browser.dismiss_moved(&dismissed, cx);
+                        })),
                 )
                 .into_any_element(),
         )

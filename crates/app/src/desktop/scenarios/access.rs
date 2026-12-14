@@ -869,7 +869,7 @@ fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut T
         &restart,
         FakeReply::json(
             409,
-            json!({"detail": {"code": "conflict", "reason": "transition_started", "message": "This restart has begun."}}),
+            json!({"detail": {"code": "conflict", "reason": "transition_started", "message": "This restart has begun.", "current_revision": 43}}),
         ),
     );
     let since = agent.core.request_cursor();
@@ -890,7 +890,25 @@ fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut T
     });
     let refused = card(&mut agent).expect("the card stays");
     assert_eq!(refused.error.as_deref(), Some("This restart has begun."));
-    assert!(!refused.busy);
+    // Core's choices moved on to 43: the buttons wait for a read of them,
+    // then answer against them.
+    assert!(refused.busy);
+    let mut chosen = agent.accounts.clone();
+    chosen["config_revision"] = 43.into();
+    agent
+        .core
+        .route("GET", &agent.accounts_path, FakeReply::ok(&chosen));
+    agent
+        .vcx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    wait_until(&mut agent.vcx, window, |browser, _| {
+        browser
+            .low_card(&worker, "codex")
+            .is_some_and(|card| !card.busy && card.expected == 43)
+    });
+    agent.vcx.refresh().expect("draw the card again");
+    agent.vcx.run_until_parked();
     let posts = |agent: &AgentPane| {
         agent.core.requests()[since..]
             .iter()
@@ -911,7 +929,8 @@ fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut T
     agent
         .vcx
         .simulate_click(button.center(), gpui::Modifiers::none());
-    wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &keep);
+    let sent = wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &keep);
+    assert_eq!(sent.json()["expected_revision"], 43);
     wait_until(&mut agent.vcx, window, |browser, _| {
         browser
             .low_card(&worker, "codex")
