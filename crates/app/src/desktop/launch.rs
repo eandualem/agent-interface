@@ -429,9 +429,8 @@ pub(super) fn window_options(
 
 impl Browser {
     /// Keep the window's size and whether it is maximized for the next
-    /// launch, saving once it has stopped changing. A maximized window keeps
-    /// the size it had before, which it opens at when restored. The size is
-    /// kept before the interface size scales it, as the screen measures it.
+    /// launch, once it has stopped changing. A maximized window keeps the
+    /// size it had before, which it opens at when restored.
     fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         // A minimized window no longer says whether it is maximized.
         if window.is_fullscreen() || !window.is_visible() {
@@ -443,27 +442,33 @@ impl Browser {
             window.zoom_window();
             return;
         }
-        let maximized = window.is_maximized();
-        let size = (!maximized).then(|| {
-            // As a window opens: with the shadow a window drawing its own
-            // frame leaves around it.
-            let size = window.window_bounds().get_bounds().size;
-            let z = zoom::factor();
-            (
-                (f32::from(size.width) * z).round() as u32,
-                (f32::from(size.height) * z).round() as u32,
-            )
-        });
-        if settings::set_window(size, maximized) {
-            self.window_save = Some(cx.spawn(async move |browser, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(500))
-                    .await;
-                let _ = browser.update(cx, |browser, cx| {
-                    browser.save_panel_settings("Window size not saved", cx)
+        // Read once settled: X11 says a window is no longer maximized only
+        // after the resize that unmaximizes it.
+        self.window_save = Some(cx.spawn_in(window, async move |browser, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = browser.update_in(cx, |browser, window, cx| {
+                if window.is_fullscreen() || !window.is_visible() {
+                    return;
+                }
+                let maximized = window.is_maximized();
+                // The size before the interface size scales it, as the
+                // screen measures it, with the shadow a window drawing its
+                // own frame leaves around it, as a window opens.
+                let size = (!maximized).then(|| {
+                    let size = window.window_bounds().get_bounds().size;
+                    let z = zoom::factor();
+                    (
+                        (f32::from(size.width) * z).round() as u32,
+                        (f32::from(size.height) * z).round() as u32,
+                    )
                 });
-            }));
-        }
+                if settings::set_window(size, maximized) {
+                    browser.save_panel_settings("Window size not saved", cx);
+                }
+            });
+        }));
     }
 }
 
