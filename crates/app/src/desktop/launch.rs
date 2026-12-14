@@ -457,15 +457,16 @@ impl Browser {
                 // shadow a window drawing its own frame leaves around it, as
                 // a window opens. Not with the display's correction: the
                 // first window applies it again as it opens.
-                let size = (!maximized).then(|| {
+                if !maximized {
                     let size = window.window_bounds().get_bounds().size;
                     let z = zoom::interface();
-                    (
+                    browser.unmaximized_size = Some((
                         (f32::from(size.width) * z).round() as u32,
                         (f32::from(size.height) * z).round() as u32,
-                    )
-                });
-                if settings::set_window(size, maximized) {
+                    ));
+                }
+                // This window's own size, not one another window left.
+                if settings::set_window(browser.unmaximized_size, maximized) {
                     browser.save_panel_settings("Window size not saved", cx);
                 }
             });
@@ -520,6 +521,7 @@ pub(super) fn open_browser_with_status(
                 // macOS maximizes as asked, and zooming again there would
                 // undo it.
                 maximize_when_shown: maximize && cfg!(target_os = "linux"),
+                unmaximized_size: settings::window_size(),
                 ..Browser::default()
             };
             browser.open(directory, cx);
