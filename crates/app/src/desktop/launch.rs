@@ -427,6 +427,16 @@ pub(super) fn window_options(
     }
 }
 
+/// The browser window last made active, which alone saves its geometry for
+/// the next launch: changing the interface size moves every window. A
+/// document's page taking the X focus leaves its window inactive, but makes
+/// no other window active.
+static ACTIVE_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn window_id(window: &gpui::Window) -> u64 {
+    window.window_handle().window_id().as_u64()
+}
+
 impl Browser {
     /// Keep the window's size and whether it is maximized for the next
     /// launch, once it has stopped changing. A maximized window keeps the
@@ -466,9 +476,8 @@ impl Browser {
                     ));
                 }
                 // This window's own size, not one another window left; and
-                // only from the window in use, as changing the interface
-                // size moves every window.
-                if window.is_window_active()
+                // only from the window in use.
+                if ACTIVE_WINDOW.load(std::sync::atomic::Ordering::Relaxed) == window_id(window)
                     && settings::set_window(browser.unmaximized_size, maximized)
                 {
                     browser.save_panel_settings("Window size not saved", cx);
@@ -550,6 +559,13 @@ pub(super) fn open_browser_with_status(
             .detach();
             cx.observe_window_bounds(window, |browser, window, cx| {
                 browser.remember_window(window, cx)
+            })
+            .detach();
+            ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
+            cx.observe_window_activation(window, |_, window, _| {
+                if window.is_window_active() {
+                    ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
+                }
             })
             .detach();
             // Stopping the library joins its storage worker, which can wait on
