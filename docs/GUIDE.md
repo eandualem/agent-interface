@@ -835,7 +835,9 @@ the agent lists one row for each of the browser's open pages, named by the
 page's title (or its site), and an empty pane's chooser shows that browser
 instead of any agent-browser session. The rows follow the pages as the agent
 opens and closes them. Clicking a row watches that page; the browser's own
-row in the chooser watches the page the agent is using. The view's header
+row in the chooser watches the page the agent is using, or the page you
+chose from a row while it is open, since every pane of one browser shows
+the same page. The view's header
 says since when the browser has been open. You can watch and use the page as
 above, but the view doesn't resize it and has no **Open in Chrome**; when the
 pane is smaller than the page, the whole page is scaled down to fit.

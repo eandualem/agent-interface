@@ -424,14 +424,14 @@ impl BrowserView {
         }
     }
 
-    /// Whether the view draws the page, as its frame, now.
+    /// Whether the view draws the page live, as its frame, now, so it takes
+    /// input: a hidden page's screenshot takes none.
     fn showing(&self) -> bool {
         (self.session.is_some() || self.watched.is_some())
             && self.frame.is_some()
-            && self
-                .stream
-                .as_ref()
-                .is_some_and(|stream| !matches!(stream.state(), State::Unreachable | State::Closed))
+            && self.stream.as_ref().is_some_and(|stream| {
+                !stream.still() && !matches!(stream.state(), State::Unreachable | State::Closed)
+            })
     }
 
     /// Send `input` to the page shown, if one is.
@@ -1837,13 +1837,22 @@ impl super::Browser {
                 _ => None,
             })
             .collect();
+        listed.sort_unstable();
         listed.dedup();
-        let profile = self.active_agents().and_then(|agents| agents.profile_id());
-        let unread = profile.is_some_and(|profile| {
-            listed
-                .iter()
-                .any(|agent| !self.browser_pages.contains_key(&clean_key(profile, agent)))
-        });
+        let keys: HashSet<String> = self
+            .active_agents()
+            .and_then(|agents| agents.profile_id())
+            .map(|profile| {
+                listed
+                    .iter()
+                    .map(|agent| clean_key(profile, agent))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Pages no row lists are not kept, so a browser opened anew is read
+        // anew.
+        self.browser_pages.retain(|key, _| keys.contains(key));
+        let unread = keys.iter().any(|key| !self.browser_pages.contains_key(key));
         self.page_rows = listed;
         if unread && !self.pages_reading {
             cx.spawn(async move |this, cx| {
@@ -1855,7 +1864,8 @@ impl super::Browser {
 
     /// Read the pages of the clean browsers whose rows are listed, from the
     /// active workspace's profile, one read at a time. What cannot be read
-    /// keeps what was read before.
+    /// keeps what was read before, or is unknown, and is read again on the
+    /// next turn.
     fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
         if self.pages_reading || self.page_rows.is_empty() {
             return;
@@ -1892,23 +1902,23 @@ impl super::Browser {
             let _ = this.update(cx, |browser, cx| {
                 browser.pages_reading = false;
                 let mut changed = false;
-                let mut kept = HashSet::new();
-                for (agent, read) in read {
+                // A row no longer listed keeps nothing read for it.
+                for (agent, read) in read
+                    .into_iter()
+                    .filter(|(agent, _)| browser.page_rows.contains(agent))
+                {
                     let key = clean_key(&profile, &agent);
-                    kept.insert(key.clone());
                     let pages = match read {
                         Ok(read) => read.pages.filter(|_| read.open),
                         Err(error) => {
                             tracing::debug!(event = "clean_browser_pages_failed", ?error);
+                            browser.browser_pages.entry(key).or_insert(None);
                             continue;
                         }
                     };
                     changed |= browser.browser_pages.insert(key, pages.clone()) != Some(pages);
                 }
-                // Pages no row lists are not kept.
-                let before = browser.browser_pages.len();
-                browser.browser_pages.retain(|key, _| kept.contains(key));
-                if changed || browser.browser_pages.len() != before {
+                if changed {
                     cx.notify();
                 }
             });
@@ -2249,6 +2259,9 @@ impl super::Browser {
             page.map(str::to_owned),
         );
         let generation = self.library_generation;
+        let ask = self.clean_asks.entry(agent.clone()).or_default();
+        *ask += 1;
+        let ask = *ask;
         cx.spawn_in(window, async move |this, cx| {
             let asked = agent.clone();
             let read = cx
@@ -2256,9 +2269,10 @@ impl super::Browser {
                 .spawn(async move { connection.agent_browser(&asked) })
                 .await;
             let _ = this.update_in(cx, |browser, window, cx| {
-                // The person moved on, or the agent did, or its browser
-                // closed, while it was read.
+                // The person moved on, or asked again, or the agent did, or
+                // its browser closed, while it was read.
                 let current = browser.library_generation == generation
+                    && browser.clean_asks.get(&agent) == Some(&ask)
                     && browser.selected_origin_is_current(Some(&origin))
                     && pane
                         .as_deref()
@@ -2281,12 +2295,27 @@ impl super::Browser {
                 else {
                     return;
                 };
+                let key = clean_key(&profile, &agent);
+                // Shown without a page, as a chooser shows it, it keeps the
+                // page another pane chose while that page is still open.
+                let chosen = page.or_else(|| {
+                    let watched = browser.watched_browsers.get(&key)?;
+                    let target = watched.target.as_ref()?;
+                    (watched.strict
+                        && !watched.ended
+                        && watched.endpoint == endpoint
+                        && read
+                            .pages
+                            .as_ref()
+                            .is_none_or(|pages| pages.iter().any(|listed| &listed.id == target)))
+                    .then(|| target.clone())
+                });
                 let watched = Watched {
                     name: agent.clone(),
                     endpoint,
                     session: Some(read.session),
-                    strict: page.is_some(),
-                    target: page.or(read.target),
+                    strict: chosen.is_some(),
+                    target: chosen.or(read.target),
                     clean: Some(Clean {
                         profile: profile.clone(),
                         agent: agent.clone(),
@@ -2294,7 +2323,6 @@ impl super::Browser {
                     }),
                     ended: false,
                 };
-                let key = clean_key(&profile, &agent);
                 browser.watch(key, watched, pane.as_deref(), window, cx);
             });
         })

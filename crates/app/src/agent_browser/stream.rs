@@ -34,11 +34,11 @@
 //! encodes them. A page named strictly is never swapped for another: once
 //! the browser no longer lists it the stream says it closed and stops.
 //! Chrome sends no frames of a page in the background, behind the page its
-//! agent uses, so after `QUIET` without a frame the client restarts the
-//! screencast, which sends a frame at once from a page that shows; when none
-//! comes within `PROBE`, the page is hidden and the client shows a
-//! screenshot of it every `SHOT` instead, and the person's input is dropped
-//! until a screencast frame comes again ([`Stream::still`]).
+//! agent uses, and says so with `Page.screencastVisibilityChanged`, when the
+//! screencast starts and whenever it changes. While the page is hidden the
+//! client shows a screenshot of it every `SHOT` instead, and the person's
+//! input is dropped until the view draws a screencast frame again
+//! ([`Stream::still`]).
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -97,13 +97,10 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a mouse move or wheel turn waits for Chrome's answer before the
 /// next is sent anyway.
 const ANSWER: Duration = Duration::from_secs(1);
-/// How long a page over a browser endpoint sends no frame before the client
-/// looks whether it is hidden.
-const QUIET: Duration = Duration::from_secs(2);
-/// How long after the look a frame has to come from a page that shows.
-const PROBE: Duration = Duration::from_millis(500);
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
+/// How long a screenshot is awaited before another is asked for.
+const SHOT_WAIT: Duration = Duration::from_secs(5);
 
 /// The modifier keys held, as bits of the page's `modifiers`.
 pub const ALT: u8 = 1;
@@ -379,7 +376,8 @@ struct Latest {
     /// The largest frame the view asks for, in pixels; none for the page's
     /// own size.
     limit: Option<(u32, u32)>,
-    /// Set while the page is hidden and screenshots stand in for frames.
+    /// Set once the page is hidden, while screenshots stand in for frames,
+    /// until the view takes a screencast frame again.
     still: bool,
 }
 
@@ -526,6 +524,8 @@ impl Stream {
         latest.acks.extend(replaced);
         latest.acks.extend(frame.id);
         latest.taken = true;
+        // A live frame drawn: the page shows, and takes input again.
+        latest.still &= frame.id.is_none();
         Some(frame)
     }
 
@@ -713,12 +713,20 @@ fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
 
 /// Start a new connection: a frame from the previous one is neither drawn
 /// nor acknowledged on it, and input given before it is not sent, except a
-/// mouse release.
+/// mouse release. A hidden page stays view-only until a live frame is drawn.
 fn restart(shared: &Shared) {
     let mut latest = lock(shared);
     latest.frame = None;
-    latest.still = false;
     reset(&mut latest, State::Connecting);
+}
+
+/// The page went into the background: from now on its picture may be old,
+/// so the person's input, but a release, is dropped.
+fn hide(latest: &mut Latest) {
+    latest.still = true;
+    latest
+        .input
+        .retain(|input| matches!(input, Input::Released(_)));
 }
 
 /// Leave a connection in `state`: nothing it left is acknowledged, and
@@ -798,9 +806,8 @@ fn watch(
     if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit)).is_none() {
         return Ended::Lost;
     }
-    // Only a page reached over a browser endpoint can be one of several, so
-    // only it is looked at when it is quiet.
-    let mut sight = matches!(over, Over::Browser { .. }).then(|| Sight::new(Instant::now()));
+    // While Chrome says the page is hidden, when its next screenshot is due.
+    let mut hidden: Option<Instant> = None;
     // The screenshot asked for and not answered yet.
     let mut shot: Option<(u64, Instant)> = None;
     let mut inputs = Inputs::default();
@@ -820,13 +827,7 @@ fn watch(
             (latest.limit, latest.frame.is_none())
         };
         let now = Instant::now();
-        let look = match &mut sight {
-            // Nothing is looked at while the view leaves a frame untaken: it
-            // is not painting.
-            Some(sight) if idle => sight.due(now),
-            _ => Look::Nothing,
-        };
-        if refresh.due(now) || wanted != limit || look == Look::Probe {
+        if refresh.due(now) || wanted != limit {
             limit = wanted;
             if send(socket, Outgoing::Stop).is_none()
                 || send(socket, Outgoing::Start(limit)).is_none()
@@ -835,14 +836,17 @@ fn watch(
             }
             restarting = true;
         }
-        if look == Look::Hidden {
-            lock(shared).still = true;
-            wake();
-        }
-        if shot.is_some_and(|(_, at)| now.duration_since(at) >= ANSWER) {
+        if shot.is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT) {
             shot = None;
         }
-        if matches!(look, Look::Hidden | Look::Shoot) && shot.is_none() {
+        // One screenshot at a time, and none while the view leaves a picture
+        // untaken: it is not painting.
+        if let Some(due) = &mut hidden
+            && now >= *due
+            && idle
+            && shot.is_none()
+        {
+            *due = now + SHOT;
             match send(socket, Outgoing::Shot) {
                 Some(id) => shot = Some((id, now)),
                 None => return Ended::Lost,
@@ -915,15 +919,20 @@ fn watch(
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shot) {
                     Received::Frame => {
                         restarting = false;
-                        if sight
-                            .as_mut()
-                            .is_some_and(|sight| sight.framed(Instant::now()))
-                        {
-                            lock(shared).still = false;
-                        }
                         wake();
                     }
                     Received::Shot => wake(),
+                    Received::Shown(true) => {
+                        hidden = None;
+                        // A screenshot answered now would replace the live
+                        // frame that follows.
+                        shot = None;
+                    }
+                    Received::Shown(false) => {
+                        hidden.get_or_insert_with(Instant::now);
+                        hide(&mut lock(shared));
+                        wake();
+                    }
                     Received::Nothing => {}
                     Received::Refused if restarting => return Ended::RestartRefused,
                     Received::Refused => return Ended::Lost,
@@ -1021,70 +1030,6 @@ impl Refresh {
     }
 }
 
-/// What to do about a quiet page, from [`Sight::due`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look {
-    Nothing,
-    /// Restart the screencast: a page that shows sends a frame at once.
-    Probe,
-    /// No frame came: the page is hidden. Take its screenshot.
-    Hidden,
-    /// Take the hidden page's next screenshot.
-    Shoot,
-}
-
-/// Whether the page shows, as its frames tell: see the module's notes.
-#[derive(Debug)]
-struct Sight {
-    /// When the last frame came, or the screencast started.
-    heard: Instant,
-    /// When the screencast was restarted to look, until a frame came.
-    probed: Option<Instant>,
-    /// When the next screenshot is due, while the page is hidden.
-    hidden: Option<Instant>,
-}
-
-impl Sight {
-    fn new(now: Instant) -> Self {
-        Self {
-            heard: now,
-            probed: None,
-            hidden: None,
-        }
-    }
-
-    /// A screencast frame came: whether the page was hidden until now.
-    fn framed(&mut self, now: Instant) -> bool {
-        self.heard = now;
-        self.probed = None;
-        self.hidden.take().is_some()
-    }
-
-    /// What to do at `now`.
-    fn due(&mut self, now: Instant) -> Look {
-        if let Some(next) = &mut self.hidden {
-            if now < *next {
-                return Look::Nothing;
-            }
-            *next = now + SHOT;
-            return Look::Shoot;
-        }
-        match self.probed {
-            Some(at) if now.duration_since(at) >= PROBE => {
-                self.probed = None;
-                self.hidden = Some(now + SHOT);
-                Look::Hidden
-            }
-            Some(_) => Look::Nothing,
-            None if now.duration_since(self.heard) >= QUIET => {
-                self.probed = Some(now);
-                Look::Probe
-            }
-            None => Look::Nothing,
-        }
-    }
-}
-
 /// Whether reads should be short: while a frame has waited for the view less
 /// than `EAGER`, so its acknowledgement leaves soon after it is drawn. A view
 /// that takes a frame is painting, so the wait starts again even when a newer
@@ -1158,6 +1103,8 @@ enum Received {
     Frame,
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
+    /// Chrome says whether the page shows or is hidden behind another.
+    Shown(bool),
     Nothing,
     /// Chrome refused the screencast, as for a page that has closed.
     Refused,
@@ -1203,10 +1150,17 @@ fn receive(
         }
         return Received::Nothing;
     }
-    if message.get("method").and_then(Value::as_str) != Some("Page.screencastFrame") {
-        return Received::Nothing;
-    }
     let params = &message["params"];
+    match message.get("method").and_then(Value::as_str) {
+        Some("Page.screencastFrame") => {}
+        Some("Page.screencastVisibilityChanged") => {
+            return params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .map_or(Received::Nothing, Received::Shown);
+        }
+        _ => return Received::Nothing,
+    }
     let Some(id) = params.get("sessionId").and_then(Value::as_i64) else {
         return Received::Nothing;
     };
@@ -1568,25 +1522,37 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_page_is_probed_and_shot_only_while_hidden() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut sight = Sight::new(start);
-        assert_eq!(sight.due(at(1_900)), Look::Nothing);
-        assert_eq!(sight.due(at(2_000)), Look::Probe);
-        // A page that shows answers the probe with a frame.
-        assert!(!sight.framed(at(2_012)));
-        assert_eq!(sight.due(at(2_600)), Look::Nothing);
-        assert_eq!(sight.due(at(4_012)), Look::Probe);
-        // None comes: hidden, then a screenshot every second.
-        assert_eq!(sight.due(at(4_400)), Look::Nothing);
-        assert_eq!(sight.due(at(4_512)), Look::Hidden);
-        assert_eq!(sight.due(at(5_000)), Look::Nothing);
-        assert_eq!(sight.due(at(5_512)), Look::Shoot);
-        assert_eq!(sight.due(at(6_000)), Look::Nothing);
-        // A frame once it shows again ends it.
-        assert!(sight.framed(at(6_100)));
-        assert_eq!(sight.due(at(7_000)), Look::Nothing);
+    fn a_hidden_page_takes_no_input_until_a_live_frame_is_drawn() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let mut inputs = Inputs::default();
+        let shown = |visible: bool| {
+            serde_json::json!({
+                "method": "Page.screencastVisibilityChanged",
+                "params": {"visible": visible},
+            })
+            .to_string()
+        };
+        assert_eq!(
+            receive(&shown(false), &stream.shared, &mut inputs, &mut None),
+            Received::Shown(false)
+        );
+        hide(&mut lock(&stream.shared));
+        stream.send(Input::Text("x".into()));
+        assert!(stream.still() && lock(&stream.shared).input.is_empty());
+        // Reconnecting, or a screenshot drawn, leaves it view-only.
+        restart(&stream.shared);
+        lock(&stream.shared).frame = decode(None, &jpeg(), &Value::Null);
+        assert!(stream.take_frame().is_some() && stream.still());
+        assert_eq!(
+            receive(&shown(true), &stream.shared, &mut inputs, &mut None),
+            Received::Shown(true)
+        );
+        lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
+        assert!(stream.take_frame().is_some() && !stream.still());
+        stream.send(Input::Text("x".into()));
+        assert_eq!(lock(&stream.shared).input.len(), 1);
     }
 
     #[test]

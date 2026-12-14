@@ -696,6 +696,9 @@ struct Browser {
         HashMap<String, Option<Vec<agent_interface_roster::profiles::agent_browser::BrowserPage>>>,
     /// Set while the pages are read, so reads never overlap.
     pages_reading: bool,
+    /// How many times each agent's clean browser was asked to open, so only
+    /// the latest answer opens it.
+    clean_asks: HashMap<String, u64>,
     _browser_pages: Option<Task<()>>,
     /// Saves the window's size once it stops changing.
     window_save: Option<Task<()>>,

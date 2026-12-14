@@ -2788,9 +2788,13 @@ at a time, keeping the last list when a read fails and dropping browsers no
 longer listed. Clicking a page's row watches that page strictly: the stream
 never falls back to another page, on the first attach or on reconnecting,
 and when the browser no longer lists it the view says the page was closed.
-A view opened without a page, from the chooser, names the target Core gives
-as a hint, else the first page, as before. When a read roster says the
-browser is no longer
+Every pane showing an agent's clean browser shows the same page: a page
+chosen from a row stays chosen when the chooser shows the browser in another
+pane, while Core still lists it. Otherwise a view opened from the chooser
+names the target Core gives as a hint, else the first page, as before. Of
+several clicks while Core is asked, only the latest opens. Pages are read
+again for a browser listed anew, and a failed read waits for the next turn.
+When a read roster says the browser is no longer
 open, the view stops watching and says so, and its pane keeps saying so
 until it is closed or the browser is opened anew; a roster not read yet, or
 whose last read failed, closes nothing. A choice made in an empty pane's
@@ -2868,19 +2872,21 @@ If Chrome refuses the restart, as during a change of renderer, the client
 connects again at once and the view keeps its picture; only if that
 connection fails does the view say the page can't be reached.
 
-Two things apply only to browsers watched through Core's endpoint. First,
 Chrome sends no screencast frames of a page in the background, behind the
 page its agent uses (it attaches and takes input, but is not visible), and
-Core gives each page no window of its own. So when such a stream has had no
-frame for two seconds the client stops and starts the screencast, which
-sends a frame within milliseconds from a page that shows; when none comes
-within 500 ms the page is taken as hidden, and while the view takes the
-frames it draws the client sends `Page.captureScreenshot` (JPEG, same
-quality) once a second instead. Screenshots are never acknowledged. While a
-screenshot is the picture, the header marks the view **View only** and the
-client drops the person's input, since a picture up to a second old is no
-safe target for a click; the first screencast frame of the page clears both.
-Second, Core runs these browsers at a desktop size (a 1440x900 page), so a
+Core gives each page no window of its own. Chrome says so with
+`Page.screencastVisibilityChanged`, both when the screencast starts and
+within milliseconds of the agent switching pages (measured with Chrome 158
+headless). While it says the page is hidden, and the view has taken the
+picture before, the client sends `Page.captureScreenshot` (JPEG, same
+quality) once a second, one at a time, waiting up to five seconds for each.
+Screenshots are never acknowledged. From the moment the page is hidden the
+header marks the view **View only** and the client drops the person's input,
+but a release, since a picture up to a second old is no safe target for a
+click; this holds across reconnections, and only the view drawing a
+screencast frame of the page ends it.
+
+Core runs the browsers it watches through its endpoint at a desktop size (a 1440x900 page), so a
 pane drawing a page smaller than its pixel size asks for smaller frames: 300
 ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
 size it draws in device pixels, and the stream restarts the screencast with
