@@ -507,6 +507,78 @@ fn swarm_opened_from_chooser_tiles_members_then_auto_closes_when_finished(cx: &m
     drop(dir);
 }
 
+/// A local agent's sidebar row opens its session in a new tab named after it
+/// when no pane shows it, and attaching an agent from an empty pane's chooser
+/// leaves the keys in that pane.
+#[gpui::test]
+fn local_agent_row_opens_new_tab_and_chooser_attach_keeps_keys(cx: &mut TestAppContext) {
+    let tmux = TmuxServer::start().expect("start tmux server");
+    start_tmux_session(&tmux, "worker", "WORKER_READY");
+    start_tmux_session(&tmux, "reviewer", "REVIEWER_READY");
+    let tmux_socket = tmux.socket().expect("tmux socket");
+    let core = FakeCore::start_with_tmux("local-nav", Some(tmux_socket.clone()));
+    route_default_core(&core);
+    let mut agents = local_agents_fixture(&core, "busy");
+    agents["items"][1]["state"] = json!("idle");
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.active_agents().is_some_and(|agents| {
+            agents
+                .names()
+                .is_some_and(|names| names.iter().any(|n| n == "reviewer"))
+        })
+    });
+
+    let pane_id = window
+        .update(&mut vcx, |browser, window, cx| {
+            let pane_id = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .pane()
+                .unwrap()
+                .id
+                .clone();
+            assert!(browser.attach_into(&pane_id, "worker", None, window, cx));
+            pane_id
+        })
+        .expect("attach worker");
+    wait_for_save(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane_id, "WORKER_READY");
+    wait_for_sh_prompt_ready(window, &mut vcx, &pane_id);
+    // Typed without clicking the pane first.
+    type_terminal_command(&mut vcx, "printf 'TYPED_%s\\n' UNCLICKED");
+    wait_for_terminal_text(window, &mut vcx, &pane_id, "TYPED_UNCLICKED");
+
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.agent_target("reviewer").expect("reviewer target");
+            browser.go_to_agent_target(&target, window, cx);
+            assert_eq!(browser.save_notice, None);
+        })
+        .expect("go to reviewer");
+    wait_for_save(window, &mut vcx);
+    let persisted = reload_layout(dir.path());
+    let tab = persisted
+        .workspace()
+        .and_then(|space| space.tabs.iter().find(|tab| tab.name == "reviewer"))
+        .expect("a tab named after reviewer");
+    let attachment = tab.tree.leaves()[0]
+        .attachment
+        .clone()
+        .expect("reviewer attached");
+    assert_eq!(attachment.session, "reviewer");
+    assert_eq!(attachment.remote_profile, None);
+    assert_eq!(attachment.source_socket.as_deref(), tmux_socket.to_str());
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(tmux);
+    drop(dir);
+}
+
 /// Scenario 10 (includes former #7):
 /// Bound Browser reads agents from `FakeCore`, lists them in the sidebar,
 /// opens a local agent's live tmux session (persisting attachment to `layouts.db`),
