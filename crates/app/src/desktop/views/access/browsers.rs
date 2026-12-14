@@ -781,6 +781,7 @@ impl Pane {
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
+        self.sites_forgotten += 1;
         self.browsing.deleting.remove(id);
         self.browsing.user_add_error.remove(id);
         self.browsing.giver_add_error.remove(id);

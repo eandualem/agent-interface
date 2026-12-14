@@ -241,12 +241,12 @@ pub(super) fn site_hosts<'a>(
     if !site_by_site(browser) {
         return None;
     }
-    // An agent whose machine is not reported counts as on it, so a site it
-    // may use is never hidden from it.
+    // Core lets only an agent placed on the browser's machine hold it; one
+    // with no placement holds none.
     let on_machine = agent
         .machine
         .as_ref()
-        .is_none_or(|machine| machine.id == browser.machine);
+        .is_some_and(|machine| machine.id == browser.machine);
     // Sites read at another revision than the browser now reports are not
     // current: none until a read at its revision arrives.
     let (read, sites) = model.sites.get(&browser.id)?;

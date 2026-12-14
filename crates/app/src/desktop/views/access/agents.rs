@@ -1628,10 +1628,18 @@ impl Pane {
                     .child(status_detail(granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
                     // A browser given site by site is given in its card.
+                    // Every site it may use, wrapping as the pane narrows.
                     .when(by_site && granted.is_none(), |el| {
-                        el.child(
-                            ui::text(div().text_color(c.muted), &t.text.meta)
-                                .child(site_note.clone()),
+                        el.h_auto().min_h(px(t.size.group_row)).child(
+                            ui::text(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(c.muted),
+                                &t.text.meta,
+                            )
+                            .child(site_note.clone()),
                         )
                     })
                     .when(!by_site || granted.is_some(), |el| {

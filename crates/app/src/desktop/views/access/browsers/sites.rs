@@ -32,7 +32,10 @@ impl Pane {
                 .map(|at| format!(" · {}", at.format("%H:%M")))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
+            // Grows with a host that wraps.
             let mut line = item()
+                .h_auto()
+                .min_h(px(t.size.browser_line))
                 .child(ui::agent_mark(&request.agent, t.space.s20))
                 .child(agent_name(&request.agent))
                 // Whole, so two requests for long hosts that differ at
@@ -517,7 +520,11 @@ impl Pane {
         }
         let key = pick.key();
         for agent in chosen.iter().filter(|a| !fixed.contains(&a.as_str())) {
-            let chip = agent_chip(SharedString::from(format!("{key}-{agent}")), agent, true);
+            let chip = agent_chip(
+                SharedString::from(format!("{key}-agent-{agent}")),
+                agent,
+                true,
+            );
             row = row.child(if fresh {
                 let (pick, agent) = (pick.clone(), agent.clone());
                 self.busy("access-browser-site", chip).on_click(
@@ -532,10 +539,11 @@ impl Pane {
             .agents
             .iter()
             .filter(|agent| {
+                // Core grants a site only to an agent placed on its machine.
                 agent
                     .machine
                     .as_ref()
-                    .is_none_or(|machine| machine.id == browser.machine)
+                    .is_some_and(|machine| machine.id == browser.machine)
                     && !chosen.contains(&agent.name)
                     && !fixed.contains(&agent.name.as_str())
             })

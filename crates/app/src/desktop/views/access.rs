@@ -301,6 +301,9 @@ pub(super) struct Pane {
     reading_newest: bool,
     /// Whether the sites of the browsers given site by site are being read.
     reading_sites: bool,
+    /// Advanced whenever sites read are forgotten (a browser deleted, a
+    /// stream resync), so a read begun before is dropped.
+    sites_forgotten: u64,
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
@@ -633,6 +636,7 @@ impl Pane {
             newest_due: true,
             reading_newest: false,
             reading_sites: false,
+            sites_forgotten: 0,
             name_field,
             opens_field,
             site_field,
@@ -931,7 +935,7 @@ impl Pane {
             return;
         }
         self.reading_sites = true;
-        let writes = self.writes;
+        let (writes, forgotten) = (self.writes, self.sites_forgotten);
         let connection = self.connection.clone();
         let read = cx.background_executor().spawn(async move {
             ids.into_iter()
@@ -948,9 +952,11 @@ impl Pane {
             let sites = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_sites = false;
-                // A change settled since may have shown newer sites; the next
-                // poll reads them again.
+                // A change settled since may have shown newer sites, and
+                // sites forgotten since may belong to a browser made again
+                // under its ID; the next poll reads them again.
                 let changed = pane.writes == writes
+                    && pane.sites_forgotten == forgotten
                     && pane
                         .model
                         .as_mut()
@@ -2523,7 +2529,10 @@ impl BrowserStream {
                             if let Some(model) = pane.model.as_mut() {
                                 match browser {
                                     Some(browser) => model.apply_browser(*browser),
-                                    None => model.remove_browser(&id),
+                                    None => {
+                                        model.remove_browser(&id);
+                                        pane.sites_forgotten += 1;
+                                    }
                                 }
                             }
                         }
@@ -2553,6 +2562,7 @@ impl BrowserStream {
                             if let Some(model) = pane.model.as_mut() {
                                 model.sites.clear();
                             }
+                            pane.sites_forgotten += 1;
                         }
                     }
                     pane.newest_due = true;
