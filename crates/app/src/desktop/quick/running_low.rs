@@ -156,14 +156,16 @@ impl Browser {
         self.quick.counts.as_ref()?.moved.borrow().clone()
     }
 
-    /// Where the running-low cards in `leaf_low` were last drawn, forgetting
-    /// cards no longer shown.
-    pub(in crate::desktop) fn low_drawn(&self, leaf_low: &HashMap<String, LowCard>) -> LowDrawn {
-        let drawn = self.quick.low_drawn.clone();
-        drawn
-            .borrow_mut()
-            .retain(|leaf, _| leaf_low.contains_key(leaf));
-        drawn
+    /// Where the running-low cards were drawn in the last frame, which each
+    /// card drawn notes.
+    pub(in crate::desktop) fn low_drawn(&self) -> LowDrawn {
+        self.quick.low_drawn.clone()
+    }
+
+    /// Forget where the cards were, before a frame lays them out again: a
+    /// card not drawn, in a pane hidden or closed, lies over nothing.
+    pub(in crate::desktop) fn forget_low_drawn(&self) {
+        self.quick.low_drawn.borrow_mut().clear();
     }
 
     /// What lies over part of the panes: the quick view shown and the
@@ -292,6 +294,19 @@ impl Browser {
             // The terminal under it takes none of its presses, nor a note
             // held over it.
             .occlude()
+            // A press on it chooses the pane, and the pane's terminal takes
+            // the keys, from a page too.
+            .on_mouse_down(gpui::MouseButton::Left, {
+                let leaf = leaf.to_owned();
+                cx.listener(move |browser, _, window, cx| {
+                    for (view, _) in browser.views.values() {
+                        view.read(cx).release_native();
+                    }
+                    if let Some(terminal) = browser.terminals.get(&leaf) {
+                        terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                    }
+                })
+            })
             .child({
                 let leaf = leaf.to_owned();
                 gpui::canvas(

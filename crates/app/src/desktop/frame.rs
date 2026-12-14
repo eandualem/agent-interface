@@ -145,7 +145,7 @@ impl Browser {
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         let leaf_accounts = self.tab_leaf_accounts(&leaves, &leaf_agents);
         let leaf_low = self.tab_leaf_low(&leaves, &leaf_agents);
-        let low_drawn = self.low_drawn(&leaf_low);
+        let low_drawn = self.low_drawn();
         // A new pane beside the selected one takes the focus from it.
         let focus = self
             .draft

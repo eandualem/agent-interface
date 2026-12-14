@@ -17,6 +17,7 @@ impl Render for Browser {
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
+        self.forget_low_drawn();
         self.refresh_profiles(cx);
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
