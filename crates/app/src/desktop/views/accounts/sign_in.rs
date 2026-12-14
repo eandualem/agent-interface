@@ -113,6 +113,7 @@ pub(super) struct Dialog {
     /// The page last opened in the browser.
     opened: Option<String>,
     _label: Subscription,
+    _active: Subscription,
     _poll: Option<Task<()>>,
 }
 
@@ -147,7 +148,7 @@ impl Dialog {
         });
         Self::with(
             connection, machine, visible, choices, runtime, scoped, label, suggested, events,
-            window,
+            window, cx,
         )
     }
 
@@ -173,6 +174,7 @@ impl Dialog {
             String::new(),
             events,
             window,
+            cx,
         );
         dialog.name = account.label.clone();
         dialog.start(
@@ -196,8 +198,16 @@ impl Dialog {
         label: Entity<NameField>,
         suggested: String,
         events: Subscription,
-        window: &Window,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        // Whatever is copied while another window is active is never taken:
+        // a fresh baseline is read once this one is active again.
+        let active = cx.observe_window_activation(window, |dialog, window, _| {
+            if !window.is_window_active() {
+                dialog.clipboard = None;
+            }
+        });
         Self {
             connection,
             machine,
@@ -224,6 +234,7 @@ impl Dialog {
             typing: None,
             opened: None,
             _label: events,
+            _active: active,
             _poll: None,
         }
     }

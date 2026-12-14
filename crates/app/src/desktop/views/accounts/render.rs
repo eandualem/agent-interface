@@ -78,11 +78,16 @@ impl Render for Pane {
             .flex_col()
             .bg(c.surface)
             .child(tracker)
-            .children(
-                strip
-                    .filter(|_| self.snapshot.is_some())
-                    .map(|text| ui::column_strip(ui::notice("triangle-alert", text, None))),
-            )
+            // At most a third of the pane, scrolling, so many failures
+            // together leave the controls in reach.
+            .children(strip.filter(|_| self.snapshot.is_some()).map(|text| {
+                div()
+                    .id("accounts-notice")
+                    .flex_shrink_0()
+                    .max_h(relative(0.34))
+                    .overflow_y_scroll()
+                    .child(ui::column_strip(ui::notice("triangle-alert", text, None)))
+            }))
             .child(body)
             .children(self.sign_in.as_ref().map(|(dialog, _)| dialog.clone()))
     }
@@ -277,7 +282,7 @@ impl Pane {
     fn capture_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (t, c) = (tokens(), colors());
         let capture = self.offered()?;
-        let (_, field, _) = self.capture.as_ref()?;
+        let (_, field, ..) = self.capture.as_ref()?;
         let can = self.writable() && !field.read(cx).value().trim().is_empty();
         let dismiss = capture.id.clone();
         // At most half the tab, scrolling, so its buttons and the accounts

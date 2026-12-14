@@ -182,7 +182,8 @@ pub(in crate::desktop) struct Pane {
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, gpui::Subscription)>,
     /// The name field of the login offered to keep, by the capture's ID.
-    capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription)>,
+    /// With the name suggested, replaced while untouched.
+    capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
     /// The configuration revision of the snapshot last drawn, which every
@@ -360,11 +361,18 @@ impl Pane {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
                 pane.reading = false;
+                // Whether this read's bindings are the ones shown: only they
+                // can say a missing restart was read under the agent's name.
+                let fresh = read.as_ref().is_ok_and(|read| {
+                    pane.snapshot
+                        .as_ref()
+                        .is_none_or(|shown| shown.revision <= read.revision)
+                });
                 let behind = pane.apply(read);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
                 for (key, agent, restarted) in restarts {
-                    if let Some(failed) = pane.follow_restart(key, &agent, restarted) {
+                    if let Some(failed) = pane.follow_restart(key, &agent, restarted, fresh) {
                         pane.failures.push(failed);
                         pane.unseen = true;
                     }
@@ -446,13 +454,14 @@ impl Pane {
     }
 
     /// Let go of a held restart once it ended; returns why one failed. One
-    /// that can't be read, or was read under a name the agent no longer
-    /// has, is held on.
+    /// that can't be read, or is missing from a history not confirmed by
+    /// a fresh read to be the agent's under that name, is held on.
     fn follow_restart(
         &mut self,
         key: (String, String),
         agent: &str,
         restarted: Result<Option<Restarted>, Failure>,
+        fresh: bool,
     ) -> Option<String> {
         match restarted {
             Ok(Some(Restarted {
@@ -468,9 +477,10 @@ impl Pane {
                 Some(words::restart_failed(agent, result.reason.as_deref()))
             }
             Ok(None)
-                if self
-                    .binding(&key.0, &key.1)
-                    .is_some_and(|binding| binding.agent != agent) =>
+                if !fresh
+                    || self
+                        .binding(&key.0, &key.1)
+                        .is_some_and(|binding| binding.agent != agent) =>
             {
                 None
             }
@@ -485,7 +495,11 @@ impl Pane {
     /// followed, or what Core answered is not yet seen: a profile switch
     /// must not drop the pane.
     pub(in crate::desktop) fn unfinished(&self) -> bool {
-        self.sign_in.is_some() || self.sending.is_some() || !self.restarts.is_empty() || self.unseen
+        self.sign_in.is_some()
+            || self.sending.is_some()
+            || !self.restarts.is_empty()
+            || self.showing.is_some()
+            || self.unseen
     }
 
     /// Whether an account of some CLI can be signed in to from here.
@@ -513,19 +527,12 @@ impl Pane {
 
     /// Give the login offered a name field, suggesting a name none of its
     /// CLI's accounts has; a name typed stays while the same login is
-    /// offered.
+    /// offered, and an untouched suggestion avoids names taken since.
     fn name_capture(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(capture) = self.offered() else {
             self.capture = None;
             return;
         };
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|(id, ..)| *id == capture.id)
-        {
-            return;
-        }
         let (id, runtime) = (capture.id.clone(), capture.runtime.clone());
         let labels: Vec<String> = self
             .snapshot
@@ -535,6 +542,15 @@ impl Pane {
             .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
             .collect();
         let suggested = words::suggested_label(&runtime, &labels);
+        if let Some((shown, field, _, given)) = &mut self.capture
+            && *shown == id
+        {
+            if *given != suggested && field.read(cx).value() == given.as_str() {
+                field.update(cx, |field, cx| field.set_value(&suggested, cx));
+                *given = suggested;
+            }
+            return;
+        }
         // It arrives on its own: it never takes the keyboard from what has it.
         let field = cx.new(|cx| NameField::bare(&suggested, window, cx));
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
@@ -545,12 +561,12 @@ impl Pane {
             NameEvent::Changed(_) => cx.notify(),
             NameEvent::Cancel => {}
         });
-        self.capture = Some((id, field, events));
+        self.capture = Some((id, field, events, suggested));
     }
 
     /// Keep the login offered, under the name given.
     fn keep_capture(&mut self, cx: &mut Context<Self>) {
-        let Some((capture, field, _)) = &self.capture else {
+        let Some((capture, field, ..)) = &self.capture else {
             return;
         };
         let label = field.read(cx).value().trim().to_owned();
@@ -624,6 +640,8 @@ impl Pane {
         };
         if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
             self.selected = Some(id);
+            // Kept through a profile switch until it is seen.
+            self.unseen |= !self.visible.get();
         }
         if self
             .selected
