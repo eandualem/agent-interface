@@ -1867,7 +1867,13 @@ impl super::Browser {
     /// keeps what was read before, or is unknown, and is read again on the
     /// next turn.
     fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
-        if self.pages_reading || self.page_rows.is_empty() {
+        if self.page_rows.is_empty() {
+            // No row lists them, as while the agents panel is hidden: what was
+            // read may be another browser's once it shows again.
+            self.browser_pages.clear();
+            return;
+        }
+        if self.pages_reading {
             return;
         }
         let Some(space) = self

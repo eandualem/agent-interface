@@ -721,12 +721,26 @@ fn restart(shared: &Shared) {
 }
 
 /// The page went into the background: from now on its picture may be old,
-/// so the person's input, but a release, is dropped.
+/// so the person's input, but a release, is dropped, and a frame not drawn
+/// yet is not drawn: only one sent once the page shows again ends this.
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest
         .input
         .retain(|input| matches!(input, Input::Released(_)));
+    if let Some(frame) = latest.frame.take_if(|frame| frame.id.is_some()) {
+        latest.acks.extend(frame.id);
+    }
+}
+
+/// The screenshots asked for on one connection.
+#[derive(Default)]
+struct Shots {
+    /// The one awaited, and when it was asked for.
+    awaited: Option<(u64, Instant)>,
+    /// Every one not answered yet, awaited or given up on: an answer to
+    /// any, even a refusal, is never the screencast's.
+    unanswered: HashSet<u64>,
 }
 
 /// Leave a connection in `state`: nothing it left is acknowledged, and
@@ -808,8 +822,7 @@ fn watch(
     }
     // While Chrome says the page is hidden, when its next screenshot is due.
     let mut hidden: Option<Instant> = None;
-    // The screenshot asked for and not answered yet.
-    let mut shot: Option<(u64, Instant)> = None;
+    let mut shots = Shots::default();
     let mut inputs = Inputs::default();
     let mut timeout = IDLE;
     let mut listed: Option<Instant> = None;
@@ -836,19 +849,25 @@ fn watch(
             }
             restarting = true;
         }
-        if shot.is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT) {
-            shot = None;
+        if shots
+            .awaited
+            .is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT)
+        {
+            shots.awaited = None;
         }
         // One screenshot at a time, and none while the view leaves a picture
         // untaken: it is not painting.
         if let Some(due) = &mut hidden
             && now >= *due
             && idle
-            && shot.is_none()
+            && shots.awaited.is_none()
         {
             *due = now + SHOT;
             match send(socket, Outgoing::Shot) {
-                Some(id) => shot = Some((id, now)),
+                Some(id) => {
+                    shots.awaited = Some((id, now));
+                    shots.unanswered.insert(id);
+                }
                 None => return Ended::Lost,
             }
         }
@@ -916,7 +935,7 @@ fn watch(
         }
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
-                endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shot) {
+                endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
                     Received::Frame => {
                         restarting = false;
                         wake();
@@ -926,7 +945,7 @@ fn watch(
                         hidden = None;
                         // A screenshot answered now would replace the live
                         // frame that follows.
-                        shot = None;
+                        shots.awaited = None;
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
@@ -1112,20 +1131,21 @@ enum Received {
 
 /// Take in one message from Chrome. A refused input request is logged once
 /// and leaves the screencast as it is, as does a refused screenshot. The
-/// answer to `shot`, the screenshot awaited, is shown while the page is
-/// still hidden.
-fn receive(
-    text: &str,
-    shared: &Shared,
-    inputs: &mut Inputs,
-    shot: &mut Option<(u64, Instant)>,
-) -> Received {
+/// answer to the screenshot awaited is shown while the page is still
+/// hidden.
+fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) -> Received {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return Received::Nothing;
     };
     let id = message.get("id").and_then(Value::as_u64);
-    if id.is_some() && id == shot.map(|(id, _)| id) {
-        *shot = None;
+    if let Some(id) = id.filter(|id| shots.unanswered.remove(id)) {
+        if shots
+            .awaited
+            .take_if(|(awaited, _)| *awaited == id)
+            .is_none()
+        {
+            return Received::Nothing;
+        }
         let taken = message["result"]["data"]
             .as_str()
             .and_then(|data| decode(None, data, &Value::Null));
@@ -1535,10 +1555,18 @@ mod tests {
             .to_string()
         };
         assert_eq!(
-            receive(&shown(false), &stream.shared, &mut inputs, &mut None),
+            receive(
+                &shown(false),
+                &stream.shared,
+                &mut inputs,
+                &mut Shots::default()
+            ),
             Received::Shown(false)
         );
+        // A live frame not drawn yet is not drawn once the page is hidden.
+        lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
         hide(&mut lock(&stream.shared));
+        assert!(stream.take_frame().is_none());
         stream.send(Input::Text("x".into()));
         assert!(stream.still() && lock(&stream.shared).input.is_empty());
         // Reconnecting, or a screenshot drawn, leaves it view-only.
@@ -1546,7 +1574,12 @@ mod tests {
         lock(&stream.shared).frame = decode(None, &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && stream.still());
         assert_eq!(
-            receive(&shown(true), &stream.shared, &mut inputs, &mut None),
+            receive(
+                &shown(true),
+                &stream.shared,
+                &mut inputs,
+                &mut Shots::default()
+            ),
             Received::Shown(true)
         );
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
