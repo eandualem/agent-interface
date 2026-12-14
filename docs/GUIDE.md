@@ -1083,7 +1083,8 @@ and an agent's **Browsers** row says it is given site by site. Until this
 machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
 **Add a site**, which makes it. A named browser that Agent Interface Core
 already shares site by site is shown the same way, without **All agents**.
-Its open card has these parts:
+On both, **Keep agents on these sites** is always on: each agent stays on
+the sites it may use. Its open card has these parts:
 
 - **REQUESTS**: agents asking you to sign in to a site, with why and when
   they asked. **Sign in** opens that site in the browser's own Chrome window;
@@ -1306,7 +1307,8 @@ responses** reads further back.
 first, as one queue, under any machines asking to join the profile (see
 [Approve a machine that asks to join](#approve-a-machine-that-asks-to-join))
 and any agents asking you to sign in to a site in their machine's signed-in
-browser. **Sign in** opens the site in that browser's Chrome window and
+browser; a request from another machine names it, as its Chrome window
+opens there. **Sign in** opens the site in that browser's Chrome window and
 **Decline** refuses it; once you have signed in, **Done** lets the agent that
 asked use the site, and **Cancel** lets nobody. A refused answer stays on its
 card with the reason. To let more agents use the site, see

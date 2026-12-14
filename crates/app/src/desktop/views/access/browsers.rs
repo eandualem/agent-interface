@@ -73,6 +73,8 @@ pub(super) struct Browsing {
     pub site_draft: u64,
     /// The draft whose sign-in is being sent.
     pub pending_site_draft: Option<u64>,
+    /// The sign-in whose Done or Cancel is being sent.
+    pub pending_done: Option<String>,
 }
 
 /// Who Done gives a sign-in's site to, besides the agent that asked.
@@ -276,6 +278,26 @@ impl Pane {
                 .any(|b| &b.id == id && held_since(b) == Some(since))
         {
             self.browsing.taking_back = None;
+        }
+        // A first site's draft belongs to the default browser once Core
+        // made it, even if its sign-in was refused.
+        if self
+            .browsing
+            .adding_site
+            .as_ref()
+            .is_some_and(|(id, _)| id == THIS_MACHINE)
+            && let Some(made) = items
+                .iter()
+                .find(|b| b.is_default && self.on_this_machine(Some(&b.machine)))
+        {
+            let made = made.id.clone();
+            if let Some((id, _)) = &mut self.browsing.adding_site {
+                *id = made.clone();
+            }
+            if self.browsing.new.is_none() {
+                self.browsing.choose(Some(made));
+                self.browsing.closed = false;
+            }
         }
         if self.browsing.new.is_some() {
             return;
@@ -673,9 +695,6 @@ impl Pane {
                 self.browsing.closed = false;
             }
         }
-        if key == "access-browser-done" {
-            self.browsing.done = None;
-        }
         let same_draft = pending_draft.is_some()
             && key != "access-browser-add-site"
             && self.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft;
@@ -742,6 +761,10 @@ impl Pane {
     /// Open the request `id`'s site in its machine's signed-in browser for
     /// the owner to sign in.
     pub(super) fn sign_in_request(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Its card would open behind the sheet, out of reach.
+        if self.browsing.new.is_some() {
+            return;
+        }
         self.send(
             "access-browser-sign-in".into(),
             Change::Browser(BrowserChange::SignIn(SignInTo::Request {
@@ -781,7 +804,7 @@ impl Pane {
     /// browser: on the machine's default browser Core picks it, so only
     /// another browser is named.
     pub(super) fn add_site(&mut self, cx: &mut Context<Self>) {
-        if self.sending.is_some() {
+        if self.sending.is_some() || self.browsing.new.is_some() {
             return;
         }
         let url = self.site_field.read(cx).value().trim().to_owned();
@@ -834,6 +857,7 @@ impl Pane {
             .detail
             .as_ref()
             .is_some_and(|d| d.browser.id == sign_in.browser && d.browser.is_default);
+        self.browsing.pending_done = Some(sign_in.id.clone());
         let done = self.browsing.done_for(&sign_in.id);
         done.error = None;
         let complete = if alone {
@@ -854,6 +878,7 @@ impl Pane {
 
     /// Cancel the sign-in `id`, which gives nobody its site.
     pub(super) fn cancel_sign_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.browsing.pending_done = Some(id.to_owned());
         self.send(
             "access-browser-cancel-sign-in".into(),
             Change::Browser(BrowserChange::CancelSignIn(id.to_owned())),
@@ -870,16 +895,17 @@ impl Pane {
             .any(|site| site.host == host && site.allow_all_agents)
     }
 
-    /// Set who may use the browser `id` on `site`. Only from a detail read
-    /// freshly, as Core refuses a change to sites changed since.
-    pub(super) fn set_site(&mut self, id: &str, site: Site, cx: &mut Context<Self>) {
+    /// Set who may use the browser `id` on `site`, as drawn from the sites
+    /// at `drawn`. Only from a detail read freshly and still at `drawn`, as
+    /// Core refuses a change to sites changed since.
+    pub(super) fn set_site(&mut self, id: &str, site: Site, drawn: u64, cx: &mut Context<Self>) {
         let Some(detail) = self.browsing.detail.as_ref().filter(|d| d.browser.id == id) else {
             return;
         };
-        if !self.browsing.detail_fresh || detail.sites_revision.is_none() {
+        if !self.browsing.detail_fresh || detail.sites_revision != Some(drawn) {
             return;
         }
-        let revision = detail.sites_revision;
+        let revision = Some(drawn);
         self.send(
             "access-browser-site".into(),
             Change::Browser(BrowserChange::Site(id.to_owned(), site, revision)),
@@ -985,7 +1011,7 @@ pub(super) fn open_requests(requests: &[Request]) -> Vec<&Request> {
         .iter()
         .filter(|r| matches!(r.state, RequestState::Pending | RequestState::SigningIn))
         .collect();
-    open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    open.sort_by_cached_key(|r| crate::desktop::site_requests::asked_at(r));
     open
 }
 
@@ -1016,5 +1042,7 @@ pub(super) fn site_by_site(detail: &Detail) -> bool {
 pub(super) fn unsaved(browser: &Browser, detail: Option<&Detail>) -> bool {
     browser.state == State::SigningIn
         && !browser.is_default
-        && detail.is_some_and(|d| d.browser.id == browser.id && d.sign_in.is_none())
+        && detail.is_some_and(|d| {
+            d.browser.id == browser.id && d.browser.state == State::SigningIn && d.sign_in.is_none()
+        })
 }

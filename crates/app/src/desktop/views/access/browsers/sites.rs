@@ -45,27 +45,31 @@ impl Pane {
                 )
                 .when(!self.on_this_machine(Some(&request.machine)), |el| {
                     el.children(
-                        model::machine_label(Some(request.machine.as_str()), None, None)
-                            .map(ui::machine_chip),
+                        model::machine_label(
+                            Some(request.machine.as_str()),
+                            model::machine_name(model, &request.machine),
+                            None,
+                        )
+                        .map(ui::machine_chip),
                     )
                 });
             line = match request.state {
                 RequestState::SigningIn => line.child(meta("You are signing in".into())),
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
-                    line.child(
-                        self.busy(
-                            "access-browser-sign-in",
-                            small(ui::button(
-                                SharedString::from(format!("access-request-sign-in-{sign}")),
-                                "Sign in",
-                                Button::Primary,
-                            ))
-                            .on_click(
-                                cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
-                            ),
-                        ),
-                    )
+                    let button = small(ui::button(
+                        SharedString::from(format!("access-request-sign-in-{sign}")),
+                        "Sign in",
+                        Button::Primary,
+                    ));
+                    // Not while a new browser's sheet hides the cards.
+                    line.child(if self.browsing.new.is_some() {
+                        button.opacity(c.pane_dim).cursor_default()
+                    } else {
+                        self.busy("access-browser-sign-in", button).on_click(
+                            cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
+                        )
+                    })
                     .child(self.busy(
                         &decline_key,
                         ui::text_action(decline_key.clone(), "Decline").on_click(
@@ -239,7 +243,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        detail.sites_revision?;
+        let drawn = detail.sites_revision?;
         let browser = &detail.browser;
         let fresh = self.browsing.detail_fresh;
         let mut lines = div().flex().flex_col().gap(px(t.space.s4));
@@ -257,7 +261,7 @@ impl Pane {
                     ui::text_action(format!("access-site-remove-{at}"), "Remove access")
                         .text_color(c.attention_text)
                         .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.set_site(&id, removed.clone(), cx)
+                            pane.set_site(&id, removed.clone(), drawn, cx)
                         })),
                 )
             });
@@ -302,7 +306,7 @@ impl Pane {
                         let switch = if fresh {
                             self.busy("access-browser-site", switch)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.set_site(&id, toggled.clone(), cx)
+                                    pane.set_site(&id, toggled.clone(), drawn, cx)
                                 }))
                         } else {
                             switch.cursor_default().opacity(c.pane_dim)
@@ -526,8 +530,10 @@ impl Pane {
                     agents: with(&site.agents),
                     ..site.clone()
                 };
-                let id = detail.browser.id.clone();
-                self.set_site(&id, site, cx);
+                let (id, Some(drawn)) = (detail.browser.id.clone(), detail.sites_revision) else {
+                    return;
+                };
+                self.set_site(&id, site, drawn, cx);
             }
         }
     }

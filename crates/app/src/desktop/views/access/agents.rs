@@ -1355,30 +1355,7 @@ impl Pane {
 
     /// Look up this installation's machine name from Core's reported records.
     pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
-        let local_id = self.connection.identity().installation_id.trim();
-        if local_id.is_empty() {
-            return None;
-        }
-        model
-            .overview
-            .agents
-            .iter()
-            .filter_map(|a| a.machine.as_ref())
-            .find(|m| m.id.trim() == local_id && !m.name.trim().is_empty())
-            .map(|m| m.name.trim())
-            .or_else(|| {
-                model
-                    .browsers
-                    .items
-                    .iter()
-                    .find(|b| {
-                        b.machine.trim() == local_id
-                            && b.machine_name
-                                .as_deref()
-                                .is_some_and(|n| !n.trim().is_empty())
-                    })
-                    .and_then(|b| b.machine_name.as_deref().map(str::trim))
-            })
+        model::machine_name(model, &self.connection.identity().installation_id)
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {

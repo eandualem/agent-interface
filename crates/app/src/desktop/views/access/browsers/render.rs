@@ -940,11 +940,20 @@ impl Pane {
             div()
                 .flex()
                 .flex_col()
-                .child(limit(
-                    "Keep agents on these sites",
-                    sites,
-                    switch("access-browser-keep", policies.keep_on_sites, keep),
-                ))
+                .child(if site_by_site(detail) {
+                    // Core keeps each agent on the sites it may use.
+                    limit(
+                        "Keep agents on these sites",
+                        "Each agent stays on the sites it may use, listed under SITES.".into(),
+                        div().id("access-browser-keep-sites"),
+                    )
+                } else {
+                    limit(
+                        "Keep agents on these sites",
+                        sites,
+                        switch("access-browser-keep", policies.keep_on_sites, keep),
+                    )
+                })
                 .child(limit(
                     "Stop before the last button",
                     "Asks the agent's browser tool to wait for you before posting, sending or \

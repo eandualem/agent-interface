@@ -1542,12 +1542,23 @@ impl Pane {
                     return;
                 }
                 let mut stale_policies = None;
+                // Done and Cancel settle the card of their own sign-in only.
+                let same_done =
+                    matches!(
+                        key.as_str(),
+                        "access-browser-done" | "access-browser-cancel-sign-in"
+                    ) && pane.browsing.pending_done.take().is_some_and(|id| {
+                        pane.browsing.done.as_ref().is_some_and(|d| d.sign_in == id)
+                    });
                 let deleted_id = (key == "access-browser-delete")
                     .then(|| pane.browsing.pending_browser_delete.take())
                     .flatten();
                 // A browser's reply is shown in the browsers view itself.
                 let unsettled = match result {
                     Ok(Applied::Browser(detail)) => {
+                        if same_done {
+                            pane.browsing.done = None;
+                        }
                         pane.browsed(&key, *detail, pending_draft, cx);
                         None
                     }
@@ -1556,16 +1567,14 @@ impl Pane {
                         None
                     }
                     Ok(Applied::Settled) => {
-                        if key == "access-browser-cancel-sign-in" {
+                        if same_done {
                             pane.browsing.done = None;
                         }
                         None
                     }
                     // Done refused, such as a sign-in Core can't confirm
                     // yet: its card stays, saying why.
-                    Err(failure)
-                        if key == "access-browser-done" && pane.browsing.done.is_some() =>
-                    {
+                    Err(failure) if key == "access-browser-done" && same_done => {
                         if let Some(done) = &mut pane.browsing.done {
                             done.error = Some(refusal(failure));
                         }

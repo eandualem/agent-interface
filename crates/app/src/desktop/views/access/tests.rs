@@ -3160,7 +3160,10 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
                 agents: Vec::new(),
                 allow_all_agents: false,
             };
-            pane.set_site(DEFAULT_ID, removed, cx);
+            // Drawn from sites since changed: nothing is sent.
+            pane.set_site(DEFAULT_ID, removed.clone(), 1, cx);
+            assert!(pane.sending.is_none());
+            pane.set_site(DEFAULT_ID, removed, 2, cx);
         })
         .unwrap();
     let sent = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", &site, TEST_TIMEOUT);

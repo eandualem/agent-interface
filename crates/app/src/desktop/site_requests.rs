@@ -35,9 +35,18 @@ struct Sources(HashMap<ConnectionKey, WeakEntity<SiteRequests>>);
 impl Global for Sources {}
 
 /// What one read returns: the open requests, the owner's sign-ins for
-/// those being signed in, by request ID, and whether every one of those
-/// sign-ins could be read.
-type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool), Error>;
+/// those being signed in, by request ID, whether every one of those
+/// sign-ins could be read, and the names of other machines asking.
+type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
+
+/// Machine names by ID.
+type Machines = HashMap<String, String>;
+
+/// When `request` was made, for ordering: Core's times vary in their
+/// fractional digits, so they don't sort as text.
+pub(crate) fn asked_at(request: &Request) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(&request.created_at).ok()
+}
 
 /// What an answer is.
 #[derive(Clone, Copy)]
@@ -59,6 +68,10 @@ pub(super) struct SiteRequests {
     pub notes: HashMap<String, String>,
     /// The requests with an answer on its way.
     sending: HashSet<String>,
+    /// The names of other machines asking, by ID.
+    machines: Machines,
+    /// Answers made; a read begun before the latest is read again.
+    answered: u64,
     service: Connection,
     alive: agent_interface_roster::StreamCancel,
     reading: bool,
@@ -147,6 +160,8 @@ impl SiteRequests {
             sign_ins: HashMap::new(),
             notes: HashMap::new(),
             sending: HashSet::new(),
+            machines: HashMap::new(),
+            answered: 0,
             service,
             alive,
             reading: false,
@@ -165,13 +180,18 @@ impl SiteRequests {
         }
         self.reading = true;
         self._read_again = None;
-        let c = self.service.clone();
+        let (c, answered) = (self.service.clone(), self.answered);
         let read = cx.background_executor().spawn(async move { read(&c) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |requests, cx| {
                 requests.reading = false;
-                requests.read(result, cx);
+                // Begun before an answer, it may show the request unanswered.
+                if requests.answered == answered {
+                    requests.read(result, cx);
+                } else {
+                    requests.dirty = true;
+                }
                 if std::mem::take(&mut requests.dirty) {
                     requests.refresh(cx);
                 }
@@ -181,12 +201,12 @@ impl SiteRequests {
     }
 
     fn read(&mut self, result: Read, cx: &mut Context<Self>) {
-        let (open, mut sign_ins, whole) = match result {
+        let (open, mut sign_ins, whole, machines) = match result {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to
             // this app, has none to answer here.
             Err(Error::Unsupported | Error::Refused(403 | 404)) => {
-                (Vec::new(), HashMap::new(), true)
+                (Vec::new(), HashMap::new(), true, HashMap::new())
             }
             Err(_) => return self.read_again(cx),
         };
@@ -203,9 +223,10 @@ impl SiteRequests {
             self.read_again(cx);
         }
         self.notes.retain(|id, _| open.iter().any(|r| &r.id == id));
-        if self.open != open || self.sign_ins != sign_ins {
+        if self.open != open || self.sign_ins != sign_ins || self.machines != machines {
             self.open = open;
             self.sign_ins = sign_ins;
+            self.machines = machines;
             cx.notify();
         }
     }
@@ -251,7 +272,7 @@ impl SiteRequests {
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = sent.await;
-            let _ = this.update(cx, |requests, cx| requests.sent(id, result, cx));
+            let _ = this.update(cx, |requests, cx| requests.sent(id, answer, result, cx));
         })
         .detach();
     }
@@ -259,20 +280,29 @@ impl SiteRequests {
     fn sent(
         &mut self,
         id: String,
+        answer: Answer,
         result: Result<Option<Detail>, Failure>,
         cx: &mut Context<Self>,
     ) {
         self.sending.remove(&id);
+        self.answered += 1;
         match result {
             // The sign-in begun shows its Done and Cancel before the read.
-            Ok(Some(detail)) => {
+            Ok(Some(detail)) if matches!(answer, Answer::SignIn) => {
                 if let Some(sign_in) = detail.sign_in
                     && sign_in.request_id.as_deref() == Some(id.as_str())
                 {
+                    if let Some(request) = self.open.iter_mut().find(|r| r.id == id) {
+                        request.state = RequestState::SigningIn;
+                    }
                     self.sign_ins.insert(id, sign_in);
                 }
             }
-            Ok(None) => {}
+            // Done, Cancel and Decline end the request.
+            Ok(_) => {
+                self.open.retain(|r| r.id != id);
+                self.sign_ins.remove(&id);
+            }
             // A refused Done keeps its card, saying why.
             Err(failure) => {
                 self.notes.insert(id, super::views::access_refusal(failure));
@@ -292,7 +322,7 @@ fn read(c: &Connection) -> Read {
         .into_iter()
         .filter(|r| matches!(r.state, RequestState::Pending | RequestState::SigningIn))
         .collect();
-    open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    open.sort_by_cached_key(asked_at);
     let (mut sign_ins, mut whole) = (HashMap::new(), true);
     let machines: HashSet<&str> = open
         .iter()
@@ -323,7 +353,16 @@ fn read(c: &Connection) -> Read {
             }
         }
     }
-    Ok((open, sign_ins, whole))
+    // Another machine's request names it, so the owner knows where its
+    // Chrome window opens.
+    let local = &c.identity().installation_id;
+    let mut machines = HashMap::new();
+    if open.iter().any(|r| &r.machine != local)
+        && let Ok(listed) = c.machines()
+    {
+        machines = listed.into_iter().map(|m| (m.id, m.name)).collect();
+    }
+    Ok((open, sign_ins, whole, machines))
 }
 
 /// The card's heading: who asks for which site.
@@ -359,9 +398,26 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         )
         .when(!sending, |el| el.on_click(answer(then)))
     };
-    let asked = chrono::DateTime::parse_from_rfc3339(&request.created_at)
+    let at = chrono::DateTime::parse_from_rfc3339(&request.created_at)
         .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default();
+    // Its Chrome window opens on the agent's machine.
+    let remote = (request.machine != requests.service.identity().installation_id).then(|| {
+        requests
+            .machines
+            .get(&request.machine)
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| request.machine.clone())
+    });
+    let asked = match &remote {
+        Some(machine) => format!("on {machine} · {at}"),
+        None => at,
+    };
+    let window = match &remote {
+        Some(machine) => format!("the Chrome window that opened on {machine}"),
+        None => "the Chrome window that opened".to_owned(),
+    };
     let sign_in = requests.sign_ins.get(&request.id);
     let (status, answers) = match (request.state, sign_in) {
         (RequestState::SigningIn, Some(sign_in)) => (
@@ -369,7 +425,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                 SignInState::WindowClosed => "The sign-in window closed. If you signed in before \
                                               closing it, press Done. Otherwise press Cancel."
                     .to_owned(),
-                _ => "Sign in in the Chrome window that opened, then press Done.".to_owned(),
+                _ => format!("Sign in in {window}, then press Done."),
             }),
             Some(
                 div()
@@ -457,7 +513,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, SiteRequests};
+    use super::{Answer, SiteRequests, asked_at};
     use crate::desktop::tests::{FakeCore, FakeReply};
     use gpui::{Entity, TestAppContext};
     use serde_json::{Value, json};
@@ -487,6 +543,23 @@ mod tests {
             assert!(Instant::now() < deadline, "timed out waiting");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn requests_order_by_time_not_by_text() {
+        let mut requests: Vec<agent_interface_roster::profiles::browsers::Request> =
+            serde_json::from_str::<Value>(REQUESTS).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(2)
+                .map(|r| serde_json::from_value(r.clone()).unwrap())
+                .collect();
+        requests[0].created_at = "2026-12-14T10:32:00.1Z".into();
+        requests[1].created_at = "2026-12-14T10:32:00Z".into();
+        let first = requests[1].id.clone();
+        requests.sort_by_cached_key(asked_at);
+        assert_eq!(requests[0].id, first);
     }
 
     #[gpui::test]

@@ -491,6 +491,34 @@ pub(super) fn machine_label(
     fallback.and_then(|m| non_empty(Some(&m.name)).or_else(|| non_empty(Some(&m.id))))
 }
 
+/// The name Core reports for the machine `id`, from its agents or browsers.
+pub(super) fn machine_name<'a>(model: &'a Model, id: &str) -> Option<&'a str> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    model
+        .overview
+        .agents
+        .iter()
+        .filter_map(|a| a.machine.as_ref())
+        .find(|m| m.id.trim() == id && !m.name.trim().is_empty())
+        .map(|m| m.name.trim())
+        .or_else(|| {
+            model
+                .browsers
+                .items
+                .iter()
+                .find(|b| {
+                    b.machine.trim() == id
+                        && b.machine_name
+                            .as_deref()
+                            .is_some_and(|n| !n.trim().is_empty())
+                })
+                .and_then(|b| b.machine_name.as_deref().map(str::trim))
+        })
+}
+
 /// Whether a grant's reported machine differs from `agent_machine`, or the
 /// agent has no machine reported while the grant names one.
 pub(super) fn differs_from_agent_machine(
