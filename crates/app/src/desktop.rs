@@ -52,6 +52,7 @@ mod settings_profiles;
 mod settings_window;
 mod shortcuts;
 mod sidebar;
+mod site_requests;
 mod split_resize;
 mod status;
 mod terminal;
@@ -572,6 +573,15 @@ struct Browser {
         (
             agent_interface_roster::profiles::ConnectionKey,
             gpui::Entity<join_requests::Requests>,
+            gpui::Subscription,
+        ),
+    >,
+    /// Each bound workspace's agents asking the owner for a site.
+    site_requests: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<site_requests::SiteRequests>,
             gpui::Subscription,
         ),
     >,

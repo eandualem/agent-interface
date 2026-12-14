@@ -2329,6 +2329,48 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-take-back-pending");
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/youtube/hold",
+        FakeReply::ok(json!({"revocation": "pending"})),
+    );
+
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-browser-take-back".into(),
+                Change::Browser(BrowserChange::TakeBack("youtube".into())),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        "/api/browsers/youtube/hold",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    draw_window(&mut h.visual);
+
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let notice = pane.notice.as_ref().expect("pending notice kept");
+            assert!(notice.text.contains("hasn't confirmed"), "{}", notice.text);
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
 fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -2845,5 +2887,406 @@ fn malformed_preview_and_mismatched_sign_in_poll_fail_closed(cx: &mut gpui::Test
         assert!(setup.preview.is_some());
         assert!(setup.installations.is_none());
     });
+    h.finish();
+}
+
+const DEFAULT_HELD_FIXTURE: &str =
+    include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-default-held.json");
+const SIGNING_IN_FIXTURE: &str =
+    include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-signing-in.json");
+const REQUESTS_FIXTURE: &str =
+    include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-requests.json");
+const DEFAULT_ID: &str = "signed-in-browser";
+const DEFAULT_PATH: &str = "/api/browsers/signed-in-browser";
+
+impl AccessHarness {
+    /// The Browsers view on the machine's default browser, whose detail
+    /// Core serves as `detail`, with the agents' requests listed.
+    fn open_default_browser(cx: &mut gpui::TestAppContext, label: &str, detail: &str) -> Self {
+        let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+        let list = json!({ "items": [held["browser"]] }).to_string();
+        let mut h = Self::open(cx, label, &list);
+        h.core.route(
+            "GET",
+            "/api/browser-requests?state=open",
+            FakeReply::raw(200, REQUESTS_FIXTURE),
+        );
+        h.core
+            .route("GET", DEFAULT_PATH, FakeReply::raw(200, detail));
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, window, cx| {
+                pane.show(Shown::Browsers, window, cx);
+                pane.choose_browser(Some(DEFAULT_ID.into()), cx);
+            })
+            .unwrap();
+        drive_until_request(
+            &h.core,
+            &mut h.visual,
+            cursor,
+            "GET",
+            DEFAULT_PATH,
+            TEST_TIMEOUT,
+        );
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.browsing.detail_fresh
+                && pane.browsing.is_open(DEFAULT_ID)
+                && pane.model.as_ref().is_some_and(|m| m.requests.is_some())
+        });
+        draw_window(&mut h.visual);
+        h
+    }
+
+    fn settled(&mut self) {
+        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
+            pane.sending.is_none()
+        });
+        draw_window(&mut self.visual);
+    }
+}
+
+#[gpui::test]
+fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-sign-in", DEFAULT_HELD_FIXTURE);
+    let request = "019a7c105c407a108b203c40d5e60002";
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+
+    h.core.enqueue(
+        "POST",
+        "/api/browser-sign-ins",
+        FakeReply::raw(201, SIGNING_IN_FIXTURE),
+    );
+    h.core
+        .route("GET", DEFAULT_PATH, FakeReply::raw(200, SIGNING_IN_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.sign_in_request(request, cx)
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/browser-sign-ins",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(sent.json(), json!({ "request_id": request }));
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.browsing.is_open(DEFAULT_ID));
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            assert_eq!(
+                detail.sign_in.as_ref().map(|s| s.id.as_str()),
+                Some(sign_in)
+            );
+        })
+        .unwrap();
+
+    // Core resolves the chosen agents by name, so Done waits for a fresh
+    // read of who they are: nothing is sent and the choice stays.
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.model.as_mut().unwrap().overview_fresh = false;
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+            assert!(pane.sending.is_none());
+            let done = &pane.browsing.done[sign_in];
+            assert_eq!(done.agents, ["worker"]);
+            assert!(done.error.as_deref().unwrap().contains("fresh read"));
+            pane.model.as_mut().unwrap().overview_fresh = true;
+            pane.browsing.done_for(DEFAULT_ID, sign_in).agents.clear();
+        })
+        .unwrap();
+
+    // Done refused: the card stays with Core's message, and the agent
+    // chosen is sent besides the requester.
+    let complete = format!("/api/browser-sign-ins/{sign_in}/complete");
+    h.core.enqueue(
+        "POST",
+        &complete,
+        FakeReply::refused(409, "sign_in_unconfirmed", "Finish signing in first."),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    // "All agents" is sent as the card shows it: off, as the site has it.
+    assert_eq!(
+        sent.json(),
+        json!({ "agents": ["worker"], "allow_all_agents": false })
+    );
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let done = pane
+                .browsing
+                .done
+                .get(sign_in)
+                .expect("the card keeps its choices");
+            assert_eq!(done.error.as_deref(), Some("Finish signing in first."));
+            assert_eq!(done.agents, ["worker"]);
+            assert!(pane.notice.is_none());
+        })
+        .unwrap();
+
+    // Done made, signing in again to a site every agent may use: that
+    // stays, as the card shows it on. The sign-in is gone and its choices
+    // with it.
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    h.core.route(
+        "GET",
+        DEFAULT_PATH,
+        FakeReply::raw(200, DEFAULT_HELD_FIXTURE),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.as_mut().unwrap();
+            detail.sign_in.as_mut().unwrap().host = "docs.example.org".into();
+            let sign_in = detail.sign_in.clone().unwrap();
+            pane.complete(&sign_in, false, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(
+        sent.json(),
+        json!({ "agents": ["worker"], "allow_all_agents": true })
+    );
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.browsing.done.is_empty());
+            assert!(pane.browsing.detail.as_ref().unwrap().sign_in.is_none());
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
+fn dones_choices_drop_an_agent_registered_again_under_its_name(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-done-again", SIGNING_IN_FIXTURE);
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
+            // The worker shown is another registration than the one read next.
+            let model = pane.model.as_mut().unwrap();
+            let worker = model
+                .overview
+                .agents
+                .iter_mut()
+                .find(|a| a.name == "worker");
+            worker.unwrap().registration_id = Some("reg-worker-old".into());
+            pane.read(cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.browsing
+            .done
+            .get(sign_in)
+            .is_some_and(|d| d.agents.is_empty())
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn renewing_a_sign_in_sends_an_empty_done_and_cancel_grants_nothing(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-reauth", SIGNING_IN_FIXTURE);
+    let sign_in = "019a7c105c407a108b203c40d5e60006";
+    let complete = format!("/api/browser-sign-ins/{sign_in}/complete");
+
+    h.core
+        .enqueue("POST", &complete, FakeReply::raw(200, DEFAULT_HELD_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing
+                .done_for(DEFAULT_ID, sign_in)
+                .agents
+                .push("worker".into());
+            let detail = pane.browsing.detail.clone().unwrap();
+            pane.complete(detail.sign_in.as_ref().unwrap(), true, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        &complete,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(sent.json(), json!({}));
+    h.settled();
+
+    let cancel = format!("/api/browser-sign-ins/{sign_in}");
+    h.core.enqueue("DELETE", &cancel, FakeReply::raw(204, ""));
+    // The requests can't be read after Cancel: its request ends anyway.
+    h.core.enqueue(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::raw(500, "{}"),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.browsing.done_for(DEFAULT_ID, sign_in);
+            pane.cancel_sign_in(sign_in, cx);
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &cancel,
+        TEST_TIMEOUT,
+    );
+    // Cancel reads the requests again.
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/browser-requests?state=open",
+        TEST_TIMEOUT,
+    );
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.browsing.done.is_empty());
+            assert!(pane.notice.is_none());
+            let requests = pane.model.as_ref().unwrap().requests.as_ref().unwrap();
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.id != "019a7c105c407a108b203c40d5e60002")
+            );
+        })
+        .unwrap();
+
+    h.finish();
+}
+
+#[gpui::test]
+fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-site", DEFAULT_HELD_FIXTURE);
+    let site = format!("{DEFAULT_PATH}/sites/docs.example.org");
+
+    h.core.enqueue(
+        "PUT",
+        &site,
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "stale_revision",
+                "message": "The sites changed.",
+                "current_revision": 3,
+                "current_sites": [],
+            }}),
+        ),
+    );
+    // The read after the refusal fails, so the sites wait for a fresh one.
+    h.core.route("GET", DEFAULT_PATH, FakeReply::raw(500, ""));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let removed = Site {
+                host: "docs.example.org".into(),
+                agents: Vec::new(),
+                allow_all_agents: false,
+            };
+            // Drawn from sites since changed: nothing is sent.
+            pane.set_site(DEFAULT_ID, removed.clone(), 1, cx);
+            assert!(pane.sending.is_none());
+            pane.set_site(DEFAULT_ID, removed, 2, cx);
+        })
+        .unwrap();
+    let sent = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", &site, TEST_TIMEOUT);
+    assert_eq!(
+        sent.json(),
+        json!({ "agents": [], "allow_all_agents": false, "expected_revision": 2 })
+    );
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(!pane.browsing.detail_fresh);
+            assert!(pane.notice.as_ref().is_some_and(|n| n.refused));
+        })
+        .unwrap();
+
+    // Declining a request sends it, and the requests are read again.
+    let request = "019a7c105c407a108b203c40d5e60001";
+    let decline = format!("/api/browser-requests/{request}");
+    h.core.enqueue("DELETE", &decline, FakeReply::raw(204, ""));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.decline(request, cx))
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &decline,
+        TEST_TIMEOUT,
+    );
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "GET",
+        "/api/browser-requests?state=open",
+        TEST_TIMEOUT,
+    );
+    h.settled();
+
     h.finish();
 }

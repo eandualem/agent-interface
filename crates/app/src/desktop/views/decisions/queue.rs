@@ -15,6 +15,7 @@ use crate::desktop::{
     design::{colors, tokens},
     join_requests::{self, Requests},
     name::NameField,
+    site_requests::{self, SiteRequests},
 };
 
 pub(super) fn queue(
@@ -31,11 +32,14 @@ pub(super) fn queue(
         .collect();
     let joins = joins(pane, cx);
     let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
+    let sites = sites(pane, cx);
+    let asking = sites.as_ref().map_or(0, |(open, _)| *open);
     let mut list = column()
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
-        .children(joins.map(|(_, group)| group));
+        .children(joins.map(|(_, group)| group))
+        .children(sites.map(|(_, group)| group));
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -52,7 +56,7 @@ pub(super) fn queue(
     if let Some(failure) = pane.reports.waiting.link_failure() {
         list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
-    if open.is_empty() && joining == 0 {
+    if open.is_empty() && joining == 0 && asking == 0 {
         list = list.child(
             div()
                 .py(px(t.space.s28 * 2.0))
@@ -156,6 +160,42 @@ fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
         )
         .children(requests.closed.clone().map(meta));
     Some((waiting, group))
+}
+
+/// Agents asking the owner for a site, oldest first, each answered on its
+/// own; and how many ask.
+fn sites(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui::Div)> {
+    if pane.reports.waiting.sites.is_none() {
+        let requests = SiteRequests::shared(pane.connection.as_ref()?, cx);
+        let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
+        pane.reports.waiting.sites = Some((requests, redraw));
+    }
+    let (entity, _) = pane.reports.waiting.sites.as_ref()?;
+    let requests = entity.read(cx);
+    let open = requests.open.len();
+    if open == 0 {
+        return None;
+    }
+    let (t, c) = (tokens(), colors());
+    let group = column()
+        .gap(px(t.space.s8))
+        .child(
+            ui::text(div().text_color(c.text), &t.text.figure)
+                .text_size(px(t.size.decision_heading))
+                // By request: one agent may ask for several sites.
+                .child(if open == 1 {
+                    "An agent is asking you to sign in".to_owned()
+                } else {
+                    format!("{open} requests to sign in")
+                }),
+        )
+        .children(
+            requests
+                .open
+                .iter()
+                .map(|request| site_requests::card(entity, request, cx)),
+        );
+    Some((open, group))
 }
 
 /// The confirmation after a submission.

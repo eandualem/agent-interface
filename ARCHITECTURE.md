@@ -725,7 +725,19 @@ drawn from as `expected_revision`. Agent Interface Core refuses a change to limi
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a notice,
 naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. The pane applies each reply as Agent Interface Core returns
+leaves those limits waiting for a fresh read. Each machine's default
+signed-in browser (`is_default`), and a named browser once it has a
+`sites_revision`, is given site by site, never whole: its card lists its
+sites with the agents of each, sent per host with the `sites_revision` the
+card was drawn from, and the agents' open site requests
+(`GET /api/browser-requests?state=open`) with Sign in, Decline, and Done
+or Cancel while the owner signs in. After each poll a separate read, so a
+slow one holds up nothing else, reads the sites of every browser given site
+by site for the agents' Browsers rows, but only of a browser whose listed
+`sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
+`app::desktop::site_requests`, one source per verified profile connection
+that reads them again on `browser.request.changed` and `resync`, and on
+`browser.changed` while a sign-in runs. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,

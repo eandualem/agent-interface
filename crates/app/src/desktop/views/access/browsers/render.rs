@@ -20,6 +20,8 @@ impl Pane {
             .pt(px(t.space.s16))
             .pb(px(t.space.s20))
             .child(self.browsers_title(model, cx))
+            .children(self.requests_card(model, cx))
+            .children(self.first_site_card(model, cx))
             .children(
                 self.browsing
                     .new
@@ -132,9 +134,17 @@ impl Pane {
             Some(detail) => {
                 let now = chrono::Local::now().fixed_offset();
                 card = card
+                    .children(self.sign_in_card(detail, model, cx))
+                    .children(self.waiting_part(detail, &now))
                     .child(self.signed_in_to(detail, &now, cx))
-                    .child(self.who_may_use(detail, model, cx))
-                    .child(self.who_may_give(detail, model, cx))
+                    .children(self.sites_part(detail, model, cx));
+                // A browser given site by site is never given whole.
+                if !site_by_site(detail) {
+                    card = card
+                        .child(self.who_may_use(detail, model, cx))
+                        .child(self.who_may_give(detail, model, cx));
+                }
+                card = card
                     .child(self.limits(detail, cx))
                     .child(self.recent_use(detail, &now, cx));
             }
@@ -214,6 +224,9 @@ impl Pane {
                                 ui::text(div().text_color(c.text), &t.text.row_selected)
                                     .child(browser.name.clone()),
                             )
+                            .when(browser.is_default, |el| {
+                                el.child(ui::tag("Default", ui::Tone::Tag))
+                            })
                             .when(!self.on_this_machine(Some(&browser.machine)), |el| {
                                 el.children(
                                     model::machine_label(
@@ -257,8 +270,12 @@ impl Pane {
                 let since = model::time(&holder.since, &now)
                     .map(|at| format!(" · since {}", at.format("%H:%M")))
                     .unwrap_or_default();
+                let waiting = match browser.waiting {
+                    Some(n) if n > 0 => format!(" · {n} waiting"),
+                    _ => String::new(),
+                };
                 let tabs = format!(
-                    " · {} tab{}",
+                    " · {} tab{}{waiting}",
                     holder.tabs,
                     if holder.tabs == 1 { "" } else { "s" }
                 );
@@ -307,8 +324,16 @@ impl Pane {
                     ))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(watch.clone())))
                 }));
-                if holder.agent.is_some() {
-                    let id = id.clone();
+                if holder.agent.is_some()
+                    && self
+                        .browsing
+                        .taking_back
+                        .as_ref()
+                        .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
+                {
+                    head = head.child("Taking it back…");
+                } else if holder.agent.is_some() {
+                    let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
                         self.busy(
                             "access-browser-take-back",
@@ -319,6 +344,12 @@ impl Pane {
                             ))
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
+                                    // As `send` does: one change at a time.
+                                    if pane.sending.is_some() {
+                                        return;
+                                    }
+                                    pane.browsing.pending_take_back =
+                                        Some((id.clone(), since.clone()));
                                     pane.send(
                                         "access-browser-take-back".into(),
                                         Change::Browser(BrowserChange::TakeBack(id.clone())),
@@ -331,7 +362,7 @@ impl Pane {
                 }
             }
             None => {
-                let (label, warn) = state_label(browser);
+                let (label, warn) = state_label(browser, detail);
                 head = head.child(
                     div()
                         .min_w_0()
@@ -340,6 +371,10 @@ impl Pane {
                         .when(warn, |el| el.text_color(c.attention_text))
                         .child(label),
                 );
+                // Between two holds the next agent is still waiting.
+                if let Some(n) = browser.waiting.filter(|n| *n > 0) {
+                    head = head.child(format!("{n} waiting"));
+                }
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
@@ -360,7 +395,7 @@ impl Pane {
         }
         // A browser left signing in, its window open or not, is finished
         // as a new browser.
-        if browser.state == State::SigningIn && toggles {
+        if unsaved(browser, detail) && toggles {
             let browser = browser.clone();
             head = head.child(
                 small(ui::button(
@@ -844,14 +879,17 @@ impl Pane {
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
         }
-        let id = browser.id.clone();
-        lines = lines.child(
-            self.busy(
-                "access-browser-window",
-                add_line("access-browser-sign-in", "Sign in to another site"),
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
-        );
+        // Where Core keeps sites, one is added under them instead.
+        if detail.sites_revision.is_none() {
+            let id = browser.id.clone();
+            lines = lines.child(
+                self.busy(
+                    "access-browser-window",
+                    add_line("access-browser-sign-in", "Sign in to another site"),
+                )
+                .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
+            );
+        }
         part(
             "SIGNED IN TO",
             Some("what an agent can act on as you"),
@@ -906,11 +944,24 @@ impl Pane {
             div()
                 .flex()
                 .flex_col()
-                .child(limit(
-                    "Keep agents on these sites",
-                    sites,
-                    switch("access-browser-keep", policies.keep_on_sites, keep),
-                ))
+                .child(if site_by_site(detail) {
+                    // Core keeps each agent's pages on the sites it may use;
+                    // the sites still share one Chrome profile.
+                    limit(
+                        "Keep agents on these sites",
+                        "An agent's pages open only on the sites it may use, listed under SITES. \
+                         Every site shares this Chrome's sign-ins: keep an account you want apart \
+                         in a browser of its own."
+                            .into(),
+                        div().id("access-browser-keep-sites"),
+                    )
+                } else {
+                    limit(
+                        "Keep agents on these sites",
+                        sites,
+                        switch("access-browser-keep", policies.keep_on_sites, keep),
+                    )
+                })
                 .child(limit(
                     "Stop before the last button",
                     "Asks the agent's browser tool to wait for you before posting, sending or \
@@ -1420,9 +1471,12 @@ impl Pane {
 
 /// What a card's head says of a browser nobody is using: how many agents
 /// may use it, or that it is signing in or signed out, which warns.
-fn state_label(browser: &Browser) -> (String, bool) {
+fn state_label(browser: &Browser, detail: Option<&Detail>) -> (String, bool) {
     match browser.state {
         State::SignedOut => ("signed out".into(), true),
+        State::SigningIn if !unsaved(browser, detail) => {
+            ("you are signing in to a site".into(), false)
+        }
         State::SigningIn => ("signing in".into(), false),
         State::InUse => ("in use".into(), false),
         State::Unknown => (String::new(), false),
@@ -1576,7 +1630,7 @@ pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, fill
 }
 
 /// A chip that chooses an agent, ticked while it is chosen.
-fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
+pub(super) fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1606,7 +1660,7 @@ fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
 }
 
 /// A browser's card: lifted off the column, its parts below its head.
-fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
@@ -1621,7 +1675,7 @@ fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
 }
 
 /// A card's last line: a muted note and what can be done about it.
-fn card_footer() -> Div {
+pub(super) fn card_footer() -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1641,7 +1695,7 @@ fn card_footer() -> Div {
 
 /// One part of an open card: its label and what it is for at the left,
 /// under the browser's name, and its lines beside them.
-fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
+pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1671,7 +1725,7 @@ fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
 }
 
 /// A line of a card's part.
-fn item() -> Div {
+pub(super) fn item() -> Div {
     let t = tokens();
     div()
         .flex()
@@ -1685,8 +1739,10 @@ fn item() -> Div {
 /// A limit: what it is, what it does, and its switch.
 fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
     let (t, c) = (tokens(), colors());
+    // The note wraps: one says what sharing the browser's sign-ins means.
     item()
-        .h(px(t.size.browser_band))
+        .h_auto()
+        .min_h(px(t.size.browser_band))
         .child(
             div()
                 .flex_1()
@@ -1695,13 +1751,13 @@ fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
                 .flex_col()
                 .gap(px(t.space.s2 + 1.0))
                 .child(div().text_color(c.text).child(label))
-                .child(meta(note).overflow_hidden().text_ellipsis()),
+                .child(meta(note).whitespace_normal()),
         )
         .child(switch)
 }
 
 /// An agent's name on a card.
-fn agent_name(agent: &str) -> Div {
+pub(super) fn agent_name(agent: &str) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(ui::mono(agent.to_owned()), &t.text.status)
         .text_color(c.text)
@@ -1709,7 +1765,7 @@ fn agent_name(agent: &str) -> Div {
 }
 
 /// A part's last line, which adds to it.
-fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn add_line(id: impl Into<gpui::ElementId>, label: &'static str) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     item()
         .id(id)
@@ -1727,7 +1783,7 @@ fn add_line(id: &'static str, label: &'static str) -> Stateful<Div> {
 }
 
 /// A note Core gives for a sign-in.
-fn note_line(note: String) -> Div {
+pub(super) fn note_line(note: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()

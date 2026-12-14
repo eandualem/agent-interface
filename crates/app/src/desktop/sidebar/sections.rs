@@ -354,7 +354,8 @@ impl Browser {
     }
 
     /// Whether `space`'s workspace slot shows the attention dot: an agent needs
-    /// attention, a machine join request is waiting, or a peer connection needs review.
+    /// attention, a machine join request or an agent's site request is
+    /// waiting, or a peer connection needs review.
     fn workspace_slot_needs_you(
         &self,
         space: &agent_interface_model::Workspace,
@@ -365,6 +366,10 @@ impl Browser {
                 .join_requests
                 .get(&space.id)
                 .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
+            || self
+                .site_requests
+                .get(&space.id)
+                .is_some_and(|(_, requests, _)| !requests.read(cx).open.is_empty())
             || self
                 .peer_inboxes
                 .get(&space.id)

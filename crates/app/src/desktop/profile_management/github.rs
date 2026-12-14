@@ -256,7 +256,7 @@ fn unread(error: Error) -> String {
 pub(super) fn failed(failure: Failure) -> String {
     match failure {
         Failure::Refused(refused) => refused.message,
-        Failure::Stale(_) | Failure::StalePolicies(_) => {
+        Failure::Stale(_) | Failure::StalePolicies(_) | Failure::StaleSites => {
             "The record changed before this change was made.".into()
         }
         Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => {

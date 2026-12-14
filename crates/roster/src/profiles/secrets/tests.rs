@@ -86,7 +86,12 @@ fn serve(
             if !request.starts_with("GET /health ") {
                 requests.push(request);
             }
-            let body = body.to_string();
+            // No Content has no body.
+            let body = if status == 204 {
+                String::new()
+            } else {
+                body.to_string()
+            };
             write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
         requests

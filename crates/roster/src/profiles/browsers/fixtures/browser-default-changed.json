@@ -1,0 +1,28 @@
+{
+  "id": "signed-in-browser",
+  "machine": "5f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e38",
+  "change": "holder",
+  "browser": {
+    "id": "signed-in-browser",
+    "is_default": true,
+    "sites_revision": 2,
+    "waiting": 1,
+    "name": "Signed-in browser",
+    "machine": "5f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e38",
+    "machine_name": "laptop",
+    "opens_at": "https://docs.example.org/",
+    "signed_in_to": [
+      "docs.example.org"
+    ],
+    "state": "in_use",
+    "agents": 3,
+    "holder": {
+      "agent": "writer",
+      "since": "2026-11-27T10:12:00Z",
+      "tabs": 2
+    },
+    "signed_in_since": "2026-11-27T10:10:00Z",
+    "checked_at": "2026-11-27T10:11:00Z"
+  },
+  "policies_revision": 1
+}
