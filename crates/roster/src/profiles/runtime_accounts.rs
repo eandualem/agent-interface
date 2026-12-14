@@ -841,7 +841,8 @@ impl Connection {
     }
 
     /// Keep the login `id` made in an agent's terminal as an account named
-    /// `label`, which it returns. Runs on an I/O worker.
+    /// `label`; returns the account and the revisions it moved to. Runs on
+    /// an I/O worker.
     pub fn keep_capture(
         &self,
         machine: &str,
@@ -849,15 +850,17 @@ impl Connection {
         label: &str,
         expected: u64,
         request_id: &str,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, Written), Failure> {
         #[derive(Deserialize)]
         struct Kept {
             account_id: String,
+            #[serde(flatten)]
+            written: Written,
         }
         let body = serde_json::json!({ "label": label, "expected_revision": expected });
         let path = accounts_path(machine, &format!("/captures/{}/keep", segment(id)?))?;
         self.account_write::<Kept>("POST", &path, Some(body), Some(request_id))
-            .map(|kept| kept.account_id)
+            .map(|kept| (kept.account_id, kept.written))
     }
 
     /// Dismiss the login `id` made in an agent's terminal. Runs on an I/O

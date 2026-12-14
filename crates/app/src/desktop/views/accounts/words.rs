@@ -596,3 +596,17 @@ pub(super) fn sign_in_status(action: &SignIn, runtime: &str) -> String {
     };
     format!("{runtime} · {status}")
 }
+
+/// The question over a login made in an agent's terminal.
+pub(super) fn capture_title(runtime: &str) -> String {
+    format!("Keep this {} login?", runtime_label(runtime))
+}
+
+/// What keeping a login made in an agent's terminal does.
+pub(super) fn capture_body(runtime: &str, agent: &str) -> String {
+    format!(
+        "You just signed in to {} in {agent}'s terminal, with an account that isn't here \
+         yet. Keep it and every agent can use it, with no second sign-in.",
+        runtime_label(runtime)
+    )
+}

@@ -252,7 +252,13 @@ fn changes_are_sent_as_the_contract_has_them() {
         .unwrap();
     assert_eq!(
         c.keep_capture("m1", "k1", "Personal Max", 42, id).unwrap(),
-        "c"
+        (
+            "c".to_owned(),
+            Written {
+                revision: 105,
+                config_revision: 43
+            }
+        )
     );
     c.dismiss_capture("m1", "k1", 42, id).unwrap();
 

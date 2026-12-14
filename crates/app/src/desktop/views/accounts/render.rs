@@ -13,8 +13,9 @@ use gpui::{
 };
 
 impl Render for Pane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        self.name_capture(window, cx);
         self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
         let entity = cx.entity().downgrade();
         // A new width draws once more, in the layout it calls for: a view
@@ -245,14 +246,91 @@ impl Pane {
                 ))
                 .into_any_element(),
         };
-        div()
+        let columns = div()
             .flex_1()
             .min_h_0()
             .flex()
             .when(self.narrow, |el| el.flex_col())
             .child(list)
-            .child(detail)
+            .child(detail);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children(self.capture_card(cx))
+            .child(columns)
             .into_any_element()
+    }
+
+    /// The login made in an agent's terminal, offered to keep as an
+    /// account.
+    fn capture_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (t, c) = (tokens(), colors());
+        let capture = self.offered()?;
+        let (_, field, _) = self.capture.as_ref()?;
+        let can = self.writable() && !field.read(cx).value().trim().is_empty();
+        let dismiss = capture.id.clone();
+        Some(
+            div()
+                .flex_shrink_0()
+                .p(px(t.space.s8))
+                .border_b(px(t.size.hairline))
+                .border_color(ui::rule())
+                .child(
+                    div()
+                        .id("capture-card")
+                        .max_w(px(t.size.list_dialog))
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .p(px(t.space.s12))
+                        .rounded(px(t.radius.row))
+                        .border(px(t.size.hairline))
+                        .border_color(c.line_strong)
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child(words::capture_title(&capture.runtime)),
+                        )
+                        .child(
+                            ui::text(div().text_color(c.text_2), &t.text.row)
+                                .child(words::capture_body(&capture.runtime, &capture.agent)),
+                        )
+                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
+                        .child(ui::field_frame(true).child(field.clone()))
+                        .children(capture.hint.clone().map(|hint| {
+                            ui::text(div().text_color(c.muted), &t.text.meta).child(hint)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(t.space.s8))
+                                .child(
+                                    ui::button("capture-dismiss", "Dismiss", Button::Quiet)
+                                        .when(!self.writable(), |el| el.opacity(c.pane_dim))
+                                        .when(self.writable(), |el| {
+                                            el.on_click(cx.listener(move |pane, _, _, cx| {
+                                                pane.send(Change::Dismiss(dismiss.clone()), cx)
+                                            }))
+                                        }),
+                                )
+                                .child(
+                                    ui::button(
+                                        "capture-keep",
+                                        "Keep as an account",
+                                        Button::Primary,
+                                    )
+                                    .when(!can, |el| el.opacity(c.pane_dim))
+                                    .when(can, |el| {
+                                        el.on_click(
+                                            cx.listener(|pane, _, _, cx| pane.keep_capture(cx)),
+                                        )
+                                    }),
+                                ),
+                        ),
+                ),
+        )
     }
 
     fn account_row(&self, account: &Account, cx: &mut Context<Self>) -> Stateful<Div> {

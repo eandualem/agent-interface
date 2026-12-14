@@ -4,10 +4,12 @@
 //! Interface Core's runtime-accounts snapshot live; every change goes to
 //! Core with the configuration revision it was drawn up against, and the
 //! pane shows what Core returns, a refusal and its reason included.
+use crate::desktop::name::{NameEvent, NameField};
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, Binding, Changed, Failure, RestartStatus, Restarted, Selection, Snapshot, Written,
+        Account, Binding, Capture, Changed, Failure, RestartStatus, Restarted, Selection, Snapshot,
+        Written,
     },
 };
 use futures::StreamExt as _;
@@ -79,6 +81,32 @@ enum Change {
         agent: String,
         selection: Selection,
     },
+    /// Keep a login made in an agent's terminal as an account.
+    Keep {
+        capture: String,
+        label: String,
+    },
+    /// Let a login made in an agent's terminal go.
+    Dismiss(String),
+}
+
+/// What a change Core made leaves the pane to do.
+#[derive(Default)]
+struct Sent {
+    awaiting: Option<Awaiting>,
+    /// A restart Core took, by registration and CLI, to hold.
+    restart: Option<((String, String), (String, i64))>,
+    /// The account to show.
+    select: Option<String>,
+}
+
+impl Sent {
+    fn awaiting(awaiting: Awaiting) -> Self {
+        Self {
+            awaiting: Some(awaiting),
+            ..Self::default()
+        }
+    }
 }
 
 /// What the controls wait to see in a snapshot after a change Core made.
@@ -126,6 +154,8 @@ pub(in crate::desktop) struct Pane {
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
+    /// An account just made, shown once a read has it.
+    showing: Option<String>,
     /// The agent whose account menu is open, by registration and CLI.
     menu: Option<(String, String)>,
     dismissed: Option<((String, String), std::time::Instant)>,
@@ -143,6 +173,8 @@ pub(in crate::desktop) struct Pane {
     restarts: HashMap<(String, String), (String, i64)>,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, gpui::Subscription)>,
+    /// The name field of the login offered to keep, by the capture's ID.
+    capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription)>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
     /// The configuration revision of the snapshot last drawn, which every
@@ -198,6 +230,8 @@ impl Pane {
             removing: None,
             restarts: HashMap::new(),
             sign_in: None,
+            capture: None,
+            showing: None,
             narrow: false,
             _poll: None,
             _stream: None,
@@ -409,6 +443,63 @@ impl Pane {
         })
     }
 
+    /// The first login made in an agent's terminal that can be kept, where
+    /// Core can keep one for its CLI.
+    fn offered(&self) -> Option<&Capture> {
+        let snapshot = self.snapshot.as_ref()?;
+        snapshot.captures.iter().find(|capture| {
+            snapshot
+                .runtimes
+                .iter()
+                .any(|pool| pool.runtime == capture.runtime && pool.capabilities.capture)
+        })
+    }
+
+    /// Give the login offered a name field, suggesting a name none of its
+    /// CLI's accounts has; a name typed stays while the same login is
+    /// offered.
+    fn name_capture(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(capture) = self.offered() else {
+            self.capture = None;
+            return;
+        };
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|(id, ..)| *id == capture.id)
+        {
+            return;
+        }
+        let (id, runtime) = (capture.id.clone(), capture.runtime.clone());
+        let labels: Vec<String> = self
+            .snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.runtimes)
+            .filter(|pool| pool.runtime == runtime)
+            .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
+            .collect();
+        let suggested = words::suggested_label(&runtime, &labels);
+        let field = cx.new(|cx| NameField::new(&suggested, window, cx).without_cancel_on_blur());
+        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
+            NameEvent::Save => pane.keep_capture(cx),
+            NameEvent::Changed(_) => cx.notify(),
+            NameEvent::Cancel => {}
+        });
+        self.capture = Some((id, field, events));
+    }
+
+    /// Keep the login offered, under the name given.
+    fn keep_capture(&mut self, cx: &mut Context<Self>) {
+        let Some((capture, field, _)) = &self.capture else {
+            return;
+        };
+        let label = field.read(cx).value().trim().to_owned();
+        if !label.is_empty() {
+            let capture = capture.clone();
+            self.send(Change::Keep { capture, label }, cx);
+        }
+    }
+
     /// Open the Add an account dialog: for `runtime` alone, or for a CLI
     /// the owner picks.
     pub(in crate::desktop) fn add_account(
@@ -450,7 +541,7 @@ impl Pane {
         let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
             pane.sign_in = None;
             if let sign_in::Ended::SignedIn(account) = ended {
-                pane.selected = account.clone().or(pane.selected.take());
+                pane.showing = account.clone();
                 pane.read(cx);
             }
             cx.notify();
@@ -459,11 +550,15 @@ impl Pane {
         cx.notify();
     }
 
-    /// Keep the shown account while it exists, else show the first.
+    /// Show an account just made once a read has it; else keep the shown
+    /// account while it exists, else show the first.
     fn keep_selection(&mut self) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
+        if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
+            self.selected = Some(id);
+        }
         if self
             .selected
             .as_ref()
@@ -493,6 +588,7 @@ impl Pane {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&id) {
+            self.showing = None;
             self.selected = Some(id);
             self.removing = None;
             cx.notify();
@@ -519,17 +615,17 @@ impl Pane {
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
-                    .map(|written| (Some(Awaiting::Written(written)), None)),
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::LowPolicy {
                     account,
                     enabled,
                     target,
                 } => connection
                     .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
-                    .map(|written| (Some(Awaiting::Written(written)), None)),
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)
-                    .map(|()| (Some(Awaiting::Removal { account, expected }), None)),
+                    .map(|()| Sent::awaiting(Awaiting::Removal { account, expected })),
                 Change::Pin {
                     registration_id,
                     runtime,
@@ -543,13 +639,25 @@ impl Pane {
                         expected,
                         id,
                     )
-                    .map(|written| (Some(Awaiting::Written(written)), None)),
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart { agent, selection } => {
                     connection.restart_on_account(&agent, &selection).map(|id| {
                         let key = (selection.registration_id, selection.runtime);
-                        (None, Some((key, (agent, id))))
+                        Sent {
+                            restart: Some((key, (agent, id))),
+                            ..Sent::default()
+                        }
                     })
                 }
+                Change::Keep { capture, label } => connection
+                    .keep_capture(&machine, &capture, &label, expected, id)
+                    .map(|(account, written)| Sent {
+                        select: Some(account),
+                        ..Sent::awaiting(Awaiting::Written(written))
+                    }),
+                Change::Dismiss(capture) => connection
+                    .dismiss_capture(&machine, &capture, expected, id)
+                    .map(|()| Sent::default()),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -557,7 +665,11 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
                 match sent {
-                    Ok((awaiting, restart)) => {
+                    Ok(Sent {
+                        awaiting,
+                        restart,
+                        select,
+                    }) => {
                         if let Some((key, held)) = restart {
                             pane.restarts.insert(key, held);
                         }
@@ -565,6 +677,9 @@ impl Pane {
                             pane.wanted = pane.wanted.max(written.revision);
                         }
                         pane.awaiting = awaiting;
+                        if select.is_some() {
+                            pane.showing = select;
+                        }
                     }
                     Err(failure) => {
                         if let Failure::Refused(refusal) = &failure {
