@@ -736,14 +736,15 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     harness.draw();
     let (menu, runtime) = harness.read(|_, cx| {
         let pane = accounts.read(cx);
-        let runtime = pane
-            .sign_in
-            .as_ref()
-            .and_then(|(dialog, _)| dialog.read(cx).runtime.clone());
+        let runtime = pane.sign_in.as_ref().map(|(dialog, _)| {
+            let dialog = dialog.read(cx);
+            (dialog.runtime.clone(), dialog.scoped)
+        });
         (pane.menu.clone(), runtime)
     });
     assert_eq!(menu, None);
-    assert_eq!(runtime.as_deref(), Some("codex"));
+    // Opened for the agent's CLI alone, not the list of every CLI.
+    assert_eq!(runtime, Some((Some("codex".to_owned()), true)));
 
     // Where Core can't sign in to this CLI, the menu offers only pins.
     harness.update(|_, _, cx| accounts.update(cx, |pane, _| pane.sign_in = None));
