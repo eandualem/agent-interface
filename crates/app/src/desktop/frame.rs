@@ -404,7 +404,13 @@ impl Browser {
             .iter()
             .filter_map(|leaf| {
                 let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
-                let registration_id = agents.registration_id(&leaf.attachment.as_ref()?.session)?;
+                let session = &leaf.attachment.as_ref()?.session;
+                // The read is this machine's: an agent that runs on another
+                // is not named from it, even before the read moves on.
+                if !agents.runs_here(session) {
+                    return None;
+                }
+                let registration_id = agents.registration_id(session)?;
                 let account = super::views::pane_account(&snapshot, &registration_id, runtime)?;
                 Some((leaf.id.clone(), account))
             })
