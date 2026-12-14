@@ -435,8 +435,10 @@ impl BrowserView {
     }
 
     /// Send `input` to the page shown, if one is.
+    /// A release, as one the pointer's state makes up, goes even to a
+    /// view-only page, so it holds no button once it shows.
     fn send(&self, input: Input) {
-        if self.showing()
+        if (self.showing() || matches!(input, Input::Released(_)))
             && let Some(stream) = &self.stream
         {
             stream.send(input);
@@ -1867,6 +1869,10 @@ impl super::Browser {
     /// keeps what was read before, or is unknown, and is read again on the
     /// next turn.
     fn read_browser_pages(&mut self, cx: &mut Context<Self>) {
+        // A hidden window draws no rows: they are read once it shows.
+        if self.window_hidden {
+            return;
+        }
         if self.page_rows.is_empty() {
             // No row lists them, as while the agents panel is hidden: what was
             // read may be another browser's once it shows again.

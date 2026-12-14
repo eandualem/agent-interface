@@ -753,10 +753,13 @@ impl Browser {
                                         window,
                                         cx,
                                     ),
-                                Some(super::super::browser_view::BrowserRoute::Session) => {
+                                // A page's row opens only that page.
+                                Some(super::super::browser_view::BrowserRoute::Session)
+                                    if page.is_none() =>
+                                {
                                     browser.open_agent_browser(&agent_name, window, cx)
                                 }
-                                None => {}
+                                _ => {}
                             }
                         }))
                         .into_any_element(),

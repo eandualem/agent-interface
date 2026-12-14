@@ -379,6 +379,9 @@ struct Latest {
     /// Set once the page is hidden, while screenshots stand in for frames,
     /// until the view takes a screencast frame again.
     still: bool,
+    /// Set while Chrome says the page is hidden: a frame that still comes
+    /// is acknowledged and dropped.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -725,6 +728,7 @@ fn restart(shared: &Shared) {
 /// yet is not drawn: only one sent once the page shows again ends this.
 fn hide(latest: &mut Latest) {
     latest.still = true;
+    latest.hidden = true;
     latest
         .input
         .retain(|input| matches!(input, Input::Released(_)));
@@ -943,6 +947,7 @@ fn watch(
                     Received::Shot => wake(),
                     Received::Shown(true) => {
                         hidden = None;
+                        lock(shared).hidden = false;
                         // A screenshot answered now would replace the live
                         // frame that follows.
                         shots.awaited = None;
@@ -1190,6 +1195,11 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         .and_then(|data| decode(Some(id), data, &params["metadata"]));
     let mut latest = lock(shared);
     latest.state = State::Live;
+    if latest.hidden {
+        // Sent before Chrome hid the page: it may be the last one to show.
+        latest.acks.push(id);
+        return Received::Nothing;
+    }
     match frame {
         // A newer frame replaces one that was never drawn. Its
         // acknowledgement waits for the view to take a frame, so Chrome
@@ -1563,9 +1573,13 @@ mod tests {
             ),
             Received::Shown(false)
         );
-        // A live frame not drawn yet is not drawn once the page is hidden.
+        // A live frame not drawn yet is not drawn once the page is hidden,
+        // nor one that comes after.
         lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
         hide(&mut lock(&stream.shared));
+        assert!(stream.take_frame().is_none());
+        let late = frame(8, &jpeg());
+        receive(&late, &stream.shared, &mut inputs, &mut Shots::default());
         assert!(stream.take_frame().is_none());
         stream.send(Input::Text("x".into()));
         assert!(stream.still() && lock(&stream.shared).input.is_empty());
@@ -1582,6 +1596,7 @@ mod tests {
             ),
             Received::Shown(true)
         );
+        lock(&stream.shared).hidden = false;
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
