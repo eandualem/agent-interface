@@ -128,6 +128,30 @@ impl Browser {
         self.quick.counts.as_ref()?.moved.borrow().clone()
     }
 
+    /// What lies over part of the panes: the quick view shown and the
+    /// notice, as last drawn, for marking what is read under them.
+    pub(in crate::desktop) fn panels_lie(&self) -> Option<views::Lies> {
+        let quick = self.quick_panel_lies();
+        let moved = self
+            .quick
+            .counts
+            .as_ref()
+            .filter(|counts| counts.moved.borrow().is_some())
+            .map(|counts| counts.moved_drawn.clone());
+        if quick.is_none() && moved.is_none() {
+            return None;
+        }
+        Some(std::rc::Rc::new(move || {
+            [
+                quick.as_ref().and_then(|lies| lies()),
+                moved.as_ref().and_then(|drawn| drawn.get()),
+            ]
+            .into_iter()
+            .flatten()
+            .reduce(|lies, over| lies.union(&over))
+        }))
+    }
+
     /// Where the notice was last drawn, while it shows.
     pub(in crate::desktop) fn moved_bounds(&self) -> Option<Bounds<Pixels>> {
         let counts = self.quick.counts.as_ref()?;
@@ -162,9 +186,15 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
+        let identity = format!(
+            "{}-{}-{}-{}",
+            card.transition, card.registration_id, card.machine, card.expected
+        );
         let button = |name: &str, label: &'static str, kind, restart_now: bool| {
             let card = card.clone();
-            ui::button(format!("low-{name}-{leaf}"), label, kind)
+            // Named by the move and choices it answers, so a press begun on
+            // one card never lands on another drawn in its place.
+            ui::button(format!("low-{name}-{leaf}-{identity}"), label, kind)
                 .debug_selector(move || format!("low-{name}"))
                 .when(card.busy, |el| el.opacity(0.5).cursor_default())
                 .when(!card.busy, |el| {
@@ -176,7 +206,7 @@ impl Browser {
         let restart = button("restart", "Restart now", ui::Button::Primary, true);
         let keep = button("keep", "Keep it here", ui::Button::Secondary, false);
         div()
-            .id(SharedString::from(format!("low-card-{leaf}")))
+            .id(SharedString::from(format!("low-card-{leaf}-{identity}")))
             .debug_selector(|| "low-card".into())
             .absolute()
             .top(px(top))
@@ -200,23 +230,29 @@ impl Browser {
                     .items_center()
                     .gap(px(t.space.s12))
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention))
-                    .child(
+                    .child(ui::text(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s2))
-                            .child(ui::text(
-                                div().text_color(c.text).child(card.title.clone()),
-                                &t.text.row_selected,
-                            ))
-                            .child(ui::text(
-                                div().text_color(c.text_2).child(card.body.clone()),
-                                &t.text.body,
-                            )),
-                    ),
+                            .text_color(c.text)
+                            .child(card.title.clone()),
+                        &t.text.row_selected,
+                    )),
             )
+            // Under the title, wrapping in a narrow pane; a short pane
+            // clips the explanation below them first.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(t.space.s8))
+                    .child(restart)
+                    .child(keep),
+            )
+            .child(ui::text(
+                div().text_color(c.text_2).child(card.body.clone()),
+                &t.text.body,
+            ))
             .children(card.error.clone().map(|error| {
                 ui::text(
                     div()
@@ -226,16 +262,6 @@ impl Browser {
                     &t.text.meta,
                 )
             }))
-            // Below the words, wrapping in a narrow pane, so both stay in
-            // reach.
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(t.space.s8))
-                    .child(restart)
-                    .child(keep),
-            )
             .into_any_element()
     }
 
@@ -271,13 +297,19 @@ impl Browser {
                         // Drawn again once moved, so the cut follows.
                         move |area, window, _| {
                             if drawn.replace(Some(area)) != Some(area) {
-                                window.refresh();
+                                // Prepaint ignores a refresh: ask for the
+                                // next frame, which cuts it out.
+                                window.on_next_frame(|window, _| window.refresh());
                             }
                         },
                         |_, (), _, _| {},
                     )
+                    // Over the border too, not from inside the padding.
                     .absolute()
-                    .size_full(),
+                    .top(px(-t.size.hairline))
+                    .left(px(-t.size.hairline))
+                    .right(px(-t.size.hairline))
+                    .bottom(px(-t.size.hairline)),
                 )
                 .child(ui::icon("refresh-cw", t.size.icon, c.info))
                 .child(

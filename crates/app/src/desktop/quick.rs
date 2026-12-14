@@ -466,7 +466,8 @@ impl Counts {
         cx.spawn(async move |browser, cx| {
             // Reads made again since one came back behind the announced
             // revision, and whether to try once more soon.
-            let (mut behind, mut again) = (0u8, false);
+            // A newer revision announced earns its own tries.
+            let (mut behind, mut again, mut target) = (0u8, false, 0);
             loop {
                 let every = if again {
                     views::BEHIND_EVERY
@@ -517,10 +518,13 @@ impl Counts {
                 // A few quick tries for the revision Core announced; after
                 // them the half-minute read catches up.
                 let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
+                if wanted.get() > target {
+                    (target, behind) = (wanted.get(), 0);
+                }
                 if revision < wanted.get() {
                     behind = behind.saturating_add(1);
                 } else {
-                    behind = 0;
+                    (behind, target) = (0, 0);
                     wanted.set(0);
                 }
                 again = behind > 0 && behind <= views::BEHIND_TRIES;
