@@ -25,6 +25,9 @@ use gpui::{
 };
 use std::time::Duration;
 
+#[cfg(test)]
+mod tests;
+
 /// How often a sign-in under way is read again.
 const EVERY: Duration = Duration::from_secs(1);
 

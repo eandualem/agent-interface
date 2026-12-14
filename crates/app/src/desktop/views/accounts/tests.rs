@@ -463,3 +463,58 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     );
     harness.finish();
 }
+
+#[test]
+fn a_new_account_is_offered_a_name_none_of_its_cli_has() {
+    let taken = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    assert_eq!(words::suggested_label("codex", &[]), "Codex");
+    assert_eq!(
+        words::suggested_label("codex", &taken(&["Codex ", "Codex 2"])),
+        "Codex 3"
+    );
+    assert_eq!(
+        (words::article("OpenCode"), words::article("Codex")),
+        ("an", "a")
+    );
+}
+
+#[test]
+fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words() {
+    use agent_interface_roster::profiles::runtime_accounts::{SignIn, SignInState};
+    let fixture = |json: &str| -> SignIn { serde_json::from_str(json).unwrap() };
+    let device = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-enter-on-site.json"
+    ));
+    assert_eq!(words::sign_in_title(&device), "Finish in your browser");
+    assert!(words::sign_in_body(&device, "Codex").starts_with("Enter this code"));
+    let paste = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-paste-into-app.json"
+    ));
+    assert!(
+        words::sign_in_body(&paste, "Claude").ends_with("bring the code it shows you back here.")
+    );
+    // Waiting with no page yet: nothing to approve.
+    let mut starting = paste.clone();
+    starting.url = None;
+    assert_eq!(words::sign_in_title(&starting), "Signing in");
+    assert_eq!(
+        words::sign_in_body(&starting, "Claude"),
+        "Starting Claude's sign-in…"
+    );
+    let mut failed = paste;
+    failed.state = SignInState::Failed;
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "The sign-in failed."
+    );
+    failed.error = serde_json::from_value(serde_json::json!({
+        "code": "callback_unavailable",
+        "message": "This provider can't finish signing in here."
+    }))
+    .ok();
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "This provider can't finish signing in here."
+    );
+    assert_eq!(words::sign_in_status(&failed, "Claude"), "Claude · failed");
+}
