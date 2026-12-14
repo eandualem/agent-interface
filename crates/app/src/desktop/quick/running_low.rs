@@ -293,9 +293,12 @@ impl Browser {
         let drawn = self.quick.counts.as_ref()?.moved_drawn.clone();
         let (t, c) = (tokens(), colors());
         let account = moved.to_account_id.clone();
+        // Named by the move, so a press begun on one notice never lands on
+        // another drawn in its place.
+        let named = |name: &str| SharedString::from(format!("{name}-{}", moved.transition));
         Some(
             div()
-                .id("moved-notice")
+                .id(named("moved-notice"))
                 .debug_selector(|| "moved-notice".into())
                 .absolute()
                 .top(px(t.space.s12))
@@ -350,7 +353,7 @@ impl Browser {
                         ))
                         .child(ui::link(
                             div()
-                                .id("moved-see-usage")
+                                .id(named("moved-see-usage"))
                                 .debug_selector(|| "moved-see-usage".into())
                                 .child("See usage")
                                 .on_click(cx.listener(move |browser, _, window, cx| {
@@ -359,7 +362,7 @@ impl Browser {
                         )),
                 )
                 .child(
-                    ui::icon_button("moved-dismiss", "x")
+                    ui::icon_button(named("moved-dismiss"), "x")
                         .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Dismiss")).into())
                         .debug_selector(|| "moved-dismiss".into())
                         .on_click(cx.listener(|browser, _, _, cx| browser.dismiss_moved(cx))),

@@ -945,6 +945,17 @@ impl Browser {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
             self.quick.counts = connection.and_then(|connection| Counts::start(connection, cx));
+            // Back on a profile with answers Core took that no read has
+            // reached: catch up with them as with an announced revision.
+            if let Some(counts) = &self.quick.counts
+                && let Some(answers) = self.quick.answers.get(&counts.owner)
+            {
+                let taken = answers.values().filter_map(|answer| match answer {
+                    Answer::Taken(revision) => Some(*revision),
+                    _ => None,
+                });
+                counts.wanted.set(taken.max().unwrap_or(0));
+            }
         }
         if let Some(counts) = &self.quick.counts {
             counts.set_active(!self.window_hidden);

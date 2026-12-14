@@ -3179,11 +3179,13 @@ unless the latest read still draws that card with its buttons ready); the
 buttons wait until a read shows the revision Core returned, which is read
 for again as an announced one is, and Core's refusal is shown on the card
 and never sent again. Answers are kept by profile connection, so one on
-its way or refused survives a switch to another profile and back. The card
+its way or refused survives a switch to another profile and back, and one
+taken is read for again on the way back. The card
 keeps to the pane, scrolling when the pane is too short, and is not drawn
 while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
 agents. A transition the reads saw under way that a later read shows
-`covering`, `partial` or `done` with agents restarted raises a notice at
+`covering`, `partial` or `done` with agents restarted (the latest by time,
+if several) raises a notice at
 the top right of the panes ("N agents restarted on …", what is left on the
 account left and when it resets), cut out of a native page under it like
 a quick view; **See usage** opens Usage on its Accounts

@@ -102,6 +102,8 @@ fn left_on(snapshot: &Snapshot, transition: &Transition) -> String {
 /// What the window says once a move it watched has restarted agents.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::desktop) struct Moved {
+    /// The move, by ID, which names the notice's buttons.
+    pub transition: String,
     /// The account they moved to, which See usage shows.
     pub to_account_id: String,
     /// "3 agents restarted on Work Max".
@@ -131,7 +133,14 @@ pub(in crate::desktop) fn moved(before: &Snapshot, after: &Snapshot) -> Option<M
                         )
                 })
         })
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        // By time, not text: Core's times may carry other offsets.
+        .max_by_key(|transition| {
+            transition
+                .updated_at
+                .as_deref()
+                .and_then(words::parse)
+                .or_else(|| words::parse(&transition.started_at))
+        })
         .map(|transition| {
             let count = transition.restarted_count;
             let agents = if count == 1 { "agent" } else { "agents" };
@@ -139,6 +148,7 @@ pub(in crate::desktop) fn moved(before: &Snapshot, after: &Snapshot) -> Option<M
                 .map(|at| format!(" It resets {at}."))
                 .unwrap_or_default();
             Moved {
+                transition: transition.id.clone(),
                 to_account_id: transition.to_account_id.clone(),
                 title: format!(
                     "{count} {agents} restarted on {}",

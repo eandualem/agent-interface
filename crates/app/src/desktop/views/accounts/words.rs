@@ -103,7 +103,7 @@ pub(super) fn needs_attention(quota: &Quota) -> bool {
     week_left(quota).low || session_left(quota).low
 }
 
-fn parse(at: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse(at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|at| at.with_timezone(&Utc))

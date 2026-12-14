@@ -881,6 +881,18 @@ fn the_notice_follows_a_move_seen_under_way_that_restarted_agents() {
         moved(&before, &after).unwrap().title,
         "1 agent restarted on Work Max"
     );
+    // Of two moves, the later by time, whatever offset Core writes it in.
+    let mut other = after.transitions[0].clone();
+    (other.id, other.to_account_id) = ("t2".into(), "a".into());
+    other.updated_at = Some("2026-12-14T10:00:00+03:00".into());
+    after.transitions[0].updated_at = Some("2026-12-14T08:00:00Z".into());
+    let mut was = before.transitions[0].clone();
+    was.id = "t2".into();
+    let mut both = before.clone();
+    both.transitions.push(was);
+    after.transitions.push(other);
+    assert_eq!(moved(&both, &after).unwrap().transition, "t1");
+    after.transitions.pop();
     // None restarted, or a move never seen under way: nothing to say.
     after.transitions[0].restarted_count = 0;
     assert_eq!(moved(&before, &after), None);
