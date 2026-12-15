@@ -564,6 +564,8 @@ impl NewPane {
                 reviews: self
                     .agents
                     .activity(name)
+                    // A missed run-list read can outlive the registration.
+                    .filter(|_| self.agents.registered(name) == Some(true))
                     .map(|activity| activity.reviews.clone())
                     .unwrap_or_default(),
                 // The chooser opens an agent's browser, not one of its pages.
@@ -598,7 +600,8 @@ impl NewPane {
                 // Run rows come from the live roster. A move must disarm
                 // the selected row even before the next team poll.
                 agent_groups::Row::Review { agent, .. } => self
-                    .run_machine(agent)
+                    .agents
+                    .machine(agent)
                     .map(|machine| machine.id)
                     .unwrap_or_default(),
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
@@ -793,12 +796,6 @@ impl NewPane {
     /// on another machine of the profile.
     fn remote(&self, name: &str) -> Option<String> {
         self.origin.remote_profile(self.member(name)?)
-    }
-
-    fn run_machine(&self, agent: &str) -> Option<agent_interface_roster::Machine> {
-        self.agents
-            .machine(agent)
-            .or_else(|| self.member(agent)?.machine.clone())
     }
 
     /// Whether a team member is listed: it has a session here, or it is
@@ -1030,7 +1027,7 @@ impl NewPane {
                     members,
                 }),
                 agent_groups::Row::Review { agent, review, .. } => {
-                    let host = self.run_machine(&agent);
+                    let host = self.agents.machine(&agent);
                     if let Some(view) = review.view
                         && let Some(connection) = self.origin.connection()
                         && host.as_ref().map_or("", |m| m.id.as_str()) == machine
