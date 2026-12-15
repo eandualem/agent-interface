@@ -101,6 +101,8 @@ const ANSWER: Duration = Duration::from_secs(1);
 const SHOT: Duration = Duration::from_secs(1);
 /// How long a screenshot is awaited before the page is connected to anew.
 const SHOT_WAIT: Duration = Duration::from_secs(5);
+/// Tolerate a transient capture failure before warning about an old picture.
+const STALE_AFTER: u8 = 3;
 
 /// The modifier keys held, as bits of the page's `modifiers`.
 pub const ALT: u8 = 1;
@@ -382,6 +384,8 @@ struct Latest {
     /// Set while Chrome says the page is hidden: a frame that still comes
     /// is acknowledged and dropped.
     hidden: bool,
+    /// Consecutive unusable captures since the view last took a picture.
+    shot_failures: u8,
 }
 
 #[derive(Default)]
@@ -529,6 +533,7 @@ impl Stream {
         latest.taken = true;
         // A live frame drawn: the page shows, and takes input again.
         latest.still &= frame.id.is_none();
+        latest.shot_failures = 0;
         Some(frame)
     }
 
@@ -554,6 +559,11 @@ impl Stream {
     /// screenshot and sends no input.
     pub fn still(&self) -> bool {
         self.latest().still
+    }
+
+    pub fn stale_picture(&self) -> bool {
+        let latest = self.latest();
+        latest.still && latest.shot_failures >= STALE_AFTER
     }
 
     /// Whether the view has the keyboard, so the client looks for input
@@ -859,6 +869,12 @@ fn watch(
             .awaited
             .is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT)
         {
+            // The reconnect wakes the view. Keep the warning until a
+            // picture actually replaces the one it may still be showing.
+            let mut latest = lock(shared);
+            if latest.hidden {
+                latest.shot_failures = STALE_AFTER;
+            }
             return Ended::Lost;
         }
         // One screenshot at a time, and none while the view leaves a picture
@@ -943,7 +959,7 @@ fn watch(
                         restarting = false;
                         wake();
                     }
-                    Received::Shot => wake(),
+                    Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
                         lock(shared).hidden = false;
@@ -1123,6 +1139,8 @@ enum Received {
     Frame,
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
+    /// Repeated failures mean the picture can no longer be trusted.
+    Stale,
     /// Chrome says whether the page shows or is hidden behind another.
     Shown(bool),
     Nothing,
@@ -1156,6 +1174,14 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
                     latest.replaced.push(replaced);
                 }
                 Received::Shot
+            }
+            None if latest.hidden && latest.shot_failures < STALE_AFTER => {
+                latest.shot_failures += 1;
+                if latest.shot_failures == STALE_AFTER {
+                    Received::Stale
+                } else {
+                    Received::Nothing
+                }
             }
             _ => Received::Nothing,
         };
@@ -1544,6 +1570,38 @@ mod tests {
             several(&requests),
             ["version", "connect", "version", "version"]
         );
+    }
+
+    #[test]
+    fn a_background_picture_recovers_after_refused_and_unreadable_captures() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        hide(&mut lock(&stream.shared));
+        let mut inputs = Inputs::default();
+        let mut capture = |reply: Value| {
+            let mut shots = Shots {
+                awaited: Some((1, Instant::now())),
+            };
+            receive(&reply.to_string(), &stream.shared, &mut inputs, &mut shots)
+        };
+        let refused = serde_json::json!({"id":1, "error":{"message":"No picture"}});
+        assert_eq!(capture(refused.clone()), Received::Nothing);
+        assert_eq!(
+            capture(serde_json::json!({"id":1,"result":{"data":"?"}})),
+            Received::Nothing
+        );
+        assert!(!stream.stale_picture());
+        assert_eq!(capture(refused), Received::Stale);
+        restart(&stream.shared);
+        assert!(stream.stale_picture());
+        hide(&mut lock(&stream.shared));
+        assert_eq!(
+            capture(serde_json::json!({"id":1,"result":{"data":jpeg()}})),
+            Received::Shot
+        );
+        assert!(stream.take_frame().is_some());
+        assert!(stream.still() && !stream.stale_picture());
     }
 
     #[test]

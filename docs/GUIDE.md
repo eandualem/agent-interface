@@ -891,7 +891,9 @@ A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the
 one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
-input until it shows live again. When the browser closes the view says
+input until it shows live again. If the header says **Refresh failed**,
+the picture may be out of date. The app keeps trying and clears the warning
+when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
 ## Connections

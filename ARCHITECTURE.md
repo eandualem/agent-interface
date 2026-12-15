@@ -2895,7 +2895,9 @@ within milliseconds of the agent switching pages (measured with Chrome 158
 headless). While it says the page is hidden, and the view has taken the
 picture before, the client sends `Page.captureScreenshot` (JPEG, same
 quality) once a second, one at a time, waiting up to five seconds for each.
-Screenshots are never acknowledged. From the moment the page is hidden the
+Three consecutive unusable captures or one timeout mark the picture stale
+until the view takes a new screenshot or live frame. Screenshots are never
+acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
