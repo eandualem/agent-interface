@@ -16,6 +16,7 @@
           "unsandboxed"
         ],
         "sign_in": true,
+        "renew": false,
         "pin": true,
         "quota": true,
         "capture": false,

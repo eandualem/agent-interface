@@ -6,6 +6,7 @@
     "managed": false,
     "managed_modes": [],
     "sign_in": false,
+    "renew": false,
     "pin": false,
     "quota": false,
     "capture": false,
