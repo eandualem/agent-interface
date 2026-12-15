@@ -149,6 +149,18 @@ fn remote_run_refuses_typing_and_never_opens_an_expired_view() {
     }
     core.enable_remote_terminal(&session, "type", 80, 24, Vec::new());
     assert_eq!(refused().kind(), std::io::ErrorKind::InvalidData);
+    use std::io::ErrorKind;
+    for (status, kind) in [
+        (503, ErrorKind::HostUnreachable),
+        (403, ErrorKind::Other),
+        (500, ErrorKind::Other),
+        (200, ErrorKind::InvalidData),
+    ] {
+        let before = core.request_cursor();
+        core.route("GET", &path, FakeReply::json(status, json!({})));
+        assert_eq!(refused().kind(), kind, "run lookup returned {status}");
+        assert_eq!(core.requests().len(), before + 1);
+    }
     let before = core.request_cursor();
     core.route("GET", &path, FakeReply::json(404, json!({})));
     assert_eq!(refused().to_string(), "This run's view has ended.");

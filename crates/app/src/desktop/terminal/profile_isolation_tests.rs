@@ -294,6 +294,11 @@ fn a_run_view_on_its_profile_server_is_shown_read_only() {
         source: Err("bound".into()),
     };
     assert!(target.is_run_view());
+    let mut remote = target.clone();
+    remote.leaf.attachment.as_mut().unwrap().remote_profile = Some("profile-a".into());
+    assert!(remote.is_run_view());
+    remote.leaf.attachment.as_mut().unwrap().remote_profile = Some("profile-b".into());
+    assert!(!remote.is_run_view());
     // The same name on a server without a profile is a person's own session.
     let mut own = target.clone();
     own.connection = None;

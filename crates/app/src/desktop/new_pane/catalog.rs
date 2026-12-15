@@ -930,7 +930,10 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
                 view: Some(view), ..
             },
             ..
-        } => format!("review:{}/{view}", swarm.as_deref().unwrap_or_default()),
+        } => format!(
+            "review:{}/{view}:{machine}",
+            swarm.as_deref().unwrap_or_default()
+        ),
         agent_groups::Row::Swarm {
             initiator, name, ..
         } => format!("swarm:{}", agent_groups::swarm_key(initiator, name)),

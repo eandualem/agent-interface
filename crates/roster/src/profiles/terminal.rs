@@ -264,7 +264,7 @@ impl Connection {
                 Ok(_) | Err(super::Error::Refused(404)) => {
                     return Err(io::Error::other(RUN_VIEW_ENDED));
                 }
-                Err(error) => return Err(verify_error(error, socket_rejected(&self.socket))),
+                Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
         let stream = open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
@@ -285,6 +285,25 @@ fn transport(error: hyper::Error) -> io::Error {
             .map_or(io::ErrorKind::Other, io::Error::kind)
     };
     io::Error::new(kind, error)
+}
+
+/// A run lookup can fail at the profile home while the local instance
+/// shared by other panes is healthy. Only binding or socket failures here
+/// warrant refreshing the whole profile on reopen.
+fn run_error(error: super::Error, rejected: bool) -> io::Error {
+    use super::Error;
+    if rejected || matches!(error, Error::BindingMismatch | Error::BindingRequired) {
+        return verify_error(error, rejected);
+    }
+    match error {
+        Error::Unavailable | Error::Refused(503) => io::Error::new(
+            io::ErrorKind::HostUnreachable,
+            "Cannot reach the run's profile home.",
+        ),
+        Error::Invalid => invalid(),
+        Error::Refused(status) => io::Error::other(format!("Run service returned {status}")),
+        _ => io::Error::other("Cannot read this run."),
+    }
 }
 
 /// Why the profile check before an open failed. Only an unreachable or busy

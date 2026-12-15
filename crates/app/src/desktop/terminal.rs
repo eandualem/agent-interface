@@ -70,10 +70,15 @@ impl Target {
         self.connection.as_ref().is_some_and(|connection| {
             self.leaf.attachment.as_ref().is_some_and(|attachment| {
                 agent_interface_roster::profiles::runs::is_view(&attachment.session)
-                    && attachment
-                        .source_socket
-                        .as_deref()
-                        .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket())
+                    && match attachment.remote_profile.as_deref() {
+                        Some(profile) => {
+                            profile == connection.identity().profile_id
+                                && attachment.source_socket.is_none()
+                        }
+                        None => attachment.source_socket.as_deref().is_none_or(|path| {
+                            std::path::Path::new(path) == connection.tmux_socket()
+                        }),
+                    }
             })
         })
     }
