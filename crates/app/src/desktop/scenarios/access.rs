@@ -826,6 +826,55 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.close();
 }
 
+#[gpui::test]
+fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut TestAppContext) {
+    let mut agent = AgentPane::open("acc-remote", ACCOUNTS_FIXTURE, cx);
+    let mut remote = agent.accounts.clone();
+    remote["machine"] = "member".into();
+    remote["attention_count"] = 9.into();
+    remote["runtimes"][0]["items"][0]["label"] = "Remote".into();
+    agent.core.route(
+        "GET",
+        "/api/runtime-accounts?machine=member",
+        FakeReply::ok(remote),
+    );
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    agents["items"][0]["machine"]["id"] = "member".into();
+    let mut snapshot = agent_interface_roster::Snapshot::default();
+    snapshot.update(&serde_json::to_vec(&agents).unwrap());
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            let live = browser.active_agents().unwrap();
+            live.stop_updates();
+            live.update(snapshot);
+            cx.notify();
+        })
+        .unwrap();
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_some()
+    });
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let leaves = model.tab().unwrap().tree.leaves();
+            let (_, names) = browser.tab_leaf_agents(model, &leaves);
+            let badges = browser.tab_leaf_accounts(&leaves, &names);
+            assert_eq!(badges[&agent.pane_id].label, "Remote");
+            assert!(browser.tab_leaf_low(&leaves, &names).is_empty());
+            assert_eq!(browser.quick_count(Quick::Usage, cx), 1);
+            browser
+                .active_agents()
+                .unwrap()
+                .update(agent_interface_roster::Snapshot::default());
+            browser.sync_quick(cx);
+            assert!(browser.remote_accounts("member").is_none());
+        })
+        .unwrap();
+    agent.close();
+}
+
 /// While Core moves an agent off an account that runs low, a card over its
 /// pane offers Restart now and Keep it here. Each answer goes to Core once,
 /// against the owner's choices as read, and a refusal is said, never sent

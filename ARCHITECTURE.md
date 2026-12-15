@@ -3180,14 +3180,17 @@ one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
 account follows a restart onto another account within a read. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
-Each pane of an agent on this machine names the account from that read
-(an agent on another machine names none, as Usage shows this machine's
-accounts alone): the binding
+Local panes use that read for their account badges. For other machines the
+window keeps one reader per host with a visible agent pane. It reads on
+first display, every 30 seconds and on changes from the same stream.
+Hiding the window or the last pane for a host drops its reader and snapshot.
+Only local readings drive the Usage dot and transition actions.
+Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
-account for shows none, and while the latest read failed no pane names
-one, since the agent may have moved since; the dot keeps its last count.
+account for shows none. A failed read hides that machine's badges because
+the agents may have moved. The dot keeps its last count.
 
 While a transition in `handoff` or `restarting` lists an agent on this
 machine as `notified` or `saving`, a card over its pane (below the header,

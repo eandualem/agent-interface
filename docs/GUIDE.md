@@ -459,6 +459,8 @@ the week is left and which agents use each one. **Last known** shows an
 older reading. Select the account to see when Core checked it. **Unavailable** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
+An agent's pane header shows the account it runs on, even on another
+machine. The Usage dot still reports only this machine's accounts.
 A CLI that limits what
 its accounts can do here says why under its name. Choose an account to make
 it its CLI's default, decide what its agents do when it runs low, or remove

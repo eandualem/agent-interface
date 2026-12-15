@@ -949,10 +949,13 @@ pub(in crate::desktop) fn pane_account(
     let Some(id) = binding.effective_account_id.as_deref() else {
         return (binding.binding == BindingKind::Host).then(|| PaneAccount {
             label: "Host login".into(),
-            tip: "Runs on this machine's own login".into(),
+            tip: "Uses the login on the machine running the agent".into(),
             low: false,
         });
     };
+    if binding.binding != BindingKind::Managed {
+        return None;
+    }
     let account = snapshot.account(id)?;
     let (week, session) = (
         words::week_left(&account.quota),
