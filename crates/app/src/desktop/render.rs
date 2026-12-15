@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use agent_interface_model::{Attachment, Direction, View};
+use agent_interface_model::{Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
@@ -690,27 +690,12 @@ impl Render for Browser {
                                     window,
                                     cx,
                                 ),
-                                views::ViewEvent::RunView(session) => {
-                                    // Run views are kept on the profile's own server.
-                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
-                                    else {
-                                        return;
-                                    };
-                                    let attachment = Attachment {
-                                        remote_profile: None,
-                                        session: session.clone(),
-                                        source_socket: connection
-                                            .tmux_socket()
-                                            .to_str()
-                                            .map(str::to_owned),
-                                    };
-                                    browser.open_beside(
-                                        &leaf,
-                                        Beside::Session(attachment),
-                                        window,
-                                        cx,
-                                    )
-                                }
+                                views::ViewEvent::RunView(attachment) => browser.open_beside(
+                                    &leaf,
+                                    Beside::Session(attachment.clone()),
+                                    window,
+                                    cx,
+                                ),
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)

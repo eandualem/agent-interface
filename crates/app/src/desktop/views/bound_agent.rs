@@ -104,7 +104,7 @@ pub(super) struct Opened {
 }
 
 /// The session of a run's view the person chose, to open beside the card.
-pub(super) struct RunView(pub String);
+pub(super) struct RunView(pub agent_interface_model::Attachment);
 
 /// The agent's state as the card last read it.
 fn state(agent: &Agent) -> AgentState {
@@ -388,7 +388,16 @@ impl Card {
     }
 
     fn open_view(&mut self, session: String, cx: &mut Context<Self>) {
-        cx.emit(RunView(session));
+        let Some(agent) = &self.snapshot else { return };
+        let remote_profile = agent
+            .machine
+            .as_ref()
+            .and_then(|m| m.remote_profile(self.connection.identity()));
+        cx.emit(RunView(crate::desktop::pane_open::profile_attachment(
+            &self.connection,
+            session,
+            remote_profile,
+        )));
     }
 
     /// Asking a run to stop takes a confirm; the stop is sent under the
@@ -760,11 +769,7 @@ impl Card {
                 }
                 None => "Never started".into(),
             });
-            // A run's view is on the tmux server of its agent's machine.
-            let here = agent
-                .machine
-                .as_ref()
-                .is_none_or(|machine| machine.id == local_id);
+
             body = body.child(agent::overview(
                 self,
                 agent,
@@ -773,7 +778,7 @@ impl Card {
                 machine_label,
                 cx,
                 agent::RunActions {
-                    open_view: here.then_some(Self::open_view),
+                    open_view: Self::open_view,
                     stop: Self::stop_step,
                     stopping: &self.run_stop,
                     sent: &self.stops_sent,

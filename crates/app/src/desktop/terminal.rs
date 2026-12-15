@@ -15,6 +15,7 @@ use crate::{
     view::{Appearance, TerminalView},
 };
 use agent_interface_model::Leaf;
+use agent_interface_roster::profiles::terminal::RUN_VIEW_ENDED;
 use agent_interface_tmux::connection::SessionWindow;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*};
@@ -63,13 +64,12 @@ impl Target {
         })
     }
 
-    /// A run's view on its profile's server: shown read-only, and gone for
-    /// good once it ends.
+    /// Run output stays read-only on either transport. An identically named
+    /// session on an unrelated tmux server is a regular terminal.
     pub fn is_run_view(&self) -> bool {
         self.connection.as_ref().is_some_and(|connection| {
             self.leaf.attachment.as_ref().is_some_and(|attachment| {
-                attachment.remote_profile.is_none()
-                    && agent_interface_roster::profiles::runs::is_view(&attachment.session)
+                agent_interface_roster::profiles::runs::is_view(&attachment.session)
                     && attachment
                         .source_socket
                         .as_deref()
@@ -195,8 +195,6 @@ fn bound_shell_folder(leaf: &Leaf) -> Option<&str> {
 
 const PROFILE_UNAVAILABLE: &str = "The workspace profile connection is unavailable.";
 const PROFILE_CHANGED: &str = "The workspace profile connection changed while attaching.";
-/// A run's view lasts about 30 minutes after the run's output ends.
-const RUN_VIEW_ENDED: &str = "This run's view has ended.";
 
 fn connect(target: Target) -> Result<Ready, String> {
     connect_selected(target, None, false)
@@ -1064,10 +1062,15 @@ impl LiveTerminal {
                         terminal.closed = Some(cx.subscribe(
                             &view,
                             move |terminal, _, event: &crate::view::Disconnected, cx| {
-                                let error = event
+                                let mut error = event
                                     .0
                                     .clone()
                                     .unwrap_or_else(|| crate::view::remote::CONNECTION_LOST.into());
+                                if terminal.target.is_run_view()
+                                    && error == crate::view::remote::PROCESS_EXITED
+                                {
+                                    error = RUN_VIEW_ENDED.into();
+                                }
                                 terminal.remote_retry = retries_after_end(&error);
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
@@ -1096,14 +1099,18 @@ impl LiveTerminal {
                             std::io::ErrorKind::NotConnected | std::io::ErrorKind::PermissionDenied
                         );
                         terminal.remote_retry = retries_after_open(&error, terminal.launched);
-                        terminal.remote_restarting =
-                            agent_interface_roster::profiles::terminal::refusal_code(&error)
-                                == Some("not_found");
+                        let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
+                            == Some("not_found");
+                        terminal.remote_restarting = missing && !terminal.target.is_run_view();
                         terminal.launched &= terminal.remote_retry;
                         if error.kind() == std::io::ErrorKind::AddrNotAvailable {
                             cx.emit(RefreshProfile);
                         }
-                        terminal.error = Some(error.to_string());
+                        terminal.error = Some(if missing && terminal.target.is_run_view() {
+                            "This run's view is unavailable. Check that both machines support remote run views.".into()
+                        } else {
+                            error.to_string()
+                        });
                         terminal.error_is_end = false;
                         terminal.restarts.attach_failed(false);
                         terminal.sync_reconnect_task(cx);
@@ -1498,6 +1505,7 @@ impl Render for LiveTerminal {
                 // says what went wrong and offers to open it again.
                 let remote =
                     remote_failure(self.target.remote().is_some(), agent, restart.as_ref());
+                let view_ended = self.error.as_deref() == Some(RUN_VIEW_ENDED);
                 // In a short pane the text scrolls and the buttons stay.
                 el.child(
                     div()
@@ -1513,7 +1521,9 @@ impl Render for LiveTerminal {
                             }
                             .map(|error| line(error, c.attention_text)),
                         )
-                        .when(!remote, |el| el.child(line(ended.message, c.muted)))
+                        .when(!remote || view_ended, |el| {
+                            el.child(line(ended.message, c.muted))
+                        })
                         // Shown whole, wrapping, as the service wrote it.
                         .children(ended.reason.map(|reason| line(reason, c.muted))),
                 )
@@ -1544,7 +1554,7 @@ impl Render for LiveTerminal {
                             )
                         })
                         // The roster may lag; the remote open says what is wrong.
-                        .when(self.target.remote_bound(), |el| {
+                        .when(self.target.remote_bound() && !view_ended, |el| {
                             el.child(
                                 ui::button(
                                     "reopen-remote",

@@ -593,7 +593,7 @@ impl NewPane {
         for row in tree {
             let score = rank(&row).unwrap_or(u8::MAX);
             let top = row.depth() == 0;
-            let choosable = choosable(&row, local);
+            let choosable = choosable(&row);
             let machine = match &row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     listed_first
@@ -1017,10 +1017,12 @@ impl NewPane {
                     name,
                     members,
                 }),
-                // Its view on this profile's server, which opens read-only.
-                agent_groups::Row::Review { review, .. } => {
+                agent_groups::Row::Review { agent, review, .. } => {
                     if let Some(view) = review.view {
-                        cx.emit(NewPaneEvent::Attach(view));
+                        match self.remote(&agent) {
+                            Some(profile) => cx.emit(NewPaneEvent::Remote(view, profile)),
+                            None => cx.emit(NewPaneEvent::Attach(view)),
+                        }
                     }
                 }
             },

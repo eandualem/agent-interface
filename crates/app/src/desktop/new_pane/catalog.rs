@@ -551,11 +551,10 @@ pub(super) fn tree_score<'a>(
     }
 }
 
-/// Whether a tree row can be chosen: a review only when its output can be
-/// watched here, from this profile's server, so its agent is `local`.
-pub(super) fn choosable(row: &agent_groups::Row, local: impl Fn(&str) -> bool) -> bool {
+/// A review can be chosen only while Core advertises its output.
+pub(super) fn choosable(row: &agent_groups::Row) -> bool {
     match row {
-        agent_groups::Row::Review { agent, review, .. } => review.view.is_some() && local(agent),
+        agent_groups::Row::Review { review, .. } => review.view.is_some(),
         _ => true,
     }
 }

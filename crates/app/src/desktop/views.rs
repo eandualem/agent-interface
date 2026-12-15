@@ -156,9 +156,8 @@ pub(super) enum ViewEvent {
     OpenBeside(View),
     /// Open a workspace pane beside this one, on this document or sheet.
     OpenLinkBeside(views::decisions::Link),
-    /// Open this run's view, a session on the profile's tmux server, read-only
-    /// in a new pane beside this one.
-    RunView(String),
+    /// Show this run's read-only output in a pane beside the card.
+    RunView(agent_interface_model::Attachment),
     /// An embedded document received a pointer press; select its owning pane.
     Focus,
     /// Show a browser Agent Interface Core runs in a Browser pane.

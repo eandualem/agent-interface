@@ -595,7 +595,7 @@ pub(super) enum StopStep {
 /// What the Background rows offer for runs.
 pub(super) struct RunActions<'a, V> {
     /// Opens a run's view, for each run whose view lasts.
-    pub open_view: Option<fn(&mut V, String, &mut Context<V>)>,
+    pub open_view: fn(&mut V, String, &mut Context<V>),
     /// Takes a step in asking an active run to stop.
     pub stop: fn(&mut V, StopStep, &mut Context<V>),
     pub stopping: &'a RunStop,
@@ -1071,7 +1071,8 @@ fn background<V: Selectable>(
                     .text_color(c.muted)
                     .child(selection::text(view, &row.text, cx)),
             )
-            .when_some(actions.open_view.zip(row.view), |el, (open, view)| {
+            .when_some(row.view, |el, view| {
+                let open = actions.open_view;
                 el.child(
                     ui::link(div().id(SharedString::from(format!("run-view-{view}"))))
                         .child("View")

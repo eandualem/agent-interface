@@ -154,8 +154,9 @@ browser by its page's site, and its swarms with their members, each member
 shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
 members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
-Click a run that has a view, under an agent on this machine, to watch its
-output read-only in a new tab, or in the pane already showing it.
+Click a run that has a view to watch its output read-only in a new tab
+or in the pane already showing it. This also works for agents on another
+machine in the same profile.
 When Agent Interface Core reports a swarm’s stage, it appears below the swarm name.
 **Developing** shows elapsed time against the expected duration. **Ready to merge**
 shows the swarm’s place in the queue. **Merging** shows the current merge step
@@ -519,11 +520,13 @@ An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
-has them. A run
-that Agent Interface Core keeps a view of shows **View** when the agent runs on this
-machine. It opens the run's output read-only in a pane beside the card. A view
-lasts about 30 minutes after the run's output ends; then the pane says it has
-ended and does not reconnect. A queued or running run shows **Stop**; choose
+has them. Choose **View** to watch a run's output in a read-only pane beside
+the card. You can select and copy text while the run is on another machine.
+If the connection drops, the pane tries to reconnect while the view is
+available. Both machines need a version of Agent Interface Core that supports
+remote run views. A view lasts about 30 minutes after the run's output ends.
+Once the view expires, the pane stops reconnecting.
+A queued or running run shows **Stop**; choose
 **Stop run** to confirm, or **Keep** (or Escape) to leave it. A queued run is
 withdrawn at once; a running one shows "stopping" until it ends. The row says
 who asked, and says "stopped by" only once Agent Interface Core confirmed the stop: a
@@ -692,8 +695,8 @@ row. Once the prompt holds text, the arrows move its caret instead, and the
 list shows every matching row under its agent, so typing `coder` finds the
 swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
-shows a run's output, read-only, when the service names a view for it; a
-review without one, or a run whose agent runs on another machine, cannot be chosen. Connections and the tmux sessions that
+shows a run's read-only output when the service provides a view. A review
+without a view cannot be chosen. Connections and the tmux sessions that
 belong to no agent are answers to a search: type a connection's name, or
 `connections`, for a row per connection of the profile and **All
 connections**, each opening Connections in the pane. The number keys choose

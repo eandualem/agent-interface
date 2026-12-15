@@ -668,12 +668,7 @@ impl Browser {
                 index,
                 review,
             } => {
-                // A run's view is on the tmux server of its agent's machine:
-                // only a local one opens here.
-                let view = review.view.clone().filter(|_| {
-                    self.agent_target(agent)
-                        .is_some_and(|target| target.remote_profile.is_none())
-                });
+                let view = review.view.clone();
                 // A row that opens a view is its run's, so a press never
                 // carries over to another run.
                 let id = match &view {
@@ -708,16 +703,11 @@ impl Browser {
                 .children(review.effort.clone().map(|effort| {
                     ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(effort)
                 }));
-                let agent_name = agent.clone();
                 let reviewer = review.reviewer.clone();
-                match view.zip(self.selected_navigation_origin()) {
-                    Some((session, origin)) => row_el
+                match view.zip(self.agent_target(agent)) {
+                    Some((session, target)) => row_el
                         .on_click(cx.listener(move |browser, _, window, cx| {
-                            // Its agent may have moved since.
-                            if !browser.local_target_is_current(&origin, &agent_name) {
-                                return;
-                            }
-                            browser.open_run_view(&origin, &session, &reviewer, window, cx);
+                            browser.open_run_view(&target, &session, &reviewer, window, cx);
                         }))
                         .into_any_element(),
                     None => row_el.into_any_element(),

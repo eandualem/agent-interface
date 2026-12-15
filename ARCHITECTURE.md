@@ -70,6 +70,15 @@ A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
 
+Run views use the same saved attachment fields. Local views stay on the
+profile's tmux socket. A remote view stores the profile ID and the exact
+`run-<id>` session Core advertised. Before each remote open, including
+restore and retry, the roster client rereads `GET /api/runs/{id}` and
+checks that the view still belongs to that run. Core resolves the host and
+checks placement. Desktop accepts only a matching `watch` grant and keeps
+the host's grid size. Connection loss uses the terminal retry timer. A lost
+grant needs an explicit reopen, and an expired view stays ended.
+
 ## Crate boundaries
 
 | Crate | Responsibility |
