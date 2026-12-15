@@ -651,7 +651,13 @@ impl Pane {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sign_in.is_some() || !self.writable() {
+        if self.sign_in.is_some()
+            || !self.writable()
+            || !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.renewable(&account.runtime))
+        {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
