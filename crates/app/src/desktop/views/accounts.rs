@@ -140,6 +140,7 @@ impl Awaiting {
 
 /// The pane's Accounts and Agents tabs over one machine's accounts.
 pub(in crate::desktop) struct Pane {
+    selection: std::cell::RefCell<super::selection::Selection>,
     connection: Connection,
     visible: Rc<Cell<bool>>,
     /// The snapshot last read; kept, with actions held, when a read fails.
@@ -219,6 +220,12 @@ impl Drop for Stream {
     }
 }
 
+impl super::selection::Selectable for Pane {
+    fn selection(&self) -> &std::cell::RefCell<super::selection::Selection> {
+        &self.selection
+    }
+}
+
 impl Pane {
     pub(super) fn new(
         connection: Connection,
@@ -226,6 +233,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pane = Self {
+            selection: Default::default(),
             connection,
             visible,
             snapshot: None,
@@ -882,6 +890,13 @@ impl Pane {
         self.snapshot.as_ref()?.agents.iter().find(|binding| {
             binding.registration_id == registration_id && binding.runtime == runtime
         })
+    }
+
+    pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if let Some((dialog, _)) = &self.sign_in {
+            return dialog.update(cx, |dialog, cx| dialog.selection.borrow_mut().key(key, cx));
+        }
+        self.selection.borrow_mut().key(key, cx)
     }
 
     /// Whether the view is behind a revision Core announced, its quick

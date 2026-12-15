@@ -2425,6 +2425,16 @@ impl ViewPane {
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
+        if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
+            && card.update(cx, |card, cx| card.selection.borrow_mut().key(key, cx))
+        {
+            return true;
+        }
+        if let Some(pane) = self.accounts.clone()
+            && pane.update(cx, |pane, cx| pane.selection_key(key, cx))
+        {
+            return true;
+        }
         // Escape closes an Accounts menu or a removal being confirmed first.
         if key.key == "escape"
             && !key.modifiers.modified()

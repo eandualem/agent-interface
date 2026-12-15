@@ -26,10 +26,28 @@ fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
     let unknown = words::week_left(quota);
     assert_eq!(
         (unknown.text.as_str(), unknown.fraction),
-        ("Not known yet", None)
+        ("Unavailable", None)
     );
     quota.state = QuotaState::SignedOut;
     assert!(words::week_left(quota).low);
+}
+
+#[test]
+fn a_last_known_allowance_does_not_raise_an_alert_or_erase_attribution() {
+    let mut snapshot = snapshot();
+    let quota = &mut snapshot.runtimes[0].items[0].quota;
+    quota.state = QuotaState::Unknown;
+    quota.fresh = false;
+    quota.session_used_pct = None;
+    assert_eq!(words::session_left(quota).fraction, None);
+    assert_eq!(words::week_left(quota).fraction, Some(0.09));
+    let badge = super::pane_account(&snapshot, "r1", "codex").unwrap();
+    assert_eq!(badge.tip, "Runs on Personal · Last known 9% left this week");
+    assert!(!badge.low);
+    assert_eq!(
+        words::agent_share(&snapshot.agents[0], &snapshot),
+        Some(75.0)
+    );
 }
 
 #[test]
@@ -160,6 +178,19 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut sandboxed_only = snapshot.clone();
     sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
     assert!(!super::restartable(&sandboxed_only, editor));
+    // The same account can serve both bindings. An unsandboxed launch
+    // uses the mode advertised by Core even for a newly managed CLI.
+    let mut shared = snapshot.clone();
+    shared.runtimes[0].runtime = "opencode".into();
+    for account in &mut shared.runtimes[0].items {
+        account.runtime = "opencode".into();
+    }
+    for binding in &mut shared.agents {
+        binding.runtime = "opencode".into();
+        binding.effective_account_id = Some("a".into());
+    }
+    assert!(super::restartable(&shared, &shared.agents[1]));
+    assert_eq!(words::agent_share(&shared.agents[1], &shared), Some(25.0));
     // Nor without an account of its CLI to start on.
     let mut nowhere = editor.clone();
     nowhere.next_account_id = None;

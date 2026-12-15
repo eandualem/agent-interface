@@ -188,6 +188,7 @@ fn remove_checked(
 }
 
 pub(super) struct Card {
+    pub(super) selection: std::cell::RefCell<super::selection::Selection>,
     connection: Connection,
     /// The profile's roster, whose book of runs the Overview lists.
     agents: LiveAgents,
@@ -291,6 +292,7 @@ impl Card {
             .clone()
             .expect("validated registration");
         let mut card = Self {
+            selection: Default::default(),
             connection: connection.clone(),
             agents,
             registration: registration.clone(),
@@ -642,17 +644,24 @@ impl gpui::EventEmitter<Opened> for Card {}
 impl gpui::EventEmitter<RunView> for Card {}
 impl gpui::EventEmitter<super::Leave> for Card {}
 
+impl super::selection::Selectable for Card {
+    fn selection(&self) -> &std::cell::RefCell<super::selection::Selection> {
+        &self.selection
+    }
+}
+
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::Clock::begin();
-        let drawn = self.draw(cx).into_any_element();
+        let drawn = super::selection::blocks(self, cx, |cx| self.draw(cx))
+            .child(super::selection::events(cx));
         self.clock.end(self.visible.clone(), cx);
         drawn
     }
 }
 
 impl Card {
-    fn draw(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
         if let Some(message) = &self.action_notice {
@@ -665,7 +674,7 @@ impl Card {
                     .px(px(t.space.s14))
                     .child(
                         ui::text(div().flex_1().min_w_0().text_color(c.text_2), &t.text.row)
-                            .child(message.clone()),
+                            .child(super::selection::text(self, message, cx)),
                     )
                     .child(ui::icon_button("bound-agent-notice-dismiss", "x").on_click(
                         cx.listener(|card, _, _, cx| {
@@ -676,7 +685,10 @@ impl Card {
             );
         }
         if let Some(message) = self.removal_error {
-            body = body.child(ui::text(div().text_color(c.text), &t.text.row).child(message));
+            body = body.child(
+                ui::text(div().text_color(c.text), &t.text.row)
+                    .child(super::selection::text(self, message, cx)),
+            );
         }
         if self.removal == Removal::Confirming {
             body = body
@@ -698,19 +710,25 @@ impl Card {
         }
         if self.removal == Removal::Done {
             let done = "This agent was removed from the profile. Your project folder and files stay. Agent Interface Core removed only the skill links it added.";
-            body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
+            body = body.child(
+                ui::text(div().text_color(c.muted), &t.text.row)
+                    .child(super::selection::text(self, done, cx)),
+            );
         } else if let Some(message) = self.error {
-            body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));
+            body = body.child(
+                ui::text(div().text_color(c.muted), &t.text.row)
+                    .child(super::selection::text(self, message, cx)),
+            );
         } else if let Some(agent) = self
             .snapshot
             .as_ref()
             .filter(|_| self.section != AgentSection::Overview)
         {
             let section = match self.section {
-                AgentSection::Connections => agent::connections(agent),
+                AgentSection::Connections => agent::connections(self, agent, cx),
                 AgentSection::Skills => agent::skills_section(agent, cx, Self::open_row),
                 AgentSection::Policies => agent::policies_section(agent, cx, Self::open_row),
-                _ => agent::usage_section(agent),
+                _ => agent::usage_section(self, agent, cx),
             };
             body = body.child(section);
         } else if let Some(agent) = &self.snapshot
@@ -748,6 +766,7 @@ impl Card {
                 .as_ref()
                 .is_none_or(|machine| machine.id == local_id);
             body = body.child(agent::overview(
+                self,
                 agent,
                 state(agent),
                 &runs,

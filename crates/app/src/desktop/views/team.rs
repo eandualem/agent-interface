@@ -571,7 +571,7 @@ fn agent_row(
                 } else {
                     c.muted
                 })
-                .child(name.clone()),
+                .child(super::selection::row_text(pane, &name, cx)),
         )
         .child(ui::badge(member.runtime.clone()))
         .when_some(remote_badge, |el, machine| {
@@ -591,7 +591,11 @@ fn agent_row(
                     .text_color(c.muted),
                 &t.text.meta,
             )
-            .child(member.tags.join(" · ")),
+            .child(super::selection::row_text(
+                pane,
+                &member.tags.join(" · "),
+                cx,
+            )),
         )
         // What it waits on and its run counts give way well before its
         // state, which gives way last so the row's buttons stay in sight.
@@ -610,7 +614,7 @@ fn agent_row(
                     }),
                 &t.text.meta,
             )
-            .child(line(text))
+            .child(super::selection::row_text(pane, &line(text), cx))
         }))
         .child(ui::text(ui::agent_status_text(&status), &t.text.meta))
         .when(can_act, |el| {
@@ -659,8 +663,11 @@ fn agent_row(
                 String::new()
             }),
         )
-        .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
-            if let Some(event) = row_event(&name, registration.as_deref(), event.modifiers().alt) {
+        .on_click(cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
+            if !pane.selection.borrow().dragged(event)
+                && let Some(event) =
+                    row_event(&name, registration.as_deref(), event.modifiers().alt)
+            {
                 cx.emit(event);
             }
         }))

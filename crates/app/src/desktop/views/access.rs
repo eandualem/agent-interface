@@ -226,6 +226,7 @@ struct AddDraft {
 }
 
 pub(super) struct Pane {
+    selection: std::cell::RefCell<super::selection::Selection>,
     connection: Connection,
     visible: Rc<Cell<bool>>,
     /// The profile's agents as last observed, for which of them run.
@@ -325,6 +326,12 @@ struct BrowserStream {
 impl Drop for BrowserStream {
     fn drop(&mut self) {
         self.live.stop();
+    }
+}
+
+impl super::selection::Selectable for Pane {
+    fn selection(&self) -> &std::cell::RefCell<super::selection::Selection> {
+        &self.selection
     }
 }
 
@@ -593,6 +600,7 @@ impl Pane {
         let stream = BrowserStream::start(connection.clone(), cx);
         let github = cx.new(|_| github::GitHub::new(connection.clone()));
         let mut pane = Self {
+            selection: Default::default(),
             connection,
             visible,
             agents,
@@ -2083,7 +2091,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> bool {
         if key.modifiers.modified() {
-            return false;
+            if self.shown == Shown::GitHub && !self.selection.borrow().has_selection() {
+                return self
+                    .github
+                    .update(cx, |github, cx| github.selection.borrow_mut().key(key, cx));
+            }
+            return self.selection.borrow_mut().key(key, cx);
         }
         // A deletion waiting to be confirmed is kept by Escape and Return.
         if matches!(key.key.as_str(), "escape" | "enter")
@@ -2152,7 +2165,7 @@ impl Pane {
                     .flex_1()
                     .min_w_0()
                     .py(px(t.space.s2))
-                    .child(notice.text.clone()),
+                    .child(super::selection::text(self, &notice.text, cx)),
             )
             .child(
                 ui::icon_button("access-notice-dismiss", "x").on_click(cx.listener(
@@ -2477,7 +2490,7 @@ fn registered_again(agent: &str) -> Refusal {
 }
 
 /// A band at the bottom of the pane, for a read that failed.
-fn band(message: String) -> Div {
+fn band(message: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -2596,9 +2609,16 @@ impl BrowserStream {
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = colors();
         let now = chrono::Local::now().fixed_offset();
         self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
+        super::selection::blocks(self, cx, |cx| self.content(cx))
+            .child(super::selection::events(cx))
+    }
+}
+
+impl Pane {
+    fn content(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors();
         let body = match (&self.model, self.shown) {
             // Nothing read yet: the header alone.
             (None, _) => div()
@@ -2610,7 +2630,7 @@ impl Render for Pane {
                     Some(error) => ui::empty_state(
                         ui::empty_tile("shield", c.selected, c.muted),
                         "Access unavailable",
-                        error.clone(),
+                        super::selection::text(self, error, cx),
                     ),
                     None => div().flex_1(),
                 }),
@@ -2635,7 +2655,7 @@ impl Render for Pane {
                 self.error
                     .clone()
                     .filter(|_| self.model.is_some())
-                    .map(band),
+                    .map(|error| band(super::selection::text(self, &error, cx))),
             )
     }
 }
@@ -2703,7 +2723,7 @@ fn line(first: bool) -> Div {
 }
 
 /// An inline refusal message inside a form or card.
-pub(super) fn inline_error(message: String) -> Div {
+pub(super) fn inline_error(message: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()

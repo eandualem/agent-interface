@@ -913,8 +913,11 @@ independent roster
 workers with delayed responses, stale-cache ownership and replacement refusal;
 these checks do not establish complete runtime or application profile isolation.
 
-Native document readers share selection state across styled text blocks and source
-text. GPUI text layouts map pointer positions to UTF-8 offsets, snapped to grapheme
+Native readers, decision cards, account dialogs and workspace detail views
+use the same selection code. Each view collects its visible text blocks in
+reading order and routes copy commands to the active pane or dialog.
+Sheet notices have their own text selection. Selecting cells returns copy
+to the grid. GPUI text layouts map pointer positions to UTF-8 offsets, snapped to grapheme
 boundaries. Copy uses the displayed text; selection resets when that text changes.
 Native Copy and Select All menu actions follow the focused field or reader.
 On macOS, Cmd+C and Cmd+A go to an HTML Document's page whenever the page is
@@ -3113,6 +3116,11 @@ behind an announced revision is made again up to five times a second
 apart; after that the view stays stale, its controls held, until a later
 read reaches the revision.
 
+Core expires allowance windows independently. A retained reading with
+`fresh: false` and unknown health is shown as last known, with `observed_at`
+in the detail. Its percentage cannot trigger an attention badge. Per-agent
+attribution comes separately from `usage_coverage` and `usage_by_agent`.
+
 A refusal is shown as Core's own message, and a change whose outcome is
 unknown (no answer, an unreadable answer, or a 5xx other than Core's
 explained 503) says so and shows what Core holds now. After a change Core
@@ -3132,7 +3140,9 @@ where `capabilities.renew` is set too (missing reads as unset). The dialog start
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
 reads it every second until it ends. What it shows comes only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
-CLI's name. For `paste_into_app` it takes a code typed, or offers a clipboard
+CLI's name. For `enter_on_site` an active, visible dialog copies the device
+code once per new code before opening the browser. The owner can copy the
+code again from the dialog. For `paste_into_app` it takes a code typed, or offers a clipboard
 change made since the step showed (never what the clipboard held before),
 reading the clipboard only while its window is active and Usage is shown, so
 a code copied on the provider's page is offered on return. Only one word is

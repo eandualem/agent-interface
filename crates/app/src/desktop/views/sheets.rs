@@ -112,6 +112,7 @@ impl Source {
 impl gpui::EventEmitter<super::Leave> for Sheets {}
 
 pub(super) struct Sheets {
+    text_selection: std::cell::RefCell<super::selection::Selection>,
     window: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
     rows_scroll: UniformListScrollHandle,
@@ -258,6 +259,7 @@ impl Sheets {
         let share = cx
             .new(|_| super::share_menu::ShareMenu::new(source.0.clone()).with_focus(focus.clone()));
         let mut state = Self {
+            text_selection: Default::default(),
             window: window.window_handle(),
             focus,
             rows_scroll: UniformListScrollHandle::new(),
@@ -352,6 +354,8 @@ impl Sheets {
             if !self.escape(cx) {
                 cx.emit(super::Leave);
             }
+        } else if command && key.key == "c" && self.text_selection.borrow().has_selection() {
+            self.text_selection.borrow().copy(cx);
         } else if self.history.is_some() {
             return;
         } else if self.open.is_none() {
@@ -894,6 +898,7 @@ impl Sheets {
         ) else {
             return false;
         };
+        self.text_selection.borrow_mut().clear();
         self.selection = Some(selection);
         self.sync_conversation(cx);
         cx.notify();
@@ -912,6 +917,7 @@ impl Sheets {
         if let Some(selection) =
             line_selection(self.selection, column, index, extend, rows, columns)
         {
+            self.text_selection.borrow_mut().clear();
             self.selection = Some(selection);
             self.sync_conversation(cx);
             cx.notify();
@@ -1128,10 +1134,22 @@ fn column_name(mut n: usize) -> String {
     s
 }
 
+impl super::selection::Selectable for Sheets {
+    fn selection(&self) -> &std::cell::RefCell<super::selection::Selection> {
+        &self.text_selection
+    }
+}
+
 impl Render for Sheets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::Clock::begin();
-        let drawn = self.draw(window, cx).into_any_element();
+        let drawn = loop {
+            self.text_selection.borrow_mut().begin();
+            let content = self.draw(window, cx).into_any_element();
+            if !self.text_selection.borrow_mut().finish() {
+                break content;
+            }
+        };
         self.clock.end(self.visible.clone(), cx);
         drawn
     }
@@ -1236,7 +1254,7 @@ impl Sheets {
                                 .text_color(c.attention_text),
                             &t.text.meta,
                         )
-                        .child(message),
+                        .child(super::selection::text(self, &message, cx)),
                     )
                 })
                 .when_some(self.notice.clone(), |e, message| {
@@ -1245,7 +1263,7 @@ impl Sheets {
                             div().flex_shrink_0().py(px(t.space.s8)).text_color(c.muted),
                             &t.text.meta,
                         )
-                        .child(message),
+                        .child(super::selection::text(self, &message, cx)),
                     )
                 })
                 .child(self.workbook(cx));
@@ -1293,7 +1311,7 @@ impl Sheets {
                                 .text_color(c.attention_text),
                             &t.text.meta,
                         )
-                        .child(message),
+                        .child(super::selection::text(self, &message, cx)),
                     )
                 })
                 .when_some(self.notice.clone(), |e, message| {
@@ -1302,7 +1320,7 @@ impl Sheets {
                             div().flex_shrink_0().p(px(t.space.s8)).text_color(c.muted),
                             &t.text.meta,
                         )
-                        .child(message),
+                        .child(super::selection::text(self, &message, cx)),
                     )
                 })
                 .child(self.catalog_body(window, cx))
@@ -1312,7 +1330,9 @@ impl Sheets {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &crate::desktop::Copy, window, cx| {
-                if s.focus.is_focused(window) && s.history.is_none() && s.open.is_some() {
+                if s.focus.is_focused(window) && s.text_selection.borrow().has_selection() {
+                    s.text_selection.borrow().copy(cx);
+                } else if s.focus.is_focused(window) && s.history.is_none() && s.open.is_some() {
                     s.copy(cx);
                 } else {
                     cx.propagate();
@@ -1325,6 +1345,7 @@ impl Sheets {
             .flex_col()
             .bg(c.surface)
             .child(body)
+            .child(super::selection::events(cx))
     }
 }
 

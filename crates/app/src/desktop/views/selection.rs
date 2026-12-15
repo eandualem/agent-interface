@@ -65,7 +65,17 @@ impl Selection {
         self.invalidated
     }
 
-    fn clear(&mut self) {
+    pub(super) fn has_selection(&self) -> bool {
+        self.anchor != self.cursor
+    }
+
+    /// An unrelated earlier selection must not disable a click on row padding.
+    pub(super) fn dragged(&self, event: &gpui::ClickEvent) -> bool {
+        self.has_selection()
+            && matches!(event, gpui::ClickEvent::Mouse(click) if click.down.position != click.up.position)
+    }
+
+    pub(super) fn clear(&mut self) {
         self.invalidated |= self.anchor.is_some() || self.cursor.is_some();
         self.anchor = None;
         self.cursor = None;
@@ -305,12 +315,27 @@ fn copied(part: &Part, range: Range<usize>) -> String {
     text
 }
 
+/// Render again if a change later in the view invalidated earlier highlights.
+pub(super) fn blocks<V: Selectable, E>(
+    view: &V,
+    cx: &mut Context<V>,
+    mut draw: impl FnMut(&mut Context<V>) -> E,
+) -> E {
+    loop {
+        view.selection().borrow_mut().begin();
+        let content = draw(cx);
+        if !view.selection().borrow_mut().finish() {
+            return content;
+        }
+    }
+}
+
 /// One block with the existing typography and its inline styles. The caller
 /// supplies its outer styles; selection adds no field chrome or editing.
 pub(super) fn text<V: Selectable>(
     view: &V,
     text: &str,
-    cx: &mut Context<V>,
+    cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
     linked(view, text, &[], &[], cx)
 }
@@ -322,7 +347,27 @@ pub(super) fn linked<V: Selectable>(
     text: &str,
     marks: &[(Range<usize>, Mark)],
     links: &[Link],
-    cx: &mut Context<V>,
+    cx: &Context<V>,
+) -> gpui::Stateful<gpui::Div> {
+    block(view, text, marks, links, false, cx)
+}
+
+/// Let a click on the text reach the row. The row ignores drags.
+pub(super) fn row_text<V: Selectable>(
+    view: &V,
+    text: &str,
+    cx: &Context<V>,
+) -> gpui::Stateful<gpui::Div> {
+    block(view, text, &[], &[], true, cx)
+}
+
+fn block<V: Selectable>(
+    view: &V,
+    text: &str,
+    marks: &[(Range<usize>, Mark)],
+    links: &[Link],
+    in_row: bool,
+    cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
@@ -365,7 +410,9 @@ pub(super) fn linked<V: Selectable>(
                     .then(|| selection.link_at(at))
                     .flatten();
                 selection.press(at, event.modifiers.shift, event.click_count);
-                cx.stop_propagation();
+                if !in_row || event.modifiers.shift || event.click_count > 1 {
+                    cx.stop_propagation();
+                }
                 cx.notify();
             }),
         )

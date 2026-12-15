@@ -50,8 +50,8 @@ pub(super) struct Left {
     pub low: bool,
 }
 
-fn left(state: QuotaState, left: Option<f64>) -> Left {
-    match (state, left) {
+fn left(quota: &Quota, left: Option<f64>) -> Left {
+    match (quota.state, left) {
         (QuotaState::SignedOut, _) => Left {
             text: "Signed out".into(),
             fraction: None,
@@ -76,8 +76,13 @@ fn left(state: QuotaState, left: Option<f64>) -> Left {
         // Never 0%: an unknown figure is said to be unknown. A reading
         // stands even while the account's state is not known.
         (_, None) => Left {
-            text: "Not known yet".into(),
+            text: "Unavailable".into(),
             fraction: None,
+            low: false,
+        },
+        (_, Some(pct)) if !quota.fresh => Left {
+            text: format!("Last known {}% left", pct.round() as i64),
+            fraction: Some((pct / 100.0) as f32),
             low: false,
         },
         (_, Some(pct)) => Left {
@@ -90,12 +95,12 @@ fn left(state: QuotaState, left: Option<f64>) -> Left {
 
 /// What is left this week, as an account's row shows it.
 pub(super) fn week_left(quota: &Quota) -> Left {
-    left(quota.state, quota.week_left())
+    left(quota, quota.week_left())
 }
 
 /// What is left this session.
 pub(super) fn session_left(quota: &Quota) -> Left {
-    left(quota.state, quota.session_left())
+    left(quota, quota.session_left())
 }
 
 /// Whether the account needs the owner: signed out, used up or low.
@@ -425,7 +430,7 @@ pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
 pub(super) fn pool_reason(code: &str) -> &'static str {
     match code {
         "runtime_unsupported" => "Managed accounts aren't available for this CLI here.",
-        "file_store_required" => "Only sandboxed agents can use this CLI's accounts here.",
+        "file_store_required" => "This CLI needs file storage for managed accounts.",
         "account_switch_unavailable" => "This CLI keeps using the account it started with.",
         _ => "Accounts can't be managed for this CLI here yet.",
     }

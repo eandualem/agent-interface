@@ -1,4 +1,5 @@
 //! Drawing the Accounts and Agents tabs.
+use super::super::selection;
 use super::{Change, Pane, Tab, words};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -14,7 +15,6 @@ use gpui::{
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = colors();
         self.name_capture(window, cx);
         self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
         if self.visible.get() {
@@ -42,6 +42,16 @@ impl Render for Pane {
         )
         .absolute()
         .size_full();
+        selection::blocks(self, cx, |cx| self.content(cx))
+            .child(tracker)
+            .child(selection::events(cx))
+            .children(self.sign_in.as_ref().map(|(dialog, _)| dialog.clone()))
+    }
+}
+
+impl Pane {
+    fn content(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors();
         // What a change came to stays in view when the read after it fails,
         // and a refusal stays beside restarts that failed.
         let notice = [self.notice.clone()]
@@ -71,7 +81,7 @@ impl Render for Pane {
             (notice, None) => notice.clone(),
         };
         let body = match (&self.snapshot, self.tab) {
-            (None, _) => waiting(self.error.as_deref()),
+            (None, _) => waiting(self, cx, self.error.as_deref()),
             (Some(_), Tab::Accounts) => self.accounts_tab(cx),
             (Some(_), Tab::Agents) => self.agents_tab(cx),
         };
@@ -82,7 +92,6 @@ impl Render for Pane {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(tracker)
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.filter(|_| self.snapshot.is_some()).map(|text| {
@@ -91,16 +100,19 @@ impl Render for Pane {
                     .flex_shrink_0()
                     .max_h(relative(0.34))
                     .overflow_y_scroll()
-                    .child(ui::column_strip(ui::notice("triangle-alert", text, None)))
+                    .child(ui::column_strip(ui::notice_with(
+                        "triangle-alert",
+                        selection::text(self, &text, cx),
+                        None,
+                    )))
             }))
             .child(body)
-            .children(self.sign_in.as_ref().map(|(dialog, _)| dialog.clone()))
     }
 }
 
 /// While nothing has been read yet, or a read failed, and why, before
 /// anything was.
-fn waiting(failed: Option<&str>) -> AnyElement {
+fn waiting(pane: &Pane, cx: &Context<Pane>, failed: Option<&str>) -> AnyElement {
     let c = colors();
     let (title, body) = match failed {
         Some(why) => ("Accounts unavailable", why.to_owned()),
@@ -112,7 +124,7 @@ fn waiting(failed: Option<&str>) -> AnyElement {
         .child(ui::empty_state(
             ui::empty_tile("users", c.selected, c.muted),
             title,
-            body,
+            selection::text(pane, &body, cx),
         ))
         .into_any_element()
 }
@@ -185,7 +197,7 @@ impl Pane {
     fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let Some(snapshot) = &self.snapshot else {
-            return waiting(None);
+            return waiting(self, cx, None);
         };
         // Narrow, the list sits above the account, a third of the height.
         let mut list = div()
@@ -233,7 +245,7 @@ impl Pane {
                     .children(plus),
             );
             if pool.items.is_empty() {
-                list = list.child(empty_pool(pool).when(can, |el| {
+                list = list.child(empty_pool(self, cx, pool).when(can, |el| {
                     el.child(
                         add(format!("account-sign-in-{}", pool.runtime))
                             .pl(px(t.size.icon + t.space.s8))
@@ -246,7 +258,7 @@ impl Pane {
             }
             if !pool.items.is_empty() {
                 // Under the names, past each row's mark.
-                list = list.children(pool_reason(pool).map(|reason| {
+                list = list.children(pool_reason(self, cx, pool).map(|reason| {
                     reason
                         .pl(px(t.space.s10 + t.size.icon + t.space.s8))
                         .pr(px(t.space.s10))
@@ -315,17 +327,22 @@ impl Pane {
                         .border(px(t.size.hairline))
                         .border_color(c.line_strong)
                         .child(
-                            ui::text(div().text_color(c.text), &t.text.card_title)
-                                .child(words::capture_title(&capture.runtime)),
+                            ui::text(div().text_color(c.text), &t.text.card_title).child(
+                                selection::text(self, &words::capture_title(&capture.runtime), cx),
+                            ),
                         )
-                        .child(
-                            ui::text(div().text_color(c.text_2), &t.text.row)
-                                .child(words::capture_body(&capture.runtime, &capture.agent)),
-                        )
+                        .child(ui::text(div().text_color(c.text_2), &t.text.row).child(
+                            selection::text(
+                                self,
+                                &words::capture_body(&capture.runtime, &capture.agent),
+                                cx,
+                            ),
+                        ))
                         .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
                         .child(ui::field_frame(true).child(field.clone()))
                         .children(capture.hint.clone().map(|hint| {
-                            ui::text(div().text_color(c.muted), &t.text.meta).child(hint)
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child(selection::text(self, &hint, cx))
                         }))
                         .child(
                             div()
@@ -457,7 +474,7 @@ impl Pane {
                         .text_color(c.text),
                     &t.text.card_title,
                 )
-                .child(account.label.clone()),
+                .child(selection::text(self, &account.label, cx)),
             )
             .children(words::tag_long(account, snapshot).map(|tag| ui::tag(tag, Tone::Tag)))
             .children(account.hint.clone().map(|hint| {
@@ -468,7 +485,7 @@ impl Pane {
                         .text_color(c.muted),
                     &t.text.meta,
                 )
-                .child(hint)
+                .child(selection::text(self, &hint, cx))
             }))
             .child(div().flex_1())
             .when(!account.is_default, |el| {
@@ -501,11 +518,11 @@ impl Pane {
                         &t.text.status,
                     )
                     .child(div().flex_1().child(label))
-                    .child(ui::text(div(), &t.text.meta).child(reset)),
+                    .child(ui::text(div(), &t.text.meta).child(selection::text(self, &reset, cx))),
                 )
                 .child(
                     ui::text(div().text_color(figure_color(left.low)), &t.text.figure)
-                        .child(left.text.clone()),
+                        .child(selection::text(self, &left.text, cx)),
                 )
                 .children(
                     left.fraction
@@ -532,11 +549,15 @@ impl Pane {
             .filter(|_| !quota.fresh)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| {
-                note(format!(
-                    "Last checked {}.",
-                    at.with_timezone(&chrono::Utc)
-                        .format("%a %-d %b, %H:%M UTC")
-                ))
+                note(
+                    self,
+                    cx,
+                    &format!(
+                        "Last checked {}.",
+                        at.with_timezone(&chrono::Utc)
+                            .format("%a %-d %b, %H:%M UTC")
+                    ),
+                )
             });
         let policy = words::policy(account, snapshot, now);
         let switch = policy.switch.map(|on| {
@@ -557,25 +578,35 @@ impl Pane {
                     }))
                 })
         });
-        let low = div()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s14))
-            .px(px(t.space.s14))
-            .py(px(t.space.s12))
-            .rounded(px(t.radius.card))
-            .bg(c.panel)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s2))
-                    .child(ui::text(div().text_color(c.text), &t.text.row).child(policy.title))
-                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(policy.meta)),
-            )
-            .children(switch);
+        let low =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s14))
+                .px(px(t.space.s14))
+                .py(px(t.space.s12))
+                .rounded(px(t.radius.card))
+                .bg(c.panel)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s2))
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.row).child(selection::text(
+                                self,
+                                &policy.title,
+                                cx,
+                            )),
+                        )
+                        .child(
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child(selection::text(self, &policy.meta, cx)),
+                        ),
+                )
+                .children(switch);
         div()
             .id(SharedString::from(format!("account-detail-{}", account.id)))
             .flex_1()
@@ -601,7 +632,7 @@ impl Pane {
     fn used_by(&self, account: &Account, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         if account.usage_coverage == Coverage::Unavailable {
-            return note("Not measured for this CLI yet.".to_owned());
+            return note(self, cx, "Usage by agent is unavailable.");
         }
         if account.usage_by_agent.is_empty() {
             return ui::text(
@@ -633,8 +664,14 @@ impl Pane {
                     &t.text.status,
                 )
                 .child(mark(&share.agent))
-                .child(ui::mono(share.agent.clone()).text_color(c.text))
-                .child(ui::text(div().text_color(c.muted), &t.text.meta).child(share.mode.clone()))
+                .child(ui::mono_with(selection::text(self, &share.agent, cx)).text_color(c.text))
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+                        self,
+                        &share.mode,
+                        cx,
+                    )),
+                )
                 .child(div().flex_1())
                 .children(pct.map(|pct| {
                     div().w(px(t.size.accounts_share)).child(bar(
@@ -653,12 +690,16 @@ impl Pane {
                             .text_color(c.text_2),
                         &t.text.meta,
                     )
-                    .child(pct.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round()))),
+                    .child(selection::text(
+                        self,
+                        &pct.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
+                        cx,
+                    )),
                 ),
             );
         }
         if account.usage_coverage == Coverage::Partial {
-            rows = rows.child(note("Some of its use isn't counted.".to_owned()));
+            rows = rows.child(note(self, cx, "Some of its use isn't counted."));
         }
         rows
     }
@@ -684,9 +725,13 @@ impl Pane {
                         .flex_1()
                         .min_w(px(t.size.accounts_starts))
                         .text_color(c.text)
-                        .child(format!(
-                            "Remove {}? Its login is deleted from this machine.",
-                            account.label
+                        .child(selection::text(
+                            self,
+                            &format!(
+                                "Remove {}? Its login is deleted from this machine.",
+                                account.label
+                            ),
+                            cx,
                         )),
                 )
                 .child(
@@ -709,39 +754,43 @@ impl Pane {
         let writable = self.writable();
         let renewable = snapshot.renewable(&account.runtime);
         let renew = account.clone();
-        row.child(div().flex_1().child(words::kept_on(snapshot, local)))
-            .when(renewable, |el| {
-                el.child(
-                    ui::link(div().id("account-sign-in-again"))
-                        .child("Sign in again")
-                        .when(!writable, |el| el.opacity(c.pane_dim))
-                        .when(writable, |el| {
-                            el.on_click(cx.listener(move |pane, _, window, cx| {
-                                pane.sign_in_again(&renew, window, cx)
-                            }))
-                        }),
-                )
-            })
-            .child(
-                div()
-                    .id("account-remove")
-                    .text_color(c.attention_text)
+        row.child(
+            div()
+                .flex_1()
+                .child(selection::text(self, &words::kept_on(snapshot, local), cx)),
+        )
+        .when(renewable, |el| {
+            el.child(
+                ui::link(div().id("account-sign-in-again"))
+                    .child("Sign in again")
                     .when(!writable, |el| el.opacity(c.pane_dim))
                     .when(writable, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.removing = Some(id.clone());
-                                cx.notify();
-                            }))
-                    })
-                    .child("Remove"),
+                        el.on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.sign_in_again(&renew, window, cx)
+                        }))
+                    }),
             )
+        })
+        .child(
+            div()
+                .id("account-remove")
+                .text_color(c.attention_text)
+                .when(!writable, |el| el.opacity(c.pane_dim))
+                .when(writable, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.removing = Some(id.clone());
+                            cx.notify();
+                        }))
+                })
+                .child("Remove"),
+        )
     }
 
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let Some(snapshot) = &self.snapshot else {
-            return waiting(None);
+            return waiting(self, cx, None);
         };
         let mut table = div()
             .id("accounts-agents")
@@ -788,17 +837,16 @@ impl Pane {
                     .border_t(px(t.size.hairline))
                     .border_color(ui::rule())
                     .child(heading(words::runtime_label(&pool.runtime).to_uppercase()))
-                    .child(
-                        ui::text(div().text_color(c.muted), &t.text.meta)
-                            .child(words::default_note(pool, snapshot)),
-                    ),
+                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(
+                        selection::text(self, &words::default_note(pool, snapshot), cx),
+                    )),
             );
             for binding in agents {
                 table = table.child(self.agent_row(binding, pool, snapshot, cx));
             }
         }
         if !any {
-            table = table.child(note("No agent runs on a CLI with accounts yet.".to_owned()));
+            table = table.child(note(self, cx, "No agent runs on a CLI with accounts yet."));
         }
         table.into_any_element()
     }
@@ -944,10 +992,10 @@ impl Pane {
                 .gap(px(t.space.s10))
                 .min_w_0()
                 .child(mark(&binding.agent))
-                .child(ui::mono(binding.agent.clone()).text_color(c.text)),
+                .child(ui::mono_with(selection::text(self, &binding.agent, cx)).text_color(c.text)),
             ui::text(div().text_color(c.muted), &t.text.meta)
                 .truncate()
-                .child(binding.mode.clone()),
+                .child(selection::text(self, &binding.mode, cx)),
             account,
             div()
                 .flex()
@@ -968,7 +1016,11 @@ impl Pane {
                             .text_color(c.text_2),
                         &t.text.meta,
                     )
-                    .child(share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round()))),
+                    .child(selection::text(
+                        self,
+                        &share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
+                        cx,
+                    )),
                 ),
         )
         .min_h(px(t.size.slot_row))
@@ -1122,7 +1174,7 @@ fn columns(
 }
 
 /// A CLI with no account: what stands in for its rows.
-fn empty_pool(pool: &Pool) -> Div {
+fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
@@ -1148,14 +1200,18 @@ fn empty_pool(pool: &Pool) -> Div {
                 )
                 .child(ui::text(div().text_color(c.text_2), &t.text.row).child("No account yet")),
         )
-        .children(pool_reason(pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
+        .children(pool_reason(pane, cx, pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }
 
 /// What Core says limits a CLI's accounts here, under its rows.
-fn pool_reason(pool: &Pool) -> Option<Div> {
+fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     pool.capabilities.reason.as_deref().map(|reason| {
-        ui::text(div().text_color(c.muted), &t.text.meta).child(words::pool_reason(reason))
+        ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+            pane,
+            words::pool_reason(reason),
+            cx,
+        ))
     })
 }
 
@@ -1179,7 +1235,7 @@ fn attention_glyph() -> Div {
 }
 
 /// A quiet line of explanation.
-fn note(text: String) -> Div {
+fn note(pane: &Pane, cx: &Context<Pane>, text: &str) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1189,5 +1245,5 @@ fn note(text: String) -> Div {
             .text_color(c.muted),
         &t.text.meta,
     )
-    .child(text)
+    .child(selection::text(pane, text, cx))
 }

@@ -10,6 +10,7 @@
 //! since the step showed, the clipboard read only while this dialog's
 //! window is the active one and only text shaped like the code Core hints
 //! at offered, and sent only once the owner confirms it.
+use super::super::selection;
 use super::words;
 use crate::desktop::{
     components::{self as ui, Button},
@@ -70,6 +71,8 @@ enum Stage {
 
 /// The Add an account and Finish in your browser dialog.
 pub(super) struct Dialog {
+    pub(super) selection: std::cell::RefCell<selection::Selection>,
+    copied: Option<String>,
     connection: Connection,
     machine: String,
     /// The window it shows in: the clipboard is looked at only while that
@@ -126,6 +129,12 @@ pub(super) struct Dialog {
     opened: Option<String>,
     _label: Subscription,
     _poll: Option<Task<()>>,
+}
+
+impl selection::Selectable for Dialog {
+    fn selection(&self) -> &std::cell::RefCell<selection::Selection> {
+        &self.selection
+    }
 }
 
 impl Dialog {
@@ -212,6 +221,8 @@ impl Dialog {
         window: &Window,
     ) -> Self {
         Self {
+            selection: Default::default(),
+            copied: None,
             connection,
             machine,
             window: window.window_handle(),
@@ -417,9 +428,34 @@ impl Dialog {
         cx.notify();
     }
 
+    fn device_code(&self) -> Option<&str> {
+        self.under_way()
+            .filter(|action| {
+                action.state == SignInState::Waiting
+                    && action.next_action == NextAction::EnterOnSite
+                    && !self.cancelling
+                    && !self.unconfirmed
+                    && !self.lapsed()
+            })
+            .and_then(|action| action.user_code.as_deref())
+            .filter(|code| !code.is_empty())
+    }
+
+    fn copy_device_code(&mut self, again: bool, cx: &mut Context<Self>) {
+        if let Some(code) = self.device_code()
+            && (again || self.copied.as_deref() != Some(code))
+            && self.eligible(cx)
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_owned()));
+            self.copied = Some(code.to_owned());
+            cx.notify();
+        }
+    }
+
     /// Open the provider's page in the browser: once when it first shows,
     /// and again when the owner asks.
     fn open_page(&mut self, again: bool, cx: &mut Context<Self>) {
+        self.copy_device_code(false, cx);
         let Some(action) = self.action() else {
             return;
         };
@@ -812,6 +848,12 @@ fn suggestion(choices: &[Choice], runtime: &str) -> String {
 
 impl Render for Dialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
+    }
+}
+
+impl Dialog {
+    fn card(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let runtime = self
             .runtime
@@ -841,18 +883,26 @@ impl Render for Dialog {
         card = match &self.stage {
             Stage::Choose => self.choose_stage(card, runtime.as_deref(), cx),
             Stage::Starting => card
-                .child(title(match &runtime {
-                    Some(runtime) => format!("Signing in to {runtime}"),
-                    None => "Signing in".into(),
-                }))
-                .child(line(if self.unsure {
-                    "Whether the sign-in started isn't known yet."
-                } else if self.note.is_some() {
-                    "The sign-in didn't start."
-                } else {
-                    "Starting the sign-in…"
-                }))
-                .children(self.note.clone().map(warning))
+                .child(title(
+                    self,
+                    cx,
+                    match &runtime {
+                        Some(runtime) => format!("Signing in to {runtime}"),
+                        None => "Signing in".into(),
+                    },
+                ))
+                .child(line(
+                    self,
+                    cx,
+                    if self.unsure {
+                        "Whether the sign-in started isn't known yet."
+                    } else if self.note.is_some() {
+                        "The sign-in didn't start."
+                    } else {
+                        "Starting the sign-in…"
+                    },
+                ))
+                .children(self.note.clone().map(|text| warning(self, cx, text)))
                 .child(buttons().when(!self.busy, |el| {
                     el.child(
                         ui::button("sign-in-close", "Close", Button::Quiet)
@@ -893,7 +943,9 @@ impl Dialog {
             (true, Some(runtime)) => format!("Add {} {runtime} account", words::article(runtime)),
             _ => "Add an account".into(),
         };
-        let mut card = card.child(title(heading)).child(line(
+        let mut card = card.child(title(self, cx, heading)).child(line(
+            self,
+            cx,
             "Sign in once. It stays signed in beside your other accounts.",
         ));
         if !self.scoped {
@@ -954,17 +1006,24 @@ impl Dialog {
                 .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
                 .child(ui::field_frame(true).child(self.label.clone()))
                 .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("Only you see it. Pick what tells your subscriptions apart."),
+                    ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+                        self,
+                        "Only you see it. Pick what tells your subscriptions apart.",
+                        cx,
+                    )),
                 ),
         )
         .children(runtime.map(|runtime| {
-            line(format!(
-                "Your browser opens {runtime}'s own sign-in page. Approve it there and you are \
+            line(
+                self,
+                cx,
+                format!(
+                    "Your browser opens {runtime}'s own sign-in page. Approve it there and you are \
                  back here, signed in. No terminal to visit."
-            ))
+                ),
+            )
         }))
-        .children(self.note.clone().map(warning))
+        .children(self.note.clone().map(|text| warning(self, cx, text)))
         .child(
             buttons()
                 .child(
@@ -1029,36 +1088,55 @@ impl Dialog {
                 && action.next_action != NextAction::None
         });
         let mut card = card
-            .child(title(if self.gone {
-                "The sign-in ended"
-            } else if cancelling {
-                "Cancelling the sign-in"
-            } else {
-                words::sign_in_title(action)
-            }))
-            .child(line(if self.gone {
-                "It is no longer under way.".to_owned()
-            } else if cancelling {
-                "Waiting for Agent Interface Core to confirm.".to_owned()
-            } else {
-                words::sign_in_body(action, runtime)
-            }))
-            .children(
-                action
-                    .user_code
-                    .clone()
-                    .filter(|_| {
-                        action.state == SignInState::Waiting
-                            && action.next_action == NextAction::EnterOnSite
-                    })
-                    .map(|code| {
-                        div().id("sign-in-user-code").child(
-                            ui::mono(code)
-                                .text_color(c.text)
-                                .text_size(px(t.size.icon * 1.4)),
+            .child(title(
+                self,
+                cx,
+                if self.gone {
+                    "The sign-in ended"
+                } else if cancelling {
+                    "Cancelling the sign-in"
+                } else {
+                    words::sign_in_title(action)
+                },
+            ))
+            .child(line(
+                self,
+                cx,
+                if self.gone {
+                    "It is no longer under way.".to_owned()
+                } else if cancelling {
+                    "Waiting for Agent Interface Core to confirm.".to_owned()
+                } else {
+                    words::sign_in_body(action, runtime)
+                },
+            ))
+            .children(self.device_code().map(|code| {
+                div()
+                    .id("sign-in-user-code")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::mono_with(selection::text(self, code, cx))
+                            .text_color(c.text)
+                            .text_size(px(t.size.icon * 1.4)),
+                    )
+                    .child(
+                        ui::button("sign-in-copy", "Copy", Button::Secondary).on_click(
+                            cx.listener(|dialog, _, _, cx| dialog.copy_device_code(true, cx)),
+                        ),
+                    )
+                    .when(self.copied.as_deref() == Some(code), |el| {
+                        el.child(
+                            ui::text(div().text_color(c.ok), &t.text.meta).child(selection::text(
+                                self,
+                                "Copied to clipboard",
+                                cx,
+                            )),
                         )
-                    }),
-            )
+                    })
+            }))
             .child(
                 div()
                     .flex()
@@ -1069,14 +1147,21 @@ impl Dialog {
                     .rounded(px(t.radius.row))
                     .border(px(t.size.hairline))
                     .border_color(c.line_strong)
-                    .child(ui::text(div().text_color(c.text), &t.text.row).child(self.name.clone()))
+                    .child(
+                        ui::text(div().text_color(c.text), &t.text.row)
+                            .child(selection::text(self, &self.name, cx)),
+                    )
                     .child(
                         ui::text(div().text_color(status_color), &t.text.meta).child(
-                            if self.gone {
-                                format!("{runtime} · ended")
-                            } else {
-                                words::sign_in_status(action, runtime)
-                            },
+                            selection::text(
+                                self,
+                                &if self.gone {
+                                    format!("{runtime} · ended")
+                                } else {
+                                    words::sign_in_status(action, runtime)
+                                },
+                                cx,
+                            ),
                         ),
                     ),
             );
@@ -1088,14 +1173,18 @@ impl Dialog {
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s6))
-                        .child(line("Picked up from the clipboard. Send it to sign in?"))
+                        .child(line(
+                            self,
+                            cx,
+                            "Picked up from the clipboard. Send it to sign in?",
+                        ))
                         // All of it, wrapped: every character shown is sent.
                         .child(
                             div()
                                 .id("sign-in-picked")
                                 .font_family(tokens().font.mono.clone())
                                 .text_color(c.text)
-                                .child(code.clone()),
+                                .child(selection::text(self, code, cx)),
                         )
                         .child(
                             buttons()
@@ -1142,8 +1231,12 @@ impl Dialog {
                 );
             } else {
                 card = card.child(ui::text(div().text_color(c.muted), &t.text.meta).child(
-                    "If the page shows you a code, copy it and come back: what you copied \
+                    selection::text(
+                        self,
+                        "If the page shows you a code, copy it and come back: what you copied \
                          since this opened is offered here, to send once you choose.",
+                        cx,
+                    ),
                 ));
             }
         }
@@ -1180,10 +1273,12 @@ impl Dialog {
         card.child(links)
             .children(self.unreachable.then(|| {
                 warning(
+                    self,
+                    cx,
                     "Can't reach Agent Interface Core to follow the sign-in. Trying again.".into(),
                 )
             }))
-            .children(self.note.clone().map(warning))
+            .children(self.note.clone().map(|text| warning(self, cx, text)))
             .when(ended, |el| {
                 el.child(
                     buttons().child(
@@ -1195,19 +1290,24 @@ impl Dialog {
     }
 }
 
-fn title(text: impl Into<SharedString>) -> gpui::Div {
+fn title(view: &Dialog, cx: &mut Context<Dialog>, text: impl Into<SharedString>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.text), &t.text.empty_title).child(text.into())
+    ui::text(div().text_color(c.text), &t.text.empty_title).child(selection::text(
+        view,
+        &text.into(),
+        cx,
+    ))
 }
 
-fn line(text: impl Into<SharedString>) -> gpui::Div {
+fn line(view: &Dialog, cx: &mut Context<Dialog>, text: impl Into<SharedString>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.text_2), &t.text.row).child(text.into())
+    ui::text(div().text_color(c.text_2), &t.text.row).child(selection::text(view, &text.into(), cx))
 }
 
-fn warning(text: String) -> gpui::Div {
+fn warning(view: &Dialog, cx: &mut Context<Dialog>, text: String) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.attention_text), &t.text.meta).child(text)
+    ui::text(div().text_color(c.attention_text), &t.text.meta)
+        .child(selection::text(view, &text, cx))
 }
 
 fn buttons() -> gpui::Div {

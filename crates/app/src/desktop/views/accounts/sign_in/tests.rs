@@ -394,6 +394,14 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         Some("https://example.org/device")
     );
     harness.draw();
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("WXYZ-1234")
+    );
     beat(&mut harness);
     harness
         .visual
@@ -406,6 +414,43 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         )
     });
     assert_eq!((picked, clipboard), (None, None));
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("ABC-123")
+    );
+    // Copy commands belong to the foreground dialog, not the accounts behind it.
+    harness.update(|pane, window, cx| {
+        for key in ["a", "c"] {
+            assert!(pane.key(
+                &gpui::Keystroke {
+                    modifiers: gpui::Modifiers::secondary_key(),
+                    key: key.into(),
+                    ..Default::default()
+                },
+                window,
+                cx
+            ));
+        }
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(text.contains("WXYZ-1234") && text.contains("Copied to clipboard"));
+        assert!(!text.contains("Work Max"));
+    });
+    harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.copy_device_code(true, cx)));
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("WXYZ-1234")
+    );
     // A cancel Core can't confirm says so; closing again leaves it.
     harness.core.enqueue(
         "DELETE",

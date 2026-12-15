@@ -110,7 +110,9 @@ with independent navigation and terminal connections. Closing one leaves the
 other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
-Text in Skills, policies, agent briefs and record readers supports drag selection,
+You can select and copy text in decisions, including expanded details and
+history, account dialogs, usage figures, agent details and activity records.
+Text in these views, skills, policies and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
 a skill or policy copies its whole text. The Edit menu offers Copy and Select All; on macOS
@@ -453,7 +455,11 @@ background runs, connections, skills, next-start policies and usage;
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
 **Usage** shows the accounts each CLI is signed in to on this machine.
 Its **Accounts** tab lists them by CLI with how much of the session and
-the week is left and which agents use each one; a CLI that limits what
+the week is left and which agents use each one. **Last known** shows an
+older reading. Select the account to see when Core checked it. **Unavailable** means
+the provider has no reading for that window. Core may still be able to show
+each agent's share of usage. Several agents can use the same account.
+A CLI that limits what
 its accounts can do here says why under its name. Choose an account to make
 it its CLI's default, decide what its agents do when it runs low, or remove
 it. The **Agents** tab shows which account each agent runs on: keep an agent
@@ -463,7 +469,10 @@ accounts, so moving an agent is a restart, not a resume.
 Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
 **Sign in**, an account's **Sign in again** where Core can renew one, and
 **Add a … account…** at the foot of an agent's account menu) names the account and opens
-the provider's sign-in page in your browser. When the page gives you a code
+the provider's sign-in page in your browser. If **Finish in your browser**
+shows a device code, the app copies it to the clipboard. Paste it on the
+provider's page. Use **Copy** beside the code to copy it again.
+When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
 offers what you copied since it opened and sends it only once you choose
 **Send code**. Closing the dialog cancels a sign-in under way. Where Core can keep a
