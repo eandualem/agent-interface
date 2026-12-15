@@ -283,8 +283,21 @@ fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::Te
         .visual
         .write_to_clipboard(ClipboardItem::new_string("old".into()));
     visible.set(true);
-    harness.core.route("POST", &path("/sign-ins/s4/code"), FakeReply::json(409,
-        json!({"detail":{"code":"conflict","reason":"code_not_expected","message":"Not waiting for a code."}})));
+    harness.core.route(
+        "POST", &path("/sign-ins/s4/code"),
+        FakeReply::json(409, json!({"detail": {
+            "code": "conflict", "reason": "code_not_expected", "message": "Not waiting for a code."
+        }})),
+    );
+    harness.visual.deactivate_window();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.open_page(true, cx);
+            assert_eq!(dialog.opened.as_deref(), Some("https://example.org/login"));
+            assert!(dialog.clipboard.is_none());
+        })
+    });
+    harness.update(|_, window, _| window.activate_window());
     harness.update(|_, _, cx| {
         dialog.update(cx, |dialog, cx| {
             assert!(dialog.clipboard.is_none());
@@ -295,11 +308,26 @@ fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::Te
     });
     harness.wait_until(|_, cx| dialog.read(cx).unanswered);
     assert!(harness.read(|_, cx| dialog.read(cx).page().is_none()));
+    harness.core.route(
+        "DELETE",
+        &path("/sign-ins/s4"),
+        FakeReply::refused(503, "unavailable", "Try again."),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).unconfirmed);
     harness
         .core
         .route("GET", &path("/sign-ins/s4"), FakeReply::ok(&waiting));
     beat(&mut harness);
-    harness.wait_until(|_, cx| dialog.read(cx).page().is_some());
+    harness.wait_until(|_, cx| !dialog.read(cx).reading);
+    assert!(harness.read(|_, cx| {
+        dialog
+            .read(cx)
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Close again")
+    }));
 
     // The deadline can pass while hidden. Resume on wake even if Core
     // has not yet reported how the sign-in ended.
@@ -314,20 +342,14 @@ fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::Te
     assert!(harness.read(|_, cx| dialog.read(cx)._poll.is_none()));
     visible.set(true);
     harness.core.route(
-        "DELETE",
-        &path("/sign-ins/s4"),
-        FakeReply::refused(503, "unavailable", "Try again."),
-    );
-    harness.core.route(
         "GET",
         &path("/sign-ins/s4"),
         FakeReply::ok(sign_in("s4", "cancelled", "none", None)),
     );
     harness.update(|_, _, cx| {
         accounts.update(cx, |pane, cx| pane.wake(cx));
-        dialog.update(cx, |dialog, cx| dialog.close(cx));
     });
-    harness.wait_until(|_, cx| dialog.read(cx).unconfirmed);
+    harness.visual.run_until_parked();
     beat(&mut harness);
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
     harness.finish();

@@ -381,6 +381,7 @@ struct Counts {
 struct RemoteAccounts {
     shown: Option<Rc<Snapshot>>,
     revision: u64,
+    behind: u8,
     wake: mpsc::UnboundedSender<()>,
     _reader: Task<()>,
 }
@@ -393,25 +394,38 @@ impl RemoteAccounts {
                 let (source, id) = (connection.clone(), machine.clone());
                 let read = cx
                     .background_executor()
-                    .spawn(async move { source.runtime_accounts(&id, None).ok() })
+                    .spawn(async move { source.runtime_accounts(&id, None) })
                     .await;
                 let updated = browser.update(cx, |browser, cx| {
                     let counts = browser.quick.counts.as_mut()?;
                     let remote = counts.remote.get_mut(&machine)?;
-                    let read = read.filter(|snapshot| snapshot.revision >= remote.revision);
-                    if let Some(snapshot) = &read {
-                        remote.revision = snapshot.revision;
-                    }
+                    let read = match read {
+                        Ok(snapshot) if snapshot.revision < remote.revision => {
+                            // A late read cannot erase a newer badge. If a
+                            // change invalidated it, catch up promptly.
+                            if remote.shown.is_none() && remote.behind < views::BEHIND_TRIES {
+                                remote.behind += 1;
+                                return Some(views::BEHIND_EVERY);
+                            }
+                            return Some(COUNTS_EVERY);
+                        }
+                        Ok(snapshot) => {
+                            remote.revision = snapshot.revision;
+                            remote.behind = 0;
+                            Some(snapshot)
+                        }
+                        Err(_) => None,
+                    };
                     if remote.shown.as_deref() != read.as_ref() {
                         remote.shown = read.map(Rc::new);
                         cx.notify();
                     }
-                    Some(())
+                    Some(COUNTS_EVERY)
                 });
-                if !matches!(updated, Ok(Some(()))) {
+                let Ok(Some(every)) = updated else {
                     break;
-                }
-                let timer = cx.background_executor().timer(COUNTS_EVERY);
+                };
+                let timer = cx.background_executor().timer(every);
                 let _ = futures::future::select(timer, woken.next()).await;
                 while woken.try_recv().is_ok() {}
             }
@@ -419,6 +433,7 @@ impl RemoteAccounts {
         Self {
             shown: None,
             revision: 0,
+            behind: 0,
             wake,
             _reader: reader,
         }
@@ -649,6 +664,7 @@ impl Counts {
                                     continue;
                                 }
                                 remote.revision = change.revision;
+                                remote.behind = 0;
                                 remote.shown = None;
                                 cx.notify();
                             }
@@ -1058,16 +1074,19 @@ impl Browser {
 
     /// Keep one independent reader per visible remote host. Dropping its
     /// task also discards its snapshot when the last pane leaves the tab.
-    fn follow_remote_accounts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_remote_accounts(
+        &mut self,
+        drawn: &[agent_interface_model::Leaf],
+        focused: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let mut hosts = HashSet::new();
         if !self.window_hidden
             && let Some(agents) = self.active_agents()
-            && let Some(model) = self.layout.as_ref().map(|layout| layout.model())
-            && let Some(tab) = model.tab()
         {
             let states = agents.active();
-            for leaf in tab.tree.leaves() {
-                if model.focus_mode() && leaf.id != tab.focus {
+            for leaf in drawn {
+                if focused.is_some_and(|id| leaf.id != id) {
                     continue;
                 }
                 if let Some(attachment) = &leaf.attachment
@@ -1319,7 +1338,6 @@ impl Browser {
     pub(super) fn sync_quick(&mut self, cx: &mut Context<Self>) {
         let connection = self.quick_connection();
         self.follow_counts(connection.as_ref(), cx);
-        self.follow_remote_accounts(cx);
         let owner = connection.map(|c| c.connection_key());
         // A view switched off in Settings leaves the row, so it closes; one
         // a link or decision opened while switched off stays.

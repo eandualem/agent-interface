@@ -833,11 +833,8 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
     remote["machine"] = "member".into();
     remote["attention_count"] = 9.into();
     remote["runtimes"][0]["items"][0]["label"] = "Remote".into();
-    agent.core.route(
-        "GET",
-        "/api/runtime-accounts?machine=member",
-        FakeReply::ok(remote),
-    );
+    let path = "/api/runtime-accounts?machine=member";
+    agent.core.route("GET", path, FakeReply::ok(&remote));
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
     agents["items"][0]["machine"]["id"] = "member".into();
     let mut snapshot = agent_interface_roster::Snapshot::default();
@@ -864,11 +861,86 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
             assert_eq!(badges[&agent.pane_id].label, "Remote");
             assert!(browser.tab_leaf_low(&leaves, &names).is_empty());
             assert_eq!(browser.quick_count(Quick::Usage, cx), 1);
-            browser
-                .active_agents()
-                .unwrap()
-                .update(agent_interface_roster::Snapshot::default());
-            browser.sync_quick(cx);
+        })
+        .unwrap();
+
+    // The event arrives before the new snapshot. The first read still
+    // sees 104, so another must follow without the 30-second poll.
+    let since = agent.core.request_cursor();
+    agent.core.route(
+        "GET",
+        ACCOUNTS_STREAM,
+        FakeReply::raw(
+            200,
+            format!(
+                "event: account.changed\ndata: {}\n\n",
+                json!({"machine":"member","revision":105,"kind":"restarted"})
+            ),
+        ),
+    );
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", path);
+    remote["revision"] = 105.into();
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    agent.vcx.run_until_parked();
+    agent
+        .vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser
+            .remote_accounts("member")
+            .is_some_and(|snapshot| snapshot.revision == 105)
+    });
+    // A stale response leaves a newer badge intact. A failed read clears it.
+    remote["revision"] = 104.into();
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    let since = agent.core.request_cursor();
+    agent
+        .vcx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", path);
+    agent.vcx.run_until_parked();
+    agent
+        .window
+        .read_with(&agent.vcx, |browser, _| {
+            assert_eq!(browser.remote_accounts("member").unwrap().revision, 105);
+        })
+        .unwrap();
+    agent
+        .core
+        .route("GET", path, FakeReply::raw(500, "unavailable"));
+    agent
+        .vcx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_none()
+    });
+    remote["revision"] = 106.into();
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    agent
+        .vcx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(30));
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_some()
+    });
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            let drawn = browser.drawn_leaves();
+            browser.follow_remote_accounts(&drawn, Some("another-pane"), cx);
+            assert!(browser.remote_accounts("member").is_none());
+        })
+        .unwrap();
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_some()
+    });
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            browser.pause_quick(cx);
             assert!(browser.remote_accounts("member").is_none());
         })
         .unwrap();

@@ -3185,6 +3185,8 @@ account follows a restart onto another account within a read. Its Usage dot show
 Local panes use that read for their account badges. For other machines the
 window keeps one reader per host with a visible agent pane. It reads on
 first display, every 30 seconds and on changes from the same stream.
+An announced newer revision hides the old badge while the reader catches
+up with the same five short retries. An older reply cannot replace a newer one.
 Hiding the window or the last pane for a host drops its reader and snapshot.
 Only local readings drive the Usage dot and transition actions.
 Each badge follows the binding

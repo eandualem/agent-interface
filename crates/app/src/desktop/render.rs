@@ -816,12 +816,13 @@ impl Render for Browser {
             });
         // A workspace whose profile is unavailable shows no pane: its
         // browsers stop being watched.
-        let shown_browsers = if self.profile_content_unavailable() {
+        let shown_panes = if self.profile_content_unavailable() {
             &[][..]
         } else {
             &drawn[..]
         };
-        self.sync_browser_views(shown_browsers, focused.as_deref(), window, cx);
+        self.follow_remote_accounts(shown_panes, focused.as_deref(), cx);
+        self.sync_browser_views(shown_panes, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
             if terminal.read(cx).is_window_hidden() != self.window_hidden {

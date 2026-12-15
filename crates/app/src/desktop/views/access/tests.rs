@@ -2566,6 +2566,65 @@ impl AccessHarness {
 }
 
 #[gpui::test]
+fn copying_a_github_notice_takes_precedence_over_the_child_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-copy",
+        FakeReply::raw(
+            200,
+            github_fixture!("github-bot-setup-choosing-installation.json"),
+        ),
+    );
+    h.github(|github, cx| {
+        github.note = Some(("GitHub setup failed".into(), true));
+        cx.notify();
+    });
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.notice = Some(Notice {
+                text: "Check the installation".into(),
+                refused: true,
+            });
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let key = |key: &str| gpui::Keystroke {
+                modifiers: gpui::Modifiers::secondary_key(),
+                key: key.into(),
+                ..Default::default()
+            };
+            assert!(pane.key(&key("a"), window, cx));
+            assert!(pane.github.read(cx).selection.borrow().has_selection());
+            assert!(pane.key(&key("c"), window, cx));
+            assert!(
+                cx.read_from_clipboard()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .contains("GitHub setup failed")
+            );
+            pane.clear_github_selection(cx);
+            assert!(!pane.github.read(cx).selection.borrow().has_selection());
+            pane.selection.borrow_mut().select_all();
+            assert!(pane.key(&key("c"), window, cx));
+            assert!(
+                cx.read_from_clipboard()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .contains("Check the installation")
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
 fn confirming_an_installation_sends_the_preview_seen_and_adopts_a_moved_one(
     cx: &mut gpui::TestAppContext,
 ) {

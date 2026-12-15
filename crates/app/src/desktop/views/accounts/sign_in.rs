@@ -470,13 +470,14 @@ impl Dialog {
         if !self.visible.get() {
             return;
         }
-        // Opening the page takes focus away. Record the clipboard first,
-        // even when a click is the first chance to open a paste challenge.
+        // A click can arrive before window activation. Honor an explicit
+        // open, but never sample the clipboard from an inactive window.
         if self.wants_code() && self.clipboard.is_none() {
-            if !self.eligible(cx) {
+            if self.eligible(cx) {
+                self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
+            } else if !again {
                 return;
             }
-            self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
         }
         if !again
             && self
@@ -722,6 +723,7 @@ impl Dialog {
             return;
         }
         self.cancelling = true;
+        self.unanswered = false;
         self.busy = true;
         self.generation += 1;
         self.picked = None;

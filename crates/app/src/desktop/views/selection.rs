@@ -574,6 +574,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_drag_started_on_row_text_suppresses_a_mouse_click() {
+        let mut selection = Selection::default();
+        selection.register("Open details", &[]);
+        let click = gpui::ClickEvent::Mouse(Default::default());
+        selection.row_press = true;
+        selection.press(Position { part: 0, byte: 0 }, false, 1);
+        assert!(!selection.dragged(&click));
+        selection.press(Position { part: 0, byte: 4 }, true, 1);
+        assert!(selection.dragged(&click));
+        selection.row_press = false;
+        assert!(!selection.dragged(&click));
+    }
+
+    #[test]
     fn selection_tracks_ranges_expands_only_copy_url_links_and_invalidates_on_content_change() {
         let mut sel = Selection::default();
         let links = vec![

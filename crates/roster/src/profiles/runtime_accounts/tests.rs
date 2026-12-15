@@ -396,6 +396,25 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
 }
 
 #[test]
+fn restart_history_stops_at_older_ids_and_refuses_pages_without_progress() {
+    let page = |id| json!({"items": [{"id": id, "status": "completed"}], "next_cursor":"older"});
+    let (c, server) = served(vec![
+        (200, page(6)),
+        (200, page(9)),
+        (200, page(9)),
+        (200, json!({"items":[], "next_cursor":"older"})),
+    ]);
+    assert_eq!(c.agent_restart("coder", 7), Ok(None));
+    for _ in 0..2 {
+        assert_eq!(
+            c.agent_restart("coder", 7),
+            Err(Failure::Connection(Error::Invalid))
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id() {
     let stale = json!({"detail": {
         "reason": "stale_selection",
