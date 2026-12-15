@@ -8,7 +8,8 @@
 //! A code the provider's page shows is brought back only where Core asks
 //! for one (`paste_into_app`): typed, or picked up from a clipboard change
 //! since the step showed, the clipboard read only while this dialog's
-//! window is the active one, and sent only once the owner confirms it.
+//! window is the active one and only text shaped like the code Core hints
+//! at offered, and sent only once the owner confirms it.
 use super::words;
 use crate::desktop::{
     components::{self as ui, Button},
@@ -17,7 +18,9 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    runtime_accounts::{Account, Failure, NextAction, SignIn, SignInState, Snapshot, Start},
+    runtime_accounts::{
+        Account, CodeFormat, Failure, NextAction, SignIn, SignInState, Snapshot, Start,
+    },
 };
 use gpui::{
     AnyWindowHandle, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div,
@@ -31,8 +34,8 @@ mod tests;
 /// How often a sign-in under way is read again.
 const EVERY: Duration = Duration::from_secs(1);
 
-/// The longest clipboard text taken for a code.
-const CODE_LIMIT: usize = 256;
+/// The longest text taken for a code: room for a whole callback address.
+const CODE_LIMIT: usize = 2048;
 
 /// How the dialog ended.
 pub(super) enum Ended {
@@ -575,10 +578,11 @@ impl Dialog {
         if *seen == text {
             return;
         }
+        let format = self.action().and_then(|action| action.code_format);
         self.picked = text
             .as_deref()
             .map(str::trim)
-            .filter(|code| !code.is_empty() && code.len() <= CODE_LIMIT && !code.contains('\n'))
+            .filter(|code| code.len() <= CODE_LIMIT && CodeFormat::admits(format, code))
             .map(str::to_owned);
         self.clipboard = Some(text);
         cx.notify();

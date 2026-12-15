@@ -3,8 +3,8 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, Failure, NextAction, Phase, Pool, Quota, QuotaState, SignIn,
-        SignInState, Snapshot, TransitionState, Trigger,
+        Account, Binding, BindingKind, CodeFormat, Failure, NextAction, Phase, Pool, Quota,
+        QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger,
     },
 };
 use chrono::{DateTime, Utc};
@@ -590,10 +590,22 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
             "Enter this code on {runtime}'s sign-in page, open in your browser. This closes by \
              itself as soon as you are signed in."
         ),
-        (SignInState::Waiting, NextAction::PasteIntoApp) => format!(
-            "{runtime}'s sign-in page is open in your browser. Approve it there, then bring \
-             the code it shows you back here."
-        ),
+        (SignInState::Waiting, NextAction::PasteIntoApp) => match action.code_format {
+            Some(CodeFormat::CodeWithState) => format!(
+                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
+                 the whole code it shows you, including the # in the middle, and bring it back \
+                 here."
+            ),
+            Some(CodeFormat::CodeOrCallbackUrl) => format!(
+                "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
+                 the code it shows you, or the whole address the browser ends on, and bring it \
+                 back here."
+            ),
+            _ => format!(
+                "{runtime}'s sign-in page is open in your browser. Approve it there, then bring \
+                 the code it shows you back here."
+            ),
+        },
         (SignInState::Waiting, NextAction::None) => format!("Waiting for {runtime}…"),
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),

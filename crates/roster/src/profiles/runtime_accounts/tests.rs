@@ -159,7 +159,16 @@ fn sign_ins_captures_moves_and_events_read() {
         )
     );
     let paste: SignIn = read("sign-in-paste-into-app");
-    assert_eq!(paste.next_action, NextAction::PasteIntoApp);
+    assert_eq!(
+        (paste.next_action, paste.code_format),
+        (NextAction::PasteIntoApp, Some(CodeFormat::CodeWithState))
+    );
+    // A format this version doesn't know is no hint.
+    let mut later = fixture("sign-in-paste-into-app");
+    later["code_format"] = "magic_link".into();
+    let later: SignIn = serde_json::from_value(later).unwrap();
+    assert_eq!(later.code_format, Some(CodeFormat::Unknown));
+    assert_eq!(device.code_format, None);
     let done: SignIn = read("sign-in-signed-in");
     assert!(done.state.ended() && done.account_id.as_deref() == Some("c"));
     let states: Vec<SignIn> = read("sign-in-states");
@@ -194,6 +203,35 @@ fn sign_ins_captures_moves_and_events_read() {
         ),
         ("restarted", Some(1), Some("b"))
     );
+}
+
+#[test]
+fn only_text_shaped_like_the_hinted_code_is_admitted() {
+    use CodeFormat::*;
+    let url = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y&scope=a%20b";
+    let cases = [
+        (Some(CodeWithState), " abc-123#state_9 \n", true),
+        (Some(CodeWithState), "abc-123", false),
+        (Some(CodeWithState), "#state", false),
+        (Some(CodeWithState), "abc#", false),
+        (Some(CodeWithState), "a#b#c", false),
+        (Some(CodeWithState), "abc #state", false),
+        (Some(CodeWithState), "abc#st\u{e9}te", false),
+        (Some(CodeOrCallbackUrl), "4/0Ab-x_y", true),
+        (Some(CodeOrCallbackUrl), url, true),
+        (Some(CodeOrCallbackUrl), "Meeting notes for Monday", false),
+        (Some(Unknown), "ABC-123", true),
+        (None, "ABC-123", true),
+        (None, "two words", false),
+        (None, "  ", false),
+    ];
+    for (format, text, admitted) in cases {
+        assert_eq!(
+            CodeFormat::admits(format, text),
+            admitted,
+            "{format:?} {text:?}"
+        );
+    }
 }
 
 /// Each change is sent as Core's fixture pack has it.

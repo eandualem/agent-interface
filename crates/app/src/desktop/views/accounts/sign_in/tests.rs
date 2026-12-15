@@ -166,6 +166,101 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let mut waiting = sign_in(
+        "s3",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    waiting["code_format"] = "code_with_state".into();
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(&waiting));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&waiting));
+    let whole = "That is not the whole code. Copy all of it, including the # in the middle.";
+    harness.core.route(
+        "POST",
+        &path("/sign-ins/s3/code"),
+        FakeReply::refused(422, "invalid_request", whole),
+    );
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx))
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).action().is_some());
+    let action = harness.read(|_, cx| dialog.read(cx).action().cloned().unwrap());
+    assert!(words::sign_in_body(&action, "Codex").contains("including the # in the middle"));
+    beat(&mut harness);
+
+    // Text copied meanwhile that isn't such a code is never offered.
+    for other in ["abc-123", "Notes for Monday"] {
+        harness
+            .visual
+            .write_to_clipboard(ClipboardItem::new_string(other.into()));
+        beat(&mut harness);
+        assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
+    }
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("abc-123#state".into()));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some("abc-123#state"));
+
+    // A typed code Core refuses as not whole keeps the step open with
+    // Core's words, to paste again.
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.send_code("abc-123".into(), cx)));
+    harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert_eq!(dialog.note.as_deref(), Some(whole));
+        assert!(dialog.wants_code() && !dialog.unanswered);
+    });
+
+    // A whole code the CLI still refuses ends the sign-in with Core's words.
+    let mut failed = sign_in("s3", "failed", "none", None);
+    failed["error"] = json!({
+        "code": "verification_failed",
+        "message": "The sign-in did not finish with this code. Start again and paste the whole code."
+    });
+    harness
+        .core
+        .route("POST", &path("/sign-ins/s3/code"), FakeReply::ok(&failed));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&failed));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.send_code("abc-123#state".into(), cx)
+        })
+    });
+    harness.wait_until(|_, cx| {
+        dialog
+            .read(cx)
+            .action()
+            .is_some_and(|action| action.state == SignInState::Failed)
+    });
+    let action = harness.read(|_, cx| dialog.read(cx).action().cloned().unwrap());
+    assert_eq!(
+        words::sign_in_body(&action, "Codex"),
+        "The sign-in did not finish with this code. Start again and paste the whole code."
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     cx: &mut gpui::TestAppContext,
 ) {

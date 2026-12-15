@@ -489,6 +489,42 @@ impl SignInState {
     }
 }
 
+/// What the code brought back into the app looks like, as Core hints
+/// while the next action is [`NextAction::PasteIntoApp`]. Core still
+/// judges the code: this only says which text is worth offering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFormat {
+    /// The code and its state, joined by one `#`.
+    CodeWithState,
+    /// The code, or the whole address the browser ended on.
+    CodeOrCallbackUrl,
+    /// A format this version does not know: no hint.
+    #[serde(other)]
+    Unknown,
+}
+
+impl CodeFormat {
+    /// Whether `text`, trimmed, has the shape a code of `format` has; with
+    /// no format, any one word does.
+    pub fn admits(format: Option<Self>, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return false;
+        }
+        match format {
+            Some(Self::CodeWithState) => {
+                text.bytes().all(|b| b.is_ascii_graphic())
+                    && text.split_once('#').is_some_and(|(code, state)| {
+                        !code.is_empty() && !state.is_empty() && !state.contains('#')
+                    })
+            }
+            Some(Self::CodeOrCallbackUrl) => text.bytes().all(|b| b.is_ascii_graphic()),
+            Some(Self::Unknown) | None => true,
+        }
+    }
+}
+
 /// Why a sign-in failed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignInError {
@@ -519,6 +555,10 @@ pub struct SignIn {
     /// The code to enter there, for [`NextAction::EnterOnSite`].
     #[serde(default)]
     pub user_code: Option<String>,
+    /// What the code to bring back looks like, for
+    /// [`NextAction::PasteIntoApp`]; none when Core gives no hint.
+    #[serde(default)]
+    pub code_format: Option<CodeFormat>,
     /// Until when it can be finished, in RFC 3339.
     #[serde(default)]
     pub expires_at: Option<String>,

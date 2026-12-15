@@ -3131,12 +3131,17 @@ Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
 reads it every second until it ends. What it shows comes only from the
-sign-in's `next_action`, `state` and `error`, never from the CLI's name. For
-`paste_into_app` it takes a code typed, or offers a clipboard change made
-since the step showed (never what the clipboard held before), reading the
-clipboard only while its window is active and Usage is shown, so a code
-copied on the provider's page is offered on return. It sends a code only
-on the owner's confirmation. A renewal whose answer was lost, or refused as
+sign-in's `next_action`, `state`, `code_format` and `error`, never from the
+CLI's name. For `paste_into_app` it takes a code typed, or offers a clipboard
+change made since the step showed (never what the clipboard held before),
+reading the clipboard only while its window is active and Usage is shown, so
+a code copied on the provider's page is offered on return. Only one word is
+offered, and where Core hints a `code_format` only text of that shape
+(`code_with_state`: one `#` with text on both sides; `code_or_callback_url`:
+printable ASCII); an unknown format is no hint, and Core still judges the
+code. It sends a code only on the owner's confirmation; Core's `422
+invalid_request` for a code of the wrong shape shows as a note and keeps the
+step open to paste again. A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's sign-in from the machine's
 list instead of starting another; a new account's never takes one up,
 since nothing ties a running one to the dialog. Past its `expires_at`, a

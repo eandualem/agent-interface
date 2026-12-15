@@ -578,7 +578,16 @@ fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-paste-into-app.json"
     ));
     assert!(
-        words::sign_in_body(&paste, "Claude").ends_with("bring the code it shows you back here.")
+        words::sign_in_body(&paste, "Claude")
+            .ends_with("including the # in the middle, and bring it back here.")
+    );
+    let unhinted = SignIn {
+        code_format: None,
+        ..paste.clone()
+    };
+    assert!(
+        words::sign_in_body(&unhinted, "Claude")
+            .ends_with("bring the code it shows you back here.")
     );
     // Waiting with no page yet: nothing to approve.
     let mut starting = paste.clone();
