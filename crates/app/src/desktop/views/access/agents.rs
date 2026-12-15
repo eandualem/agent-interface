@@ -638,6 +638,7 @@ impl Pane {
                 el.child(
                     gpui::deferred(
                         ui::menu()
+                            .occlude()
                             .id(SharedString::from(format!("access-menu-{menu:?}")))
                             .absolute()
                             .top(px(t.size.icon_button + t.space.s4))

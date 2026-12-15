@@ -533,14 +533,14 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
 
     // A restart Core took is held, with no second Restart now, until Core
     // says it ended; a failed one says why.
-    let history = "/api/agents/editor/restarts?limit=10";
+    let history = "/api/agents/editor/restarts?limit=10&cursor=start";
     harness
         .core
         .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));
     harness.core.route(
         "GET",
         history,
-        FakeReply::ok(serde_json::json!([{"id": 7, "status": "pending", "result": {}}])),
+        FakeReply::ok(serde_json::json!({"items": [{"id": 7, "status": "pending", "result": {}}], "next_cursor": null})),
     );
     harness.wait_until(|_, cx| accounts.read(cx).writable());
     harness
@@ -555,10 +555,10 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.core.route(
         "GET",
         history,
-        FakeReply::ok(serde_json::json!([
+        FakeReply::ok(serde_json::json!({"items": [
             {"id": 8, "status": "pending", "result": {}},
             {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
-        ])),
+        ], "next_cursor": null})),
     );
     // A refusal shown stays beside it, and while hidden the failure keeps
     // the pane through a profile switch until it is seen.

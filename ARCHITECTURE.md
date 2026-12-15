@@ -3132,13 +3132,16 @@ and next account shown (`expected_*` on `POST /api/agents/{name}/restart`),
 so Core refuses it with `409 stale_selection` once any moved; it is never
 sent again without them. A restart Core took is held by the ID it returned,
 with no second Restart now, until the agent's restart history
-(`GET /api/agents/{name}/restarts`) says it completed or failed.
+(`GET /api/agents/{name}/restarts`) says it completed or failed. The reader
+starts at `cursor=start`, follows older pages until it finds or passes the
+ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again only
 where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
-reads it every second until it ends. What it shows comes only from the
+reads it every second until it ends. A hidden dialog stops polling at
+expiry and resumes when Usage is shown. What it shows comes only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
 CLI's name. For `enter_on_site` an active, visible dialog copies the device
 code once per new code before opening the browser. The owner can copy the
@@ -3151,7 +3154,9 @@ offered, and where Core hints a `code_format` only text of that shape
 `code_or_callback_url`: printable ASCII); an unknown format is no hint, and
 Core still judges the code. It sends a code only on the owner's confirmation; Core's `422
 invalid_request` for a code of the wrong shape shows as a note and keeps the
-step open to paste again. A renewal whose answer was lost, or refused as
+step open to paste again. If Core may have accepted the code or no longer
+expects one, the dialog hides the challenge until the next successful read.
+A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's sign-in from the machine's
 list instead of starting another; a new account's never takes one up,
 since nothing ties a running one to the dialog. Past its `expires_at`, a

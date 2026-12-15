@@ -617,12 +617,6 @@ pub struct Selection {
     pub next_account_id: String,
 }
 
-/// How many of an agent's latest restarts are read to find one. Each
-/// carries its message and evidence, so a long page could pass the
-/// response limit and never be read; one pushed out by later restarts is
-/// taken as ended.
-const RESTARTS_READ: u8 = 10;
-
 /// Where a restart stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -950,8 +944,8 @@ impl Connection {
             .map(|asked| asked.id)
     }
 
-    /// Where `agent`'s restart `id` stands, read from its latest restarts;
-    /// `None` once it is no longer among them. Runs on an I/O worker.
+    /// Find the restart Core accepted in its newest-first history.
+    /// Returns `None` if it is no longer retained. Runs on an I/O worker.
     pub fn agent_restart(&self, agent: &str, id: i64) -> Result<Option<Restarted>, Failure> {
         #[derive(Deserialize)]
         struct Item {
@@ -959,17 +953,53 @@ impl Connection {
             #[serde(flatten)]
             restarted: Restarted,
         }
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<Item>,
+            next_cursor: Option<String>,
+        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
-        let path = format!("/api/agents/{agent}/restarts?limit={RESTARTS_READ}");
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        refusal(&response)?;
-        let items: Vec<Item> = decode(&response.body)?;
-        Ok(items
-            .into_iter()
-            .find(|item| item.id == id)
-            .map(|item| item.restarted))
+        let mut limit = 10;
+        let mut cursor = String::from("start");
+        let mut before = None;
+        loop {
+            let path = format!(
+                "/api/agents/{agent}/restarts?limit={limit}&cursor={}",
+                encode(&cursor)
+            );
+            let response = match self.response(&path, None, RESPONSE_LIMIT) {
+                // Messages and evidence can push a page over the byte limit.
+                // Retry at the same cursor without dropping any restarts.
+                Err(Error::Invalid) if limit > 1 => {
+                    limit /= 2;
+                    continue;
+                }
+                response => response?,
+            };
+            refusal(&response)?;
+            let page: Page = decode(&response.body)?;
+            if page.items.is_empty() && page.next_cursor.is_some() {
+                return Err(Error::Invalid.into());
+            }
+            for item in page.items {
+                if before.is_some_and(|previous| item.id >= previous) {
+                    return Err(Error::Invalid.into());
+                }
+                if item.id == id {
+                    return Ok(Some(item.restarted));
+                }
+                if item.id < id {
+                    return Ok(None);
+                }
+                before = Some(item.id);
+            }
+            let Some(next) = page.next_cursor else {
+                return Ok(None);
+            };
+            cursor = next;
+        }
     }
 
     /// In the move `id`, keep the agent registered as `registration_id`

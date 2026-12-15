@@ -401,11 +401,17 @@ fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id()
         "reason": "stale_selection",
         "message": "The agent now starts on another account."
     }});
-    let history = json!([
-        {"id": 8, "status": "pending", "result": {}},
+    let recent = json!({"items": [{"id": 8, "status": "pending"}], "next_cursor": "older"});
+    let earlier = json!({"items": [
         {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+    ], "next_cursor": null});
+    let (c, server) = served(vec![
+        (200, json!({"id": 7})),
+        (409, stale),
+        (200, recent),
+        (200, json!("x".repeat(RESPONSE_LIMIT))),
+        (200, earlier),
     ]);
-    let (c, server) = served(vec![(200, json!({"id": 7})), (409, stale), (200, history)]);
     let selection = Selection {
         registration_id: "r1".into(),
         runtime: "codex".into(),
@@ -443,5 +449,7 @@ fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id()
             "start": true
         })
     );
-    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10 HTTP/1.1"));
+    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=start "));
+    assert!(requests[4].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=older "));
+    assert!(requests[5].starts_with("GET /api/agents/coder/restarts?limit=5&cursor=older "));
 }

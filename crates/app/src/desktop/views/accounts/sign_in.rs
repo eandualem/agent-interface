@@ -404,7 +404,7 @@ impl Dialog {
     fn take(&mut self, action: SignIn, cx: &mut Context<Self>) {
         if action.state == SignInState::SignedIn {
             cx.emit(Ended::SignedIn(action.account_id.clone()));
-        } else if action.state == SignInState::Cancelled && self.cancelling {
+        } else if action.state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
             cx.emit(Ended::Closed);
         }
         if action.state != SignInState::Waiting || action.next_action != NextAction::PasteIntoApp {
@@ -412,16 +412,14 @@ impl Dialog {
             self.typing = None;
         }
         let ended = action.state.ended();
+        if self.unanswered || (ended && self.unconfirmed) {
+            self.note = None;
+        }
         self.unanswered = false;
         self.stage = Stage::Running(action);
         if ended {
             self._poll = None;
         } else {
-            // What the clipboard holds before the page opens is never
-            // taken: the code is copied after.
-            if self.wants_code() && self.clipboard.is_none() && self.eligible(cx) {
-                self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
-            }
             self.open_page(false, cx);
             self.follow(cx);
         }
@@ -451,11 +449,35 @@ impl Dialog {
         }
     }
 
+    fn page(&self) -> Option<&str> {
+        let action = self.under_way()?;
+        if action.state != SignInState::Waiting
+            || action.next_action == NextAction::None
+            || self.lapsed()
+            || self.unanswered
+            || self.cancelling
+            || self.unconfirmed
+        {
+            return None;
+        }
+        action.url.as_deref().filter(|url| web_page(url))
+    }
+
     /// Open the provider's page in the browser: once when it first shows,
     /// and again when the owner asks.
     fn open_page(&mut self, again: bool, cx: &mut Context<Self>) {
         self.copy_device_code(false, cx);
-        // Opening the page takes focus away. Wait until the code is ready to paste.
+        if !self.visible.get() {
+            return;
+        }
+        // Opening the page takes focus away. Record the clipboard first,
+        // even when a click is the first chance to open a paste challenge.
+        if self.wants_code() && self.clipboard.is_none() {
+            if !self.eligible(cx) {
+                return;
+            }
+            self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
+        }
         if !again
             && self
                 .device_code()
@@ -463,37 +485,17 @@ impl Dialog {
         {
             return;
         }
-        let Some(action) = self.action() else {
-            return;
-        };
-        let Some(url) = action.url.clone().filter(|url| web_page(url)) else {
-            return;
-        };
-        if action.state != SignInState::Waiting
-            || action.next_action == NextAction::None
-            || !self.visible.get()
-            || self.lapsed()
-            || self.finished
-            || self.cancelling
-            || self.unconfirmed
+        if let Some(url) = self.page()
+            && (again || self.opened.as_deref() != Some(url))
         {
-            return;
-        }
-        // A page whose code comes back opens on its own only once the
-        // clipboard's contents before it are known, so the code copied
-        // there is told apart from them.
-        if !again && self.wants_code() && self.clipboard.is_none() {
-            return;
-        }
-        if again || self.opened.as_ref() != Some(&url) {
-            cx.open_url(&url);
-            self.opened = Some(url);
+            cx.open_url(url);
+            self.opened = Some(url.to_owned());
         }
     }
 
     /// Read the sign-in every second while it is under way.
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        if self._poll.is_some() {
+    pub(super) fn follow(&mut self, cx: &mut Context<Self>) {
+        if self._poll.is_some() || self.poll_action().is_none() {
             return;
         }
         self._poll = Some(cx.spawn(async move |this, cx| {
@@ -507,21 +509,20 @@ impl Dialog {
         }));
     }
 
+    /// A hidden dialog past its deadline sleeps until Usage wakes it.
+    fn poll_action(&self) -> Option<&SignIn> {
+        self.action().filter(|action| {
+            !self.gone && !action.state.ended() && (self.visible.get() || !self.lapsed())
+        })
+    }
+
     /// One beat while the sign-in is under way: look for a code on the
     /// clipboard, and read the sign-in again. Returns whether to go on.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(action) = self.action() else {
+        let Some(action) = self.poll_action() else {
             self._poll = None;
             return false;
         };
-        if action.state.ended() {
-            self._poll = None;
-            return false;
-        }
-        if self.gone {
-            self._poll = None;
-            return false;
-        }
         let id = action.id.clone();
         // Read only while shown; the baseline outlives a browser covering
         // the window, so a code copied there is offered on return. A page
@@ -530,9 +531,7 @@ impl Dialog {
             self.pick_up(cx);
             self.open_page(false, cx);
         }
-        // Hidden past its deadline, it waits to be shown before asking
-        // Core again.
-        if self.reading || self.busy || (!self.visible.get() && self.lapsed()) {
+        if self.reading || self.busy {
             return true;
         }
         self.reading = true;
@@ -1062,38 +1061,34 @@ impl Dialog {
         // Being cancelled, its challenge is not offered either, though
         // until Core confirms it, it is not said to be cancelled.
         let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended();
-        let action = if (self.gone || self.lapsed() || self.finished || cancelling)
-            && !action.state.ended()
-        {
-            over = SignIn {
-                // Completed, its outcome not read yet: being signed in.
-                state: if self.finished {
-                    SignInState::SigningIn
-                } else if cancelling {
-                    action.state
-                } else {
-                    SignInState::Expired
-                },
-                url: None,
-                user_code: None,
-                ..action.clone()
+        let action =
+            if (self.gone || self.lapsed() || self.finished || self.unanswered || cancelling)
+                && !action.state.ended()
+            {
+                over = SignIn {
+                    // Completed, its outcome not read yet: being signed in.
+                    state: if self.finished || self.unanswered {
+                        SignInState::SigningIn
+                    } else if cancelling {
+                        action.state
+                    } else {
+                        SignInState::Expired
+                    },
+                    url: None,
+                    user_code: None,
+                    ..action.clone()
+                };
+                &over
+            } else {
+                action
             };
-            &over
-        } else {
-            action
-        };
         let ended = action.state.ended() || self.gone;
         let status_color = match action.state {
             SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
             SignInState::Failed | SignInState::Expired => c.attention_text,
             _ => c.muted,
         };
-        let page = action.url.clone().filter(|url| {
-            web_page(url)
-                && !self.gone
-                && action.state == SignInState::Waiting
-                && action.next_action != NextAction::None
-        });
+        let page = self.page();
         let mut card = card
             .child(title(
                 self,

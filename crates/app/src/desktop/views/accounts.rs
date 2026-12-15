@@ -310,6 +310,9 @@ impl Pane {
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
         }
+        if let Some((dialog, _)) = &self.sign_in {
+            dialog.update(cx, |dialog, cx| dialog.follow(cx));
+        }
         self.read(cx);
         if self._poll.is_none() {
             self._poll = Some(cx.spawn(async move |this, cx| {
