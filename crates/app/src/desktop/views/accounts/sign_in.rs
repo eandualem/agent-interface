@@ -443,8 +443,7 @@ impl Dialog {
 
     fn copy_device_code(&mut self, again: bool, cx: &mut Context<Self>) {
         if let Some(code) = self.device_code()
-            && (again || self.copied.as_deref() != Some(code))
-            && self.eligible(cx)
+            && (again || (self.copied.as_deref() != Some(code) && self.eligible(cx)))
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_owned()));
             self.copied = Some(code.to_owned());
@@ -456,6 +455,14 @@ impl Dialog {
     /// and again when the owner asks.
     fn open_page(&mut self, again: bool, cx: &mut Context<Self>) {
         self.copy_device_code(false, cx);
+        // Opening the page takes focus away. Wait until the code is ready to paste.
+        if !again
+            && self
+                .device_code()
+                .is_some_and(|code| self.copied.as_deref() != Some(code))
+        {
+            return;
+        }
         let Some(action) = self.action() else {
             return;
         };

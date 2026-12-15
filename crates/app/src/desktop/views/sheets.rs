@@ -336,6 +336,12 @@ impl Sheets {
                 .update(cx, |conversation, _| conversation.rest());
         }
     }
+    /// The outer pane may have taken focus on mouse-down before the notice did.
+    pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let mut selection = self.text_selection.borrow_mut();
+        key.key == "c" && selection.has_selection() && selection.key(key, cx)
+    }
+
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let command = if cfg!(target_os = "macos") {
@@ -1796,11 +1802,34 @@ mod tests {
                 cx,
             );
             open_first_workbook(&mut harness);
-
             harness.update(|pane, _, cx| {
+                pane.sheets.as_ref().unwrap().update(cx, |s, cx| {
+                    s.notice = Some("Read this notice".into());
+                    cx.notify();
+                });
+            });
+            harness.draw();
+            harness.update(|pane, window, cx| {
                 let sheets = pane.sheets.clone().unwrap();
+                sheets.read(cx).text_selection.borrow_mut().select_all();
+                assert!(pane.key(
+                    &gpui::Keystroke {
+                        modifiers: gpui::Modifiers::secondary_key(),
+                        key: "c".into(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx
+                ));
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("Read this notice")
+                );
                 sheets.update(cx, |s, cx| {
                     assert!(s.select(0, 0, false, cx));
+                    assert!(!s.text_selection.borrow().has_selection());
                     assert!(s.select(1, 1, true, cx));
                     s.copy(cx);
                 });

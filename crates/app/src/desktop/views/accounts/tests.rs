@@ -872,6 +872,14 @@ fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
             "Personal has 9% left this week. It is saving its place first."
         )
     );
+    snapshot.runtimes[0].items[0].quota.fresh = false;
+    assert!(
+        !low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .contains('%')
+    );
+    snapshot.runtimes[0].items[0].quota.fresh = true;
     // Another agent, another CLI, or a move past saving: no card.
     assert_eq!(low_card(&snapshot, "r2", "codex"), None);
     assert_eq!(low_card(&snapshot, "r1", "claude"), None);

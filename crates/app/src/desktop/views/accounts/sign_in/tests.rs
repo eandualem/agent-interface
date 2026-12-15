@@ -261,6 +261,63 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
 }
 
 #[gpui::test]
+fn a_device_page_waits_for_the_active_dialog_to_copy_its_code(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let mut device = sign_in(
+        "device",
+        "waiting",
+        "enter_on_site",
+        Some("https://example.org/device"),
+    );
+    device["runtime"] = "opencode".into();
+    device["user_code"] = "TEST-CODE".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/device"), FakeReply::ok(&device));
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("keep".into()));
+    harness.visual.deactivate_window();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.take(serde_json::from_value(device).unwrap(), cx);
+            assert!(dialog.opened.is_none());
+            dialog.visible.set(false);
+        })
+    });
+    harness.update(|_, window, _| window.activate_window());
+    beat(&mut harness);
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("keep")
+    );
+    harness.read(|_, cx| {
+        assert!(dialog.read(cx).opened.is_none());
+        dialog.read(cx).visible.set(true);
+    });
+    beat(&mut harness);
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("TEST-CODE")
+    );
+    assert_eq!(
+        harness.visual.opened_url().as_deref(),
+        Some("https://example.org/device")
+    );
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     cx: &mut gpui::TestAppContext,
 ) {

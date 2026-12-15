@@ -2488,6 +2488,11 @@ impl ViewPane {
             let handled = view.update(cx, |view, cx| view.key(key, window, cx));
             return handled || self.leave_on(key, cx);
         }
+        if let Some(sheets) = self.sheets.as_ref().filter(|_| self.shown == Shown::Sheets)
+            && sheets.update(cx, |sheets, cx| sheets.notice_key(key, cx))
+        {
+            return true;
+        }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
@@ -2777,6 +2782,8 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
         if let Some(sheets) = sheets {
+            // A hidden reader must not handle Copy on the Sheets tab.
+            self.selection.take();
             let frame = if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(cx)) {
                 reports::column_bar_frame(self, controls, sheets, cx)
             } else {

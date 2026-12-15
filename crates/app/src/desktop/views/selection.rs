@@ -45,6 +45,8 @@ pub(super) struct Selection {
     anchor: Option<Position>,
     cursor: Option<Position>,
     dragging: bool,
+    /// Only a press on selectable row text can suppress the row click.
+    row_press: bool,
     invalidated: bool,
     /// A link pressed and not yet released; it opens on release unless the
     /// press became a selection.
@@ -71,8 +73,7 @@ impl Selection {
 
     /// An unrelated earlier selection must not disable a click on row padding.
     pub(super) fn dragged(&self, event: &gpui::ClickEvent) -> bool {
-        self.has_selection()
-            && matches!(event, gpui::ClickEvent::Mouse(click) if click.down.position != click.up.position)
+        self.row_press && self.has_selection() && matches!(event, gpui::ClickEvent::Mouse(_))
     }
 
     pub(super) fn clear(&mut self) {
@@ -410,6 +411,7 @@ fn block<V: Selectable>(
                     .then(|| selection.link_at(at))
                     .flatten();
                 selection.press(at, event.modifiers.shift, event.click_count);
+                selection.row_press = in_row;
                 if !in_row || event.modifiers.shift || event.click_count > 1 {
                     cx.stop_propagation();
                 }
@@ -523,6 +525,15 @@ pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
+            let pressed = entity.clone();
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.button == gpui::MouseButton::Left
+                {
+                    let _ = pressed.update(cx, |view, _| {
+                        view.selection().borrow_mut().row_press = false;
+                    });
+                }
+            });
             let moving = entity.clone();
             window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
                 if phase == gpui::DispatchPhase::Capture {

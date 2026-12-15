@@ -2133,6 +2133,16 @@ impl Pane {
         false
     }
 
+    // The GitHub child and its parent's banners share one keyboard route.
+    fn clear_github_selection(&self, cx: &mut Context<Self>) {
+        if self.shown == Shown::GitHub {
+            self.github.update(cx, |github, cx| {
+                github.selection.borrow_mut().clear();
+                cx.notify();
+            });
+        }
+    }
+
     /// The last change's notice, with the button that dismisses it: a served
     /// warning in the accent tint, a refusal in the attention tint.
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -2159,6 +2169,7 @@ impl Pane {
                     .text_color(c.text),
                 &t.text.status,
             )
+            .capture_any_mouse_down(cx.listener(|pane, _, _, cx| pane.clear_github_selection(cx)))
             .child(ui::icon("triangle-alert", t.size.icon - 1.0, tint).mt(px(t.space.s4)))
             .child(
                 div()
@@ -2643,7 +2654,18 @@ impl Pane {
                 .flex_col()
                 .child(self.header("Access", cx))
                 .children(self.notice_band(cx))
-                .child(self.github.clone()),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .capture_any_mouse_down(cx.listener(|pane, _, _, cx| {
+                            pane.selection.borrow_mut().clear();
+                            cx.notify();
+                        }))
+                        .child(self.github.clone()),
+                ),
         };
         div()
             .size_full()
@@ -2655,7 +2677,11 @@ impl Pane {
                 self.error
                     .clone()
                     .filter(|_| self.model.is_some())
-                    .map(|error| band(super::selection::text(self, &error, cx))),
+                    .map(|error| {
+                        band(super::selection::text(self, &error, cx)).capture_any_mouse_down(
+                            cx.listener(|pane, _, _, cx| pane.clear_github_selection(cx)),
+                        )
+                    }),
             )
     }
 }
