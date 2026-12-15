@@ -3127,7 +3127,8 @@ with no second Restart now, until the agent's restart history
 (`GET /api/agents/{name}/restarts`) says it completed or failed.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
-`capabilities.sign_in` is set. The dialog starts Core's sign-in
+`capabilities.sign_in` is set, and signing in to a kept account again only
+where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
 reads it every second until it ends. What it shows comes only from the
 sign-in's `next_action`, `state` and `error`, never from the CLI's name. For

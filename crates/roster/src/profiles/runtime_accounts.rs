@@ -57,6 +57,14 @@ impl Snapshot {
             .flat_map(|pool| &pool.items)
             .find(|account| account.id == id)
     }
+
+    /// Whether an account of `runtime` already kept can be signed in to
+    /// again from the app.
+    pub fn renewable(&self, runtime: &str) -> bool {
+        self.runtimes.iter().any(|pool| {
+            pool.runtime == runtime && pool.capabilities.sign_in && pool.capabilities.renew
+        })
+    }
 }
 
 /// One CLI's accounts on the machine.
@@ -88,6 +96,8 @@ pub struct Capabilities {
     pub managed_modes: Vec<String>,
     /// An account can be signed in to from the app.
     pub sign_in: bool,
+    /// An account already kept can be signed in to again.
+    pub renew: bool,
     /// An agent can be pinned to an account.
     pub pin: bool,
     /// What is left can be read.
