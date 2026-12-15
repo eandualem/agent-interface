@@ -43,6 +43,7 @@ pub(super) enum Ended {
 }
 
 impl EventEmitter<Ended> for Dialog {}
+impl EventEmitter<super::super::KeysBack> for Dialog {}
 
 /// A CLI the dialog offers, as the snapshot shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -168,7 +169,8 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let label = cx.new(|cx| NameField::new(&account.label, window, cx));
+        // Never shown: it must not take the keys.
+        let label = cx.new(|cx| NameField::bare(&account.label, window, cx));
         let events = cx.subscribe(&label, |_, _, _: &NameEvent, _| {});
         let mut dialog = Self::with(
             connection,
@@ -348,6 +350,10 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
+        if self.stage == Stage::Choose {
+            // The name field goes, but would keep the keys out of sight.
+            cx.emit(super::super::KeysBack);
+        }
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             match connection.start_account_sign_in(&machine, &start) {

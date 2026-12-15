@@ -353,6 +353,10 @@ impl BrowserView {
         };
         let page = (frame.width, frame.height);
         let drawn = ((across * scale).ceil() as u32, (down * scale).ceil() as u32);
+        if drawn.0 == 0 || drawn.1 == 0 {
+            // Folded away: frames of no size are not worth asking for.
+            return;
+        }
         let wanted = Some(drawn).filter(|drawn| shrink(Some(*drawn), page) < 1.);
         if resized(self.limited, wanted, page) {
             self.limited = wanted;

@@ -107,6 +107,22 @@ fn what_is_not_known_stays_unknown() {
     // Missing capabilities can't be used, and later values read as unknown.
     let pool: Pool = serde_json::from_value(json!({"runtime": "opencode", "items": []})).unwrap();
     assert_eq!(pool.capabilities, Capabilities::default());
+    // An account is signed in to again only where Core says it can both
+    // sign in and renew.
+    let renewable = |sign_in: bool, renew: Option<bool>| {
+        let mut value = fixture("runtime-accounts");
+        let capabilities = &mut value["runtimes"][0]["capabilities"];
+        capabilities["sign_in"] = sign_in.into();
+        match renew {
+            Some(renew) => capabilities["renew"] = renew.into(),
+            None => drop(capabilities.as_object_mut().unwrap().remove("renew")),
+        }
+        let snapshot: Snapshot = serde_json::from_value(value).unwrap();
+        snapshot.renewable("codex")
+    };
+    assert!(renewable(true, Some(true)));
+    assert!(!renewable(true, Some(false)) && !renewable(true, None));
+    assert!(!renewable(false, Some(true)));
     // A pool without its accounts is not read as one with none.
     assert!(serde_json::from_value::<Pool>(json!({"runtime": "opencode"})).is_err());
     let host: Binding = read("agent-host-binding");

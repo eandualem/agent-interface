@@ -650,7 +650,7 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.0: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.1: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
@@ -3127,7 +3127,8 @@ with no second Restart now, until the agent's restart history
 (`GET /api/agents/{name}/restarts`) says it completed or failed.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
-`capabilities.sign_in` is set. The dialog starts Core's sign-in
+`capabilities.sign_in` is set, and signing in to a kept account again only
+where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
 reads it every second until it ends. What it shows comes only from the
 sign-in's `next_action`, `state` and `error`, never from the CLI's name. For

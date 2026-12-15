@@ -185,7 +185,7 @@ pub(in crate::desktop) struct Pane {
     /// restart's ID: held, with no second Restart now, until it ends.
     restarts: HashMap<(String, String), (String, i64)>,
     /// The sign-in dialog, while open.
-    sign_in: Option<(gpui::Entity<sign_in::Dialog>, gpui::Subscription)>,
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 2])>,
     /// The name field of the login offered to keep, by the capture's ID.
     /// With the name suggested, replaced while untouched.
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
@@ -281,6 +281,11 @@ impl Pane {
     /// says which.
     pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
+            if self.tab == Tab::Accounts && self.capture.is_some() {
+                // The login's name field goes with the tab, but would keep
+                // the keys out of sight.
+                cx.emit(super::KeysBack);
+            }
             self.tab = tab;
             self.menu = None;
             self.removing = None;
@@ -646,7 +651,13 @@ impl Pane {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sign_in.is_some() || !self.writable() {
+        if self.sign_in.is_some()
+            || !self.writable()
+            || !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.renewable(&account.runtime))
+        {
             return;
         }
         let (connection, machine) = (self.connection.clone(), self.machine());
@@ -667,7 +678,10 @@ impl Pane {
             }
             cx.notify();
         });
-        self.sign_in = Some((dialog, ended));
+        let keys = cx.subscribe(&dialog, |_, _, _: &super::KeysBack, cx| {
+            cx.emit(super::KeysBack)
+        });
+        self.sign_in = Some((dialog, [ended, keys]));
         cx.notify();
     }
 

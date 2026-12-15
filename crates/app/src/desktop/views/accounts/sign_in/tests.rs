@@ -33,6 +33,8 @@ fn open(cx: &mut gpui::TestAppContext) -> (BoundViewHarness, Entity<super::super
     ))
     .unwrap();
     snapshot["machine"] = MACHINE.into();
+    // A Core that can sign in to a kept account again.
+    snapshot["runtimes"][0]["capabilities"]["renew"] = true.into();
     let mut harness = BoundViewHarness::open(
         "usage-sign-in",
         View::of(ViewKind::Usage),

@@ -716,10 +716,12 @@ fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
 
 /// Start a new connection: a frame from the previous one is neither drawn
 /// nor acknowledged on it, and input given before it is not sent, except a
-/// mouse release. A hidden page stays view-only until a live frame is drawn.
+/// mouse release. A hidden page stays view-only until a live frame is drawn;
+/// whether it is hidden still is the new connection's to say.
 fn restart(shared: &Shared) {
     let mut latest = lock(shared);
     latest.frame = None;
+    latest.hidden = false;
     reset(&mut latest, State::Connecting);
 }
 
@@ -1594,6 +1596,17 @@ mod tests {
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
         assert_eq!(lock(&stream.shared).input.len(), 1);
+        // A new connection's live frame is drawn, though the last one's page
+        // was hidden when it ended.
+        hide(&mut lock(&stream.shared));
+        restart(&stream.shared);
+        receive(
+            &frame(9, &jpeg()),
+            &stream.shared,
+            &mut inputs,
+            &mut Shots::default(),
+        );
+        assert!(stream.take_frame().is_some() && !stream.still());
     }
 
     #[test]

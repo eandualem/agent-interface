@@ -461,8 +461,8 @@ on the default or give it an account of its own, which takes effect when it
 next starts or when you restart it there. A CLI session cannot change
 accounts, so moving an agent is a restart, not a resume.
 Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
-**Sign in**, an account's **Sign in again**, and **Add a … account…** at the
-foot of an agent's account menu) names the account and opens
+**Sign in**, an account's **Sign in again** where Core can renew one, and
+**Add a … account…** at the foot of an agent's account menu) names the account and opens
 the provider's sign-in page in your browser. When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
 offers what you copied since it opened and sends it only once you choose

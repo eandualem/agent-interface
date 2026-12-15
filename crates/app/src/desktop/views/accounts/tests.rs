@@ -786,6 +786,21 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     // Opened for the agent's CLI alone, not the list of every CLI.
     assert_eq!(runtime, Some((Some("codex".to_owned()), true)));
 
+    // Continuing hides the name field, which has the keys: they go back to
+    // Usage, so Escape still reaches the dialog.
+    let focused = |harness: &BoundViewHarness| {
+        harness
+            .events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, super::super::ViewEvent::Focus))
+            .count()
+    };
+    let before = focused(&harness);
+    harness.visual.simulate_keystrokes("enter");
+    harness.draw();
+    assert_eq!(focused(&harness), before + 1);
+
     // Where Core can't sign in to this CLI, the menu offers only pins.
     harness.update(|_, _, cx| accounts.update(cx, |pane, _| pane.sign_in = None));
     let mut refused = fixture.clone();

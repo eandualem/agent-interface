@@ -707,10 +707,7 @@ impl Pane {
         }
         let id = account.id.clone();
         let writable = self.writable();
-        let renewable = snapshot
-            .runtimes
-            .iter()
-            .any(|pool| pool.runtime == account.runtime && pool.capabilities.sign_in);
+        let renewable = snapshot.renewable(&account.runtime);
         let renew = account.clone();
         row.child(div().flex_1().child(words::kept_on(snapshot, local)))
             .when(renewable, |el| {
