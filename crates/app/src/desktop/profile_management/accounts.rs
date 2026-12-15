@@ -1,7 +1,10 @@
 //! The Sign-in section of a profile on the Rust service: a row for each CLI
-//! its agents run, saying whether a login is stored, with Sign in, which
-//! opens the CLI's own sign-in session in a pane, and, for Claude Code and
-//! Codex, Check, which asks the CLI itself. GitHub's row is its own
+//! its agents run, and one for the Claude Code login its sandboxed agents
+//! use, saying whether a login is stored, with Sign in, which opens the
+//! CLI's own sign-in session in a pane, and, for Claude Code and Codex,
+//! Check, which asks the CLI itself. The sandboxed agents' Claude Code login
+//! can also be switched to another account, once confirmed: the sign-in
+//! pane then says whether it was switched or kept. GitHub's row is its own
 //! section ([`super::github`]). The service does each of these on
 //! the profile's connection; the app runs no CLI and no tmux command for
 //! them. Nothing is kept: what the section shows lives as long as it does,
@@ -11,18 +14,66 @@ use super::{Open, secrets::CHANGED, ui};
 use crate::desktop::design::{colors, tokens};
 use agent_interface_roster::profiles::{
     Connection, Error, Profile,
-    accounts::{Answer, Checked, Failure, Started, Storage, Stored},
+    accounts::{Answer, Checked, Declined, Failure, Started, Storage, Stored},
 };
 use gpui::{Context, EventEmitter, SharedString, Window, div, prelude::*, px};
 
-/// Each CLI's runtime ID, the name people know it by, and whether the
-/// service can ask it whether it is signed in, in the order of the rows.
-/// Antigravity CLI has no command to ask.
-const TOOLS: [(&str, &str, bool); 3] = [
-    ("claude", "Claude Code", true),
-    ("codex", "Codex", true),
-    ("antigravity", "Antigravity", false),
+/// A row's login: a CLI's, by its runtime ID, in the profile's store or the
+/// sandboxed agents' one.
+struct Tool {
+    runtime: &'static str,
+    sandboxed: bool,
+    /// The name people know it by.
+    name: &'static str,
+    /// The service can ask the CLI whether it is signed in.
+    checkable: bool,
+}
+
+/// The rows, in order. Antigravity CLI has no command to ask, and a check
+/// asks the profile's own Claude Code.
+const TOOLS: [Tool; 4] = [
+    Tool {
+        runtime: "claude",
+        sandboxed: false,
+        name: "Claude Code",
+        checkable: true,
+    },
+    Tool {
+        runtime: "claude",
+        sandboxed: true,
+        name: "Claude Code for sandboxed agents",
+        checkable: false,
+    },
+    Tool {
+        runtime: "codex",
+        sandboxed: false,
+        name: "Codex",
+        checkable: true,
+    },
+    Tool {
+        runtime: "antigravity",
+        sandboxed: false,
+        name: "Antigravity",
+        checkable: false,
+    },
 ];
+
+impl Tool {
+    /// Whether `session`, a sign-in session's name after `sign-in-`, is
+    /// this row's.
+    fn ended_by(&self, session: &str) -> bool {
+        match self.sandboxed {
+            true => session.strip_prefix("sandboxed-") == Some(self.runtime),
+            false => session == self.runtime,
+        }
+    }
+}
+
+/// What the confirmation before switching the sandboxed agents' account says.
+const SWITCH: &str = "This signs in again in a confined session. It affects every sandboxed \
+     Claude Code agent in this profile on this machine, so stop those agents and let any checks \
+     finish first. The current login stays until the new sign-in succeeds, and the sign-in pane \
+     says whether the account was switched or kept.";
 
 /// Check's label: on macOS, asking a CLI may make the system ask for
 /// keychain access.
@@ -43,6 +94,10 @@ struct Row {
     /// What the service read of its stored login, and the service's note
     /// beside it; `None` while it is read.
     stored: Option<(String, Option<String>)>,
+    /// The service says a sign-in may replace the stored login.
+    replaceable: bool,
+    /// Switching the account waits to be confirmed.
+    confirming: bool,
     /// A sign-in is being started.
     starting: bool,
     /// Why the last sign-in didn't start.
@@ -61,21 +116,29 @@ impl Row {
     fn start_read(&mut self) -> u64 {
         self.reads += 1;
         self.stored = None;
+        self.replaceable = false;
+        self.confirming = false;
         self.reads
     }
 
     /// Show what read `read` found, unless a later read has started since.
-    fn finish_read(&mut self, read: u64, stored: (String, Option<String>)) {
+    fn finish_read(&mut self, read: u64, found: Found) {
         if read == self.reads {
-            self.stored = Some(stored);
+            self.show(found);
         }
+    }
+
+    fn show(&mut self, (stored, replaceable): Found) {
+        self.stored = Some(stored);
+        self.replaceable = replaceable;
+        self.confirming &= replaceable;
     }
 }
 
 /// The rows whose sign-in pane closed while the section was opening, whose
 /// first read may be older than the sign-in.
 #[derive(Default)]
-struct Owed([bool; 3]);
+struct Owed([bool; TOOLS.len()]);
 
 impl Owed {
     /// The sign-in pane of row `index` closed.
@@ -97,7 +160,7 @@ pub(super) struct Section {
     /// While the section opens, what it owes once it has.
     opening: Option<Owed>,
     /// In the order of [`TOOLS`].
-    rows: [Row; 3],
+    rows: [Row; TOOLS.len()],
 }
 impl EventEmitter<Open> for Section {}
 
@@ -107,14 +170,16 @@ impl Section {
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
         super::connect_and_load(
             profile,
-            |connection| TOOLS.map(|(runtime, ..)| stored(connection.stored_login(runtime))),
+            |connection| {
+                TOOLS.map(|tool| stored(connection.stored_login(tool.runtime, tool.sandboxed)))
+            },
             |section, opened, cx| {
                 let owed = section.opening.take().unwrap_or_default();
                 let again = owed.rows(opened.is_ok());
                 match opened {
                     Ok((connection, read)) => {
                         for (row, read) in section.rows.iter_mut().zip(read) {
-                            row.stored = Some(read);
+                            row.show(read);
                         }
                         section.connection = Some(connection);
                         for index in again {
@@ -139,29 +204,43 @@ impl Section {
     }
 
     /// Start the sign-in of the CLI in row `index`, then show its session in
-    /// a pane.
-    fn sign_in(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// a pane; with `replace`, one that replaces the stored login.
+    fn sign_in(&mut self, index: usize, replace: bool, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
         let row = &mut self.rows[index];
-        if row.starting {
+        // A switch needs the person's confirmation, still standing, and the
+        // service's current word that the login may be replaced.
+        if row.starting || (replace && !(row.confirming && row.replaceable)) {
             return;
         }
         row.starting = true;
         row.refused = None;
-        let runtime = TOOLS[index].0;
+        row.confirming = false;
+        let tool = &TOOLS[index];
+        let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
         let work = cx
             .background_executor()
-            .spawn(async move { opened(&connection, runtime) });
+            .spawn(async move { opened(&connection, runtime, sandboxed, replace) });
         cx.spawn(async move |this, cx| {
             let opened = work.await;
             let _ = this.update(cx, |section, cx| {
-                let row = &mut section.rows[index];
-                row.starting = false;
+                section.rows[index].starting = false;
                 match opened {
                     Ok(open) => cx.emit(open),
-                    Err(why) => row.refused = Some(why),
+                    Err(failure) => {
+                        // Another client stored or removed the login since
+                        // the row read it: read it again, so its buttons match.
+                        let stale = matches!(
+                            failure,
+                            Failure::Declined(Declined::LoginExists | Declined::LoginMissing)
+                        );
+                        section.rows[index].refused = Some(failed(failure));
+                        if stale {
+                            section.read(index, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -175,7 +254,9 @@ impl Section {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let (runtime, _, checkable) = TOOLS[index];
+        let Tool {
+            runtime, checkable, ..
+        } = TOOLS[index];
         let row = &mut self.rows[index];
         if !checkable || row.checking {
             return;
@@ -198,12 +279,21 @@ impl Section {
         cx.notify();
     }
 
-    /// A sign-in pane of this profile closed: read that CLI's stored login
-    /// again, or, while the section opens, once it has.
-    pub(super) fn sign_in_ended(&mut self, runtime: &str, cx: &mut Context<Self>) {
-        let Some(index) = TOOLS.iter().position(|(id, ..)| *id == runtime) else {
+    /// Ask to confirm switching the account of row `index`, or stop asking.
+    fn confirm(&mut self, index: usize, asking: bool, cx: &mut Context<Self>) {
+        let row = &mut self.rows[index];
+        row.confirming = asking && row.replaceable;
+        cx.notify();
+    }
+
+    /// A sign-in pane of this profile closed, by its session's name after
+    /// `sign-in-`: read that login again, or, while the section opens, once
+    /// it has; that row's refusal no longer holds.
+    pub(super) fn sign_in_ended(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(index) = TOOLS.iter().position(|tool| tool.ended_by(session)) else {
             return;
         };
+        self.rows[index].refused = None;
         match &mut self.opening {
             Some(owed) => owed.owe(index),
             None => self.read(index, cx),
@@ -212,7 +302,7 @@ impl Section {
 
     #[cfg(test)]
     pub(super) fn stored_label(&self, runtime: &str) -> Option<&str> {
-        let index = TOOLS.iter().position(|(id, ..)| *id == runtime)?;
+        let index = TOOLS.iter().position(|tool| tool.ended_by(runtime))?;
         self.rows[index]
             .stored
             .as_ref()
@@ -225,10 +315,11 @@ impl Section {
             return;
         };
         let read = self.rows[index].start_read();
-        let runtime = TOOLS[index].0;
+        let tool = &TOOLS[index];
+        let (runtime, sandboxed) = (tool.runtime, tool.sandboxed);
         let work = cx
             .background_executor()
-            .spawn(async move { stored(connection.stored_login(runtime)) });
+            .spawn(async move { stored(connection.stored_login(runtime, sandboxed)) });
         cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |section, cx| {
@@ -244,25 +335,41 @@ impl Section {
 /// Start `runtime`'s sign-in on the profile's service and say which session
 /// to show, whether it started now or was running, or why it can't be shown.
 /// Runs on an I/O worker.
-fn opened(connection: &Connection, runtime: &str) -> Result<Open, String> {
-    let Started { session, .. } = connection.start_sign_in(runtime).map_err(failed)?;
+fn opened(
+    connection: &Connection,
+    runtime: &str,
+    sandboxed: bool,
+    replace: bool,
+) -> Result<Open, Failure> {
+    let Started { session, .. } = connection.start_sign_in(runtime, sandboxed, replace)?;
     Ok(Open::Shell {
         profile_id: connection.identity().profile_id.clone(),
         session,
     })
 }
 
+/// What a read of a stored login found: as its row says it, and whether a
+/// sign-in may replace it.
+type Found = ((String, Option<String>), bool);
+
 /// A stored login as its row says it, and the service's note when it gives
 /// one beside `present` or `missing`. When it can't tell, its note is the
 /// row's text.
-fn stored(read: Result<Stored, Failure>) -> (String, Option<String>) {
+fn stored(read: Result<Stored, Failure>) -> Found {
     match read {
-        Ok(Stored { storage, message }) => match storage {
-            Storage::Present => ("Signed in (login stored)".into(), message),
-            Storage::Missing => ("Not signed in".into(), message),
-            Storage::Unavailable => (message.unwrap_or_else(|| UNTOLD.into()), None),
-        },
-        Err(failure) => (failed(failure), None),
+        Ok(Stored {
+            storage,
+            message,
+            replace_available,
+        }) => {
+            let said = match storage {
+                Storage::Present => ("Signed in (login stored)".into(), message),
+                Storage::Missing => ("Not signed in".into(), message),
+                Storage::Unavailable => (message.unwrap_or_else(|| UNTOLD.into()), None),
+            };
+            (said, replace_available)
+        }
+        Err(failure) => ((failed(failure), None), false),
     }
 }
 
@@ -300,6 +407,21 @@ fn local_time(at: &str) -> Option<String> {
 fn failed(failure: Failure) -> String {
     match failure {
         Failure::Running => RUNNING.into(),
+        Failure::Declined(Declined::ReplaceNotAllowed) => {
+            "This login can't be switched to another account here.".into()
+        }
+        Failure::Declined(Declined::LoginExists) => {
+            "The login folder wasn't empty, so the sign-in didn't start.".into()
+        }
+        Failure::Declined(Declined::LoginMissing) => {
+            "There was no login to switch from, so the switch didn't start.".into()
+        }
+        Failure::Declined(Declined::SignInRunning) => {
+            "A Claude Code sign-in was running, so this didn't start. If it's still open, \
+             choose Sign in on its Claude Code row to finish it there (press Enter when it \
+             says it's done), then try again."
+                .into()
+        }
         Failure::Refused(_, message) => message,
         Failure::Connection(
             Error::BindingRequired | Error::BindingMismatch | Error::Unsupported,
@@ -323,8 +445,18 @@ impl Render for Section {
             |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
         let connected = self.connection.is_some();
         let mut card = ui::group_card();
-        for (index, (&(runtime, name, checkable), row)) in TOOLS.iter().zip(&self.rows).enumerate()
-        {
+        for (index, (tool, row)) in TOOLS.iter().zip(&self.rows).enumerate() {
+            let Tool {
+                runtime,
+                sandboxed,
+                name,
+                checkable,
+            } = *tool;
+            let id = if sandboxed {
+                format!("sandboxed-{runtime}")
+            } else {
+                runtime.to_owned()
+            };
             let mut lines = div()
                 .flex()
                 .flex_col()
@@ -350,21 +482,62 @@ impl Render for Section {
             // keeps the lines readable.
             let mut buttons = div().flex().flex_wrap().gap(px(t.space.s8));
             let can_sign_in = connected && !row.starting;
-            if can_sign_in {
+            if can_sign_in && row.confirming {
+                lines = lines.child(
+                    ui::text(div().text_color(c.text_2), &t.text.meta)
+                        .child("Switch the sandboxed agents' Claude Code account?")
+                        .child(div().text_color(c.muted).child(SWITCH)),
+                );
+                buttons = buttons
+                    .child(
+                        ui::button(
+                            SharedString::from(format!("login-switch-confirm-{id}")),
+                            "Switch account",
+                            ui::Button::Primary,
+                        )
+                        .on_click(
+                            cx.listener(move |section, _, _, cx| section.sign_in(index, true, cx)),
+                        ),
+                    )
+                    .child(
+                        ui::button(
+                            SharedString::from(format!("login-switch-cancel-{id}")),
+                            "Cancel",
+                            ui::Button::Secondary,
+                        )
+                        .on_click(
+                            cx.listener(move |section, _, _, cx| section.confirm(index, false, cx)),
+                        ),
+                    );
+            } else if can_sign_in {
                 buttons = buttons.child(
                     ui::button(
-                        SharedString::from(format!("login-sign-in-{runtime}")),
+                        SharedString::from(format!("login-sign-in-{id}")),
                         "Sign in",
                         ui::Button::Secondary,
                     )
-                    .on_click(cx.listener(move |section, _, _, cx| section.sign_in(index, cx))),
+                    .on_click(
+                        cx.listener(move |section, _, _, cx| section.sign_in(index, false, cx)),
+                    ),
                 );
+                if row.replaceable {
+                    buttons = buttons.child(
+                        ui::button(
+                            SharedString::from(format!("login-switch-{id}")),
+                            "Switch account…",
+                            ui::Button::Secondary,
+                        )
+                        .on_click(
+                            cx.listener(move |section, _, _, cx| section.confirm(index, true, cx)),
+                        ),
+                    );
+                }
             }
-            let can_check = connected && checkable && !row.checking;
+            let can_check = connected && checkable && !row.checking && !row.confirming;
             if can_check {
                 buttons = buttons.child(
                     ui::button(
-                        SharedString::from(format!("login-check-{runtime}")),
+                        SharedString::from(format!("login-check-{id}")),
                         CHECK,
                         ui::Button::Secondary,
                     )

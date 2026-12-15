@@ -482,7 +482,7 @@ impl Browser {
         self.start_reader(cx);
     }
 
-    /// Focus the agent's existing pane or open a remote agent in a new tab.
+    /// Focus the agent's existing pane, else open it in a new tab named after it.
     pub(super) fn go_to_agent_target(
         &mut self,
         target: &navigation_origin::AgentTarget,
@@ -490,7 +490,10 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
-        let went = if current && self.select_agent_target(target) {
+        let went = if (current && self.select_agent_target(target))
+            || (target.remote_profile.is_none()
+                && self.open_session_tab(&target.origin, &target.name, &target.name, window, cx))
+        {
             self.save_notice = None;
             true
         } else if current
@@ -544,27 +547,10 @@ impl Browser {
             name: session.to_owned(),
             remote_profile: None,
         };
-        if self.select_agent_target(&target) {
-            self.save_notice = None;
-        } else if !self.saving
-            && !self.save_failed
-            && self.select_workspace_origin(origin)
-            && let Some(layout) = &self.layout
-            && let Some(space) = layout.model().workspace()
-            && let workspace_profiles::Route::Bound(connection) =
-                self.workspace_profiles.route(space)
+        if self.select_agent_target(&target)
+            || self.open_session_tab(origin, session, name, window, cx)
         {
-            let (base, mut proposed) = layout.save_snapshot();
-            if proposed.add_tab(Some(tab_name(name)), "/".into(), true)
-                && proposed.attach(Some(Attachment {
-                    session: session.to_owned(),
-                    remote_profile: None,
-                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
-                }))
-            {
-                self.creation_from = Some(Selection::capture(layout.model()));
-                self.save_edit((base, proposed), window, cx);
-            }
+            self.save_notice = None;
         } else {
             self.save_notice = Some("The run's view is unavailable.".into());
         }
@@ -573,6 +559,43 @@ impl Browser {
             window.focus(focus, cx);
         }
         cx.notify();
+    }
+
+    /// Open `session`, on the tmux server of the profile of `origin`'s
+    /// workspace, in a new tab there named after `name`.
+    fn open_session_tab(
+        &mut self,
+        origin: &navigation_origin::Origin,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.saving || self.save_failed || !self.select_workspace_origin(origin) {
+            return false;
+        }
+        let Some(layout) = &self.layout else {
+            return false;
+        };
+        let Some(space) = layout.model().workspace() else {
+            return false;
+        };
+        let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+        else {
+            return false;
+        };
+        let (base, mut proposed) = layout.save_snapshot();
+        let opened = proposed.add_tab(Some(tab_name(name)), "/".into(), true)
+            && proposed.attach(Some(Attachment {
+                session: session.to_owned(),
+                remote_profile: None,
+                source_socket: connection.tmux_socket().to_str().map(str::to_owned),
+            }));
+        if opened {
+            self.creation_from = Some(Selection::capture(layout.model()));
+            self.save_edit((base, proposed), window, cx);
+        }
+        opened
     }
 
     pub(super) fn start_reader(&mut self, cx: &mut Context<Self>) {

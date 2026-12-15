@@ -12,14 +12,12 @@ pub enum Data {
     Policies(Box<super::PolicyLibrary>),
     /// Skill catalog from the originating connection.
     Skills(Box<super::SkillLibrary>),
-    /// Token usage from the originating connection.
-    Usage(super::Usage),
     /// Deliveries, events and state history from the originating connection.
     Activity(super::Activity),
     /// A feed page or a single answer.
     Reports(ReportPage),
     /// Size- and digest-checked HTML from the originating connection.
-    Document(DocumentRevision),
+    Document(Box<DocumentRevision>),
     /// Decisions from the originating connection.
     Decisions(decisions::DecisionPage),
 }
@@ -65,7 +63,6 @@ pub fn read_knowing(
         Request::Team => Some(super::bound::Request::Team),
         Request::Policies => Some(super::bound::Request::Policies),
         Request::Skills => Some(super::bound::Request::Skills),
-        Request::Usage(range) => Some(super::bound::Request::Usage(*range)),
         Request::Activity => Some(super::bound::Request::Activity),
         _ => None,
     };
@@ -78,7 +75,6 @@ pub fn read_knowing(
                 super::Data::Team(team) => Ok(Data::Team(team)),
                 super::Data::Policies(policies) => Ok(Data::Policies(policies)),
                 super::Data::Skills(skills) => Ok(Data::Skills(skills)),
-                super::Data::Usage(usage) => Ok(Data::Usage(usage)),
                 super::Data::Activity(activity) => Ok(Data::Activity(activity)),
                 _ => Err(Error::Content(super::UNREADABLE)),
             }),
@@ -90,7 +86,6 @@ pub fn read_knowing(
         | Request::Team
         | Request::Policies
         | Request::Skills
-        | Request::Usage(_)
         | Request::Activity => {
             unreachable!("observation handled above")
         }
@@ -102,7 +97,9 @@ pub fn read_knowing(
             reports::read_knowing(&api, query, agent.as_deref(), known).map(Data::Reports)
         }
         Request::Response(id) => reports::read_response(&api, *id).map(Data::Reports),
-        Request::Document(id) => documents::read(&api, *id).map(Data::Document),
+        Request::Document(id) => {
+            documents::read(&api, *id).map(|revision| Data::Document(Box::new(revision)))
+        }
         Request::Decisions(query) => decisions::read(&api, query).map(Data::Decisions),
     };
     let error = &api.error;

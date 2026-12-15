@@ -21,7 +21,7 @@ use std::{
 mod bound_agent;
 
 use agent_interface_model::{AgentSection, View, ViewKind};
-use agent_interface_roster::views::{self, Data, Range, Request};
+use agent_interface_roster::views::{self, Data, Request};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Task, Window, div, prelude::*, px,
@@ -33,12 +33,17 @@ use super::{
     design::{colors, tokens},
     name::{NameEvent, NameField},
 };
+pub(super) use access::refusal as access_refusal;
+pub(super) use accounts::{
+    BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, low as running_low, pane_account,
+};
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
 use source::Source;
 
 mod access;
+mod accounts;
 mod activity;
 mod additions;
 mod agent;
@@ -224,14 +229,6 @@ impl TeamAgentAction {
     }
 }
 
-/// How the usage view groups its rows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum UsageBy {
-    Agent,
-    Model,
-    Cli,
-}
-
 /// Which records the activity view lists.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Records {
@@ -332,6 +329,9 @@ pub(super) struct ViewPane {
     source: Option<Source>,
     connections: Option<Entity<connections::Pane>>,
     access: Option<Entity<access::Pane>>,
+    /// The Usage view's Accounts and Agents tabs, with a profile.
+    accounts: Option<Entity<accounts::Pane>>,
+    usage_tab: accounts::Tab,
     /// Immutable origin for retained content and every operation it opens.
     connection: Option<Connection>,
     /// Shares the open Document with a connected profile.
@@ -348,16 +348,9 @@ pub(super) struct ViewPane {
     /// Redraws the pane when an age it shows changes.
     clock: Clock,
     error: Option<&'static str>,
-    range: Range,
     grouping: Grouping,
     team_notice: Option<String>,
     team_actions_in_flight: HashSet<String>,
-    usage_by: UsageBy,
-    usage_cache: RefCell<Option<usage::Cache>>,
-    usage_scroll: gpui::UniformListScrollHandle,
-    cost: bool,
-    expanded: HashSet<String>,
-    expanded_rev: u64,
     records: Records,
     /// The width the Activity timeline's axis was last drawn at.
     axis: listing::Width,
@@ -428,6 +421,15 @@ impl ViewPane {
         cx: &gpui::App,
     ) -> Option<agent_interface_roster::profiles::access::AgentAccess> {
         self.access.as_ref()?.read(cx).agent_access(name)
+    }
+
+    /// The account Usage shows on its Accounts tab.
+    #[cfg(test)]
+    pub(in crate::desktop) fn usage_account(&self, cx: &gpui::App) -> Option<String> {
+        let accounts = self.accounts.as_ref()?.read(cx);
+        (accounts.tab == accounts::Tab::Accounts)
+            .then(|| accounts.selected_id().map(str::to_owned))
+            .flatten()
     }
 
     #[cfg(test)]
@@ -877,6 +879,10 @@ impl ViewPane {
                 .interactions
                 .as_ref()
                 .is_some_and(|interactions| interactions.read(cx).has_retained_conversations(cx))
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.read(cx).unfinished(cx))
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
@@ -931,6 +937,9 @@ impl ViewPane {
         if let Some(access) = &self.access {
             access.update(cx, |access, cx| access.wake(cx));
         }
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.wake(cx));
+        }
         documents::wake(self, cx);
     }
 
@@ -966,6 +975,10 @@ impl ViewPane {
         self.access
             .as_ref()
             .is_some_and(|access| access.read(cx).menu_open())
+            || self
+                .accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.read(cx).menu_open())
             || self
                 .interactions
                 .as_ref()
@@ -1089,6 +1102,8 @@ impl ViewPane {
             source: None,
             connections: None,
             access: None,
+            accounts: None,
+            usage_tab: accounts::Tab::Accounts,
             share: connection
                 .as_ref()
                 .filter(|_| view.kind == ViewKind::Reports)
@@ -1102,16 +1117,9 @@ impl ViewPane {
             read_at: None,
             clock: Clock::default(),
             error: None,
-            range: Range::Day,
             grouping: Grouping::Folder,
             team_notice: None,
             team_actions_in_flight: HashSet::new(),
-            usage_by: UsageBy::Agent,
-            usage_cache: RefCell::new(None),
-            usage_scroll: gpui::UniformListScrollHandle::new(),
-            cost: false,
-            expanded: HashSet::new(),
-            expanded_rev: 0,
             records: Records::All,
             axis: listing::Width::default(),
             // The agent card's Opened event sets the section its reader lists.
@@ -1291,6 +1299,22 @@ impl ViewPane {
             pane.access = Some(access);
             return pane;
         }
+        // So does Usage, through its accounts.
+        if pane.view.kind == ViewKind::Usage {
+            let visible = pane.visible.clone();
+            let accounts = cx.new(|cx| accounts::Pane::new(connection, visible, cx));
+            pane._search.push(
+                cx.subscribe(&accounts, |pane, _, show: &accounts::ShowTab, cx| {
+                    pane.show_usage_tab(show.0, cx)
+                }),
+            );
+            pane._search
+                .push(cx.subscribe(&accounts, |_, _, _: &KeysBack, cx| {
+                    cx.emit(ViewEvent::Focus)
+                }));
+            pane.accounts = Some(accounts);
+            return pane;
+        }
         if matches!(
             pane.view.kind,
             ViewKind::Skills | ViewKind::Policies | ViewKind::Reports
@@ -1342,10 +1366,9 @@ impl ViewPane {
                 }));
             pane.find = Some(field);
         }
-        // Core collects usage about once a minute, and a library gathers
-        // many agents' previews and changes rarely; everything else is live.
+        // A library gathers many agents' previews and changes rarely;
+        // everything else is live.
         let every = Duration::from_secs(match pane.view.kind {
-            ViewKind::Usage => 15,
             ViewKind::Skills | ViewKind::Policies => 30,
             _ => 3,
         });
@@ -1364,8 +1387,8 @@ impl ViewPane {
                     if let Some((request, update)) =
                         pane.source.as_ref().and_then(Source::take_update)
                     {
-                        // A read for an earlier request, such as another
-                        // usage range, must not be shown under the new one.
+                        // A read for an earlier request must not be shown
+                        // under the new one.
                         if request != pane.request() {
                             return;
                         }
@@ -1451,13 +1474,13 @@ impl ViewPane {
     fn request(&self) -> Request {
         match self.view.kind {
             ViewKind::Team => Request::Team,
-            ViewKind::Usage => Request::Usage(self.range),
             ViewKind::Activity => Request::Activity,
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
             ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
+            ViewKind::Usage => unreachable!("usage reads through its accounts pane"),
             // A profile's agent card reads through its own connection.
             ViewKind::Agent => unreachable!("agent cards have no view source"),
         }
@@ -1602,8 +1625,33 @@ impl ViewPane {
 
     /// Whether the pane draws its view source's read.
     fn feeds_drawn(&self) -> bool {
-        self.view.kind != ViewKind::Reports
-            || (self.shown == Shown::Records && !self.reports.waiting.linking)
+        match self.view.kind {
+            ViewKind::Reports => self.shown == Shown::Records && !self.reports.waiting.linking,
+            _ => true,
+        }
+    }
+
+    /// Show the account `id` on Usage's Accounts tab.
+    pub(super) fn show_account(&mut self, id: String, cx: &mut Context<Self>) {
+        self.show_usage_tab(accounts::Tab::Accounts, cx);
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.select(id, cx));
+        }
+    }
+
+    /// Show a tab of the Usage view.
+    pub(super) fn show_usage_tab(&mut self, tab: accounts::Tab, cx: &mut Context<Self>) {
+        if self.accounts.is_none() || self.usage_tab == tab {
+            return;
+        }
+        self.usage_tab = tab;
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| {
+                accounts.set_tab(tab, cx);
+                accounts.wake(cx);
+            });
+        }
+        cx.notify();
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -1871,15 +1919,6 @@ impl ViewPane {
         // A hidden pane is drawn afresh when shown.
         if self.visible.get() {
             cx.notify();
-        }
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if self.range != range {
-            self.range = range;
-            // Only a Usage pane has these controls. The old range's totals
-            // must not appear under the new label.
-            self.refetch(true, cx);
         }
     }
 
@@ -2386,6 +2425,14 @@ impl ViewPane {
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
+        // Escape closes an Accounts menu or a removal being confirmed first.
+        if key.key == "escape"
+            && !key.modifiers.modified()
+            && let Some(pane) = self.accounts.clone()
+            && pane.update(cx, |pane, cx| pane.escape(cx))
+        {
+            return true;
+        }
         if let Some(pane) = &self.connections
             && key.key == "tab"
             && !key.modifiers.modified()
@@ -2692,6 +2739,15 @@ impl ViewPane {
         if let Some(access) = &self.access {
             return div().size_full().child(access.clone());
         }
+        if let Some(accounts) = self.accounts.clone() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(colors().surface)
+                .child(usage::toolbar(self, cx))
+                .child(div().flex_1().min_h_0().child(accounts));
+        }
         if let Some(view) = self
             .interactions
             .clone()
@@ -2849,11 +2905,8 @@ impl ViewPane {
                             .flex()
                             .flex_col()
                             // The workspace's bar stands in for its header.
-                            // Usage's controls are its header.
                             .when(
-                                (self.source.is_none() || self.view.kind != ViewKind::Reports)
-                                    && !(self.source.is_some()
-                                        && self.view.kind == ViewKind::Usage),
+                                self.source.is_none() || self.view.kind != ViewKind::Reports,
                                 |el| {
                                     el.child(view_header(
                                         self,
@@ -2862,12 +2915,6 @@ impl ViewPane {
                                         cx,
                                     ))
                                 },
-                            )
-                            // Without a worker, as with no profile, the controls
-                            // would fetch nothing.
-                            .when(
-                                self.source.is_some() && self.view.kind == ViewKind::Usage,
-                                |el| el.child(usage::toolbar(self, cx)),
                             )
                             .when(
                                 self.source.is_some() && self.view.kind == ViewKind::Reports,
@@ -2890,7 +2937,6 @@ impl ViewPane {
                             .into_any_element()
                     }
                     Some(Data::Team(data)) => team::body(self, data, cx),
-                    Some(Data::Usage(data)) => usage::body(self, data, cx),
                     Some(Data::Activity(data)) => {
                         activity::body(self, data, f32::from(window.viewport_size().width), cx)
                     }

@@ -62,6 +62,12 @@ pub fn factor() -> f32 {
     load(&FACTOR) * load(&DISPLAY)
 }
 
+/// The interface size as a factor, without the display's correction,
+/// which the first window applies again as it opens.
+pub fn interface() -> f32 {
+    load(&FACTOR)
+}
+
 /// The interface size chosen, in percent.
 pub fn percent() -> u32 {
     (load(&FACTOR) * 100.0).round() as u32

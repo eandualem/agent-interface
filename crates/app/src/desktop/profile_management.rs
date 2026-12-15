@@ -30,6 +30,7 @@ mod machines;
 pub(super) mod secrets;
 mod setup;
 mod sign_in;
+mod terminals;
 
 const PAGE_SIZE: usize = 16;
 
@@ -162,6 +163,8 @@ pub(super) struct Management {
     logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
     /// Who the profile's agents act as on GitHub.
     github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
+    /// The profile's workspace root, and where its new terminals start.
+    terminals: Option<gpui::Entity<terminals::Section>>,
     controller: Option<Arc<Controller>>,
     page: Page,
     ticket: Ticket,
@@ -194,6 +197,7 @@ impl Management {
             machines: None,
             logins: None,
             github: None,
+            terminals: None,
             controller: None,
             page: Page::Loading,
             ticket: Ticket::default(),
@@ -301,6 +305,8 @@ impl Management {
             }
         });
         self.github = Some((github, subscription));
+        let terminals = profile.clone();
+        self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
         let profile = profile.clone();
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
     }
@@ -965,6 +971,9 @@ impl Render for Management {
                 if let Some((pane, _)) = &self.sign_in {
                     body = body.child(pane.clone());
                 }
+                if let Some(section) = &self.terminals {
+                    body = body.child(section.clone());
+                }
                 if let Some(section) = &self.secrets {
                     body = body.child(section.clone());
                 }
@@ -1118,10 +1127,28 @@ impl Render for Management {
             .overflow_y_scroll()
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && pane.choices.is_none() {
-                    pane.back(cx);
-                    cx.stop_propagation();
+            .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" || pane.choices.is_some() {
+                    return;
+                }
+                cx.stop_propagation();
+                // Escape closes an open folder or secret field, focused or
+                // not, before it leaves the page; the page then takes focus
+                // back, so the next Escape leaves.
+                let detail = matches!(pane.page, Page::Detail(_));
+                let closed = match (pane.terminals.clone(), pane.secrets.clone()) {
+                    (Some(section), _) if detail && section.read(cx).editing() => {
+                        section.update(cx, |section, cx| section.close(cx));
+                        !section.read(cx).editing()
+                    }
+                    (_, Some(section)) if detail && section.read(cx).editing() => {
+                        section.update(cx, |section, cx| section.close(cx));
+                        true
+                    }
+                    _ => return pane.back(cx),
+                };
+                if closed {
+                    window.focus(&pane.focus, cx);
                 }
             }))
             .child(body)

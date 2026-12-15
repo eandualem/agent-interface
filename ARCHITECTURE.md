@@ -650,7 +650,7 @@ lowest Agent Interface Core the app works with, by semantic-version precedence. 
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `agent-interface upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.5.0: Agent Interface Core and Agent
+treated as compatible. The minimum is 0.5.1: Agent Interface Core and Agent
 Interface release with matching versions, and each app works with the Agent
 Interface Core of its own release or newer.
 
@@ -725,7 +725,19 @@ drawn from as `expected_revision`. Agent Interface Core refuses a change to limi
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a notice,
 naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. The pane applies each reply as Agent Interface Core returns
+leaves those limits waiting for a fresh read. Each machine's default
+signed-in browser (`is_default`), and a named browser once it has a
+`sites_revision`, is given site by site, never whole: its card lists its
+sites with the agents of each, sent per host with the `sites_revision` the
+card was drawn from, and the agents' open site requests
+(`GET /api/browser-requests?state=open`) with Sign in, Decline, and Done
+or Cancel while the owner signs in. After each poll a separate read, so a
+slow one holds up nothing else, reads the sites of every browser given site
+by site for the agents' Browsers rows, but only of a browser whose listed
+`sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
+`app::desktop::site_requests`, one source per verified profile connection
+that reads them again on `browser.request.changed` and `resync`, and on
+`browser.changed` while a sign-in runs. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -760,8 +772,8 @@ Team read changes what they list. A window hidden
 that way keeps its panes' Document pages. A pane the layout hides keeps its
 open Document's page hidden. Revealing a
 chooser refreshes session availability and Team data, preserving its text and
-selection while those reads finish. Agent Usage refreshes every 15 seconds, like
-the team-wide Usage view. Skill previews keep their 256 KiB limit.
+selection while those reads finish. Agent Usage refreshes every 15 seconds.
+Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
 Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
@@ -1093,7 +1105,10 @@ not hidden: the panel's rectangle (both open, the one rectangle spanning
 them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
 Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
 bounding and input shape on Linux), so the rest of the page stays live and
-the panel shows and takes the pointer where it lies over the page. The
+the panel shows and takes the pointer where it lies over the page. On an X
+server without XFixes 2 or input shapes (Shape 1.1), or one that refuses the shape, `set_hole`
+fails and the page is hidden while the panel lies over it, as before pages
+were cut (`Surface::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
@@ -1420,8 +1435,7 @@ so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
 Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
-live-status ownership). Usage range changes and Activity refreshes share the
-bound content worker, including generation checks, hidden-pane cancellation and
+live-status ownership). Activity refreshes share the bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
 navigation remain unavailable through this constructor.
 
@@ -1436,7 +1450,7 @@ repository/runtime-local previews show unavailable; they do not fall back to loc
 SKILL.md files.
 
 The general read-only adapter in `roster::views::bound` captures the same
-verified connection for Team, Usage, Activity, Skills and Policies. Its
+verified connection for Team, Activity, Skills and Policies. Its
 closed request set excludes Agent inspection and local runtime or skill-file
 reads. Optional history or per-agent enrichment cannot hide a connection
 refusal; cancellation discards the complete observation. Native navigation and
@@ -2772,10 +2786,27 @@ link is open and the agent runs on this machine, since the owner's DevTools
 endpoint is on that machine's loopback. Choosing it reads
 `GET /api/agents/{name}/browser` on the workspace's profile connection for the
 endpoint, page and start time, and watches it as a named browser is watched,
-below. The view's header says whether it is headless or has a window and
-since when, and its Close sends `DELETE` on the same route; a conflict means
-it was already closed, and an answer that arrives after another browser
-took its place is ignored. When a read roster says the browser is no longer
+below. Clean browsers are always headless and the agent's, so the view's
+header says only since when it has been open, and the app never closes one.
+The same answer lists the browser's pages (`pages`: id, address and title,
+in Chrome's order, the id being Chrome's target id), owner-only; a missing
+list means unknown and an empty one means no page. The agents panel draws
+one row per page, named by its title, else its host, else its address; with
+the list unknown it draws one row as before, and with no page one
+`Browser` row. Pages are read only for the clean browsers whose rows the
+panel lists: at once for one not read yet, then every two seconds, each
+browser on its own and one read at a time for it, keeping the last list when
+a read fails and dropping browsers no longer listed, with any read of them
+still under way. Clicking a page's row watches that page strictly: the stream
+never falls back to another page, on the first attach or on reconnecting,
+and when the browser no longer lists it the view says the page was closed.
+Every pane showing an agent's clean browser shows the same page: a page
+chosen from a row stays chosen when the chooser shows the browser in another
+pane, while Core still lists it. Otherwise a view opened from the chooser
+names the target Core gives as a hint, else the first page, as before. Of
+several clicks while Core is asked, only the latest opens. Pages are read
+again for a browser listed anew, and a failed read waits for the next turn.
+When a read roster says the browser is no longer
 open, the view stops watching and says so, and its pane keeps saying so
 until it is closed or the browser is opened anew; a roster not read yet, or
 whose last read failed, closes nothing. A choice made in an empty pane's
@@ -2804,7 +2835,8 @@ and no page endpoint, so `stream::endpoint` accepts only that shape (loopback,
 a token of letters, digits and hyphens, as Chrome's browser id is), and the
 Access pane and the agents panel open a view only on an endpoint
 `stream::watchable` accepts. It lists pages with `Target.getTargets`, and attaches to
-the page Agent Interface Core names, else the holder session's tab, else the first page,
+the page Agent Interface Core names, else the holder session's tab, else the first page
+(a page named strictly, and nothing else),
 with `Target.attachToTarget` in flat mode; only targets of type `page` are
 considered. Chrome then sends the page's
 answers and events on the same connection marked with the attachment's
@@ -2815,9 +2847,9 @@ session it no longer holds without naming the session, so such a refusal is
 taken as the page's, and a refused listing as the page gone. The attachment
 ending, or the page closing, ends the connection, and the client tries again. Agent Interface Core sizes
 and shows these browsers' windows, so their views set no viewport and have no
-Open in Chrome. The client sends six page methods only:
+Open in Chrome. The client sends seven page methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
-for the picture, and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
+for the picture, `Page.captureScreenshot` for a hidden page's (below), and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
 and `Input.insertText` for what the person does in the view. No script,
 page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
@@ -2852,6 +2884,58 @@ If Chrome refuses the restart, as during a change of renderer, the client
 connects again at once and the view keeps its picture; only if that
 connection fails does the view say the page can't be reached.
 
+Chrome sends no screencast frames of a page in the background, behind the
+page its agent uses (it attaches and takes input, but is not visible), and
+Core gives each page no window of its own. Chrome says so with
+`Page.screencastVisibilityChanged`, both when the screencast starts and
+within milliseconds of the agent switching pages (measured with Chrome 158
+headless). While it says the page is hidden, and the view has taken the
+picture before, the client sends `Page.captureScreenshot` (JPEG, same
+quality) once a second, one at a time, waiting up to five seconds for each.
+Screenshots are never acknowledged. From the moment the page is hidden the
+header marks the view **View only** and the client drops the person's input,
+but a release, since a picture up to a second old is no safe target for a
+click; this holds across reconnections, and only the view drawing a
+screencast frame of the page ends it.
+
+Core runs the browsers it watches through its endpoint at a desktop size (a 1440x900 page), so a
+pane drawing a page smaller than its pixel size asks for smaller frames: 300
+ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
+size it draws in device pixels, and the stream restarts the screencast with
+them, so Chrome scales frames down before it encodes them. A pane at least
+the page's size asks for no limit. The screencast restarts only when the
+drawn scale moves by more than a tenth, so dragging a split does not restart
+it on every frame. The view still draws the whole page scaled into the pane,
+keeping the desktop layout rather than a narrow one.
+
+Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
+Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
+page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
+with a text field. For each setting: one still frame's size; the time from
+`Input.insertText` to the next frame (30 keys); and over five seconds of a
+scrolling animation, frames per second, bytes per frame, and the CPU time
+of Chrome and its child processes. Decode time is the client's own decode
+(`image` 0.25.10, base64 then JPEG then BGRA swap, release build, median
+of 40) on an AMD EPYC 9355P Linux host.
+
+| Quality | Frame size | Still frame | Key to frame (p50 / p90) | Moving: fps, per frame | Chrome CPU | Decode |
+|---|---|---|---|---|---|---|
+| 80 | 1440x900 (no limit) | 298 KB | 26 / 41 ms | 57, 311 KB | 83% | 4.4 ms |
+| 85 | 1440x900 | 331 KB | 25 / 32 ms | 57, 348 KB | 87% | 4.6 ms |
+| 90 | 1440x900 | 378 KB | 20 / 23 ms | 57, 403 KB | 96% | 4.9 ms |
+| 80 | 1100x688 | 185 KB | 21 / 26 ms | 57, 194 KB | 60% | 2.8 ms |
+| 80 | 960x600 | 153 KB | 20 / 25 ms | 57, 159 KB | 46% | 2.2 ms |
+| 80 | 720x450 | 91 KB | 8 / 27 ms | 57, 98 KB | 32% | 1.3 ms |
+| 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
+
+Text in a quality 80 frame looks the same as at 90 when shown at one frame
+pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
+CPU, and key-to-frame times stay within one frame interval at every
+quality. Limiting the frame to what the pane draws is the larger saving: a
+pane drawing 960x600 device pixels gets about half the bytes, half the
+decode time and nearly half of Chrome's CPU, at no visible cost, since the
+view would scale the full frame down to that size anyway.
+
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When
 a view first shows a page, is chosen, or has been resized or moved to a
@@ -2863,7 +2947,7 @@ scale is the window's, 2 on a Retina display. The scale is always given,
 since agent-browser otherwise sets it to 1. A narrow pane gives the site's
 narrow, responsive layout, which is the page the agent sees. The change goes
 through agent-browser, not DevTools, so its record of the page stays right,
-and the client still sends only its six methods. Only a browser the
+and the client still sends only its seven methods. Only a browser the
 daemon started is resized: one agent-browser attached to may be the
 person's own Chrome. This works on Linux too, where the view also reads the
 daemon's Chrome process, while Open in Chrome stays macOS only.
@@ -3007,6 +3091,111 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
+### Runtime accounts
+
+`roster::profiles::runtime_accounts` reads one machine's runtime accounts
+(`GET /api/runtime-accounts?machine=`): each CLI's subscription logins,
+what is left of their session and weekly quota, which account every agent
+uses, and the moves between accounts. Core owns all of it, including quota
+measurement, low-account policy and restarts; the app keeps no copy beyond
+the last snapshot it shows. Every change names the snapshot's
+`config_revision`, so Core refuses one drawn up against an older state,
+and carries a fresh request ID so a retry is not applied twice.
+
+`desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
+for the machine its connection is bound to (the identity's
+`installation_id`). It reads the snapshot every 10 seconds while shown and
+again on each `account.changed` event from `GET /api/stream`, which says
+only that the machine's accounts changed. The stream's thread runs only
+while Usage is shown: a closed Usage view stays kept but stops it. A
+snapshot of another schema or naming another machine is refused. A read
+behind an announced revision is made again up to five times a second
+apart; after that the view stays stale, its controls held, until a later
+read reaches the revision.
+
+A refusal is shown as Core's own message, and a change whose outcome is
+unknown (no answer, an unreadable answer, or a 5xx other than Core's
+explained 503) says so and shows what Core holds now. After a change Core
+made, the controls wait until a snapshot shows its revision; a removal,
+which returns none, waits until the account is gone from a configuration
+after the one it named. Restart now is offered only where the CLI runs
+the agent's mode on Core's accounts, and sends the registration, CLI, mode
+and next account shown (`expected_*` on `POST /api/agents/{name}/restart`),
+so Core refuses it with `409 stale_selection` once any moved; it is never
+sent again without them. A restart Core took is held by the ID it returned,
+with no second Restart now, until the agent's restart history
+(`GET /api/agents/{name}/restarts`) says it completed or failed.
+
+Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
+`capabilities.sign_in` is set, and signing in to a kept account again only
+where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
+(`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
+reads it every second until it ends. What it shows comes only from the
+sign-in's `next_action`, `state` and `error`, never from the CLI's name. For
+`paste_into_app` it takes a code typed, or offers a clipboard change made
+since the step showed (never what the clipboard held before), reading the
+clipboard only while its window is active and Usage is shown, so a code
+copied on the provider's page is offered on return. It sends a code only
+on the owner's confirmation. A renewal whose answer was lost, or refused as
+`sign_in_running`, picks up that same account's sign-in from the machine's
+list instead of starting another; a new account's never takes one up,
+since nothing ties a running one to the dialog. Past its `expires_at`, a
+sign-in's page and code are no longer offered, nor a terminal login's Keep. Closing cancels one under
+way; when Core can't confirm the cancel, closing again leaves it to
+expire. A sign-in Core no longer knows (404) ends the dialog. Where
+`capabilities.capture` is set, a login made in an agent's terminal is offered
+to keep (`POST /captures/{id}/keep`, with a label and the configuration
+revision) or dismiss (`DELETE /captures/{id}`). An account a sign-in or a
+kept login made is selected once a read has it. The view has no token or
+cost table: Usage is accounts and agents only. An agent's card still
+shows that agent's own token usage from `GET /api/usage`.
+
+The status row's counts read the same snapshot, for the machine the shown
+workspace's profile is bound to, every 30 seconds while the window shows,
+whether or not the row shows Usage, and at once on an `account.changed`
+event for that machine past the revision read (or a resync); a read behind
+the announced revision is made again up to five times a second apart
+(while the window shows), and
+one older than the snapshot shown is ignored, as in Usage. That stream's
+thread runs for as long as the counts follow the profile, so a pane's
+account follows a restart onto another account within a read. Its Usage dot shows Core's
+`attention_count` for the whole machine; opening Usage does not clear it.
+Each pane of an agent on this machine names the account from that read
+(an agent on another machine names none, as Usage shows this machine's
+accounts alone): the binding
+for the agent's registration and CLI, by its `effective_account_id` (the
+account its running launch was verified on, never the default or the next
+account), or "Host login" for a `host` binding. An agent Core has no
+account for shows none, and while the latest read failed no pane names
+one, since the agent may have moved since; the dot keeps its last count.
+
+While a transition in `handoff` or `restarting` lists an agent on this
+machine as `notified` or `saving`, a card over its pane (below the header,
+over the terminal, so the agent's rows do not change) says where it is
+restarting and what is left on the account it leaves, in the window that
+ran low (a figure only for a window Core names). **Restart now** and
+**Keep it here** send
+`POST /transitions/{id}/restart-now` or `/keep` once, with the registration
+and the `config_revision` of the snapshot the card was drawn from (nothing
+unless the latest read still draws that card with its buttons ready); the
+buttons wait until a read shows the revision Core returned, which is read
+for again as an announced one is, and every card waits for a read of the
+owner's choices' revision Core said it has (after an answer or in a
+refusal) and of any revision Core announced, both kept by profile
+connection until its last workspace goes and read for the same quick way; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
+its way or refused survives a switch to another profile and back, and one
+taken is read for again on the way back. The card
+keeps to the pane, scrolling when the pane is too short, and is not drawn
+while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
+agents. A transition the reads saw under way that a later read shows
+`covering`, `partial` or `done` with agents restarted (the latest by time,
+if several) raises a notice at
+the top right of the panes ("N agents restarted on …", what is left on the
+account left and when it resets), cut out of a native page under it like
+a quick view; **See usage** opens Usage on its Accounts
+tab with the account they moved to. A move never seen under way, as at
+launch, raises none.
+
 ### Pro
 
 Agent Interface Core holds the Pro licence and enforces every limit; the app has no
@@ -3127,6 +3316,25 @@ across restarts: one left behind lapses at its deadline. A join code typed on
 the page starts the same request with `{"by":"code","code":…}` instead; the
 code approves the join, so it has no fingerprint to check.
 
+### Where profile terminals start
+
+A served profile's page in Settings › Profiles has a Terminals section
+(`crates/app/src/desktop/profile_management/terminals.rs`), read through the
+roster crate's `profiles::workspace` module. It shows `GET
+/api/profile/workspace-root` (`{mode, machine, root}`): a Dedicated profile's
+new terminals start in its root on the root's machine (the home folder while
+the root is missing) and in the home folder on others; the app only shows the root (changing it is the root owner's,
+through Core's CLI). For a Flexible profile it reads and sets the
+`shells.default_directory` setting: `PUT /api/config/shells.default_directory`
+with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
+path's form when it is saved (absolute or `~/`); a folder missing on a machine
+falls back to the home folder there, which the section says. A Core without
+the setting answers 404: it starts every terminal in the home folder, so the
+section shows the root and makes no claim about where terminals start. A new profile terminal asks Core for its shell with no folder, so Core's
+order applies; a split passes its pane's folder, which wins, unless that folder
+is `/` (the placeholder a new pane saves), so the section says a split
+usually keeps it. The pane header shows where each started.
+
 ### Adding a machine
 
 A served profile's page in Settings › Profiles has a Machines section
@@ -3239,20 +3447,30 @@ sends no environment and never starts a bound tmux server, so the app's launch
 context cannot reach the shell. A profile itself
 has no sign-in; a workspace selects it. A profile's management screen
 has a Sign-in section (`profile_management/accounts.rs`) with a row for Claude Code,
-Codex and Antigravity. Every request goes through the profile's bound connection, and
+Codex and Antigravity, and one for the Claude Code login the profile's sandboxed agents
+use, which lives in a store of its own. Every request goes through the profile's bound connection, and
 the app runs no CLI or tmux command for any of it. A row shows whether a login is
 stored (`GET /api/profile/accounts/status?runtime=`), which the service reads from
 metadata without running anything, or the service's message when it can't tell, as for
 Antigravity, whose login every profile on the machine shares. Sign in asks the service
 to start the CLI's own sign-in (`POST /api/profile/accounts/sign-in`) and opens the
 `sign-in-<runtime>` session it returns on the verified socket in a pane, whether it started now or was already
-running, so the person completes the CLI's own sign-in there; when that pane closes, the row reads its stored login again. Check, for Claude
+running, so the person completes the CLI's own sign-in there; when that pane closes, the row reads its stored login again.
+The sandboxed row asks with `sandboxed=true` (status) or `"sandboxed": true` (sign-in),
+gets `sign-in-sandboxed-claude`, and requires the service to echo the store, since both
+Claude Code rows share the profile and runtime. When its status carries
+`replace_available`, the row offers Switch account…, which asks the person to confirm
+before it sends `"replace": true`; the service keeps the current login unless the new
+sign-in succeeds, and the pane says which happened. A refused sign-in's
+`detail.reason` (`replace_not_allowed`, `login_exists`, `login_missing`,
+`sign_in_running`) is worded by the app, and `login_exists` or `login_missing` makes
+the row read its store again, since another client changed it. Check, for Claude
 Code and Codex, asks the CLI itself (`POST /api/profile/accounts/check`, with no request
 ID), which may make the system ask for keychain access, so its button says so. The
 service ends a check after 30 seconds and the app waits up to 35; while one runs, the
 service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
 already running." A result and its time stay only while the section is open; nothing is
-stored. A refusal shows the service's message; a lost connection or an unreadable answer
+stored. Any other refusal shows the service's message; a lost connection or an unreadable answer
 shows a fixed sentence. GitHub needs no sign-in there. Its row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Interface Core's credential gate (`GET /api/github/identity`): the

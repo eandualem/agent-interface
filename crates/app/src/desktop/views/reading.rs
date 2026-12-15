@@ -153,6 +153,7 @@ pub(super) fn document_script() -> std::rc::Rc<str> {
 
 fn script(c: &crate::desktop::design::Colors, light: bool) -> String {
     let look = look();
+    let t = crate::desktop::design::tokens();
     let [(add, add_sign), (remove, remove_sign)] = diff_colours(c);
     let palette = serde_json::json!({
         "scheme": if light { "light" } else { "dark" },
@@ -180,6 +181,10 @@ fn script(c: &crate::desktop::design::Colors, light: bool) -> String {
             "diff-add-sign": hex(add_sign),
             "diff-remove": hex(remove),
             "diff-remove-sign": hex(remove_sign),
+            // The views' column, which the bar over the page stands in. The
+            // page is zoomed so that a CSS pixel is an interface pixel.
+            "column": format!("{}px", ui::column_inner()),
+            "column-margin": format!("{}px", t.space.s24),
         },
         // Neutrals, from the page to its text.
         "ramp": {

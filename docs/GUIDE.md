@@ -139,7 +139,7 @@ it instead and is never closed. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
-an agent on another machine without a pane opens in a new tab named after it,
+an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on
@@ -264,9 +264,12 @@ presence from what you do, and what each state changes is up to Agent
 Interface Core. Without an Agent Interface Core that supports presence, it is not shown.
 
 A terminal pane's header shows who is in it on the left and, for an agent,
-what it runs on at the right: the mark the agent's CLI shows in its own terminal, named on hover, and
+what it runs on at the right: the account it runs on, for an agent on this
+machine whose account Agent Interface Core knows, with what is left on hover and in the attention colour while the
+account is low; the mark the agent's CLI shows in its own terminal, named on hover; and
 a shield, with a check when the agent is set to start sandboxed and a cross when
-it is not. A change to that setting applies from the agent's next start.
+it is not. A change to that setting applies from the agent's next start, and so
+does a change of account.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -279,14 +282,26 @@ the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **O
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+Settings reopens on the page you last used while the app keeps running, and the
+main window opens at its last size, maximized if it was maximized when it closed.
 
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
 application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
 rows for Claude Code, Codex and Antigravity (showing login status with **Sign
 in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
-shell** for signing in manually), **Secrets** (`GITHUB_TOKEN` and custom
-secrets, whose values are never shown back), **Machines**, and **Add agent**
+shell** for signing in manually), a **Claude Code for sandboxed agents** row
+for the login the profile's sandboxed Claude Code agents use (with **Switch
+account…** once Agent Interface Core supports it: after you confirm, it signs
+in again in a confined session, keeps the current login unless the new one
+succeeds, and the sign-in pane says which happened; stop those agents first),
+**Terminals** (the profile's workspace
+root and, for a Flexible profile, the folder a new profile terminal starts in:
+**Change** sets it, **Use automatic** lets Agent Interface Core pick the common
+agent folder in your home folder, or your home folder; a split usually keeps
+the folder of the pane it splits), **Secrets**
+(`GITHUB_TOKEN` and custom secrets, whose values are never shown back),
+**Machines**, and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
@@ -436,15 +451,43 @@ Linux) opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** summarizes recorded token counts by agent,
-model or CLI and expands a row to show its session totals.
+**Usage** shows the accounts each CLI is signed in to on this machine.
+Its **Accounts** tab lists them by CLI with how much of the session and
+the week is left and which agents use each one; a CLI that limits what
+its accounts can do here says why under its name. Choose an account to make
+it its CLI's default, decide what its agents do when it runs low, or remove
+it. The **Agents** tab shows which account each agent runs on: keep an agent
+on the default or give it an account of its own, which takes effect when it
+next starts or when you restart it there. A CLI session cannot change
+accounts, so moving an agent is a restart, not a resume.
+Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
+**Sign in**, an account's **Sign in again** where Core can renew one, and
+**Add a … account…** at the foot of an agent's account menu) names the account and opens
+the provider's sign-in page in your browser. When the page gives you a code
+to bring back, type it, or copy it on the page and come back: the dialog
+offers what you copied since it opened and sends it only once you choose
+**Send code**. Closing the dialog cancels a sign-in under way. Where Core can keep a
+login you made in an agent's terminal, the Accounts tab asks whether to keep
+it as an account, under a name you choose, or dismiss it.
+A dot beside **Usage** in the status row means something there needs
+you, such as an account that is signed out or running low with nothing
+to cover it; it clears once that is dealt with, not when you open Usage.
+
+When an account runs low and Agent Interface Core moves the agents that
+follow it to another account, each of those agents on this machine shows a
+card over its pane while it saves its place: **Restart now** restarts it on
+the other account without waiting, and **Keep it here** leaves it on the
+low account. Agents pinned to an account stay where they are. Once agents
+have restarted, a notice at the top right says how many moved and where,
+and **See usage** opens Usage with that account.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Interface Core's push stream is connected or no
 workspace window can be seen. Team, Activity
 and the answer and document lists are read again three seconds after
-each read, Usage after 15 seconds, and Skills and Policies after 30; an
+each read, and Skills and Policies after 30; Usage reads its accounts every
+10 seconds while shown, and at once when Agent Interface Core reports a change; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
@@ -817,14 +860,25 @@ and the row opens it again.
 ### An agent's clean browser
 
 Agent Interface Core can open a clean browser for an agent, with nothing of yours
-in it. While Agent Interface Core records it open and the agent runs on this computer,
-the agent's **Browser** row and an empty pane's chooser show that browser
-instead of any agent-browser session. Its view's header says whether it is
-**Headless** or has a **Window**, and since when it has been open. You can
-watch and use the page as above, but the view doesn't resize it and has no
-**Open in Chrome**. **Close** asks Agent Interface Core to close the browser; if it can't, the
-header says **Couldn't close it**, and pointing at that gives the reason. When the browser closes, from the view or elsewhere, the view says
-**The agent's browser was closed.** and the row goes.
+in it. Such a browser always runs without a window and belongs to the agent.
+While Agent Interface Core records it open and the agent runs on this computer,
+the agent lists one row for each of the browser's open pages, named by the
+page's title (or its site), and an empty pane's chooser shows that browser
+instead of any agent-browser session. The rows follow the pages as the agent
+opens and closes them. Clicking a row watches that page; the browser's own
+row in the chooser watches the page the agent is using, or the page you
+chose from a row while it is open, since every pane of one browser shows
+the same page. The view's header
+says since when the browser has been open. You can watch and use the page as
+above, but the view doesn't resize it and has no **Open in Chrome**; when the
+pane is smaller than the page, the whole page is scaled down to fit.
+
+A page you chose stays the page you watch: if it closes, the view says
+**This page was closed.** rather than showing another page. A page behind the
+one the agent is using doesn't show live, so its view shows a picture that
+refreshes every second, the header marks it **View only**, and it takes no
+input until it shows live again. When the browser closes the view says
+**The agent's browser was closed.** and its rows go.
 
 ## Connections
 
@@ -1051,6 +1105,55 @@ whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
 
+### The machine's signed-in browser
+
+Each machine of a profile can have one default signed-in browser, marked
+**Default** on its card, that agents share site by site instead of being
+given the whole browser, so its card has no **AGENTS** or **GIVEN OUT BY**,
+and an agent's **Browsers** row counts the sites there it may use, while it
+runs on that browser's machine. Until this
+machine has one, **SIGNED-IN BROWSER** at the top of **Browsers** offers
+**Add a site**, which makes it. A named browser that Agent Interface Core
+already shares site by site is shown the same way, without **All agents**.
+On both, **Keep agents on these sites** is always on: an agent's pages open
+only on the sites it may use. Every site shares the browser's sign-ins, so
+keep an account you want apart in a browser of its own. Its open card has these parts:
+
+- **REQUESTS**: agents asking you to sign in to a site, with why and when
+  they asked. **Sign in** opens that site in the browser's own Chrome window;
+  **Decline** refuses it. A request to **Sign in again** renews a sign-in the
+  agent already uses and lets nobody new use the site.
+- The sign-in card, while you sign in: sign in in the Chrome window, then
+  press **Done**. On macOS, **Done** quits that Chrome so it keeps the
+  sign-in; if it can't, the card asks you to quit it (⌘Q) and press **Done**
+  again. On Linux, close that Chrome's last window before **Done**. No agent
+  uses the browser meanwhile. **Done** lets the agent
+  that asked use the site, plus any agents you pick on the card, or, on the
+  default browser, **All agents**, which starts as the site already has it.
+  If you closed the window, **Done** still
+  works when you signed in before closing it; otherwise press **Cancel**,
+  which lets nobody new use the site. Agents that could use it already
+  still can; to stop them, use **Remove access**. If Agent Interface Core can't confirm the
+  sign-in yet, the card stays and says why.
+- **SITES**: each site by its exact address, with the agents that may use it.
+  Add an agent from its menu. **All agents** lets every agent on that machine,
+  including ones added later, act as you on that site; it's off unless you
+  turn it on. **Remove access** stops every agent from using the site but
+  never signs the browser out of it. While you sign in, the sites can't be
+  changed and no other site can be added. **Add a site** takes an address, opens
+  Chrome there for you to sign in, and adds its site when you press **Done**.
+  If another window changed a site's agents after its card was drawn, the
+  change is not made and the card waits until it shows the sites as they are
+  now.
+- **WAITING**: the agents waiting to hold the browser, in the order they
+  asked. An agent holding it that stays idle (10 minutes by default) lets it
+  go to the next one, and the card says when. **Take it back** ends the hold at once; the card says **Taking it
+  back…** until no agent holds it. The card's head counts the agents waiting.
+
+Agents' requests also wait in [Waiting on You](#waiting-on-you), where
+**Done** lets only the agent that asked use the site; give it to more agents
+here.
+
 The agent's **GitHub** row starts with **Acts as** once the profile has a
 GitHub credential: **Default** follows the profile's choice, while **Bot** or
 **You** set this agent apart from it. Agent Interface Core enforces who may change it
@@ -1240,7 +1343,15 @@ responses** reads further back.
 
 **Waiting on You** holds the decisions your orchestrators put to you, oldest
 first, as one queue, under any machines asking to join the profile (see
-[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join)).
+[Approve a machine that asks to join](#approve-a-machine-that-asks-to-join))
+and any agents asking you to sign in to a site in their machine's signed-in
+browser; a request from another machine names it, as its Chrome window
+opens there. **Sign in** opens the site in that browser's Chrome window and
+**Decline** refuses it; once you have signed in, **Done** lets the agent that
+asked use the site, and **Cancel** lets nobody new use it (agents that
+could already still can). A refused answer stays on its
+card with the reason. To let more agents use the site, see
+[The machine's signed-in browser](#the-machines-signed-in-browser).
 Each card says who asks and what it is about, the question and a short
 outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.

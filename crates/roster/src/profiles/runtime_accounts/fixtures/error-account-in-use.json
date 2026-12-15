@@ -1,0 +1,14 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "Move pinned agents before removal.",
+    "reason": "account_in_use",
+    "registration_ids": [
+      "r2"
+    ],
+    "references": [
+      "pin"
+    ],
+    "current_revision": 42
+  }
+}

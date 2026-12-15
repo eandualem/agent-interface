@@ -23,6 +23,7 @@ pub mod join_requests;
 pub mod peers;
 pub mod presence;
 pub mod runs;
+pub mod runtime_accounts;
 pub mod runtime_catalog;
 pub mod runtime_context;
 pub mod secrets;
@@ -31,6 +32,7 @@ pub mod setup;
 pub mod sharing;
 pub(crate) mod stream;
 pub mod terminal;
+pub mod workspace;
 
 pub use stream::Change;
 
@@ -86,10 +88,10 @@ pub enum Error {
 }
 
 /// The lowest Agent Interface Core version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.5.0. Agent Interface Core
+/// `version` the service reports from `GET /health`: 0.5.1. Agent Interface Core
 /// and Agent Interface release with matching versions, and each app works
 /// with the Agent Interface Core of its own release or newer.
-pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 0);
+pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 1);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -447,7 +449,7 @@ impl Connection {
     /// [`Connection::start_sign_in`]. A refusal keeps its status. Runs on an I/O
     /// worker.
     pub fn sign_in_session(&self, runtime: &str) -> Result<String, Error> {
-        self.start_sign_in(runtime)
+        self.start_sign_in(runtime, false, false)
             .map(|started| started.session)
             .map_err(accounts::Failure::error)
     }
@@ -457,7 +459,7 @@ impl Connection {
     /// account works. Runs on an I/O worker.
     pub fn account_status(&self, runtime: &str) -> Result<runtime_catalog::Authentication, Error> {
         use runtime_catalog::Authentication;
-        self.stored_login(runtime)
+        self.stored_login(runtime, false)
             .map(|stored| match stored.storage {
                 accounts::Storage::Present => Authentication::Authenticated,
                 accounts::Storage::Missing => Authentication::NotAuthenticated,
@@ -789,7 +791,7 @@ impl Connection {
         check_response(response, limit)
     }
 
-    fn write_within(
+    pub(crate) fn write_within(
         &self,
         method: &'static str,
         path: &str,

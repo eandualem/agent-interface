@@ -15,11 +15,11 @@
 //! acknowledged at once. Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded on the client's own
 //! thread into one slot that the newest frame replaces, so nothing queues.
-//! To the page, the client sends six methods only: `Page.startScreencast`,
-//! `Page.screencastFrameAck` and `Page.stopScreencast`, and for what the
-//! person does in the view, `Input.dispatchMouseEvent`,
-//! `Input.dispatchKeyEvent` and `Input.insertText`. No script or emulation
-//! reaches the page. Input goes on the same connection, so it never waits
+//! To the page, the client sends seven methods only: `Page.startScreencast`,
+//! `Page.screencastFrameAck`, `Page.stopScreencast` and, for a hidden page,
+//! `Page.captureScreenshot`, and for what the person does in the view,
+//! `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and
+//! `Input.insertText`. No script or emulation reaches the page. Input goes on the same connection, so it never waits
 //! behind the agent's commands. At most one mouse move and one wheel turn
 //! wait for Chrome's answer: newer ones join the one waiting, also when moves
 //! and turns interleave, so a fast trackpad never builds a backlog. Otherwise
@@ -27,6 +27,18 @@
 //! navigations Chrome sends no frame of the new page until it changes again,
 //! so when the address changes the client restarts the screencast once, which
 //! sends the page as it is. Dropping the [`Stream`] stops the screencast.
+//!
+//! Over a browser endpoint the view can ask for frames no larger than it
+//! draws them ([`Stream::limit`]): the screencast restarts with that
+//! `maxWidth` and `maxHeight`, and Chrome scales frames down before it
+//! encodes them. A page named strictly is never swapped for another: once
+//! the browser no longer lists it the stream says it closed and stops.
+//! Chrome sends no frames of a page in the background, behind the page its
+//! agent uses, and says so with `Page.screencastVisibilityChanged`, when the
+//! screencast starts and whenever it changes. While the page is hidden the
+//! client shows a screenshot of it every `SHOT` instead, and the person's
+//! input is dropped until the view draws a screencast frame again
+//! ([`Stream::still`]).
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -85,6 +97,10 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a mouse move or wheel turn waits for Chrome's answer before the
 /// next is sent anyway.
 const ANSWER: Duration = Duration::from_secs(1);
+/// How often a hidden page's screenshot is taken.
+const SHOT: Duration = Duration::from_secs(1);
+/// How long a screenshot is awaited before the page is connected to anew.
+const SHOT_WAIT: Duration = Duration::from_secs(5);
 
 /// The modifier keys held, as bits of the page's `modifiers`.
 pub const ALT: u8 = 1;
@@ -322,13 +338,16 @@ pub enum State {
     /// The page could not be reached or closed the connection; the client
     /// tries again.
     Unreachable,
+    /// The page watched strictly is no longer in its browser; the client
+    /// stopped.
+    Closed,
 }
 
 /// One decoded frame, ready to draw.
 #[derive(Clone)]
 pub struct Frame {
-    /// What acknowledges it.
-    id: i64,
+    /// What acknowledges it; none for a screenshot.
+    id: Option<i64>,
     pub image: Arc<RenderImage>,
     /// The page's size in CSS pixels, which the frame shows.
     pub width: f32,
@@ -354,6 +373,15 @@ struct Latest {
     input: VecDeque<Input>,
     /// When the view last gave input.
     input_at: Option<Instant>,
+    /// The largest frame the view asks for, in pixels; none for the page's
+    /// own size.
+    limit: Option<(u32, u32)>,
+    /// Set once the page is hidden, while screenshots stand in for frames,
+    /// until the view takes a screencast frame again.
+    still: bool,
+    /// Set while Chrome says the page is hidden: a frame that still comes
+    /// is acknowledged and dropped.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -368,7 +396,10 @@ struct Shared {
 
 /// Every message the client sends.
 enum Outgoing {
-    Start,
+    /// Start the screencast, with frames no larger than the limit.
+    Start(Option<(u32, u32)>),
+    /// Take a screenshot of the page.
+    Shot,
     /// A frame drawn or replaced.
     Ack(i64),
     Stop,
@@ -394,9 +425,18 @@ impl Outgoing {
         let (method, params) = match self {
             Self::Listing(_) => unreachable!("answered above"),
             Self::Input(input) => input.message(),
-            Self::Start => (
-                "Page.startScreencast",
-                serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1}),
+            Self::Start(limit) => {
+                let mut params =
+                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1});
+                if let Some((width, height)) = limit {
+                    params["maxWidth"] = (*width).into();
+                    params["maxHeight"] = (*height).into();
+                }
+                ("Page.startScreencast", params)
+            }
+            Self::Shot => (
+                "Page.captureScreenshot",
+                serde_json::json!({"format": "jpeg", "quality": QUALITY}),
             ),
             Self::Ack(frame) => (
                 "Page.screencastFrameAck",
@@ -437,15 +477,23 @@ impl Stream {
     /// `endpoint` it gives the owner, `ws://127.0.0.1:<port>/devtools/browser/<token>`:
     /// its page `target`, else its first page when there is none or the
     /// browser no longer lists it, found again before each connection.
-    /// Core's endpoint serves no `/json/*` listing and no page endpoint,
-    /// so the page is found and attached to over the browser's own
-    /// connection, and every message to it goes in that attachment's session.
+    /// With `strict`, only `target` is watched, and the stream closes once
+    /// the browser no longer lists it. Core's endpoint serves no `/json/*`
+    /// listing and no page endpoint, so the page is found and attached to
+    /// over the browser's own connection, and every message to it goes in
+    /// that attachment's session.
     pub fn open_endpoint(
         endpoint: String,
         target: Option<String>,
+        strict: bool,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
-        Self::open_on(Source::Endpoint { endpoint, target }, wake)
+        let source = Source::Endpoint {
+            endpoint,
+            target,
+            strict,
+        };
+        Self::open_on(source, wake)
     }
 
     /// Watch the page `source` leads to, found again before each connection.
@@ -477,16 +525,35 @@ impl Stream {
         let frame = latest.frame.take()?;
         let replaced = std::mem::take(&mut latest.replaced);
         latest.acks.extend(replaced);
-        latest.acks.push(frame.id);
+        latest.acks.extend(frame.id);
         latest.taken = true;
+        // A live frame drawn: the page shows, and takes input again.
+        latest.still &= frame.id.is_none();
         Some(frame)
     }
 
     /// Send the person's `input` to the page, after what came before it.
+    /// While the page is hidden nothing is sent but a release: the picture
+    /// may be a second old.
     pub fn send(&self, input: Input) {
         let mut latest = self.latest();
+        if latest.still && !matches!(input, Input::Released(_)) {
+            return;
+        }
         push(&mut latest.input, input);
         latest.input_at = Some(Instant::now());
+    }
+
+    /// Ask for frames no larger than `limit` in pixels, none for the page's
+    /// own size. The screencast restarts with it.
+    pub fn limit(&self, limit: Option<(u32, u32)>) {
+        self.latest().limit = limit;
+    }
+
+    /// Whether the page is hidden behind another, so the view shows a
+    /// screenshot and sends no input.
+    pub fn still(&self) -> bool {
+        self.latest().still
     }
 
     /// Whether the view has the keyboard, so the client looks for input
@@ -528,11 +595,21 @@ enum Source {
         target: Box<dyn Fn(u16) -> Option<String> + Send>,
     },
     /// The browser endpoint Agent Interface Core gives the owner, and the page to
-    /// watch when it names one.
+    /// watch when it names one, only that one when `strict`.
     Endpoint {
         endpoint: String,
         target: Option<String>,
+        strict: bool,
     },
+}
+
+/// What looking for the page found.
+enum Found {
+    Connected(Box<Connected>),
+    /// The page named strictly is not in its browser.
+    Gone,
+    /// The page or its browser could not be reached.
+    Unreachable,
 }
 
 /// How a connection reaches its page.
@@ -551,8 +628,27 @@ struct Connected {
 }
 
 impl Source {
-    fn connect(&self) -> Option<Connected> {
+    fn connect(&self) -> Found {
         match self {
+            Self::Port { .. } => self.port().map_or(Found::Unreachable, |connected| {
+                Found::Connected(Box::new(connected))
+            }),
+            Self::Endpoint {
+                endpoint,
+                target,
+                strict,
+            } => endpoint::attach(endpoint, target.as_deref(), *strict),
+        }
+    }
+
+    /// Whether a page closing ends the stream.
+    fn strict(&self) -> bool {
+        matches!(self, Self::Endpoint { strict: true, .. })
+    }
+
+    fn port(&self) -> Option<Connected> {
+        match self {
+            Self::Endpoint { .. } => None,
             Self::Port { port, target } => {
                 // Asked again once connected: the Chrome could have gone, and
                 // another taken its port, between the first answer and the
@@ -569,29 +665,41 @@ impl Source {
                     target,
                 })
             }
-            Self::Endpoint { endpoint, target } => endpoint::attach(endpoint, target.as_deref()),
         }
     }
 }
 
 fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
     while !shared.stop.load(Ordering::Relaxed) {
-        if let Some(Connected {
-            mut socket,
-            over,
-            target,
-        }) = source.connect()
-        {
-            restart(shared);
-            wake();
-            let ended = watch(&mut socket, &over, &target, shared, wake);
-            let _ = socket.close(None);
-            let _ = socket.flush();
-            // The page is there: connect again at once, and the view keeps
-            // its picture unless that fails.
-            if ended == Ended::RestartRefused {
-                continue;
+        match source.connect() {
+            Found::Connected(connected) => {
+                let Connected {
+                    mut socket,
+                    over,
+                    target,
+                } = *connected;
+                restart(shared);
+                wake();
+                let ended = watch(&mut socket, &over, &target, shared, wake);
+                let _ = socket.close(None);
+                let _ = socket.flush();
+                // The page is there, or a page named strictly may have
+                // closed: look again at once, and the view keeps its picture
+                // unless that fails.
+                if ended == Ended::RestartRefused || ended == Ended::Detached && source.strict() {
+                    continue;
+                }
             }
+            Found::Gone => {
+                let mut latest = lock(shared);
+                latest.frame = None;
+                latest.still = false;
+                reset(&mut latest, State::Closed);
+                drop(latest);
+                wake();
+                return;
+            }
+            Found::Unreachable => {}
         }
         if shared.stop.load(Ordering::Relaxed) {
             return;
@@ -608,11 +716,35 @@ fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
 
 /// Start a new connection: a frame from the previous one is neither drawn
 /// nor acknowledged on it, and input given before it is not sent, except a
-/// mouse release.
+/// mouse release. A hidden page stays view-only until a live frame is drawn;
+/// whether it is hidden still is the new connection's to say.
 fn restart(shared: &Shared) {
     let mut latest = lock(shared);
     latest.frame = None;
+    latest.hidden = false;
     reset(&mut latest, State::Connecting);
+}
+
+/// The page went into the background: from now on its picture may be old,
+/// so the person's input, but a release, is dropped, and a frame not drawn
+/// yet is not drawn: only one sent once the page shows again ends this.
+fn hide(latest: &mut Latest) {
+    latest.still = true;
+    latest.hidden = true;
+    latest
+        .input
+        .retain(|input| matches!(input, Input::Released(_)));
+    if let Some(frame) = latest.frame.take_if(|frame| frame.id.is_some()) {
+        latest.acks.extend(frame.id);
+    }
+}
+
+/// The screenshots asked for on one connection.
+#[derive(Default)]
+struct Shots {
+    /// The one not answered yet, and when it was asked for: an answer to
+    /// it, even a refusal, is never the screencast's.
+    awaited: Option<(u64, Instant)>,
 }
 
 /// Leave a connection in `state`: nothing it left is acknowledged, and
@@ -659,6 +791,8 @@ enum Ended {
     /// Chrome refused the client's own restart, as during a change of
     /// renderer.
     RestartRefused,
+    /// The page closed or the browser ended the attachment to it.
+    Detached,
     /// The view went, or the page refused or closed the connection.
     Lost,
 }
@@ -686,9 +820,13 @@ fn watch(
     // endpoint.
     let mut listing: Option<u64> = None;
     // A view that went while this connected asks for nothing.
-    if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start).is_none() {
+    let mut limit = lock(shared).limit;
+    if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit)).is_none() {
         return Ended::Lost;
     }
+    // While Chrome says the page is hidden, when its next screenshot is due.
+    let mut hidden: Option<Instant> = None;
+    let mut shots = Shots::default();
     let mut inputs = Inputs::default();
     let mut timeout = IDLE;
     let mut listed: Option<Instant> = None;
@@ -701,11 +839,40 @@ fn watch(
             send(socket, Outgoing::Stop);
             return Ended::Lost;
         }
-        if refresh.due(Instant::now()) {
-            if send(socket, Outgoing::Stop).is_none() || send(socket, Outgoing::Start).is_none() {
+        let (wanted, idle) = {
+            let latest = lock(shared);
+            (latest.limit, latest.frame.is_none())
+        };
+        let now = Instant::now();
+        if refresh.due(now) || wanted != limit {
+            limit = wanted;
+            if send(socket, Outgoing::Stop).is_none()
+                || send(socket, Outgoing::Start(limit)).is_none()
+            {
                 return Ended::Lost;
             }
             restarting = true;
+        }
+        // A page that does not answer its screenshot is connected to anew,
+        // so unanswered requests never pile up.
+        if shots
+            .awaited
+            .is_some_and(|(_, at)| now.duration_since(at) >= SHOT_WAIT)
+        {
+            return Ended::Lost;
+        }
+        // One screenshot at a time, and none while the view leaves a picture
+        // untaken: it is not painting.
+        if let Some(due) = &mut hidden
+            && now >= *due
+            && idle
+            && shots.awaited.is_none()
+        {
+            *due = now + SHOT;
+            match send(socket, Outgoing::Shot) {
+                Some(id) => shots.awaited = Some((id, now)),
+                None => return Ended::Lost,
+            }
         }
         if listed.is_none_or(|at| at.elapsed() >= PAGE) {
             listed = Some(Instant::now());
@@ -771,9 +938,19 @@ fn watch(
         }
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
-                endpoint::Routed::Page => match receive(&text, shared, &mut inputs) {
-                    Received::Changed => {
+                endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
+                    Received::Frame => {
                         restarting = false;
+                        wake();
+                    }
+                    Received::Shot => wake(),
+                    Received::Shown(true) => {
+                        hidden = None;
+                        lock(shared).hidden = false;
+                    }
+                    Received::Shown(false) => {
+                        hidden.get_or_insert_with(Instant::now);
+                        hide(&mut lock(shared));
                         wake();
                     }
                     Received::Nothing => {}
@@ -784,7 +961,7 @@ fn watch(
                     listing = None;
                     show_page(address, title, &mut refresh, shared, wake);
                 }
-                endpoint::Routed::Detached => return Ended::Lost,
+                endpoint::Routed::Detached => return Ended::Detached,
                 endpoint::Routed::Other => {}
             },
             Ok(Message::Close(_)) => return Ended::Lost,
@@ -942,23 +1119,48 @@ impl Inputs {
 /// What one message from Chrome did.
 #[derive(Debug, PartialEq, Eq)]
 enum Received {
-    /// It changed what the view shows.
-    Changed,
+    /// A screencast frame came.
+    Frame,
+    /// The screenshot asked for came, to show while the page is hidden.
+    Shot,
+    /// Chrome says whether the page shows or is hidden behind another.
+    Shown(bool),
     Nothing,
     /// Chrome refused the screencast, as for a page that has closed.
     Refused,
 }
 
 /// Take in one message from Chrome. A refused input request is logged once
-/// and leaves the screencast as it is.
-fn receive(text: &str, shared: &Shared, inputs: &mut Inputs) -> Received {
+/// and leaves the screencast as it is, as does a refused screenshot. The
+/// answer to the screenshot awaited is shown while Chrome still says the
+/// page is hidden.
+fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) -> Received {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return Received::Nothing;
     };
-    let input = message
-        .get("id")
-        .and_then(Value::as_u64)
-        .is_some_and(|id| inputs.answered(id));
+    let id = message.get("id").and_then(Value::as_u64);
+    if shots
+        .awaited
+        .take_if(|(awaited, _)| Some(*awaited) == id)
+        .is_some()
+    {
+        let taken = message["result"]["data"]
+            .as_str()
+            .and_then(|data| decode(None, data, &Value::Null));
+        let mut latest = lock(shared);
+        return match taken {
+            // A screenshot answered once the page shows would replace the
+            // live frame that follows.
+            Some(taken) if latest.hidden => {
+                if let Some(replaced) = latest.frame.replace(taken).and_then(|frame| frame.id) {
+                    latest.replaced.push(replaced);
+                }
+                Received::Shot
+            }
+            _ => Received::Nothing,
+        };
+    }
+    let input = id.is_some_and(|id| inputs.answered(id));
     if let Some(error) = message.get("error") {
         if !input {
             return Received::Refused;
@@ -968,37 +1170,49 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs) -> Received {
         }
         return Received::Nothing;
     }
-    if message.get("method").and_then(Value::as_str) != Some("Page.screencastFrame") {
-        return Received::Nothing;
-    }
     let params = &message["params"];
+    match message.get("method").and_then(Value::as_str) {
+        Some("Page.screencastFrame") => {}
+        Some("Page.screencastVisibilityChanged") => {
+            return params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .map_or(Received::Nothing, Received::Shown);
+        }
+        _ => return Received::Nothing,
+    }
     let Some(id) = params.get("sessionId").and_then(Value::as_i64) else {
         return Received::Nothing;
     };
     let frame = params
         .get("data")
         .and_then(Value::as_str)
-        .and_then(|data| decode(id, data, &params["metadata"]));
+        .and_then(|data| decode(Some(id), data, &params["metadata"]));
     let mut latest = lock(shared);
     latest.state = State::Live;
+    if latest.hidden {
+        // Sent before Chrome hid the page: it may be the last one to show.
+        latest.acks.push(id);
+        return Received::Nothing;
+    }
     match frame {
         // A newer frame replaces one that was never drawn. Its
         // acknowledgement waits for the view to take a frame, so Chrome
         // pauses while the view is not painting.
         Some(frame) => {
-            if let Some(replaced) = latest.frame.replace(frame) {
-                latest.replaced.push(replaced.id);
+            if let Some(replaced) = latest.frame.replace(frame).and_then(|frame| frame.id) {
+                latest.replaced.push(replaced);
             }
         }
         // A frame that cannot be drawn is acknowledged at once.
         None => latest.acks.push(id),
     }
-    Received::Changed
+    Received::Frame
 }
 
 /// A frame's JPEG, decoded into the BGRA pixels the renderer draws, with
-/// the page's CSS size from its `metadata`.
-fn decode(id: i64, data: &str, metadata: &Value) -> Option<Frame> {
+/// the page's CSS size from its `metadata`, else its own size.
+fn decode(id: Option<i64>, data: &str, metadata: &Value) -> Option<Frame> {
     let jpeg = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
@@ -1330,6 +1544,69 @@ mod tests {
             several(&requests),
             ["version", "connect", "version", "version"]
         );
+    }
+
+    #[test]
+    fn a_hidden_page_takes_no_input_until_a_live_frame_is_drawn() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let mut inputs = Inputs::default();
+        let shown = |visible: bool| {
+            serde_json::json!({
+                "method": "Page.screencastVisibilityChanged",
+                "params": {"visible": visible},
+            })
+            .to_string()
+        };
+        assert_eq!(
+            receive(
+                &shown(false),
+                &stream.shared,
+                &mut inputs,
+                &mut Shots::default()
+            ),
+            Received::Shown(false)
+        );
+        // A live frame not drawn yet is not drawn once the page is hidden,
+        // nor one that comes after.
+        lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
+        hide(&mut lock(&stream.shared));
+        assert!(stream.take_frame().is_none());
+        let late = frame(8, &jpeg());
+        receive(&late, &stream.shared, &mut inputs, &mut Shots::default());
+        assert!(stream.take_frame().is_none());
+        stream.send(Input::Text("x".into()));
+        assert!(stream.still() && lock(&stream.shared).input.is_empty());
+        // Reconnecting, or a screenshot drawn, leaves it view-only.
+        restart(&stream.shared);
+        lock(&stream.shared).frame = decode(None, &jpeg(), &Value::Null);
+        assert!(stream.take_frame().is_some() && stream.still());
+        assert_eq!(
+            receive(
+                &shown(true),
+                &stream.shared,
+                &mut inputs,
+                &mut Shots::default()
+            ),
+            Received::Shown(true)
+        );
+        lock(&stream.shared).hidden = false;
+        lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
+        assert!(stream.take_frame().is_some() && !stream.still());
+        stream.send(Input::Text("x".into()));
+        assert_eq!(lock(&stream.shared).input.len(), 1);
+        // A new connection's live frame is drawn, though the last one's page
+        // was hidden when it ended.
+        hide(&mut lock(&stream.shared));
+        restart(&stream.shared);
+        receive(
+            &frame(9, &jpeg()),
+            &stream.shared,
+            &mut inputs,
+            &mut Shots::default(),
+        );
+        assert!(stream.take_frame().is_some() && !stream.still());
     }
 
     #[test]

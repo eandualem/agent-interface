@@ -1,0 +1,1061 @@
+//! Agent Interface Core's runtime accounts: the subscription logins each CLI
+//! keeps on a machine, which agent uses which, and what is left on each.
+//!
+//! One machine is read at a time with `GET /api/runtime-accounts?machine={id}`.
+//! The owner changes it with the routes under that prefix: renaming an
+//! account (`PATCH /{id}`), making it the default (`POST /{id}/make-default`),
+//! checking it (`POST /{id}/check`), pinning an agent to one
+//! (`PUT /bindings/{registration_id}`), removing it (`DELETE /{id}`), what
+//! happens when it runs low (`PUT /{id}/low-policy`), signing in
+//! (`/sign-ins`), keeping a login made in an agent's terminal (`/captures`)
+//! and an agent's part in a move to another account (`/transitions`).
+//!
+//! Every change but a sign-in names the `config_revision` it was drawn up
+//! against, and Core refuses it once that has moved on. The stream says only
+//! that a machine's accounts changed (`account.changed`); the snapshot is read
+//! again for what changed. Every route is the owner's alone.
+use super::{Connection, Error, parse, successful};
+use crate::{RESPONSE_LIMIT, transport::local, views::encode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A machine's accounts, agents and moves between accounts.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Snapshot {
+    /// The machine, by ID.
+    pub machine: String,
+    /// Its name for people.
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    /// Moves on with every change on the machine that shows.
+    pub revision: u64,
+    /// Moves on with every change of the owner's choices, which each change
+    /// names as its `expected_revision`.
+    pub config_revision: u64,
+    /// Each CLI's accounts; required, since a missing list would read as
+    /// accounts removed.
+    pub runtimes: Vec<Pool>,
+    /// Which account each agent uses now and next.
+    #[serde(default)]
+    pub agents: Vec<Binding>,
+    /// Logins made in an agent's terminal that can be kept.
+    #[serde(default)]
+    pub captures: Vec<Capture>,
+    /// Moves to another account that are under way or need the owner.
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+    /// How many things need the owner, for the status bar's dot.
+    #[serde(default)]
+    pub attention_count: u32,
+}
+
+impl Snapshot {
+    /// The account `id`, of any CLI.
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.runtimes
+            .iter()
+            .flat_map(|pool| &pool.items)
+            .find(|account| account.id == id)
+    }
+
+    /// Whether an account of `runtime` already kept can be signed in to
+    /// again from the app.
+    pub fn renewable(&self, runtime: &str) -> bool {
+        self.runtimes.iter().any(|pool| {
+            pool.runtime == runtime && pool.capabilities.sign_in && pool.capabilities.renew
+        })
+    }
+}
+
+/// One CLI's accounts on the machine.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Pool {
+    /// The CLI, such as `claude` or `codex`.
+    pub runtime: String,
+    /// The account its agents follow unless pinned.
+    #[serde(default)]
+    pub default_account_id: Option<String>,
+    /// The account new followers start on now: another while it covers for
+    /// the default.
+    #[serde(default)]
+    pub effective_default_account_id: Option<String>,
+    /// What Core can do for this CLI.
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    /// Its accounts; required, like `runtimes`.
+    pub items: Vec<Account>,
+}
+
+/// What Core can do for a CLI's accounts; a missing one cannot be done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Capabilities {
+    /// Its agents can run on an account Core keeps.
+    pub managed: bool,
+    /// The launch modes proven to keep one login per account.
+    pub managed_modes: Vec<String>,
+    /// An account can be signed in to from the app.
+    pub sign_in: bool,
+    /// An account already kept can be signed in to again.
+    pub renew: bool,
+    /// An agent can be pinned to an account.
+    pub pin: bool,
+    /// What is left can be read.
+    pub quota: bool,
+    /// A login made in an agent's terminal can be kept.
+    pub capture: bool,
+    /// Agents can be restarted on another account when one runs low.
+    pub auto_restart: bool,
+    /// Why some of these can't be done, such as `runtime_unsupported`.
+    pub reason: Option<String>,
+}
+
+/// An account Core keeps for a CLI.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Account {
+    /// Its ID.
+    pub id: String,
+    /// Its CLI.
+    pub runtime: String,
+    /// The owner's name for it, which only the owner sees.
+    pub label: String,
+    /// Who it is signed in as, masked, once Core has verified it.
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// Whether its CLI's agents follow it.
+    #[serde(default)]
+    pub is_default: bool,
+    /// The accounts it stands in for while they are low.
+    #[serde(default)]
+    pub covering_for: Vec<String>,
+    /// What is left on it.
+    #[serde(default)]
+    pub quota: Quota,
+    /// Since when its use this week is counted, in RFC 3339.
+    #[serde(default)]
+    pub week_start: Option<String>,
+    /// How much of its use this week could be told apart by agent.
+    #[serde(default)]
+    pub usage_coverage: Coverage,
+    /// Each agent's share of its use this week.
+    #[serde(default)]
+    pub usage_by_agent: Vec<Share>,
+    /// What happens when it runs low.
+    #[serde(default)]
+    pub low_policy: LowPolicy,
+}
+
+/// Where an account stands with its provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaState {
+    /// Usable.
+    Healthy,
+    /// The provider has stopped work on it until a reset.
+    Limited,
+    /// Its login has ended.
+    SignedOut,
+    /// Not known, or a state this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// What is used of an account in each of its provider's windows, as
+/// percentages; each reading and reset is none when not known.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Quota {
+    /// Where it stands.
+    pub state: QuotaState,
+    /// How much of this week's allowance is used.
+    pub week_used_pct: Option<f64>,
+    /// When the week starts again, in RFC 3339.
+    pub week_resets_at: Option<String>,
+    /// How much of this session's allowance is used.
+    pub session_used_pct: Option<f64>,
+    /// When the session starts again, in RFC 3339.
+    pub session_resets_at: Option<String>,
+    /// When it was read, in RFC 3339.
+    pub observed_at: Option<String>,
+    /// Whether the reading is recent enough to act on.
+    pub fresh: bool,
+}
+
+impl Quota {
+    /// What is left this week, from 0 to 100, when known.
+    pub fn week_left(&self) -> Option<f64> {
+        left(self.week_used_pct)
+    }
+
+    /// What is left this session, from 0 to 100, when known.
+    pub fn session_left(&self) -> Option<f64> {
+        left(self.session_used_pct)
+    }
+}
+
+fn left(used: Option<f64>) -> Option<f64> {
+    used.filter(|used| used.is_finite())
+        .map(|used| 100.0 - used.clamp(0.0, 100.0))
+}
+
+/// How much of an account's use could be told apart by agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Coverage {
+    /// All of it.
+    Measured,
+    /// Some of it.
+    Partial,
+    /// None of it, or a coverage this version does not know.
+    #[default]
+    #[serde(other)]
+    Unavailable,
+}
+
+/// An agent's share of an account's use this week.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Share {
+    /// The agent's name.
+    pub agent: String,
+    /// The agent's registration.
+    pub registration_id: String,
+    /// The mode it ran in.
+    pub mode: String,
+    /// Its share, as a percentage; none when it can't be told.
+    #[serde(default)]
+    pub share_pct: Option<f64>,
+}
+
+/// What sets off a move when an account runs low.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// A fresh reading of 10% left or less.
+    #[serde(rename = "threshold_10pct")]
+    Threshold,
+    /// The provider stopping work on it.
+    OnLimit,
+    /// A trigger this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What happens when an account runs low: its followers restart on the
+/// target.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LowPolicy {
+    /// Whether it can be turned on.
+    pub available: bool,
+    /// Whether it is on.
+    pub enabled: bool,
+    /// What sets it off; none when nothing can.
+    pub trigger_mode: Option<Trigger>,
+    /// The percentage left that sets it off, for a threshold.
+    pub threshold_pct: Option<f64>,
+    /// The account followers move to.
+    pub target_account_id: Option<String>,
+    /// When it last moved them, in RFC 3339.
+    pub last_fired_at: Option<String>,
+    /// Why it can't be turned on, such as `no_alternative`.
+    pub reason: Option<String>,
+}
+
+/// How an agent's launch is bound to an account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingKind {
+    /// On an account Core keeps.
+    Managed,
+    /// On its machine's own login, outside Core's accounts.
+    Host,
+    /// Not running.
+    Stopped,
+    /// Not known, or a binding this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which account an agent uses now and will use next.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Binding {
+    /// The agent's name.
+    pub agent: String,
+    /// Its registration, which pins name.
+    pub registration_id: String,
+    /// Its CLI.
+    pub runtime: String,
+    /// The mode it runs in.
+    #[serde(default)]
+    pub mode: String,
+    /// The account it is pinned to; none when it follows the default.
+    #[serde(default)]
+    pub pinned_account_id: Option<String>,
+    /// The account its running launch is verified on.
+    #[serde(default)]
+    pub effective_account_id: Option<String>,
+    /// The account it will start on next.
+    #[serde(default)]
+    pub next_account_id: Option<String>,
+    /// Whether it moves to that account only when it restarts.
+    #[serde(default)]
+    pub pending_until_restart: bool,
+    /// How its launch is bound.
+    #[serde(default)]
+    pub binding: BindingKind,
+}
+
+/// A login made in an agent's terminal that the owner can keep as an
+/// account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Capture {
+    /// Its ID.
+    pub id: String,
+    /// Its CLI.
+    pub runtime: String,
+    /// The agent it was made in.
+    pub agent: String,
+    /// That agent's registration.
+    #[serde(default)]
+    pub registration_id: Option<String>,
+    /// When, in RFC 3339.
+    pub at: String,
+    /// Who it is signed in as, masked.
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// Until when it can be kept, in RFC 3339.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// Why agents are moving to another account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Their account is running low.
+    Low,
+    /// Their account's provider stopped work on it.
+    Blocked,
+    /// A reason this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where a move between accounts stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionState {
+    /// Its agents are saving their place.
+    Handoff,
+    /// Its agents are restarting on the target.
+    Restarting,
+    /// The target stands in for the source.
+    Covering,
+    /// Its agents are going back to the source.
+    Returning,
+    /// Some agents moved and some did not.
+    Partial,
+    /// None moved.
+    Failed,
+    /// The owner kept its agents where they were.
+    Kept,
+    /// Over.
+    Done,
+    /// A state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where one agent stands in a move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Told to save its place.
+    Notified,
+    /// Saving its place.
+    Saving,
+    /// Restarting on the target.
+    Restarting,
+    /// Running on the target.
+    Restarted,
+    /// Kept where it was.
+    Kept,
+    /// It could not be moved.
+    Failed,
+    /// A phase this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A move of an account's followers to another account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Transition {
+    /// Its ID.
+    pub id: String,
+    /// The CLI.
+    pub runtime: String,
+    /// The account they leave.
+    pub from_account_id: String,
+    /// The account they move to.
+    pub to_account_id: String,
+    /// When it started, in RFC 3339.
+    pub started_at: String,
+    /// When it last changed, in RFC 3339.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// Why.
+    pub reason: Reason,
+    /// Where it stands.
+    pub state: TransitionState,
+    /// The window that ran low: `week` or `session`.
+    #[serde(default)]
+    pub window: Option<String>,
+    /// When that window starts again, in RFC 3339.
+    #[serde(default)]
+    pub resets_at: Option<String>,
+    /// Each agent it moves.
+    #[serde(default)]
+    pub agents: Vec<Moved>,
+    /// How many are verified on the target.
+    #[serde(default)]
+    pub restarted_count: u32,
+}
+
+/// One agent in a move.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Moved {
+    /// The agent's name.
+    pub agent: String,
+    /// Its registration.
+    pub registration_id: String,
+    /// Where it stands.
+    pub phase: Phase,
+    /// Since when, in RFC 3339.
+    #[serde(default)]
+    pub at: Option<String>,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What the owner does next in a sign-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NextAction {
+    /// Open the page.
+    OpenUrl,
+    /// Enter the code shown on the page.
+    EnterOnSite,
+    /// Bring the code the page shows back into the app.
+    PasteIntoApp,
+    /// Nothing, or an action this version does not know.
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+/// Where a sign-in stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInState {
+    /// Waiting on the owner, as its next action says.
+    Waiting,
+    /// The code the owner gave is with the CLI.
+    CodeReceived,
+    /// The CLI is finishing.
+    SigningIn,
+    /// The account is kept.
+    SignedIn,
+    /// It failed; its error says why.
+    Failed,
+    /// It took too long.
+    Expired,
+    /// It was cancelled.
+    Cancelled,
+    /// A state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl SignInState {
+    /// Whether it is over.
+    pub fn ended(self) -> bool {
+        matches!(
+            self,
+            Self::SignedIn | Self::Failed | Self::Expired | Self::Cancelled
+        )
+    }
+}
+
+/// Why a sign-in failed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SignInError {
+    /// Its code, such as `callback_unavailable`.
+    pub code: String,
+    /// Its message, written for the person.
+    pub message: String,
+}
+
+/// A sign-in to an account, new or again.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SignIn {
+    /// Its ID.
+    pub id: String,
+    /// The CLI.
+    pub runtime: String,
+    /// The account it signs in to again, or the one it made once signed in.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// Where it stands.
+    pub state: SignInState,
+    /// What the owner does next.
+    #[serde(default)]
+    pub next_action: NextAction,
+    /// The provider's page, while the owner needs it.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The code to enter there, for [`NextAction::EnterOnSite`].
+    #[serde(default)]
+    pub user_code: Option<String>,
+    /// Until when it can be finished, in RFC 3339.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<SignInError>,
+}
+
+/// A sign-in under way, as the machine's list names it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Active {
+    /// Its ID.
+    pub id: String,
+    /// The CLI.
+    pub runtime: String,
+    /// Where it stands.
+    pub state: SignInState,
+}
+
+/// What a sign-in is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Start {
+    /// A new account of `runtime`, named `label`.
+    New {
+        /// The CLI.
+        runtime: String,
+        /// The owner's name for it.
+        label: String,
+    },
+    /// The account `account_id` again.
+    Renew {
+        /// The CLI.
+        runtime: String,
+        /// The account.
+        account_id: String,
+    },
+}
+
+/// The binding a restart onto another account was drawn up against. Core
+/// restarts the agent only while it still holds, and otherwise refuses
+/// with `409 stale_selection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Selection {
+    /// The agent's registration.
+    #[serde(rename = "expected_registration_id")]
+    pub registration_id: String,
+    /// Its CLI.
+    #[serde(rename = "expected_runtime")]
+    pub runtime: String,
+    /// Its launch mode.
+    #[serde(rename = "expected_mode")]
+    pub mode: String,
+    /// The account it starts on next.
+    #[serde(rename = "expected_next_account_id")]
+    pub next_account_id: String,
+}
+
+/// How many of an agent's latest restarts are read to find one. Each
+/// carries its message and evidence, so a long page could pass the
+/// response limit and never be read; one pushed out by later restarts is
+/// taken as ended.
+const RESTARTS_READ: u8 = 10;
+
+/// Where a restart stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartStatus {
+    /// Under way.
+    Pending,
+    /// Carried out.
+    Completed,
+    /// Ended without being carried out.
+    Failed,
+}
+
+/// A restart as an agent's restart history shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Restarted {
+    /// Where it stands.
+    pub status: RestartStatus,
+    /// How it ended.
+    #[serde(default)]
+    pub result: RestartResult,
+}
+
+/// How a restart ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct RestartResult {
+    /// Why it failed, written for the person.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The revisions a change moved the machine's accounts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Written {
+    /// The snapshot's revision.
+    pub revision: u64,
+    /// The owner's choices' revision.
+    pub config_revision: u64,
+}
+
+/// A refusal of a change to the accounts, written for the person.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    /// Its code, such as `conflict`.
+    #[serde(default)]
+    pub code: String,
+    /// Why, such as `account_in_use` or `stale_revision`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Its message.
+    pub message: String,
+    /// The agents that still use the account, by registration.
+    #[serde(default)]
+    pub registration_ids: Vec<String>,
+    /// How they use it, such as `pin`.
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// The owner's choices' revision now.
+    #[serde(default)]
+    pub current_revision: Option<u64>,
+}
+
+/// A change Core did not make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Core refused it and said why.
+    Refused(Box<Refusal>),
+    /// The connection failed, or Core gave no reason.
+    Connection(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Connection(error)
+    }
+}
+
+/// What an `account.changed` event says changed on a machine; the snapshot
+/// read again says how.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Changed {
+    /// The machine, by ID.
+    pub machine: String,
+    /// The CLI.
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// The snapshot's revision with the change.
+    pub revision: u64,
+    /// What changed, such as `restarted`.
+    pub kind: String,
+    /// The move, for a move's change.
+    #[serde(default)]
+    pub transition_id: Option<String>,
+    /// The sign-in, for a sign-in's change.
+    #[serde(default)]
+    pub sign_in_id: Option<String>,
+    /// The account its agents moved to, once they have.
+    #[serde(default)]
+    pub target_account_id: Option<String>,
+    /// How many agents are verified on it.
+    #[serde(default)]
+    pub restarted_count: Option<u32>,
+}
+
+impl Connection {
+    /// Read the machine `machine`'s accounts, those of `runtime` only when
+    /// given. A refusal keeps Core's reason; a snapshot of another schema is
+    /// `Unsupported`, and of another machine `Invalid`. Runs on an I/O
+    /// worker.
+    pub fn runtime_accounts(
+        &self,
+        machine: &str,
+        runtime: Option<&str>,
+    ) -> Result<Snapshot, Failure> {
+        let mut path = accounts_path(machine, "")?;
+        if let Some(runtime) = runtime {
+            path = format!("{path}&runtime={}", encode(runtime));
+        }
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        let snapshot: Snapshot = parse(&response.body)?;
+        // Another machine's accounts are never shown, or changed, as these.
+        if snapshot.machine != machine {
+            return Err(Error::Invalid.into());
+        }
+        Ok(snapshot)
+    }
+
+    /// Rename the account `id` to `label`. Runs on an I/O worker.
+    pub fn rename_account(
+        &self,
+        machine: &str,
+        id: &str,
+        label: &str,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<Written, Failure> {
+        let body = serde_json::json!({ "label": label, "expected_revision": expected });
+        let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
+        self.account_write("PATCH", &path, Some(body), Some(request_id))
+    }
+
+    /// Make the account `id` its CLI's default, for followers' next starts.
+    /// Runs on an I/O worker.
+    pub fn make_default_account(
+        &self,
+        machine: &str,
+        id: &str,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<Written, Failure> {
+        let body = serde_json::json!({ "expected_revision": expected });
+        let path = accounts_path(machine, &format!("/{}/make-default", segment(id)?))?;
+        self.account_write("POST", &path, Some(body), Some(request_id))
+    }
+
+    /// Check the account `id` with its provider now. Runs on an I/O worker.
+    pub fn check_account(&self, machine: &str, id: &str) -> Result<Account, Failure> {
+        let path = accounts_path(machine, &format!("/{}/check", segment(id)?))?;
+        self.account_write("POST", &path, Some(serde_json::json!({})), None)
+    }
+
+    /// Pin the agent registered as `registration_id` to the account
+    /// `account`, or let it follow the default when none; it moves when it
+    /// next starts. Runs on an I/O worker.
+    pub fn pin_account(
+        &self,
+        machine: &str,
+        registration_id: &str,
+        runtime: &str,
+        account: Option<&str>,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<Written, Failure> {
+        let body = serde_json::json!({
+            "runtime": runtime,
+            "pinned_account_id": account,
+            "expected_revision": expected,
+        });
+        let path = accounts_path(machine, &format!("/bindings/{}", segment(registration_id)?))?;
+        self.account_write("PUT", &path, Some(body), Some(request_id))
+    }
+
+    /// Remove the account `id` and its login. Core refuses while anything
+    /// still uses it. Runs on an I/O worker.
+    pub fn remove_account(
+        &self,
+        machine: &str,
+        id: &str,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<(), Failure> {
+        let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
+        let path = format!("{path}&expected_revision={expected}");
+        self.account_delete(&path, Some(request_id))
+    }
+
+    /// Turn on restarting the account `id`'s followers on `target` when it
+    /// runs low, or turn it off. Runs on an I/O worker.
+    pub fn set_low_policy(
+        &self,
+        machine: &str,
+        id: &str,
+        enabled: bool,
+        target: Option<&str>,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<Written, Failure> {
+        let mut body = serde_json::json!({ "enabled": enabled, "expected_revision": expected });
+        if let Some(target) = target.filter(|_| enabled) {
+            body["target_account_id"] = target.into();
+        }
+        let path = accounts_path(machine, &format!("/{}/low-policy", segment(id)?))?;
+        self.account_write("PUT", &path, Some(body), Some(request_id))
+    }
+
+    /// Begin signing in, as `start` says. Never retried with a request ID:
+    /// a sign-in is private to the dialog that began it. Runs on an I/O
+    /// worker.
+    pub fn start_account_sign_in(&self, machine: &str, start: &Start) -> Result<SignIn, Failure> {
+        let body = serde_json::to_value(start).map_err(|_| Error::Invalid)?;
+        let path = accounts_path(machine, "/sign-ins")?;
+        self.account_write("POST", &path, Some(body), None)
+    }
+
+    /// The sign-ins under way on the machine, to pick one up again after
+    /// its dialog lost track of it. Runs on an I/O worker.
+    pub fn account_sign_ins(&self, machine: &str) -> Result<Vec<Active>, Failure> {
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<Active>,
+        }
+        let path = accounts_path(machine, "/sign-ins")?;
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode::<Page>(&response.body).map(|page| page.items)
+    }
+
+    /// Read the sign-in `id`. Runs on an I/O worker.
+    pub fn account_sign_in(&self, machine: &str, id: &str) -> Result<SignIn, Failure> {
+        let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode(&response.body)
+    }
+
+    /// Give the sign-in `id` the code its provider's page showed the owner,
+    /// once the owner confirmed it. Runs on an I/O worker.
+    pub fn send_sign_in_code(
+        &self,
+        machine: &str,
+        id: &str,
+        code: &str,
+    ) -> Result<SignIn, Failure> {
+        let path = accounts_path(machine, &format!("/sign-ins/{}/code", segment(id)?))?;
+        self.account_write(
+            "POST",
+            &path,
+            Some(serde_json::json!({ "code": code })),
+            None,
+        )
+    }
+
+    /// Cancel the sign-in `id`; no part of a new login is kept. Runs on an
+    /// I/O worker.
+    pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
+        let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
+        self.account_delete(&path, None)
+    }
+
+    /// Keep the login `id` made in an agent's terminal as an account named
+    /// `label`; returns the account and the revisions it moved to. Runs on
+    /// an I/O worker.
+    pub fn keep_capture(
+        &self,
+        machine: &str,
+        id: &str,
+        label: &str,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<(String, Written), Failure> {
+        #[derive(Deserialize)]
+        struct Kept {
+            account_id: String,
+            #[serde(flatten)]
+            written: Written,
+        }
+        let body = serde_json::json!({ "label": label, "expected_revision": expected });
+        let path = accounts_path(machine, &format!("/captures/{}/keep", segment(id)?))?;
+        self.account_write::<Kept>("POST", &path, Some(body), Some(request_id))
+            .map(|kept| (kept.account_id, kept.written))
+    }
+
+    /// Dismiss the login `id` made in an agent's terminal. Runs on an I/O
+    /// worker.
+    pub fn dismiss_capture(
+        &self,
+        machine: &str,
+        id: &str,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<(), Failure> {
+        let path = accounts_path(machine, &format!("/captures/{}", segment(id)?))?;
+        let path = format!("{path}&expected_revision={expected}");
+        self.account_delete(&path, Some(request_id))
+    }
+
+    /// Restart `agent` fresh on its next account, as `selection` shows it,
+    /// and return the restart's ID. Only for a CLI whose agents run on
+    /// Core's accounts in the agent's mode: a Core without managed accounts
+    /// refuses the selection. Runs on an I/O worker.
+    pub fn restart_on_account(&self, agent: &str, selection: &Selection) -> Result<i64, Failure> {
+        #[derive(Deserialize)]
+        struct Asked {
+            id: i64,
+        }
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let mut body = serde_json::to_value(selection).map_err(|_| Error::Invalid)?;
+        // A CLI session can't move to another account: never resumed.
+        body["resume"] = false.into();
+        body["start"] = true.into();
+        let path = format!("/api/agents/{agent}/restart");
+        self.account_write::<Asked>("POST", &path, Some(body), None)
+            .map(|asked| asked.id)
+    }
+
+    /// Where `agent`'s restart `id` stands, read from its latest restarts;
+    /// `None` once it is no longer among them. Runs on an I/O worker.
+    pub fn agent_restart(&self, agent: &str, id: i64) -> Result<Option<Restarted>, Failure> {
+        #[derive(Deserialize)]
+        struct Item {
+            id: i64,
+            #[serde(flatten)]
+            restarted: Restarted,
+        }
+        if !crate::valid_agent(agent) {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!("/api/agents/{agent}/restarts?limit={RESTARTS_READ}");
+        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        let items: Vec<Item> = decode(&response.body)?;
+        Ok(items
+            .into_iter()
+            .find(|item| item.id == id)
+            .map(|item| item.restarted))
+    }
+
+    /// In the move `id`, keep the agent registered as `registration_id`
+    /// where it is (`restart_now` false), or restart it on the target
+    /// without waiting for it to save its place. Runs on an I/O worker.
+    pub fn answer_transition(
+        &self,
+        machine: &str,
+        id: &str,
+        registration_id: &str,
+        restart_now: bool,
+        expected: u64,
+        request_id: &str,
+    ) -> Result<Written, Failure> {
+        let action = if restart_now { "restart-now" } else { "keep" };
+        let body = serde_json::json!({
+            "registration_id": registration_id,
+            "expected_revision": expected,
+        });
+        let path = accounts_path(machine, &format!("/transitions/{}/{action}", segment(id)?))?;
+        self.account_write("POST", &path, Some(body), Some(request_id))
+    }
+
+    /// Follow `account.changed` on the push stream until `cancel` is
+    /// stopped, calling `changed` with each change, or with `None` when
+    /// changes may have been missed (a stream opened again, or a resync), so
+    /// the snapshot is read again. A service without the stream is
+    /// `Unsupported`. Blocks its caller, an I/O worker of its own.
+    pub fn watch_accounts_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Option<Changed>),
+    ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=account.changed,resync",
+            cancel,
+            &mut |kind, data| match kind {
+                b"hello" | b"resync" => changed(None),
+                b"account.changed" => changed(serde_json::from_slice(data).ok()),
+                _ => {}
+            },
+        )
+    }
+
+    fn account_write<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        request_id: Option<&str>,
+    ) -> Result<T, Failure> {
+        let response = self.account_send(method, path, body, request_id)?;
+        decode(&response.body)
+    }
+
+    /// A DELETE, done only on Core's 204: any other success leaves the
+    /// outcome unknown.
+    fn account_delete(&self, path: &str, request_id: Option<&str>) -> Result<(), Failure> {
+        match self.account_send("DELETE", path, None, request_id)? {
+            response if response.status == 204 => Ok(()),
+            _ => Err(Error::Invalid.into()),
+        }
+    }
+
+    fn account_send(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        request_id: Option<&str>,
+    ) -> Result<local::Response, Failure> {
+        let body = body
+            .map(|body| serde_json::to_vec(&body))
+            .transpose()
+            .map_err(|_| Error::Invalid)?;
+        let response = self.write(method, path, body, request_id)?;
+        refusal(&response)?;
+        Ok(response)
+    }
+}
+
+/// `/api/runtime-accounts{rest}` on the machine `machine`.
+fn accounts_path(machine: &str, rest: &str) -> Result<String, Error> {
+    if machine.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(format!(
+        "/api/runtime-accounts{rest}?machine={}",
+        encode(machine)
+    ))
+}
+
+/// An ID as one path segment.
+fn segment(id: &str) -> Result<String, Error> {
+    if id.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(encode(id))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(body).map_err(|_| Failure::Connection(Error::Invalid))
+}
+
+/// Core's refusal with its reason, or the status when it gave none. A
+/// server failure other than 503 (unsupported or unreachable, which Core
+/// explains) is only its status, whatever its body: the change may have
+/// been made.
+fn refusal(response: &local::Response) -> Result<(), Failure> {
+    if (200..300).contains(&response.status) {
+        return Ok(());
+    }
+    if response.status >= 500 && response.status != 503 {
+        return Err(Error::Refused(response.status).into());
+    }
+    #[derive(Deserialize)]
+    struct Body {
+        detail: Refusal,
+    }
+    match serde_json::from_slice::<Body>(&response.body) {
+        Ok(body) if !body.detail.message.trim().is_empty() => {
+            Err(Failure::Refused(Box::new(body.detail)))
+        }
+        _ => Err(successful(response).unwrap_err().into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

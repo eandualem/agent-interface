@@ -93,7 +93,16 @@ impl Page {
             Self::Pro => "sparkles",
         }
     }
+
+    /// The page Settings last showed in this run, where it opens again.
+    fn last() -> Self {
+        Self::ALL[usize::from(LAST_PAGE.load(std::sync::atomic::Ordering::Relaxed))]
+    }
 }
+
+/// The page Settings last showed (`Page::ALL` is in declaration order).
+static LAST_PAGE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(Page::Appearance as u8);
 
 pub struct SettingsWindow {
     origin: super::settings_profiles::Origin,
@@ -493,13 +502,6 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = window.window_handle().window_id();
-        // Closing the window under Settings asks about unsaved theme edits.
-        let closing = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            closing
-                .update(cx, |view: &mut SettingsWindow, cx| view.may_close(cx))
-                .unwrap_or(true)
-        });
         // Record before shortcut dispatch, so keys such as Command-W are
         // assigned instead of closing the window.
         let view = cx.entity().downgrade();
@@ -519,7 +521,7 @@ impl SettingsWindow {
         SettingsWindow {
             drawn: Default::default(),
             origin,
-            page: Page::Appearance,
+            page: Page::last(),
             profiles: None,
             pro: None,
             error: None,
@@ -661,6 +663,7 @@ impl SettingsWindow {
         }
         self.import_open = false;
         self.page = page;
+        LAST_PAGE.store(page as u8, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether closing now would give up something under way: a join, or a
@@ -2659,5 +2662,15 @@ mod tests {
 
         let second = view.update_in(cx, |settings, _, cx| settings.may_close(cx));
         assert!(second, "second close must allow discarding unsaved edits");
+    }
+
+    #[gpui::test]
+    fn settings_reopens_on_the_page_last_shown(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = open_settings(cx);
+        view.update_in(vcx, |settings, _, cx| {
+            settings.select_page(Page::General, cx)
+        });
+        let (again, vcx) = vcx.add_window_view(SettingsWindow::for_test);
+        again.read_with(vcx, |settings, _| assert!(settings.page == Page::General));
     }
 }

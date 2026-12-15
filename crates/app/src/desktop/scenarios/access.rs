@@ -685,3 +685,346 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     drop(tmux);
     drop(dir);
 }
+
+/// An agent attached in the only pane of a bound browser, with this
+/// machine's accounts as `accounts` gives them, the agent's registration in
+/// place of `r1`, read for the status row.
+struct AgentPane {
+    tmux: TmuxServer,
+    core: FakeCore,
+    dir: tempfile::TempDir,
+    window: WindowHandle<Browser>,
+    vcx: VisualTestContext,
+    pane_id: String,
+    /// The accounts' route, on this machine.
+    accounts_path: String,
+    /// `accounts` with the machine and the agent's registration.
+    accounts: Value,
+}
+
+impl AgentPane {
+    fn open(label: &str, accounts: &str, cx: &mut TestAppContext) -> Self {
+        let tmux = TmuxServer::start().expect("start tmux server");
+        start_tmux_session(&tmux, "worker", "ACCOUNT_AGENT_READY");
+        let core = FakeCore::start_with_tmux(label, Some(tmux.socket().expect("tmux socket")));
+        route_default_core(&core);
+        let machine = core.connection().identity().installation_id.clone();
+        let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
+        for item in agents["items"].as_array_mut().unwrap() {
+            item["machine"]["id"] = json!(machine);
+        }
+        core.route("GET", "/api/agents", FakeReply::ok(&agents));
+        let registration = agents["items"][0]["registration_id"].clone();
+        let accounts = accounts.replace("\"r1\"", &registration.to_string());
+        let mut accounts: Value = serde_json::from_str(&accounts).expect("parse accounts");
+        accounts["machine"] = json!(machine);
+        let accounts_path = format!("/api/runtime-accounts?machine={machine}");
+        core.route("GET", &accounts_path, FakeReply::ok(&accounts));
+        // Core's stream, saying nothing yet: one without it is never
+        // followed.
+        core.route("GET", ACCOUNTS_STREAM, FakeReply::raw(200, ""));
+
+        let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+        wait_until(&mut vcx, window, |browser, _| {
+            browser
+                .active_agents()
+                .is_some_and(|agents| agents.registration_id("worker").is_some())
+        });
+        let pane_id = window
+            .update(&mut vcx, |browser, window, cx| {
+                let pane_id = browser
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .model()
+                    .pane()
+                    .unwrap()
+                    .id
+                    .clone();
+                assert!(browser.attach_into(&pane_id, "worker", None, window, cx));
+                pane_id
+            })
+            .expect("attach worker terminal");
+        wait_for_save(window, &mut vcx);
+        wait_for_terminal_text(window, &mut vcx, &pane_id, "ACCOUNT_AGENT_READY");
+        wait_until(&mut vcx, window, |browser, _| {
+            browser.accounts_read().is_some()
+        });
+        Self {
+            tmux,
+            core,
+            dir,
+            window,
+            vcx,
+            pane_id,
+            accounts_path,
+            accounts,
+        }
+    }
+
+    /// Read the accounts again at once, as closing a quick view does.
+    fn read_again(&mut self) {
+        self.window
+            .update(&mut self.vcx, |browser, window, cx| {
+                browser.open_quick(Quick::Team, window, cx);
+                browser.close_quick(cx);
+            })
+            .expect("read the accounts again");
+    }
+
+    fn close(mut self) {
+        close_browser(self.window, &mut self.vcx);
+        drop(self.core);
+        drop(self.tmux);
+        drop(self.dir);
+    }
+}
+
+const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,resync";
+
+const ACCOUNTS_FIXTURE: &str =
+    include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json");
+
+/// An agent's pane header names the account it runs on, in the attention
+/// colour while that account is low, from this machine's accounts as read
+/// for the status row.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
+    // The worker runs on Personal, which has 9% left this week.
+    let mut agent = AgentPane::open("acc-badge", ACCOUNTS_FIXTURE, cx);
+    let pane_id = agent.pane_id.clone();
+    agent
+        .window
+        .read_with(&agent.vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let leaves = model.tab().unwrap().tree.leaves();
+            let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
+            let account = browser.tab_leaf_accounts(&leaves, &leaf_agents);
+            let account = account.get(&pane_id).expect("the worker's account");
+            assert_eq!((account.label.as_str(), account.low), ("Personal", true));
+        })
+        .expect("read the worker's account");
+    agent.vcx.refresh().expect("draw the header");
+    agent.vcx.run_until_parked();
+    assert!(agent.vcx.debug_bounds("pane-account").is_some());
+
+    // Once a read fails, the agent may have moved: no account is named.
+    agent.core.route(
+        "GET",
+        &agent.accounts_path,
+        FakeReply::raw(500, "unavailable"),
+    );
+    agent.read_again();
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.accounts_read().is_none()
+    });
+    agent.vcx.refresh().expect("draw the header");
+    agent.vcx.run_until_parked();
+    assert!(agent.vcx.debug_bounds("pane-account").is_none());
+    agent.close();
+}
+
+/// While Core moves an agent off an account that runs low, a card over its
+/// pane offers Restart now and Keep it here. Each answer goes to Core once,
+/// against the owner's choices as read, and a refusal is said, never sent
+/// again. Core's stream wakes the read; once the agent restarted on the
+/// other account, a notice says so, and See usage shows that account.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut TestAppContext) {
+    // The worker saves its place before moving from Personal to Work Max.
+    let mut agent = AgentPane::open("acc-low", ACCOUNTS_FIXTURE, cx);
+    let (window, pane_id) = (agent.window, agent.pane_id.clone());
+    let registration = agent.accounts["agents"][0]["registration_id"].clone();
+    let card = |agent: &mut AgentPane| {
+        agent
+            .window
+            .read_with(&agent.vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let leaves = model.tab().unwrap().tree.leaves();
+                let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
+                browser.tab_leaf_low(&leaves, &leaf_agents).remove(&pane_id)
+            })
+            .expect("read the card")
+    };
+    let shown = card(&mut agent).expect("the worker's card");
+    assert_eq!(
+        (shown.title.as_str(), shown.body.as_str()),
+        (
+            "Restarting on Work Max",
+            "Personal has 9% left this week. It is saving its place first."
+        )
+    );
+    agent.vcx.refresh().expect("draw the card");
+    agent.vcx.run_until_parked();
+    assert!(agent.vcx.debug_bounds("low-card").is_some());
+
+    // Core refuses Restart now: its words show and nothing is sent again.
+    let machine = agent.accounts["machine"].as_str().unwrap().to_owned();
+    let restart = format!("/api/runtime-accounts/transitions/t1/restart-now?machine={machine}");
+    agent.core.route(
+        "POST",
+        &restart,
+        FakeReply::json(
+            409,
+            json!({"detail": {"code": "conflict", "reason": "transition_started", "message": "This restart has begun.", "current_revision": 43}}),
+        ),
+    );
+    let since = agent.core.request_cursor();
+    let button = agent.vcx.debug_bounds("low-restart").expect("Restart now");
+    agent
+        .vcx
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    let sent = wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &restart);
+    assert_eq!(
+        sent.json(),
+        json!({"registration_id": registration, "expected_revision": 42})
+    );
+    let worker = registration.as_str().unwrap().to_owned();
+    wait_until(&mut agent.vcx, window, |browser, _| {
+        browser
+            .low_card(&worker, "codex")
+            .is_some_and(|card| card.error.is_some())
+    });
+    let refused = card(&mut agent).expect("the card stays");
+    assert_eq!(refused.error.as_deref(), Some("This restart has begun."));
+    // Core's choices moved on to 43: the buttons wait for a read of them,
+    // then answer against them.
+    assert!(refused.busy);
+    let mut chosen = agent.accounts.clone();
+    chosen["config_revision"] = 43.into();
+    agent
+        .core
+        .route("GET", &agent.accounts_path, FakeReply::ok(&chosen));
+    // Read again a second later, not at the half-minute read.
+    agent
+        .vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut agent.vcx, window, |browser, _| {
+        browser
+            .low_card(&worker, "codex")
+            .is_some_and(|card| !card.busy && card.expected == 43)
+    });
+    agent.vcx.refresh().expect("draw the card again");
+    agent.vcx.run_until_parked();
+    let posts = |agent: &AgentPane| {
+        agent.core.requests()[since..]
+            .iter()
+            .filter(|request| request.method == "POST")
+            .count()
+    };
+    assert_eq!(posts(&agent), 1, "a refusal is never sent again");
+
+    // Keep it here is taken: the buttons wait until a read shows it.
+    let keep = format!("/api/runtime-accounts/transitions/t1/keep?machine={machine}");
+    agent.core.route(
+        "POST",
+        &keep,
+        FakeReply::ok(json!({"revision": 105, "config_revision": 43})),
+    );
+    let since = agent.core.request_cursor();
+    let button = agent.vcx.debug_bounds("low-keep").expect("Keep it here");
+    agent
+        .vcx
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    let sent = wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &keep);
+    assert_eq!(sent.json()["expected_revision"], 43);
+    wait_until(&mut agent.vcx, window, |browser, _| {
+        browser
+            .low_card(&worker, "codex")
+            .is_some_and(|card| card.busy && card.error.is_none())
+    });
+    // The read Keep it here asked for is done before Core moves on.
+    let (core, path) = (&agent.core, agent.accounts_path.clone());
+    wait_until(&mut agent.vcx, window, |_, _| {
+        let requests = core.requests();
+        requests
+            .iter()
+            .position(|request| request.method == "POST" && request.path == keep)
+            .is_some_and(|at| {
+                requests[at..]
+                    .iter()
+                    .any(|request| request.method == "GET" && request.path == path)
+            })
+    });
+    // That read is still behind the revision Core took the answer at, and
+    // no stream says so: the read tries again a second later.
+    let reads = |core: &FakeCore| {
+        let requests = core.requests();
+        let at = requests
+            .iter()
+            .rposition(|request| request.method == "POST" && request.path == keep)
+            .unwrap();
+        requests[at..]
+            .iter()
+            .filter(|request| request.method == "GET" && request.path == path)
+            .count()
+    };
+    let read = reads(core);
+    agent
+        .vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut agent.vcx, window, |_, _| reads(core) > read);
+
+    // Core's stream says the accounts moved on: the read wakes at once
+    // (the half-minute timer never runs here) and the notice follows the
+    // agent restarted on Work Max.
+    let mut moved = agent.accounts.clone();
+    moved["revision"] = 106.into();
+    moved["transitions"][0]["state"] = "covering".into();
+    moved["transitions"][0]["agents"][0]["phase"] = "restarted".into();
+    moved["transitions"][0]["restarted_count"] = 1.into();
+    agent
+        .core
+        .route("GET", &agent.accounts_path, FakeReply::ok(&moved));
+    agent.core.route(
+        "GET",
+        ACCOUNTS_STREAM,
+        FakeReply::raw(
+            200,
+            format!(
+                "event: account.changed\ndata: {}\n\n",
+                json!({"machine": machine, "revision": 106, "kind": "transition"})
+            ),
+        ),
+    );
+    wait_until(&mut agent.vcx, window, |browser, _| {
+        browser.moved().is_some()
+    });
+    assert!(card(&mut agent).is_none());
+    let notice = agent
+        .window
+        .read_with(&agent.vcx, |browser, _| browser.moved().unwrap())
+        .unwrap();
+    assert_eq!(notice.title, "1 agent restarted on Work Max");
+    agent.vcx.refresh().expect("draw the notice");
+    agent.vcx.run_until_parked();
+    let see = agent
+        .vcx
+        .debug_bounds("moved-see-usage")
+        .expect("See usage");
+    agent
+        .vcx
+        .simulate_click(see.center(), gpui::Modifiers::none());
+    wait_until(&mut agent.vcx, window, |browser, cx| {
+        browser.quick.open() == Some(Quick::Usage)
+            && browser
+                .quick
+                .shown()
+                .and_then(|pane| pane.read(cx).usage_account(cx))
+                .as_deref()
+                == Some("b")
+    });
+    assert!(
+        agent
+            .window
+            .read_with(&agent.vcx, |browser, _| browser.moved().is_none())
+            .unwrap(),
+        "See usage dismisses the notice"
+    );
+    agent.close();
+}

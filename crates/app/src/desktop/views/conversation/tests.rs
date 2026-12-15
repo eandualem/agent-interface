@@ -1174,7 +1174,13 @@ fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui:
     let panel = Rc::new(Cell::new(None));
     let lies = panel.clone();
     cx.update(|cx| {
-        ReadCover::set(window, true, None, Some(Rc::new(move || lies.get())), cx);
+        ReadCover::set(
+            window,
+            true,
+            None,
+            Some(Rc::new(move || lies.get().into_iter().collect())),
+            cx,
+        );
         // Not measured yet: covered.
         assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
         panel.set(Some(rect(400., 400.)));
@@ -1192,6 +1198,26 @@ fn a_quick_view_worked_beside_covers_only_the_thread_it_lies_over(cx: &mut gpui:
         assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));
         // Where the thread lies is not known yet: covered.
         assert!(ReadCover::covers(window, &visible, None, cx));
+        // Two panels apart cover only what lies under each.
+        ReadCover::set(
+            window,
+            true,
+            None,
+            Some(Rc::new(move || vec![rect(0., 400.), rect(800., 0.)])),
+            cx,
+        );
+        assert!(!ReadCover::covers(
+            window,
+            &visible,
+            Some(rect(400., 200.)),
+            cx
+        ));
+        assert!(ReadCover::covers(
+            window,
+            &visible,
+            Some(rect(900., 100.)),
+            cx
+        ));
         // Settings, or a quick view with the keys, covers the whole window.
         ReadCover::set(window, true, None, None, cx);
         assert!(ReadCover::covers(window, &visible, Some(rect(0., 0.)), cx));

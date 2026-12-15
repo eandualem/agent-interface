@@ -104,6 +104,12 @@ pub(super) struct State {
         Entity<crate::desktop::join_requests::Requests>,
         Subscription,
     )>,
+    /// Agents asking the owner for a site, answered here, and what redraws
+    /// the pane when they change.
+    sites: Option<(
+        Entity<crate::desktop::site_requests::SiteRequests>,
+        Subscription,
+    )>,
     /// Each note field's subscription, dropped with its field.
     _fields: HashMap<String, Subscription>,
     _find: Option<Subscription>,

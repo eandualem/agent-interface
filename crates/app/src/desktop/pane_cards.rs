@@ -38,6 +38,13 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// The account each agent pane runs on, by leaf.
+    pub leaf_accounts: HashMap<String, super::views::PaneAccount>,
+    /// The running-low card over each agent pane whose agent is moving to
+    /// another account, by leaf.
+    pub leaf_low: HashMap<String, super::views::running_low::LowCard>,
+    /// Where those cards were last drawn, by leaf.
+    pub low_drawn: super::quick::LowDrawn,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -293,10 +300,10 @@ impl Browser {
             ),
             PaneHeaders::Off => (None, None),
         };
-        let body = if let Some(chooser) = cards
+        let choosing = cards
             .chooser
-            .filter(|chooser| chooser.destination.pane == leaf.id)
-        {
+            .filter(|chooser| chooser.destination.pane == leaf.id);
+        let body = if let Some(chooser) = choosing {
             chooser.view.clone().into_any_element()
         } else if let Some((view, _)) = cards.views.get(&leaf.id) {
             if cards.focus_changed || cards.accessibility_active || view.read(cx).paints_webview() {
@@ -459,6 +466,29 @@ impl Browser {
                     .overflow_hidden()
                     .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
+            )
+            // Over the terminal, below the header, so the agent's rows stay
+            // as they are; never over a session being chosen in its place.
+            .children(
+                cards
+                    .leaf_low
+                    .get(&leaf.id)
+                    .filter(|_| choosing.is_none())
+                    .cloned()
+                    .map(|card| {
+                        let header = if settings::pane_headers() == PaneHeaders::Off {
+                            0.0
+                        } else {
+                            t.size.pane_header
+                        };
+                        Self::low_card_element(
+                            &id,
+                            card,
+                            header + t.space.s8,
+                            cards.low_drawn.clone(),
+                            cx,
+                        )
+                    }),
             )
             // In hover mode the header overlays the top of the pane while it is
             // hovered. The pointer is always over the pane when it is over the
@@ -697,10 +727,16 @@ impl Browser {
                     .as_deref()
                     .filter(|_| !new)
                     .map(|path| {
+                        // A profile's new shell saves "/" for the provider
+                        // to choose its folder: show the one it chose.
+                        let started = (path == "/")
+                            .then(|| cards.terminals.get(&leaf.id))
+                            .flatten()
+                            .and_then(|terminal| terminal.read(cx).started_in.clone());
                         static HOME: std::sync::OnceLock<Option<String>> =
                             std::sync::OnceLock::new();
                         let home = HOME.get_or_init(|| std::env::var("HOME").ok());
-                        home_relative(path, home.as_deref())
+                        home_relative(started.as_deref().unwrap_or(path), home.as_deref())
                     })
                     .unwrap_or_default();
                 row = row
@@ -757,7 +793,52 @@ impl Browser {
         let runs_on = runs_on
             .filter(|_| mark.is_none())
             .map(|runtime| runtime_name(&runtime).to_owned());
-        row.children(mark)
+        let account = cards.leaf_accounts.get(&leaf.id).cloned().map(|account| {
+            // Outlined like a CLI's name; tinted while the account is low.
+            let (fill, edge, text) = if account.low {
+                (c.attention_soft, c.attention_soft, c.attention_text)
+            } else {
+                (c.surface, c.line_strong, c.text_2)
+            };
+            let tip = account.tip;
+            ui::text(
+                div()
+                    // Named by what it says, so a tooltip shown while it
+                    // changes is drawn again.
+                    .id(SharedString::from(format!(
+                        "pane-account-{}-{tip}",
+                        leaf.id
+                    )))
+                    .debug_selector(|| "pane-account".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .min_w_0()
+                    .px(px(t.space.s6))
+                    .rounded(px(t.radius.popover))
+                    .border(px(t.size.hairline))
+                    .border_color(edge)
+                    .bg(fill)
+                    .font_family(t.font.mono.clone())
+                    .text_color(text)
+                    .overflow_hidden(),
+                &t.text.meta,
+            )
+            // It gives way before the agent's name when the pane is narrow.
+            .map(|mut el| {
+                el.style().flex_shrink = Some(ACCOUNT_SHRINK);
+                el
+            })
+            .child(ui::icon("user", t.size.icon - t.space.s4, text).flex_shrink_0())
+            // Beside the tmux windows, which take what width is left, it is
+            // its mark alone, named on hover.
+            .when(!show_choices, |el| {
+                el.child(div().min_w_0().text_ellipsis().child(account.label))
+            })
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        });
+        row.children(account)
+            .children(mark)
             .children(runs_on.map(|name| {
                 ui::text(
                     div()
@@ -804,6 +885,9 @@ impl Browser {
         mode_shield(*mode)
     }
 }
+
+/// How much faster than an agent's name its account badge narrows.
+const ACCOUNT_SHRINK: f32 = 1000.0;
 
 /// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
 fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {

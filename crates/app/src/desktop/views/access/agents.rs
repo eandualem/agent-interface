@@ -107,7 +107,6 @@ impl Pane {
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let agents = &model.overview.agents;
         let chips = model::Filter::ALL.into_iter().map(|filter| {
             let label = match filter {
                 model::Filter::All => "All",
@@ -117,7 +116,7 @@ impl Pane {
             };
             ui::chip(
                 SharedString::from(format!("access-filter-{label}")),
-                format!("{label} · {}", filter.count(agents)),
+                format!("{label} · {}", filter.count(model)),
                 self.filter == filter,
             )
             .on_click(cx.listener(move |pane, _, _, cx| {
@@ -168,7 +167,7 @@ impl Pane {
     fn agent_groups(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let query = self.query.read(cx).value().to_owned();
-        let groups = model::matching(&model.overview, self.filter, &query);
+        let groups = model::matching(model, self.filter, &query);
         let heading = |label: &'static str, note: String, first: bool| {
             ui::text(
                 div()
@@ -1355,30 +1354,7 @@ impl Pane {
 
     /// Look up this installation's machine name from Core's reported records.
     pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
-        let local_id = self.connection.identity().installation_id.trim();
-        if local_id.is_empty() {
-            return None;
-        }
-        model
-            .overview
-            .agents
-            .iter()
-            .filter_map(|a| a.machine.as_ref())
-            .find(|m| m.id.trim() == local_id && !m.name.trim().is_empty())
-            .map(|m| m.name.trim())
-            .or_else(|| {
-                model
-                    .browsers
-                    .items
-                    .iter()
-                    .find(|b| {
-                        b.machine.trim() == local_id
-                            && b.machine_name
-                                .as_deref()
-                                .is_some_and(|n| !n.trim().is_empty())
-                    })
-                    .and_then(|b| b.machine_name.as_deref().map(str::trim))
-            })
+        model::machine_name(model, &self.connection.identity().installation_id)
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -1626,6 +1602,14 @@ impl Pane {
             };
             let browser_machine =
                 model::grant_machine_chip_label(Some(effective_id), effective_name, agent);
+            let by_site = model::site_by_site(browser);
+            let site_note = match model::site_hosts(model, agent, browser) {
+                Some(hosts) if !hosts.is_empty() => {
+                    format!("{}, under Browsers", hosts.join(", "))
+                }
+                Some(_) => "no site, under Browsers".to_owned(),
+                None => "site by site, under Browsers".to_owned(),
+            };
             card = card.child(
                 line(at == 0)
                     .pr(px(t.space.s12))
@@ -1643,15 +1627,35 @@ impl Pane {
                     .children(granted.map(status_tag))
                     .child(status_detail(granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
-                    .child(self.busy(&key, {
-                        let switch = ui::switch(SharedString::from(key.clone()), granted.is_some());
-                        match change {
-                            Some(change) => switch.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(switch_key.clone(), change.clone(), cx);
-                            })),
-                            None => switch.opacity(c.pane_dim).cursor_default(),
-                        }
-                    })),
+                    // A browser given site by site is given in its card.
+                    // Every site it may use, wrapping as the pane narrows.
+                    .when(by_site && granted.is_none(), |el| {
+                        el.h_auto().min_h(px(t.size.group_row)).child(
+                            ui::text(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(c.muted),
+                                &t.text.meta,
+                            )
+                            .child(site_note.clone()),
+                        )
+                    })
+                    .when(!by_site || granted.is_some(), |el| {
+                        el.child(self.busy(&key, {
+                            let switch =
+                                ui::switch(SharedString::from(key.clone()), granted.is_some());
+                            match change {
+                                Some(change) => {
+                                    switch.on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.send(switch_key.clone(), change.clone(), cx);
+                                    }))
+                                }
+                                None => switch.opacity(c.pane_dim).cursor_default(),
+                            }
+                        }))
+                    }),
             );
         }
         card.child(fold_note(
@@ -2673,6 +2677,18 @@ pub(super) fn fold_summary(
                         .map(|b| b.name.clone()),
                     _ => None,
                 })
+                .chain(model.browsers.items.iter().filter_map(|browser| {
+                    // Sites not read yet are not known to be none.
+                    let Some(hosts) = model::site_hosts(model, agent, browser) else {
+                        return model::site_by_site(browser)
+                            .then(|| format!("{} · site by site", browser.name));
+                    };
+                    match hosts.len() {
+                        0 => None,
+                        1 => Some(format!("{} · 1 site", browser.name)),
+                        n => Some(format!("{} · {n} sites", browser.name)),
+                    }
+                }))
                 .collect(),
             "None",
         ),

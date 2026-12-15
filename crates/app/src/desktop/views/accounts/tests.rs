@@ -1,0 +1,919 @@
+use super::words;
+use agent_interface_roster::profiles::runtime_accounts::{
+    Binding, BindingKind, Quota, QuotaState, Snapshot, Trigger,
+};
+use chrono::{TimeZone, Utc};
+
+fn snapshot() -> Snapshot {
+    serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
+    let mut snapshot = snapshot();
+    let personal = snapshot.account("a").unwrap().clone();
+    let left = words::week_left(&personal.quota);
+    assert_eq!(left.text, "9% left");
+    assert!(left.low);
+    let work = snapshot.account("b").unwrap();
+    assert_eq!(words::week_left(&work.quota).text, "78% left");
+    assert!(!words::week_left(&work.quota).low);
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    quota.week_used_pct = None;
+    let unknown = words::week_left(quota);
+    assert_eq!(
+        (unknown.text.as_str(), unknown.fraction),
+        ("Not known yet", None)
+    );
+    quota.state = QuotaState::SignedOut;
+    assert!(words::week_left(quota).low);
+}
+
+#[test]
+fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
+    let mut snapshot = snapshot();
+    let account = |snapshot: &Snapshot, registration_id| {
+        super::pane_account(snapshot, registration_id, "codex")
+    };
+    // Low this week: in the attention colour.
+    assert_eq!(
+        account(&snapshot, "r1"),
+        Some(super::PaneAccount {
+            label: "Personal".into(),
+            tip: "Runs on Personal · 9% left this week".into(),
+            low: true,
+        })
+    );
+    // Pinned to Personal from its next start, it still runs on Work Max.
+    let editor = account(&snapshot, "r2").unwrap();
+    assert_eq!((editor.label.as_str(), editor.low), ("Work Max", false));
+    // Low this session alone: the session is named.
+    snapshot.runtimes[0].items[1].quota.session_used_pct = Some(95.0);
+    assert_eq!(
+        account(&snapshot, "r2").unwrap().tip,
+        "Runs on Work Max · 5% left this session"
+    );
+    // Limited marks both windows low: the one used up is named.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.state, quota.session_used_pct) = (QuotaState::Limited, Some(100.0));
+    assert_eq!(
+        account(&snapshot, "r2").unwrap().tip,
+        "Runs on Work Max · Used up this session"
+    );
+    // Another CLI's binding, or none known: no badge.
+    assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
+    snapshot.agents[0].effective_account_id = None;
+    assert_eq!(account(&snapshot, "r1"), None);
+    // On the machine's own login.
+    snapshot.agents[0].binding = BindingKind::Host;
+    assert_eq!(account(&snapshot, "r1").unwrap().label, "Host login");
+}
+
+#[test]
+fn resets_read_as_a_countdown_for_the_session_and_a_date_for_the_week() {
+    let snapshot = snapshot();
+    let quota = &snapshot.account("a").unwrap().quota;
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 20, 0).unwrap();
+    assert_eq!(words::session_reset(quota, now), "resets in 1 h 40 min");
+    // A reset already past is an old reading: it says nothing.
+    let later = now + chrono::Duration::hours(3);
+    assert_eq!(words::session_reset(quota, later), "");
+    assert_eq!(words::week_reset(quota), "resets Mon 21 Dec, 00:00 UTC");
+}
+
+#[test]
+fn the_low_card_names_the_next_account_and_its_threshold() {
+    let snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
+    assert_eq!(
+        policy.title,
+        "Agents following the default restart on Work Max"
+    );
+    assert!(
+        policy
+            .meta
+            .starts_with("At 10% left they are told to save their place")
+    );
+    assert_eq!(policy.switch, Some(true));
+    // Alone on its CLI, there is nowhere to restart.
+    let mut alone = snapshot.clone();
+    alone.runtimes[0].items.truncate(1);
+    let policy = words::policy(alone.account("a").unwrap(), &alone, now);
+    assert_eq!(policy.title, "Its agents stop when it runs out");
+    // Its saved policy can still be turned off, but not on again.
+    assert_eq!(policy.switch, Some(true));
+    alone.runtimes[0].items[0].low_policy.enabled = false;
+    let policy = words::policy(alone.account("a").unwrap(), &alone, now);
+    assert_eq!(policy.switch, None);
+}
+
+#[test]
+fn agents_read_what_they_run_on_now_and_what_they_move_to() {
+    let snapshot = snapshot();
+    let writer = &snapshot.agents[0];
+    assert_eq!(
+        words::agent_account(writer, &snapshot),
+        ("Personal".into(), words::Follows::Default)
+    );
+    assert_eq!(words::agent_share(writer, &snapshot), Some(75.0));
+    // Pinned to Personal while still running on Work Max.
+    let editor = &snapshot.agents[1];
+    let (now, follows) = words::agent_account(editor, &snapshot);
+    assert_eq!(
+        (now.as_str(), follows.words().as_str()),
+        ("Work Max", "Personal at next start")
+    );
+    assert_eq!(words::agent_share(editor, &snapshot), Some(100.0));
+    // On the machine's own login.
+    let guest: Binding = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/agent-host-binding.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        words::agent_account(&guest, &snapshot),
+        ("Host login".into(), words::Follows::Host)
+    );
+    // A share is the running account's, in the mode it runs in: none while
+    // stopped, whatever it starts on next.
+    let mut stopped = writer.clone();
+    stopped.effective_account_id = None;
+    stopped.binding = BindingKind::Stopped;
+    assert_eq!(words::agent_share(&stopped, &snapshot), None);
+    let mut other_mode = writer.clone();
+    other_mode.mode = "unsandboxed".into();
+    assert_eq!(words::agent_share(&other_mode, &snapshot), None);
+    // Running on a login Core hasn't verified: never named by its next.
+    let mut unknown = writer.clone();
+    (unknown.binding, unknown.effective_account_id) = (BindingKind::Unknown, None);
+    let (now, follows) = words::agent_account(&unknown, &snapshot);
+    assert_eq!(
+        (now.as_str(), follows.words().as_str()),
+        ("Not known yet", "next: Personal")
+    );
+    // Restart now only where its CLI runs agents on Core's accounts in
+    // the agent's mode.
+    assert!(super::restartable(&snapshot, editor));
+    let mut sandboxed_only = snapshot.clone();
+    sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
+    assert!(!super::restartable(&sandboxed_only, editor));
+    // Nor without an account of its CLI to start on.
+    let mut nowhere = editor.clone();
+    nowhere.next_account_id = None;
+    assert!(!super::restartable(&snapshot, &nowhere));
+    // While Work Max covers, the default is still Personal.
+    let mut covered = snapshot.clone();
+    covered.runtimes[0].effective_default_account_id = Some("b".into());
+    assert_eq!(
+        words::default_note(&covered.runtimes[0], &covered),
+        "default: Personal · Work Max covering"
+    );
+}
+
+#[test]
+fn a_limited_account_keeps_each_windows_reading_and_unknown_resets_say_nothing() {
+    let mut snapshot = snapshot();
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    quota.state = QuotaState::Limited;
+    quota.session_used_pct = Some(100.0);
+    let (session, week) = (words::session_left(quota), words::week_left(quota));
+    assert_eq!((session.text.as_str(), session.low), ("Used up", true));
+    assert_eq!((week.text.as_str(), week.low), ("78% left", true));
+    quota.week_used_pct = None;
+    assert_eq!(
+        (
+            words::week_left(quota).text.as_str(),
+            words::week_left(quota).fraction
+        ),
+        ("Limited", None)
+    );
+    // A reading stands while the account's state isn't known.
+    quota.state = QuotaState::Unknown;
+    quota.week_used_pct = Some(91.0);
+    assert_eq!(words::week_left(quota).text, "9% left");
+    let unknown: Quota = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/quota-unknown.json"
+    ))
+    .unwrap();
+    assert_eq!(words::session_reset(&unknown, Utc::now()), "");
+    assert_eq!(words::week_reset(&unknown), "");
+}
+
+#[test]
+fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
+    let mut snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    snapshot.runtimes[0].items[0].low_policy.last_fired_at = Some("2026-12-14T09:00:00Z".into());
+    // Fired once, but Work Max covers for nobody now.
+    let meta =
+        |snapshot: &Snapshot| words::policy(snapshot.account("a").unwrap(), snapshot, now).meta;
+    assert!(!meta(&snapshot).starts_with("Done"));
+    snapshot.runtimes[0].items[1].covering_for = vec!["a".into()];
+    assert_eq!(
+        meta(&snapshot),
+        "Done today at 09:00. Agents following the default stay on Work Max until it resets."
+    );
+    snapshot.transitions[0] = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/transition-partial.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        meta(&snapshot),
+        "Only some of its agents moved to Work Max. Not moved: helper."
+    );
+    // Still said once no other account can take its agents.
+    snapshot.runtimes[0].items[0].low_policy.available = false;
+    assert_eq!(
+        meta(&snapshot),
+        "Only some of its agents moved to Work Max. Not moved: helper."
+    );
+}
+
+#[test]
+fn core_reason_codes_read_as_words() {
+    assert_eq!(
+        words::pool_reason("runtime_unsupported"),
+        "Managed accounts aren't available for this CLI here."
+    );
+    assert_eq!(
+        words::pool_reason("a_code_from_a_newer_core"),
+        "Accounts can't be managed for this CLI here yet."
+    );
+    let mut snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let policy = &mut snapshot.runtimes[0].items[0].low_policy;
+    policy.available = false;
+    policy.reason = Some("quota_unavailable".into());
+    assert_eq!(
+        words::policy(snapshot.account("a").unwrap(), &snapshot, now).meta,
+        "No verified usage limit is available."
+    );
+    // Nothing is promised, nor offered, where Core can't restart agents.
+    snapshot.runtimes[0].capabilities.auto_restart = false;
+    snapshot.runtimes[0].items[0].low_policy.available = true;
+    snapshot.runtimes[0].items[0].low_policy.enabled = false;
+    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
+    assert_eq!(
+        policy.meta,
+        "Codex agents can't restart on another account by themselves yet."
+    );
+    assert_eq!(policy.switch, None);
+    // A trigger this version doesn't know is never offered to turn on.
+    snapshot.runtimes[0].capabilities.auto_restart = true;
+    snapshot.runtimes[0].items[0].low_policy.trigger_mode = Some(Trigger::Unknown);
+    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
+    assert_eq!(policy.switch, None);
+}
+
+#[test]
+fn a_removal_is_seen_once_the_account_is_gone_from_a_later_configuration() {
+    let mut snapshot = snapshot();
+    let removal = super::Awaiting::Removal {
+        account: "b".into(),
+        expected: 42,
+    };
+    // Other changes move the revision on; the account is still there.
+    snapshot.revision = 200;
+    assert!(!removal.seen(&snapshot));
+    snapshot.runtimes[0].items.truncate(1);
+    assert!(!removal.seen(&snapshot));
+    snapshot.config_revision = 43;
+    assert!(removal.seen(&snapshot));
+}
+
+#[test]
+fn an_unknown_outcome_is_never_called_a_refusal() {
+    use agent_interface_roster::profiles::{Error, runtime_accounts::Failure};
+    let unknown = "Whether that change was made isn't known yet.";
+    for error in [Error::Unavailable, Error::Invalid, Error::Refused(502)] {
+        assert!(words::refusal(Failure::Connection(error), None).starts_with(unknown));
+    }
+    assert_eq!(
+        words::refusal(Failure::Connection(Error::Refused(409)), None),
+        "Agent Interface Core didn't make that change."
+    );
+    // A removal refused while agents hold the account names them.
+    let in_use: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/error-account-in-use.json"
+    ))
+    .unwrap();
+    let mut refusal: agent_interface_roster::profiles::runtime_accounts::Refusal =
+        serde_json::from_value(in_use["detail"].clone()).unwrap();
+    assert_eq!(
+        words::refusal(
+            Failure::Refused(Box::new(refusal.clone())),
+            Some(&snapshot())
+        ),
+        "Move pinned agents before removal. Still used by: editor."
+    );
+    // Many holders: a few named, so the notice leaves the controls in view.
+    refusal.registration_ids = ["x1", "x2", "x3", "x4", "x5"].map(String::from).to_vec();
+    assert_eq!(
+        words::refusal(Failure::Refused(Box::new(refusal)), None),
+        "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
+    );
+}
+
+#[gpui::test]
+fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    let machine = "machine-usage-accounts";
+    let mut harness = BoundViewHarness::open(
+        "usage-accounts",
+        View::of(ViewKind::Usage),
+        |core| {
+            let mut snapshot = fixture.clone();
+            snapshot["machine"] = machine.into();
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={machine}"),
+                FakeReply::ok(snapshot),
+            );
+            core.route(
+                "PUT",
+                &format!("/api/runtime-accounts/bindings/r1?machine={machine}"),
+                FakeReply::ok(serde_json::json!({ "revision": 105, "config_revision": 43 })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+    });
+    harness.draw();
+    // Opened on Accounts; Usage reads no tokens.
+    assert_eq!(harness.read(|pane, _| pane.usage_tab), super::Tab::Accounts);
+    assert!(
+        !harness
+            .core
+            .requests()
+            .iter()
+            .any(|request| request.path.starts_with("/api/usage"))
+    );
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.draw();
+    let since = harness.core.requests().len();
+    harness.update(|pane, _, cx| {
+        pane.accounts.clone().unwrap().update(cx, |accounts, cx| {
+            accounts.send(
+                super::Change::Pin {
+                    registration_id: "r1".into(),
+                    runtime: "codex".into(),
+                    account: Some("b".into()),
+                },
+                cx,
+            )
+        })
+    });
+    let put = harness.drive_until_request(
+        since,
+        "PUT",
+        &format!("/api/runtime-accounts/bindings/r1?machine={machine}"),
+    );
+    assert_eq!(
+        put.json(),
+        serde_json::json!({
+            "runtime": "codex",
+            "pinned_account_id": "b",
+            "expected_revision": 42,
+        })
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    // Core moved to 105/43; a read still at 104/42 keeps the controls waiting.
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.sending.is_none() && !pane.reading && pane.awaiting.is_some()
+    });
+    assert!(!harness.read(|_, cx| accounts.read(cx).writable()));
+    let mut moved = fixture.clone();
+    moved["machine"] = machine.into();
+    (moved["revision"], moved["config_revision"]) = (105.into(), 43.into());
+    harness.core.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={machine}"),
+        FakeReply::ok(&moved),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable());
+
+    // Restart now names the binding shown; Core refuses it once that moved,
+    // in its own words, and the restart is not sent again without them.
+    let restart = "/api/agents/editor/restart";
+    harness.core.route(
+        "POST",
+        restart,
+        FakeReply::json(
+            409,
+            serde_json::json!({"detail": {
+                "reason": "stale_selection",
+                "message": "editor now starts on another account."
+            }}),
+        ),
+    );
+    let since = harness.core.requests().len();
+    let restart_editor = super::Change::Restart {
+        agent: "editor".into(),
+        effective: Some("b".into()),
+        selection: agent_interface_roster::profiles::runtime_accounts::Selection {
+            registration_id: "r2".into(),
+            runtime: "codex".into(),
+            mode: "unsandboxed".into(),
+            next_account_id: "a".into(),
+        },
+    };
+    let key = ("r2".to_owned(), "codex".to_owned());
+    // One another window already restarted onto its account is not
+    // restarted again: its selection still matches, so the app checks.
+    let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
+    let mut started = moved.clone();
+    for binding in started["agents"].as_array_mut().unwrap() {
+        if binding["registration_id"] == "r2" {
+            binding["pending_until_restart"] = false.into();
+        }
+    }
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&started));
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some(super::words::RESTART_CHANGED)
+    );
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path == restart)
+    );
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&moved));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.writable() && pane.binding("r2", "codex").unwrap().pending_until_restart
+    });
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    let posted = harness.drive_until_request(since, "POST", restart);
+    assert_eq!(
+        posted.json(),
+        serde_json::json!({
+            "expected_registration_id": "r2",
+            "expected_runtime": "codex",
+            "expected_mode": "unsandboxed",
+            "expected_next_account_id": "a",
+            "resume": false,
+            "start": true
+        })
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some("editor now starts on another account.")
+    );
+    assert!(!harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    assert_eq!(
+        harness.core.requests()[since..]
+            .iter()
+            .filter(|request| request.path == restart)
+            .count(),
+        1
+    );
+
+    // A restart Core took is held, with no second Restart now, until Core
+    // says it ended; a failed one says why.
+    let history = "/api/agents/editor/restarts?limit=10";
+    harness
+        .core
+        .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([{"id": 7, "status": "pending", "result": {}}])),
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).restarts.get(&key) == Some(&("editor".into(), 7)));
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.drive_until_request(since, "GET", history);
+    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    assert!(harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
+    harness.core.route(
+        "GET",
+        history,
+        FakeReply::ok(serde_json::json!([
+            {"id": 8, "status": "pending", "result": {}},
+            {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+        ])),
+    );
+    // A refusal shown stays beside it, and while hidden the failure keeps
+    // the pane through a profile switch until it is seen.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.visible.set(false);
+            pane.notice = Some("Refused.".into());
+            pane.read(cx)
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).restarts.contains_key(&key));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.notice.as_deref(), Some("Refused."));
+        assert_eq!(
+            pane.failures,
+            ["editor wasn't restarted: Its machine went offline."]
+        );
+        assert!(pane.unfinished(cx));
+    });
+    harness.finish();
+}
+
+#[test]
+fn a_new_account_is_offered_a_name_none_of_its_cli_has() {
+    let taken = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    assert_eq!(words::suggested_label("codex", &[]), "Codex");
+    assert_eq!(
+        words::suggested_label("codex", &taken(&["Codex ", "Codex 2"])),
+        "Codex 3"
+    );
+    assert_eq!(
+        (words::article("OpenCode"), words::article("Codex")),
+        ("an", "a")
+    );
+}
+
+#[test]
+fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words() {
+    use agent_interface_roster::profiles::runtime_accounts::{SignIn, SignInState};
+    let fixture = |json: &str| -> SignIn { serde_json::from_str(json).unwrap() };
+    let device = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-enter-on-site.json"
+    ));
+    assert_eq!(words::sign_in_title(&device), "Finish in your browser");
+    assert!(words::sign_in_body(&device, "Codex").starts_with("Enter this code"));
+    let paste = fixture(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-paste-into-app.json"
+    ));
+    assert!(
+        words::sign_in_body(&paste, "Claude").ends_with("bring the code it shows you back here.")
+    );
+    // Waiting with no page yet: nothing to approve.
+    let mut starting = paste.clone();
+    starting.url = None;
+    assert_eq!(words::sign_in_title(&starting), "Signing in");
+    assert_eq!(
+        words::sign_in_body(&starting, "Claude"),
+        "Starting Claude's sign-in…"
+    );
+    let mut failed = paste;
+    failed.state = SignInState::Failed;
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "The sign-in failed."
+    );
+    failed.error = serde_json::from_value(serde_json::json!({
+        "code": "callback_unavailable",
+        "message": "This provider can't finish signing in here."
+    }))
+    .ok();
+    assert_eq!(
+        words::sign_in_body(&failed, "Claude"),
+        "This provider can't finish signing in here."
+    );
+    assert_eq!(words::sign_in_status(&failed, "Claude"), "Claude · failed");
+}
+
+#[gpui::test]
+fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-usage-capture";
+    let accounts_path = |rest: &str| format!("/api/runtime-accounts{rest}?machine={machine}");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let mut capture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/capture.json"
+    ))
+    .unwrap();
+    capture["runtime"] = "codex".into();
+    fixture["captures"] = serde_json::json!([capture]);
+    let mut harness = BoundViewHarness::open(
+        "usage-capture",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &accounts_path(""), FakeReply::ok(&fixture)),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    // Codex can't keep one here: nothing is offered.
+    assert!(harness.read(|_, cx| accounts.read(cx).capture.is_none()));
+
+    // Where it can, one past its deadline is not offered either.
+    let mut offered = fixture.clone();
+    offered["runtimes"][0]["capabilities"]["capture"] = true.into();
+    offered["revision"] = 109.into();
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 109);
+    assert!(harness.read(|_, cx| accounts.read(cx).offered().is_none()));
+
+    offered["captures"][0]["expires_at"] = "2999-01-01T00:00:00Z".into();
+    offered["revision"] = 110.into();
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).offered().is_some());
+    harness.draw();
+    let field = harness.read(|_, cx| accounts.read(cx).capture.as_ref().unwrap().1.clone());
+    assert_eq!(
+        harness.read(|_, cx| field.read(cx).value().to_owned()),
+        "Codex"
+    );
+
+    // Kept under its name, against the configuration shown; the new
+    // account is shown.
+    harness.core.route(
+        "POST",
+        &accounts_path("/captures/k1/keep"),
+        FakeReply::json(
+            201,
+            serde_json::json!({"account_id": "c", "revision": 111, "config_revision": 43}),
+        ),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.keep_capture(cx)));
+    let kept = harness.drive_until_request(since, "POST", &accounts_path("/captures/k1/keep"));
+    assert_eq!(
+        kept.json(),
+        serde_json::json!({"label": "Codex", "expected_revision": 42})
+    );
+    // A read without it yet keeps the account shown; the next with it
+    // shows it.
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.awaiting.is_some() && !pane.reading
+    });
+    let selected =
+        |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).selected.clone());
+    assert_eq!(selected(&harness).as_deref(), Some("a"));
+    let mut later = offered.clone();
+    (later["revision"], later["config_revision"]) = (111.into(), 43.into());
+    let mut kept = later["runtimes"][0]["items"][1].clone();
+    (kept["id"], kept["label"]) = ("c".into(), "Codex".into());
+    later["runtimes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(kept);
+    harness
+        .core
+        .route("GET", &accounts_path(""), FakeReply::ok(&later));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).awaiting.is_none());
+    assert_eq!(selected(&harness).as_deref(), Some("c"));
+
+    // Dismissed against the configuration shown.
+    let dismiss = format!("{}&expected_revision=43", accounts_path("/captures/k1"));
+    harness
+        .core
+        .route("DELETE", &dismiss, FakeReply::raw(204, ""));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness.draw();
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(super::Change::Dismiss("k1".into()), cx)
+        })
+    });
+    harness.drive_until_request(since, "DELETE", &dismiss);
+    harness.finish();
+}
+
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-usage-pin-add";
+    let path = format!("/api/runtime-accounts?machine={machine}");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let mut harness = BoundViewHarness::open(
+        "usage-pin-add",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &path, FakeReply::ok(&fixture)),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable())
+    });
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let open_menu = |harness: &mut BoundViewHarness| {
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.menu = Some(("r1".into(), "codex".into()));
+                cx.notify();
+            })
+        });
+        harness.draw();
+    };
+
+    open_menu(&mut harness);
+    let add = harness
+        .visual
+        .debug_bounds("pin-add-account")
+        .expect("Add a Codex account… in the menu");
+    harness
+        .visual
+        .simulate_click(add.center(), gpui::Modifiers::none());
+    harness.draw();
+    let (menu, runtime) = harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        let runtime = pane.sign_in.as_ref().map(|(dialog, _)| {
+            let dialog = dialog.read(cx);
+            (dialog.runtime.clone(), dialog.scoped)
+        });
+        (pane.menu.clone(), runtime)
+    });
+    assert_eq!(menu, None);
+    // Opened for the agent's CLI alone, not the list of every CLI.
+    assert_eq!(runtime, Some((Some("codex".to_owned()), true)));
+
+    // Continuing hides the name field, which has the keys: they go back to
+    // Usage, so Escape still reaches the dialog.
+    let focused = |harness: &BoundViewHarness| {
+        harness
+            .events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, super::super::ViewEvent::Focus))
+            .count()
+    };
+    let before = focused(&harness);
+    harness.visual.simulate_keystrokes("enter");
+    harness.draw();
+    assert_eq!(focused(&harness), before + 1);
+
+    // Where Core can't sign in to this CLI, the menu offers only pins.
+    harness.update(|_, _, cx| accounts.update(cx, |pane, _| pane.sign_in = None));
+    let mut refused = fixture.clone();
+    refused["runtimes"][0]["capabilities"]["sign_in"] = false.into();
+    refused["revision"] = 105.into();
+    harness.core.route("GET", &path, FakeReply::ok(&refused));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 105);
+    open_menu(&mut harness);
+    assert!(harness.visual.debug_bounds("pin-add-account").is_none());
+    harness.finish();
+}
+
+#[test]
+fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
+    use super::low::low_card;
+    use agent_interface_roster::profiles::runtime_accounts::{Phase, TransitionState};
+    let mut snapshot = snapshot();
+    let card = low_card(&snapshot, "r1", "codex").unwrap();
+    assert_eq!(
+        (
+            card.transition.as_str(),
+            card.title.as_str(),
+            card.body.as_str()
+        ),
+        (
+            "t1",
+            "Restarting on Work Max",
+            "Personal has 9% left this week. It is saving its place first."
+        )
+    );
+    // Another agent, another CLI, or a move past saving: no card.
+    assert_eq!(low_card(&snapshot, "r2", "codex"), None);
+    assert_eq!(low_card(&snapshot, "r1", "claude"), None);
+    snapshot.transitions[0].agents[0].phase = Phase::Restarting;
+    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
+    snapshot.transitions[0].agents[0].phase = Phase::Notified;
+    snapshot.transitions[0].state = TransitionState::Kept;
+    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
+    // No window named: no figure is given for one.
+    snapshot.transitions[0].state = TransitionState::Handoff;
+    snapshot.transitions[0].window = None;
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal is running low.")
+    );
+    // A session that ran low, then one the provider stopped with no figure.
+    snapshot.transitions[0].state = TransitionState::Handoff;
+    snapshot.transitions[0].window = Some("session".into());
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal has 66% left this session.")
+    );
+    let quota = &mut snapshot.runtimes[0].items[0].quota;
+    (quota.state, quota.session_used_pct) = (QuotaState::Limited, None);
+    snapshot.transitions[0].reason =
+        agent_interface_roster::profiles::runtime_accounts::Reason::Blocked;
+    assert!(
+        low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .starts_with("Personal's provider stopped work on it.")
+    );
+}
+
+#[test]
+fn the_notice_follows_a_move_seen_under_way_that_restarted_agents() {
+    use super::low::moved;
+    use agent_interface_roster::profiles::runtime_accounts::TransitionState;
+    let before = snapshot();
+    let mut after = before.clone();
+    after.transitions[0].state = TransitionState::Covering;
+    after.transitions[0].restarted_count = 2;
+    let notice = moved(&before, &after).unwrap();
+    assert_eq!(
+        (
+            notice.to_account_id.as_str(),
+            notice.title.as_str(),
+            notice.body.as_str()
+        ),
+        (
+            "b",
+            "2 agents restarted on Work Max",
+            "Personal has 9% left this week. It resets Mon 21 Dec, 00:00 UTC."
+        )
+    );
+    after.transitions[0].restarted_count = 1;
+    assert_eq!(
+        moved(&before, &after).unwrap().title,
+        "1 agent restarted on Work Max"
+    );
+    // Of two moves, the later by time, whatever offset Core writes it in.
+    let mut other = after.transitions[0].clone();
+    (other.id, other.to_account_id) = ("t2".into(), "a".into());
+    other.updated_at = Some("2026-12-14T10:00:00+03:00".into());
+    after.transitions[0].updated_at = Some("2026-12-14T08:00:00Z".into());
+    let mut was = before.transitions[0].clone();
+    was.id = "t2".into();
+    let mut both = before.clone();
+    both.transitions.push(was);
+    after.transitions.push(other);
+    assert_eq!(moved(&both, &after).unwrap().transition, "t1");
+    after.transitions.pop();
+    // None restarted, or a move never seen under way: nothing to say.
+    after.transitions[0].restarted_count = 0;
+    assert_eq!(moved(&before, &after), None);
+    after.transitions[0].restarted_count = 1;
+    assert_eq!(moved(&after, &after), None);
+    let mut unseen = before.clone();
+    unseen.transitions.clear();
+    assert_eq!(moved(&unseen, &after), None);
+}

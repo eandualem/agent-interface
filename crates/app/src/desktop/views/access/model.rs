@@ -9,7 +9,7 @@ use agent_interface_roster::{
             Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
             Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
-        browsers::{Browser, Browsers, Session},
+        browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
     },
 };
@@ -29,7 +29,17 @@ pub(super) struct Model {
     /// Each browser's newest session, by its ID, read while an agent's
     /// detail shows the browsers; a browser never used has none.
     pub newest: std::collections::HashMap<String, Session>,
+    /// The agents' site requests as last read, oldest first; none before
+    /// the first read, or from a Core that keeps none.
+    pub requests: Option<Vec<Request>>,
+    /// The sites of each browser given site by site, by its ID, as last
+    /// read, with the sites revision they were read at; a browser whose
+    /// sites were never read has none.
+    pub sites: std::collections::HashMap<String, ReadSites>,
 }
+
+/// A browser's sites as read, with the sites revision they were read at.
+pub type ReadSites = (Option<u64>, Vec<Site>);
 
 /// The agent list's groups, in the board's order.
 #[derive(Debug, Default, PartialEq)]
@@ -77,18 +87,22 @@ impl Filter {
         Self::Unsandboxed,
     ];
 
-    pub fn matches(self, agent: &Agent) -> bool {
+    pub fn matches(self, model: &Model, agent: &Agent) -> bool {
         match self {
             Self::All => true,
             Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
-            Self::Browser => browsers(agent) > 0,
+            Self::Browser => browsers(model, agent) > 0,
             Self::Unsandboxed => agent.access.mode == Mode::Unsandboxed,
         }
     }
 
-    /// How many of `agents` it keeps.
-    pub fn count(self, agents: &[Agent]) -> usize {
-        agents.iter().filter(|agent| self.matches(agent)).count()
+    /// How many of the agents it keeps.
+    pub fn count(self, model: &Model) -> usize {
+        let agents = &model.overview.agents;
+        agents
+            .iter()
+            .filter(|agent| self.matches(model, agent))
+            .count()
     }
 }
 
@@ -111,7 +125,8 @@ fn swarm_of<'a>(
 /// agent with a role this version does not know is listed with the main
 /// agents, so no agent is hidden. Only agents whose name holds `query`,
 /// ignoring case, are kept.
-pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) -> Groups<'a> {
+pub(super) fn matching<'a>(model: &'a Model, filter: Filter, query: &str) -> Groups<'a> {
+    let overview = &model.overview;
     let query = query.trim().to_lowercase();
     let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
         std::collections::HashMap::new();
@@ -131,7 +146,8 @@ pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) 
     let mut group_index: std::collections::HashMap<&'a str, usize> =
         std::collections::HashMap::with_capacity(overview.swarms.len());
     for agent in overview.agents.iter().filter(|agent| {
-        filter.matches(agent) && (query.is_empty() || agent.name.to_lowercase().contains(&query))
+        filter.matches(model, agent)
+            && (query.is_empty() || agent.name.to_lowercase().contains(&query))
     }) {
         match agent.role {
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
@@ -191,12 +207,62 @@ pub(super) fn grants(agent: &Agent) -> &[GrantEntry] {
     &agent.access.execution_access.grants
 }
 
-/// How many browser grants the agent holds.
-pub(super) fn browsers(agent: &Agent) -> usize {
-    grants(agent)
+/// How many browsers the agent may use: those given to it whole, and those
+/// given site by site where it may use a site, as last read.
+pub(super) fn browsers(model: &Model, agent: &Agent) -> usize {
+    let whole = grants(agent)
         .iter()
         .filter(|entry| matches!(entry.grant, Grant::Browser { .. }))
-        .count()
+        .count();
+    let by_site = model
+        .browsers
+        .items
+        .iter()
+        .filter(|browser| site_hosts(model, agent, browser).is_some_and(|h| !h.is_empty()))
+        .count();
+    whole + by_site
+}
+
+/// Whether agents are given `browser` site by site, never whole: the
+/// default browser, and a named one once it has sites.
+pub(super) fn site_by_site(browser: &Browser) -> bool {
+    browser.is_default || browser.sites_revision.is_some()
+}
+
+/// The sites of `browser` that `agent` may use, by host: those given to it
+/// and those every agent on its machine may use, while it runs on that
+/// machine, as Core lets only an agent there hold it. None for a browser
+/// given whole, or whose sites have not been read.
+pub(super) fn site_hosts<'a>(
+    model: &'a Model,
+    agent: &Agent,
+    browser: &Browser,
+) -> Option<Vec<&'a str>> {
+    if !site_by_site(browser) {
+        return None;
+    }
+    // Core lets only an agent placed on the browser's machine hold it; one
+    // with no placement holds none.
+    let on_machine = agent
+        .machine
+        .as_ref()
+        .is_some_and(|machine| machine.id == browser.machine);
+    // Sites read at another revision than the browser now reports are not
+    // current: none until a read at its revision arrives.
+    let (read, sites) = model.sites.get(&browser.id)?;
+    if browser.sites_revision.is_some() && *read != browser.sites_revision {
+        return None;
+    }
+    Some(
+        sites
+            .iter()
+            .filter(|site| {
+                on_machine
+                    && (site.allow_all_agents || site.agents.iter().any(|name| name == &agent.name))
+            })
+            .map(|site| site.host.as_str())
+            .collect(),
+    )
 }
 
 /// How many secrets, variables and files, the agent holds.
@@ -488,6 +554,34 @@ pub(super) fn machine_label(
     fallback.and_then(|m| non_empty(Some(&m.name)).or_else(|| non_empty(Some(&m.id))))
 }
 
+/// The name Core reports for the machine `id`, from its agents or browsers.
+pub(super) fn machine_name<'a>(model: &'a Model, id: &str) -> Option<&'a str> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    model
+        .overview
+        .agents
+        .iter()
+        .filter_map(|a| a.machine.as_ref())
+        .find(|m| m.id.trim() == id && !m.name.trim().is_empty())
+        .map(|m| m.name.trim())
+        .or_else(|| {
+            model
+                .browsers
+                .items
+                .iter()
+                .find(|b| {
+                    b.machine.trim() == id
+                        && b.machine_name
+                            .as_deref()
+                            .is_some_and(|n| !n.trim().is_empty())
+                })
+                .and_then(|b| b.machine_name.as_deref().map(str::trim))
+        })
+}
+
 /// Whether a grant's reported machine differs from `agent_machine`, or the
 /// agent has no machine reported while the grant names one.
 pub(super) fn differs_from_agent_machine(
@@ -628,6 +722,32 @@ pub(super) fn github_rows(agent: &Agent) -> Vec<GithubRow> {
 }
 
 impl Model {
+    /// Keep the sites just `read` for each browser given site by site,
+    /// keeping the last ones where a read failed, and forget those of any
+    /// other browser. Whether anything changed.
+    pub fn read_sites(&mut self, read: Vec<(String, Option<ReadSites>)>) -> bool {
+        let before = self.sites.len();
+        let by_site: std::collections::HashSet<&str> = self
+            .browsers
+            .items
+            .iter()
+            .filter(|browser| site_by_site(browser))
+            .map(|browser| browser.id.as_str())
+            .collect();
+        self.sites.retain(|id, _| by_site.contains(id.as_str()));
+        let mut changed = self.sites.len() != before;
+        for (id, sites) in read {
+            if let Some(sites) = sites
+                && by_site.contains(id.as_str())
+                && self.sites.get(&id) != Some(&sites)
+            {
+                self.sites.insert(id, sites);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Why adding or revoking the repository, or else the folder, `value`
     /// for `agent` is held: it holds one there already at a level this
     /// version can't read, so the change would act on what it can't show,
@@ -798,9 +918,11 @@ impl Model {
         }
     }
 
-    /// Leave out a browser that was deleted.
+    /// Leave out a browser that was deleted, with its sites: another made
+    /// later may take its ID.
     pub fn remove_browser(&mut self, id: &str) {
         self.browsers.items.retain(|b| b.id != id);
+        self.sites.remove(id);
     }
 
     /// Show who the agent `name` acts as on GitHub as Core returned it.
@@ -936,15 +1058,19 @@ mod tests {
         );
         let roleless = agent("plain", None, None, Mode::Sandboxed);
 
-        let overview = Overview {
-            agents: vec![orch, coord, reviewer, tagged, listed, orphan, roleless],
-            swarms: vec![
-                swarm("alpha", "chief", &["s-list"]),
-                swarm("beta", "coord", &["s-tag"]),
-            ],
+        let model = Model {
+            overview: Overview {
+                agents: vec![orch, coord, reviewer, tagged, listed, orphan, roleless],
+                swarms: vec![
+                    swarm("alpha", "chief", &["s-list"]),
+                    swarm("beta", "coord", &["s-tag"]),
+                ],
+            },
+            ..Default::default()
         };
+        let overview = &model.overview;
 
-        let all = matching(&overview, Filter::All, "");
+        let all = matching(&model, Filter::All, "");
         assert_eq!(all.orchestrators.len(), 1);
         assert_eq!(all.coordinators.len(), 1);
         assert_eq!(all.reviewers.len(), 1);
@@ -966,10 +1092,10 @@ mod tests {
         assert_eq!(all.swarm_agents(), 2);
 
         // Filters and case-insensitive query.
-        assert_eq!(Filter::AboveOthers.count(&overview.agents), 2);
-        assert_eq!(Filter::Browser.count(&overview.agents), 1);
-        assert_eq!(Filter::Unsandboxed.count(&overview.agents), 1);
-        let filtered = matching(&overview, Filter::AboveOthers, "  COOR ");
+        assert_eq!(Filter::AboveOthers.count(&model), 2);
+        assert_eq!(Filter::Browser.count(&model), 1);
+        assert_eq!(Filter::Unsandboxed.count(&model), 1);
+        let filtered = matching(&model, Filter::AboveOthers, "  COOR ");
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
         assert_eq!(filtered.coordinators[0].name, "coord");
@@ -1391,5 +1517,68 @@ mod tests {
             "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
              /srv/d (write · next launch)"
         );
+    }
+
+    #[test]
+    fn site_access_counts_as_using_the_browser() {
+        let on = |name: &str, machine: &str| Agent {
+            machine: Some(Machine {
+                id: machine.into(),
+                name: String::new(),
+            }),
+            ..agent(name, None, None, Mode::Sandboxed)
+        };
+        let browser: Browser = serde_json::from_value(json!({
+            "id": "signed-in-browser", "name": "Signed-in browser",
+            "machine": "laptop", "is_default": true
+        }))
+        .unwrap();
+        let site = |host: &str, agents: &[&str], all: bool| Site {
+            host: host.into(),
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            allow_all_agents: all,
+        };
+        let mut model = Model {
+            overview: Overview {
+                agents: vec![
+                    on("web", "laptop"),
+                    on("docs", "laptop"),
+                    on("api", "server"),
+                ],
+                ..Overview::default()
+            },
+            browsers: Browsers {
+                items: vec![browser.clone()],
+                incomplete: false,
+            },
+            ..Model::default()
+        };
+        // Before its sites are read, nobody is counted on them.
+        assert_eq!(Filter::Browser.count(&model), 0);
+        assert!(model.read_sites(vec![(
+            browser.id.clone(),
+            Some((
+                Some(1),
+                vec![
+                    site("mail.example.org", &["web"], false),
+                    site("video.example.org", &[], true),
+                ],
+            )),
+        )]));
+        let hosts = |name: &str| site_hosts(&model, model.agent(name).unwrap(), &browser);
+        assert_eq!(
+            hosts("web").unwrap(),
+            ["mail.example.org", "video.example.org"]
+        );
+        // Every agent on the browser's machine, not one on another.
+        assert_eq!(hosts("docs").unwrap(), ["video.example.org"]);
+        assert_eq!(hosts("api").unwrap(), Vec::<&str>::new());
+        assert_eq!(Filter::Browser.count(&model), 2);
+        // A failed read keeps the sites last read.
+        assert!(!model.read_sites(vec![(browser.id.clone(), None)]));
+        assert_eq!(Filter::Browser.count(&model), 2);
+        // A browser deleted takes its sites along.
+        model.remove_browser(&browser.id);
+        assert!(model.sites.is_empty());
     }
 }

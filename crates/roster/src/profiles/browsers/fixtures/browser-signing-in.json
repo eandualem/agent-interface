@@ -1,0 +1,72 @@
+{
+  "browser": {
+    "id": "signed-in-browser",
+    "is_default": true,
+    "sites_revision": 2,
+    "waiting": 0,
+    "name": "Signed-in browser",
+    "machine": "5f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e385f2c9e0d1b7a4e38",
+    "machine_name": "laptop",
+    "opens_at": "https://docs.example.org/",
+    "signed_in_to": [
+      "docs.example.org"
+    ],
+    "state": "signing_in",
+    "agents": 3,
+    "holder": null,
+    "signed_in_since": "2026-11-27T10:10:00Z",
+    "checked_at": "2026-11-27T10:11:00Z"
+  },
+  "holder": null,
+  "idle_timeout_seconds": 600,
+  "sites": [
+    {
+      "host": "docs.example.org",
+      "agents": [
+        "writer"
+      ],
+      "allow_all_agents": true
+    }
+  ],
+  "sites_revision": 2,
+  "devtools": null,
+  "grants": [],
+  "givers": [],
+  "signed_in_to": [
+    {
+      "domain": "docs.example.org",
+      "account": "docs.example.org",
+      "note": null
+    }
+  ],
+  "policies": {
+    "keep_on_sites": true,
+    "sites": [
+      "docs.example.org"
+    ],
+    "stop_before_last_button": true
+  },
+  "policies_revision": 1,
+  "recent": [
+    {
+      "id": 42,
+      "agent": "writer",
+      "started_at": "2026-11-27T10:12:00Z",
+      "ended_at": "2026-11-27T10:15:00Z",
+      "ended_by": "released",
+      "tabs": 2,
+      "waited": 0,
+      "summary": ""
+    }
+  ],
+  "has_more_recent": false,
+  "sign_in": {
+    "id": "019a7c105c407a108b203c40d5e60006",
+    "browser": "signed-in-browser",
+    "host": "news.example.org",
+    "url": "https://news.example.org/",
+    "started_at": "2026-11-27T10:33:00Z",
+    "state": "signing_in",
+    "request_id": "019a7c105c407a108b203c40d5e60002"
+  }
+}

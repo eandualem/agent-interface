@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde_json::Value;
 use tungstenite::Message;
 
-use super::{ANSWER, Connected, IDLE, Over, first_page, found, local};
+use super::{ANSWER, Connected, Found, IDLE, Over, first_page, found, local};
 
 /// The port and path of a browser endpoint on this machine's loopback, with
 /// a token that can lead nowhere else, such as Chrome's hyphenated browser
@@ -28,8 +28,21 @@ pub(crate) fn parse(endpoint: &str) -> Option<(u16, &str)> {
     .then_some((port, &rest[rest.len() - path.len() - 1..]))
 }
 
-/// Connect to `endpoint` and attach to the page `hint`, else its first page.
-pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
+/// Connect to `endpoint` and attach to the page `hint`, else its first page;
+/// with `strict`, to `hint` only, which is [`Found::Gone`] once the browser
+/// no longer lists it.
+pub(super) fn attach(endpoint: &str, hint: Option<&str>, strict: bool) -> Found {
+    match connect(endpoint, hint, strict) {
+        Some(Ok(connected)) => Found::Connected(Box::new(connected)),
+        Some(Err(Gone)) => Found::Gone,
+        None => Found::Unreachable,
+    }
+}
+
+/// The page named strictly is not listed.
+struct Gone;
+
+fn connect(endpoint: &str, hint: Option<&str>, strict: bool) -> Option<Result<Connected, Gone>> {
     let (port, path) = parse(endpoint)?;
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
@@ -65,10 +78,14 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
         }
     };
     let listed = pages(&ask(1, "Target.getTargets", serde_json::json!({}))?)?;
-    let target = hint
+    let listed_hint = hint
         .filter(|hint| found(&listed, hint).is_some())
-        .map(str::to_owned)
-        .or_else(|| first_page(&listed))?;
+        .map(str::to_owned);
+    let target = match listed_hint {
+        Some(target) => target,
+        None if strict => return Some(Err(Gone)),
+        None => first_page(&listed)?,
+    };
     let attached = ask(
         2,
         "Target.attachToTarget",
@@ -79,11 +96,11 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
         .as_str()
         .filter(|session| !session.is_empty())?
         .to_owned();
-    Some(Connected {
+    Some(Ok(Connected {
         socket,
         over: Over::Browser { session },
         target,
-    })
+    }))
 }
 
 /// The pages in an answer to `Target.getTargets`, as `/json/list` names
@@ -206,5 +223,41 @@ mod tests {
         ] {
             assert_eq!(parse(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn a_page_named_strictly_is_never_swapped_for_another() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut socket) = tungstenite::accept(stream.unwrap()) else {
+                    continue;
+                };
+                while let Ok(Message::Text(text)) = socket.read() {
+                    let asked: Value = serde_json::from_str(&text).unwrap();
+                    let result = match asked["method"].as_str() {
+                        Some("Target.getTargets") => serde_json::json!({"targetInfos": [
+                            {"targetId": "A", "type": "page"},
+                            {"targetId": "W", "type": "service_worker"},
+                            {"targetId": "B", "type": "page"},
+                        ]}),
+                        _ => serde_json::json!({"sessionId": "S"}),
+                    };
+                    let answer = serde_json::json!({"id": asked["id"], "result": result});
+                    let _ = socket.send(Message::text(answer.to_string()));
+                }
+            }
+        });
+        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        let target = |hint, strict| match attach(&endpoint, hint, strict) {
+            Found::Connected(connected) => Some(connected.target),
+            Found::Gone => None,
+            Found::Unreachable => panic!("the fake browser is reachable"),
+        };
+        assert_eq!(target(Some("B"), true), Some("B".to_owned()));
+        assert_eq!(target(Some("GONE"), true), None);
+        assert_eq!(target(Some("W"), true), None, "a worker is no page");
+        assert_eq!(target(Some("GONE"), false), Some("A".to_owned()));
     }
 }

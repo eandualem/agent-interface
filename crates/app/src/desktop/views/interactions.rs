@@ -142,7 +142,6 @@ impl Source {
                 | content::Data::Team(_)
                 | content::Data::Policies(_)
                 | content::Data::Skills(_)
-                | content::Data::Usage(_)
                 | content::Data::Activity(_)
                 | content::Data::Decisions(_) => Err(content::Error::Content(views::UNREADABLE)),
             })

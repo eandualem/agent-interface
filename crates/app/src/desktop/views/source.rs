@@ -72,7 +72,6 @@ impl Source {
                 content::Data::Team(team) => views::Data::Team(team),
                 content::Data::Policies(policies) => views::Data::Policies(policies),
                 content::Data::Skills(skills) => views::Data::Skills(skills),
-                content::Data::Usage(usage) => views::Data::Usage(usage),
                 content::Data::Activity(activity) => views::Data::Activity(activity),
                 content::Data::Reports(page) => views::Data::Reports(page),
                 content::Data::Document(document) => views::Data::Document(document),

@@ -17,6 +17,7 @@ impl Render for Browser {
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
+        self.forget_low_drawn();
         self.refresh_profiles(cx);
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
@@ -885,7 +886,7 @@ impl Render for Browser {
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
         let whole = self.quick.keyed() || self.settings.is_some();
-        let beside = (!whole).then(|| self.quick_panel_lies()).flatten();
+        let beside = (!whole).then(|| self.panels_lie()).flatten();
         views::ReadCover::set(id, whole || beside.is_some(), except, beside, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
@@ -899,16 +900,17 @@ impl Render for Browser {
                 .quick
                 .shown()
                 .is_some_and(|quick| quick.read(cx).menu_open(cx));
-        // A quick view and Settings are cut out of the pages they lie over,
-        // which stay shown around them; both open, the space they span is.
+        // A quick view, Settings and the notice that agents moved are cut
+        // out of the pages they lie over, which stay shown around them; more
+        // than one open, the space they span is.
         let settings = self
             .settings
             .as_ref()
             .and_then(|(settings, _)| settings.read(cx).drawn());
-        let lifted = match (self.quick_panel_bounds(), settings) {
-            (Some(quick), Some(settings)) => Some(quick.union(&settings)),
-            (quick, settings) => quick.or(settings),
-        };
+        let lifted = [self.quick_panel_bounds(), settings, self.moved_bounds()]
+            .into_iter()
+            .flatten()
+            .reduce(|lifted, over| lifted.union(&over));
         let mut shown = Vec::new();
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
@@ -1106,6 +1108,7 @@ impl Render for Browser {
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
+        let moved = self.moved_notice(cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1541,6 +1544,7 @@ impl Render for Browser {
                             .flex_col()
                             .child(content)
                             .child(status)
+                            .children(moved)
                             .children(quick),
                     ),
             )
@@ -1666,7 +1670,7 @@ impl Browser {
             new_pane::NewPaneEvent::Browser(agent) => {
                 match browser.browser_route(agent) {
                     Some(browser_view::BrowserRoute::Clean) => {
-                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                        browser.open_clean_browser(agent, Some(&pane), None, window, cx)
                     }
                     Some(browser_view::BrowserRoute::Session) => {
                         browser.show_agent_browser_in(&pane, agent, cx)

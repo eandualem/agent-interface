@@ -661,10 +661,10 @@ pub fn choice_pill(
             .text_color(c.text)
             .font_weight(t.text.row_selected.weight())
     })
-    .when(!on, |el| {
-        el.text_color(c.muted)
-            .hover(|el| el.text_color(colors().text))
-    })
+    .when(!on, |el| el.text_color(c.muted))
+    // Registered when on too, so GPUI keeps tracking the hover: a choice
+    // turned off while unhovered would otherwise keep a stale hover colour.
+    .hover(|el| el.text_color(colors().text))
     .child(label.into())
 }
 
@@ -687,10 +687,9 @@ pub fn segment(
         &t.text.meta,
     )
     .when(on, |el| el.bg(c.selected).text_color(c.text))
-    .when(!on, |el| {
-        el.text_color(c.muted)
-            .hover(|el| el.text_color(colors().text))
-    })
+    .when(!on, |el| el.text_color(c.muted))
+    // As in `choice_pill`: always registered, so the hover stays tracked.
+    .hover(|el| el.text_color(colors().text))
     .child(label.into())
 }
 
@@ -709,25 +708,6 @@ pub fn switch(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         .when(on, |el| el.justify_end().bg(c.accent))
         .when(!on, |el| el.bg(c.line_strong))
         .child(div().size(px(t.space.s16)).rounded_full().bg(gpui::white()))
-}
-
-/// A short bar filled to `fraction` of its width.
-pub fn meter(fraction: f32, color: Rgba) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(t.size.meter))
-        .rounded(px(t.size.meter / 2.0))
-        .bg(c.selected)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative(fraction.clamp(0.0, 1.0)))
-                .rounded(px(t.size.meter / 2.0))
-                .bg(color),
-        )
 }
 
 /// A bar split into coloured parts by their shares of the whole.

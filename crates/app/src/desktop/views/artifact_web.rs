@@ -181,6 +181,13 @@ pub(super) struct Surface {
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     hole: Option<(gpui::Size<Pixels>, Bounds<Pixels>)>,
+    /// Hidden because the cut needed could not be made (an X server without
+    /// XFixes 2 or input shapes, or one refusing it): the page would cover
+    /// what lies over it.
+    uncut: bool,
+    /// The last shape asked for failed, so the one the server holds is not
+    /// known: it is asked for again on each paint until one is made.
+    stale: bool,
     /// Native coordinates per window coordinate, as last painted.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     scale: f32,
@@ -198,8 +205,7 @@ pub(super) struct Surface {
 impl Surface {
     pub fn focus(&self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if !self.occluded
-            && !self.parked.get()
+        if self.shown()
             && let Some(view) = &self.view
         {
             self.focused.set(true);
@@ -209,9 +215,10 @@ impl Surface {
         }
     }
 
-    /// Whether the page is shown: not hidden under something nor parked.
+    /// Whether the page is shown: not hidden under something, for a cut
+    /// that failed, nor parked.
     pub fn shown(&self) -> bool {
-        !self.occluded && !self.parked.get()
+        !self.occluded && !self.uncut && !self.parked.get()
     }
 
     pub fn focus_parent(&self) {
@@ -251,6 +258,8 @@ impl Surface {
         self.bounds = None;
         self.theme = None;
         self.policy = None;
+        self.uncut = false;
+        self.stale = false;
         self.parked.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -297,7 +306,7 @@ impl Surface {
             {
                 #[cfg(target_os = "linux")]
                 let _trap = LinuxXErrorTrap::new("document_update_x_error");
-                let _ = view.set_visible(!occluded);
+                let _ = view.set_visible(!occluded && !self.uncut);
             }
         }
         shown
@@ -316,7 +325,7 @@ impl Surface {
     fn apply_hole(&mut self) {
         // A hidden page is cut when shown again: moving a panel over hidden
         // pages costs nothing a frame.
-        if !self.shown() {
+        if self.occluded || self.parked.get() {
             return;
         }
         let (Some(view), Some(page)) = (&self.view, self.bounds) else {
@@ -342,7 +351,7 @@ impl Surface {
         // The cut is made against the page's size: a page sized again
         // needs it again, even with the hole where it was.
         let cut = hole.map(|hole| (page.size, hole));
-        if self.hole == cut {
+        if self.hole == cut && !self.stale {
             return;
         }
         let rect = hole.map(|hole| {
@@ -376,8 +385,23 @@ impl Surface {
         });
         #[cfg(target_os = "linux")]
         let _trap = LinuxXErrorTrap::new("document_update_x_error");
-        if view.set_hole(rect).is_ok() {
+        let failed = view.set_hole(rect).err();
+        // Only a shape the server took is kept: a failed one is tried again
+        // on the next paint.
+        if failed.is_none() {
             self.hole = cut;
+        }
+        self.stale = failed.is_some();
+        // A page that cannot be cut is hidden while something lies over it,
+        // as before pages were cut, and shown again once nothing does.
+        let uncut = failed.is_some() && cut.is_some();
+        if self.uncut != uncut {
+            if let Some(error) = failed.filter(|_| uncut) {
+                tracing::warn!(event = "document_cut_failed", %error);
+                self.release_focus();
+            }
+            self.uncut = uncut;
+            let _ = view.set_visible(!uncut);
         }
     }
 
@@ -419,7 +443,7 @@ impl Surface {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use super::pictures::{RATIO, WIDTH};
-            if self.occluded || self.parked.get() {
+            if !self.shown() {
                 return None;
             }
             let view = self.view.as_ref()?;
@@ -589,7 +613,8 @@ impl Surface {
                     self.scale = coordinate_scale;
                     self.apply_hole();
                     if let Some(view) = &self.view {
-                        view.set_visible(true).map_err(|error| error.to_string())?;
+                        view.set_visible(!self.uncut)
+                            .map_err(|error| error.to_string())?;
                     }
                 }
             } else if !self.occluded

@@ -6,6 +6,17 @@
    document gives an element keeps the text mapped for it. */
 :where(html) { background: var(--ai-background); color: var(--ai-text); font-family: system-ui; }
 body * { -webkit-user-select: text !important; user-select: text !important; }
+/* The page stands in the views' column, as the bar over it and an opened
+   sheet do: its text starts and ends on the bar's two edges. A wrapper the
+   document centres its text in, which the script marks, gives way to it;
+   one that paints nothing of its own keeps no side padding either. */
+body {
+  box-sizing: content-box !important; max-width: var(--ai-column) !important;
+  margin-left: auto !important; margin-right: auto !important;
+  padding-left: var(--ai-column-margin) !important; padding-right: var(--ai-column-margin) !important;
+}
+[data-ai-column] { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; }
+[data-ai-column="bare"] { padding-left: 0 !important; padding-right: 0 !important; }
 /* The script marks with data-ai-own the links, code and quotes where the
    theme's colour would not read against their fill, and with
    data-ai-own-fill the code blocks and headers whose text would not read on
