@@ -2565,6 +2565,117 @@ impl AccessHarness {
     }
 }
 
+#[test]
+fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance() {
+    let mut read = github::Read {
+        identity: Some(serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-unknown.json"
+        )).unwrap()),
+        setup: Some(serde_json::from_str(github_fixture!("github-bot-setup-failed.json")).unwrap()),
+        ..Default::default()
+    };
+    let mut problem = read.identity.as_ref().unwrap().problem.clone().unwrap();
+    let detail = problem.message.clone();
+    assert!(github::app_messages(&read).1.is_some());
+    read.setup.as_mut().unwrap().problem = Some(problem.clone());
+    assert_eq!(github::app_messages(&read), (Some(detail.clone()), None));
+    problem.message.clear();
+    read.identity.as_mut().unwrap().problem = Some(problem.clone());
+    // A replacement's failure belongs to its own attempt.
+    assert_eq!(github::app_messages(&read).1, Some(detail.clone()));
+    read.setup.as_mut().unwrap().source = Source::Configured;
+    assert_eq!(github::app_messages(&read), (Some(detail), None));
+    read.setup.as_mut().unwrap().problem = Some(problem);
+    assert_eq!(
+        github::app_messages(&read),
+        (
+            Some("Verification could not finish. Try again.".into()),
+            None
+        )
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {
+    let mut setup: Value =
+        serde_json::from_str(github_fixture!("github-bot-setup-connected.json")).unwrap();
+    setup["installations"][0]["repositories"] = json!([
+        "example-org/project",
+        "example-org/desktop",
+        "example-org/service",
+        "example-org/docs"
+    ]);
+    let mut h = AccessHarness::open_github(cx, "github-settings", FakeReply::ok(&setup));
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let row = h.visual.debug_bounds("github-installation-0").unwrap();
+    let gear = h.visual.debug_bounds("github-settings-0").unwrap();
+    assert!(row.size.height > px(tokens().size.group_row));
+    assert!((row.center().y - gear.center().y).abs() <= px(1.0));
+    assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
+    h.finish();
+}
+
+#[gpui::test]
+fn copying_a_github_notice_takes_precedence_over_the_child_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(
+        cx,
+        "github-copy",
+        FakeReply::raw(
+            200,
+            github_fixture!("github-bot-setup-choosing-installation.json"),
+        ),
+    );
+    h.github(|github, cx| {
+        github.note = Some(("GitHub setup failed".into(), true));
+        cx.notify();
+    });
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.notice = Some(Notice {
+                text: "Check the installation".into(),
+                refused: true,
+            });
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let key = |key: &str| gpui::Keystroke {
+                modifiers: gpui::Modifiers::secondary_key(),
+                key: key.into(),
+                ..Default::default()
+            };
+            assert!(pane.key(&key("a"), window, cx));
+            assert!(pane.github.read(cx).selection.borrow().has_selection());
+            assert!(pane.key(&key("c"), window, cx));
+            assert!(
+                cx.read_from_clipboard()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .contains("GitHub setup failed")
+            );
+            pane.clear_github_selection(cx);
+            assert!(!pane.github.read(cx).selection.borrow().has_selection());
+            pane.selection.borrow_mut().select_all();
+            assert!(pane.key(&key("c"), window, cx));
+            assert!(
+                cx.read_from_clipboard()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .contains("Check the installation")
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn confirming_an_installation_sends_the_preview_seen_and_adopts_a_moved_one(
     cx: &mut gpui::TestAppContext,

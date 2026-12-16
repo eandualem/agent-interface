@@ -165,7 +165,7 @@ impl Browser {
     }
 
     /// Check a delayed sidebar click against its original roster before navigating.
-    pub(super) fn remote_target_is_current(&self, target: &AgentTarget) -> bool {
+    pub(super) fn agent_target_is_current(&self, target: &AgentTarget) -> bool {
         self.layout
             .as_ref()
             .and_then(|layout| {
@@ -177,26 +177,8 @@ impl Browser {
             })
             .and_then(|space| self.agent_target_in(space, &target.name))
             .is_some_and(|now| {
-                now.origin == target.origin
-                    && now.remote_profile.is_some()
-                    && now.remote_profile == target.remote_profile
+                now.origin == target.origin && now.remote_profile == target.remote_profile
             })
-    }
-
-    /// Check a delayed run row's click against its original roster: its
-    /// agent is still on this machine.
-    pub(super) fn local_target_is_current(&self, origin: &Origin, name: &str) -> bool {
-        self.layout
-            .as_ref()
-            .and_then(|layout| {
-                layout
-                    .model()
-                    .workspaces
-                    .iter()
-                    .find(|space| space.id == origin.workspace)
-            })
-            .and_then(|space| self.agent_target_in(space, name))
-            .is_some_and(|now| &now.origin == origin && now.remote_profile.is_none())
     }
 
     /// Resolve the original agent row without consulting the selected profile:

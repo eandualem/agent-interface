@@ -1,5 +1,6 @@
 //! Board A: the agents grouped by role, and the chosen agent's place and
 //! access, one section per kind, each with its changes.
+use super::super::selection;
 use super::{
     Adding, Change, Menu, Pane, Placing, SecretForm, Shown, Switching, fold_card, fold_note, line,
     model,
@@ -437,7 +438,7 @@ impl Pane {
             &t.text.meta,
         )
         .child(ui::text(
-            ui::mono(agent.name.clone())
+            ui::mono_with(selection::text(self, &agent.name, cx))
                 .flex_shrink_0()
                 .text_color(c.text),
             &t.text.empty_title,
@@ -457,7 +458,7 @@ impl Pane {
                 Fold::Folders => self.folders(agent, cx),
                 Fold::Browsers => self.browsers_section(agent, model, cx),
                 Fold::Secrets => self.secrets_and_docker(agent, model, cx),
-                Fold::Other => self.other_access(agent, model).unwrap_or_else(div),
+                Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
                     .flex_col()
@@ -637,6 +638,7 @@ impl Pane {
                 el.child(
                     gpui::deferred(
                         ui::menu()
+                            .occlude()
                             .id(SharedString::from(format!("access-menu-{menu:?}")))
                             .absolute()
                             .top(px(t.size.icon_button + t.space.s4))
@@ -871,7 +873,9 @@ impl Pane {
         let mut confirm = None;
         match &placing.defaults {
             None => panel = panel.child(meta(format!("Reading what a {role} starts with…"))),
-            Some(Err(message)) => panel = panel.child(super::inline_error(message.clone())),
+            Some(Err(message)) => {
+                panel = panel.child(super::inline_error(selection::text(self, message, cx)))
+            }
             // Confirmed only on what it shows in full.
             Some(Ok(defaults))
                 if defaults.target_scope == ScopeKind::Unknown
@@ -893,14 +897,15 @@ impl Pane {
                     any = true;
                     let label = model::capability(key)
                         .map_or_else(|| key.clone(), |c| model::capability_label(c).to_owned());
-                    panel =
-                        panel.child(
-                            ui::text(div().text_color(c.text_2), &t.text.meta)
-                                .child(label)
-                                .children(defaults.consequences.get(key).map(|sentence| {
-                                    div().text_color(c.muted).child(sentence.clone())
-                                })),
-                        );
+                    panel = panel.child(
+                        ui::text(div().text_color(c.text_2), &t.text.meta)
+                            .child(label)
+                            .children(defaults.consequences.get(key).map(|sentence| {
+                                div()
+                                    .text_color(c.muted)
+                                    .child(selection::text(self, sentence, cx))
+                            })),
+                    );
                 }
                 if !any {
                     panel = panel.child(meta("none".into()));
@@ -1016,7 +1021,7 @@ impl Pane {
                 }));
         }
         if let Some(warning) = &access.warning {
-            card = card.child(attention(warning.clone()));
+            card = card.child(attention(selection::text(self, warning, cx)));
         }
         card.child(fold_note("Switching starts a fresh CLI session."))
     }
@@ -1060,7 +1065,9 @@ impl Pane {
         let mut confirm = None;
         match &switching.preflight {
             None => panel = panel.child(meta(format!("Checking what switching to {label} does…"))),
-            Some(Err(message)) => panel = panel.child(super::inline_error(message.clone())),
+            Some(Err(message)) => {
+                panel = panel.child(super::inline_error(selection::text(self, message, cx)))
+            }
             Some(Ok(preflight)) if !preflight.compatible => {
                 panel = panel
                     .child(super::inline_error(format!("It can't switch to {label}:")))
@@ -1078,7 +1085,7 @@ impl Pane {
                 if let Some(warning) = &preflight.warning {
                     panel = panel.child(
                         ui::text(div().text_color(c.attention_text), &t.text.meta)
-                            .child(warning.clone()),
+                            .child(selection::text(self, warning, cx)),
                     );
                 }
                 let (name, mode) = (switching.agent.clone(), switching.mode);
@@ -1424,14 +1431,14 @@ impl Pane {
                 line(!has_rows)
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
                     .child(ui::text(
-                        ui::mono(repo.clone()).text_color(c.text),
+                        ui::mono_with(selection::text(self, repo, cx)).text_color(c.text),
                         &t.text.status,
                     ))
                     .when(*source == Source::OwnRepository, |el| {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
                     .children(grant.as_ref().map(status_tag))
-                    .child(status_detail(grant.as_ref()))
+                    .child(status_detail(self, cx, grant.as_ref()))
                     .child(self.repository_segments(
                         &key,
                         if unknown_access {
@@ -1625,7 +1632,7 @@ impl Pane {
                     ))
                     .children(browser_machine.map(ui::machine_chip))
                     .children(granted.map(status_tag))
-                    .child(status_detail(granted))
+                    .child(status_detail(self, cx, granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))
                     // A browser given site by site is given in its card.
                     // Every site it may use, wrapping as the pane narrows.
@@ -1688,7 +1695,7 @@ impl Pane {
                 line(first)
                     .child(ui::icon("folder", t.size.icon, c.muted))
                     .child(ui::text(
-                        ui::mono(path.clone()).text_color(c.text),
+                        ui::mono_with(selection::text(self, path, cx)).text_color(c.text),
                         &t.text.status,
                     ))
                     .children(
@@ -1700,7 +1707,7 @@ impl Pane {
                         .map(ui::machine_chip),
                     )
                     .child(status_tag(entry))
-                    .child(status_detail(Some(entry)))
+                    .child(status_detail(self, cx, Some(entry)))
                     // An external folder is read-only, whatever is chosen.
                     .child(if *external_read_only {
                         ui::tag("External, read-only", Tone::Quiet)
@@ -1761,13 +1768,13 @@ impl Pane {
                     .pr(px(t.space.s12))
                     .child(ui::icon("lock", t.size.icon, c.muted))
                     .child(ui::text(
-                        ui::mono(label.clone()).text_color(c.text),
+                        ui::mono_with(selection::text(self, label, cx)).text_color(c.text),
                         &t.text.status,
                     ))
                     // The section names the agent's machine; other machines carry their chip.
                     .children(machine_chip)
                     .child(status_tag(entry))
-                    .child(status_detail(Some(entry)))
+                    .child(status_detail(self, cx, Some(entry)))
                     .child(self.busy(&key, {
                         let switch = ui::switch(SharedString::from(key.clone()), true);
                         if changeable {
@@ -2212,7 +2219,7 @@ impl Pane {
     /// Grants this version cannot fully read or change, or browser grants
     /// whose browser is absent from the read list: shown read-only so nothing
     /// on the agent's record is hidden.
-    fn other_access(&self, agent: &Agent, model: &model::Model) -> Option<Div> {
+    fn other_access(&self, agent: &Agent, model: &model::Model, cx: &Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let items = other_access_entries(agent, model);
         if items.is_empty() {
@@ -2258,7 +2265,7 @@ impl Pane {
                     .child(div().text_color(c.text).child(label))
                     .children(machine.map(ui::machine_chip))
                     .child(status_tag(entry))
-                    .child(status_detail(Some(entry)))
+                    .child(status_detail(self, cx, Some(entry)))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(why)),
             );
         }
@@ -2379,7 +2386,7 @@ fn status_tag(entry: &GrantEntry) -> Div {
 }
 
 /// What Core says of a grant's status, filling the row's free space.
-fn status_detail(entry: Option<&GrantEntry>) -> Div {
+fn status_detail(pane: &Pane, cx: &Context<Pane>, entry: Option<&GrantEntry>) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -2390,7 +2397,11 @@ fn status_detail(entry: Option<&GrantEntry>) -> Div {
             .text_color(c.muted),
         &t.text.meta,
     )
-    .children(entry.and_then(|entry| entry.status_detail.clone()))
+    .children(
+        entry
+            .and_then(|entry| entry.status_detail.as_deref())
+            .map(|value| selection::text(pane, value, cx)),
+    )
 }
 
 /// An access this version doesn't know, which can't be changed here.
@@ -2441,7 +2452,7 @@ fn repository_label(access: RepositoryAccess) -> &'static str {
 }
 
 /// A warning line across a card, in the attention tone.
-fn attention(text: String) -> Div {
+fn attention(text: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()

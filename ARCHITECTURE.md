@@ -70,6 +70,15 @@ A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
 
+Run views use the same saved attachment fields. Local views stay on the
+profile's tmux socket. A remote view stores the profile ID and the exact
+`run-<id>` session Core advertised. Before each remote open, including
+restore and retry, the roster client rereads `GET /api/runs/{id}` and
+checks that the view still belongs to that run. Core resolves the host and
+checks placement. Desktop accepts only a matching `watch` grant and keeps
+the host's grid size. Connection loss uses the terminal retry timer. A lost
+grant needs an explicit reopen, and an expired view stays ended.
+
 ## Crate boundaries
 
 | Crate | Responsibility |
@@ -913,8 +922,11 @@ independent roster
 workers with delayed responses, stale-cache ownership and replacement refusal;
 these checks do not establish complete runtime or application profile isolation.
 
-Native document readers share selection state across styled text blocks and source
-text. GPUI text layouts map pointer positions to UTF-8 offsets, snapped to grapheme
+Native readers, decision cards, account dialogs and workspace detail views
+use the same selection code. Each view collects its visible text blocks in
+reading order and routes copy commands to the active pane or dialog.
+Sheet notices have their own text selection. Selecting cells returns copy
+to the grid. GPUI text layouts map pointer positions to UTF-8 offsets, snapped to grapheme
 boundaries. Copy uses the displayed text; selection resets when that text changes.
 Native Copy and Select All menu actions follow the focused field or reader.
 On macOS, Cmd+C and Cmd+A go to an HTML Document's page whenever the page is
@@ -2892,7 +2904,9 @@ within milliseconds of the agent switching pages (measured with Chrome 158
 headless). While it says the page is hidden, and the view has taken the
 picture before, the client sends `Page.captureScreenshot` (JPEG, same
 quality) once a second, one at a time, waiting up to five seconds for each.
-Screenshots are never acknowledged. From the moment the page is hidden the
+Three consecutive unusable captures or one timeout mark the picture stale
+until the view takes a new screenshot or live frame. Screenshots are never
+acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
@@ -3113,6 +3127,11 @@ behind an announced revision is made again up to five times a second
 apart; after that the view stays stale, its controls held, until a later
 read reaches the revision.
 
+Core expires allowance windows independently. A retained reading with
+`fresh: false` and unknown health is shown as last known, with `observed_at`
+in the detail. Its percentage cannot trigger an attention badge. Per-agent
+attribution comes separately from `usage_coverage` and `usage_by_agent`.
+
 A refusal is shown as Core's own message, and a change whose outcome is
 unknown (no answer, an unreadable answer, or a 5xx other than Core's
 explained 503) says so and shows what Core holds now. After a change Core
@@ -3124,19 +3143,31 @@ and next account shown (`expected_*` on `POST /api/agents/{name}/restart`),
 so Core refuses it with `409 stale_selection` once any moved; it is never
 sent again without them. A restart Core took is held by the ID it returned,
 with no second Restart now, until the agent's restart history
-(`GET /api/agents/{name}/restarts`) says it completed or failed.
+(`GET /api/agents/{name}/restarts`) says it completed or failed. The reader
+starts at `cursor=start`, follows older pages until it finds or passes the
+ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again only
 where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
-reads it every second until it ends. What it shows comes only from the
-sign-in's `next_action`, `state` and `error`, never from the CLI's name. For
-`paste_into_app` it takes a code typed, or offers a clipboard change made
-since the step showed (never what the clipboard held before), reading the
-clipboard only while its window is active and Usage is shown, so a code
-copied on the provider's page is offered on return. It sends a code only
-on the owner's confirmation. A renewal whose answer was lost, or refused as
+reads it every second until it ends. A hidden dialog stops polling at
+expiry and resumes when Usage is shown. What it shows comes only from the
+sign-in's `next_action`, `state`, `code_format` and `error`, never from the
+CLI's name. For `enter_on_site` an active, visible dialog copies the device
+code once per new code before opening the browser. The owner can copy the
+code again from the dialog. For `paste_into_app` it takes a code typed, or offers a clipboard
+change made since the step showed (never what the clipboard held before),
+reading the clipboard only while its window is active and Usage is shown, so
+a code copied on the provider's page is offered on return. Only one word is
+offered, and where Core hints a `code_format` only text of that shape
+(`code_with_state`: printable ASCII with one `#` and text on both sides;
+`code_or_callback_url`: printable ASCII); an unknown format is no hint, and
+Core still judges the code. It sends a code only on the owner's confirmation; Core's `422
+invalid_request` for a code of the wrong shape shows as a note and keeps the
+step open to paste again. If Core may have accepted the code or no longer
+expects one, the dialog hides the challenge until the next successful read.
+A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's sign-in from the machine's
 list instead of starting another; a new account's never takes one up,
 since nothing ties a running one to the dialog. Past its `expires_at`, a
@@ -3160,14 +3191,19 @@ one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
 account follows a restart onto another account within a read. Its Usage dot shows Core's
 `attention_count` for the whole machine; opening Usage does not clear it.
-Each pane of an agent on this machine names the account from that read
-(an agent on another machine names none, as Usage shows this machine's
-accounts alone): the binding
+Local panes use that read for their account badges. For other machines the
+window keeps one reader per host with a visible agent pane. It reads on
+first display, every 30 seconds and on changes from the same stream.
+An announced newer revision hides the old badge while the reader catches
+up with the same five short retries. An older reply cannot replace a newer one.
+Hiding the window or the last pane for a host drops its reader and snapshot.
+Only local readings drive the Usage dot and transition actions.
+Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
-account for shows none, and while the latest read failed no pane names
-one, since the agent may have moved since; the dot keeps its last count.
+account for shows none. A failed read hides that machine's badges because
+the agents may have moved. The dot keeps its last count.
 
 While a transition in `handoff` or `restarting` lists an agent on this
 machine as `notified` or `saving`, a card over its pane (below the header,

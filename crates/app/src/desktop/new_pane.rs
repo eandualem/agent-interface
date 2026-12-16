@@ -564,6 +564,8 @@ impl NewPane {
                 reviews: self
                     .agents
                     .activity(name)
+                    // A missed run-list read can outlive the registration.
+                    .filter(|_| self.agents.registered(name) == Some(true))
                     .map(|activity| activity.reviews.clone())
                     .unwrap_or_default(),
                 // The chooser opens an agent's browser, not one of its pages.
@@ -593,8 +595,15 @@ impl NewPane {
         for row in tree {
             let score = rank(&row).unwrap_or(u8::MAX);
             let top = row.depth() == 0;
-            let choosable = choosable(&row, local);
+            let choosable = choosable(&row);
             let machine = match &row {
+                // Run rows come from the live roster. A move must disarm
+                // the selected row even before the next team poll.
+                agent_groups::Row::Review { agent, .. } => self
+                    .agents
+                    .machine(agent)
+                    .map(|machine| machine.id)
+                    .unwrap_or_default(),
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     listed_first
                         .get(name.as_str())
@@ -996,7 +1005,7 @@ impl NewPane {
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
-            Row::Tree(row, true, _) => match *row {
+            Row::Tree(row, true, machine) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     // Counted as gone to only once the workspace takes the
                     // attach: see `chose_agent`.
@@ -1017,10 +1026,16 @@ impl NewPane {
                     name,
                     members,
                 }),
-                // Its view on this profile's server, which opens read-only.
-                agent_groups::Row::Review { review, .. } => {
-                    if let Some(view) = review.view {
-                        cx.emit(NewPaneEvent::Attach(view));
+                agent_groups::Row::Review { agent, review, .. } => {
+                    let host = self.agents.machine(&agent);
+                    if let Some(view) = review.view
+                        && let Some(connection) = self.origin.connection()
+                        && host.as_ref().map_or("", |m| m.id.as_str()) == machine
+                    {
+                        match host.and_then(|m| m.remote_profile(connection.identity())) {
+                            Some(profile) => cx.emit(NewPaneEvent::Remote(view, profile)),
+                            None => cx.emit(NewPaneEvent::Attach(view)),
+                        }
                     }
                 }
             },

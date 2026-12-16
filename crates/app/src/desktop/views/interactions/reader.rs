@@ -58,10 +58,18 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         ));
     }
     if let Some(error) = view.link_error {
-        column = column.child(ui::notice("info", error, None));
+        column = column.child(ui::notice_with(
+            "info",
+            selection::text(view, error, cx),
+            None,
+        ));
     }
     if let Some(error) = view.detail_error {
-        column = column.child(ui::notice("info", error.message(), None));
+        column = column.child(ui::notice_with(
+            "info",
+            selection::text(view, error.message(), cx),
+            None,
+        ));
     }
     let retained = item.body.text.as_deref().unwrap_or(&item.preview);
     // The message reads as its author wrote it, Markdown included.
@@ -158,12 +166,12 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                         .border_color(color)
                         .when(!pending, |el| el.bg(color)),
                 )
-                .child(label.to_owned())
+                .child(selection::text(view, label, cx))
                 .children(
                     event
                         .outcome
                         .clone()
-                        .map(|o| div().text_color(color).child(o)),
+                        .map(|o| div().text_color(color).child(selection::text(view, &o, cx))),
                 )
                 .child(div().flex_1())
                 .child(
@@ -220,7 +228,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                         .min_h(px(t.size.chip))
                         .px(px(t.space.s10))
                         .text_color(c.muted)
-                        .child(text),
+                        .child(selection::text(view, &text, cx)),
                     &t.text.meta,
                 ));
                 continue;

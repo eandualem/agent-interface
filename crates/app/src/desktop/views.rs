@@ -156,9 +156,8 @@ pub(super) enum ViewEvent {
     OpenBeside(View),
     /// Open a workspace pane beside this one, on this document or sheet.
     OpenLinkBeside(views::decisions::Link),
-    /// Open this run's view, a session on the profile's tmux server, read-only
-    /// in a new pane beside this one.
-    RunView(String),
+    /// Show this run's read-only output in a pane beside the card.
+    RunView(agent_interface_model::Attachment),
     /// An embedded document received a pointer press; select its owning pane.
     Focus,
     /// Show a browser Agent Interface Core runs in a Browser pane.
@@ -2425,6 +2424,16 @@ impl ViewPane {
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
+        if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
+            && card.update(cx, |card, cx| card.selection.borrow_mut().key(key, cx))
+        {
+            return true;
+        }
+        if let Some(pane) = self.accounts.clone()
+            && pane.update(cx, |pane, cx| pane.selection_key(key, cx))
+        {
+            return true;
+        }
         // Escape closes an Accounts menu or a removal being confirmed first.
         if key.key == "escape"
             && !key.modifiers.modified()
@@ -2477,6 +2486,11 @@ impl ViewPane {
         {
             let handled = view.update(cx, |view, cx| view.key(key, window, cx));
             return handled || self.leave_on(key, cx);
+        }
+        if let Some(sheets) = self.sheets.as_ref().filter(|_| self.shown == Shown::Sheets)
+            && sheets.update(cx, |sheets, cx| sheets.notice_key(key, cx))
+        {
+            return true;
         }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
@@ -2767,6 +2781,8 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
         }
         if let Some(sheets) = sheets {
+            // A hidden reader must not handle Copy on the Sheets tab.
+            self.selection.take();
             let frame = if let Some(controls) = sheets.update(cx, |s, cx| s.header_controls(cx)) {
                 reports::column_bar_frame(self, controls, sheets, cx)
             } else {

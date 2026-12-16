@@ -19,6 +19,10 @@ const FRAME: usize = 65536;
 const CHUNK: usize = 32768;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Final state of a run view, whether its host closed it or it expired
+/// while the pane was disconnected.
+pub const RUN_VIEW_ENDED: &str = "This run's view has ended.";
+
 /// Authority for this one open view.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -241,8 +245,8 @@ struct Open<'a> {
 }
 
 impl Connection {
-    /// Verify the selected instance before opening the named agent on its current host.
-    /// The profile service performs the actual watch/type authorization.
+    /// Verify the selected instance before opening an agent or a run view.
+    /// Core grants access on the host. Run views require a watch grant.
     pub fn open_terminal(&self, agent: &str) -> io::Result<(Stream, Writer, Close)> {
         if !crate::valid_agent(agent) {
             return Err(invalid());
@@ -252,6 +256,17 @@ impl Connection {
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
         verify()?;
+        // Saved panes can outlive a run's retained output. Recheck the
+        // exact view before every upgrade, including after a lost stream.
+        if let Some(id) = super::runs::view_id(agent) {
+            match self.run(id) {
+                Ok(run) if run.view() == Some(agent) => {}
+                Ok(_) | Err(super::Error::Refused(404)) => {
+                    return Err(io::Error::other(RUN_VIEW_ENDED));
+                }
+                Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
+            }
+        }
         let stream = open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
         verify()?;
         Ok(stream)
@@ -270,6 +285,25 @@ fn transport(error: hyper::Error) -> io::Error {
             .map_or(io::ErrorKind::Other, io::Error::kind)
     };
     io::Error::new(kind, error)
+}
+
+/// A run lookup can fail at the profile home while the local instance
+/// shared by other panes is healthy. Only binding or socket failures here
+/// warrant refreshing the whole profile on reopen.
+fn run_error(error: super::Error, rejected: bool) -> io::Error {
+    use super::Error;
+    if rejected || matches!(error, Error::BindingMismatch | Error::BindingRequired) {
+        return verify_error(error, rejected);
+    }
+    match error {
+        Error::Unavailable | Error::Refused(503) => io::Error::new(
+            io::ErrorKind::HostUnreachable,
+            "Cannot reach the run's profile home.",
+        ),
+        Error::Invalid => invalid(),
+        Error::Refused(status) => io::Error::other(format!("Run service returned {status}")),
+        _ => io::Error::other("Cannot read this run."),
+    }
 }
 
 /// Why the profile check before an open failed. Only an unreachable or busy
@@ -379,7 +413,17 @@ fn open(
                 };
                 return Err(match serde_json::from_slice::<Refusal>(&body) {
                     Ok(r) => io::Error::new(
-                        kind,
+                        if unreachable
+                            && super::runs::is_view(agent)
+                            && !matches!(
+                                r.detail.code.as_str(),
+                                "machine_unreachable" | "home_unreachable"
+                            )
+                        {
+                            io::ErrorKind::Other
+                        } else {
+                            kind
+                        },
                         Refused {
                             reason: format!("{} ({})", r.detail.message, r.detail.code),
                             code: r.detail.code,
@@ -456,7 +500,10 @@ fn open(
     else {
         return Err(invalid());
     };
-    if opened != agent || !valid_dimensions(cols, rows) {
+    if opened != agent
+        || !valid_dimensions(cols, rows)
+        || (super::runs::is_view(agent) && access != Access::Watch)
+    {
         return Err(invalid());
     }
     let close = Close(socket.try_clone()?);

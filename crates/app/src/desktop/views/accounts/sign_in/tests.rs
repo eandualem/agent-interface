@@ -166,6 +166,447 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let mut waiting = sign_in(
+        "s3",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    waiting["code_format"] = "code_with_state".into();
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(&waiting));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&waiting));
+    let whole = "That is not the whole code. Copy all of it, including the # in the middle.";
+    harness.core.route(
+        "POST",
+        &path("/sign-ins/s3/code"),
+        FakeReply::refused(422, "invalid_request", whole),
+    );
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx))
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).action().is_some());
+    let action = harness.read(|_, cx| dialog.read(cx).action().cloned().unwrap());
+    assert!(words::sign_in_body(&action, "Codex").contains("including the # in the middle"));
+    beat(&mut harness);
+
+    // Text copied meanwhile that isn't such a code is never offered.
+    for other in ["abc-123", "Notes for Monday"] {
+        harness
+            .visual
+            .write_to_clipboard(ClipboardItem::new_string(other.into()));
+        beat(&mut harness);
+        assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
+    }
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("abc-123#state".into()));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some("abc-123#state"));
+
+    // A typed code Core refuses as not whole keeps the step open with
+    // Core's words, to paste again.
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.send_code("abc-123".into(), cx)));
+    harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert_eq!(dialog.note.as_deref(), Some(whole));
+        assert!(dialog.wants_code() && !dialog.unanswered);
+    });
+
+    // A whole code the CLI still refuses ends the sign-in with Core's words.
+    let mut failed = sign_in("s3", "failed", "none", None);
+    failed["error"] = json!({
+        "code": "verification_failed",
+        "message": "The sign-in did not finish with this code. Start again and paste the whole code."
+    });
+    harness
+        .core
+        .route("POST", &path("/sign-ins/s3/code"), FakeReply::ok(&failed));
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&failed));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.send_code("abc-123#state".into(), cx)
+        })
+    });
+    harness.wait_until(|_, cx| {
+        dialog
+            .read(cx)
+            .action()
+            .is_some_and(|action| action.state == SignInState::Failed)
+    });
+    let action = harness.read(|_, cx| dialog.read(cx).action().cloned().unwrap());
+    assert_eq!(
+        words::sign_in_body(&action, "Codex"),
+        "The sign-in did not finish with this code. Start again and paste the whole code."
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn expired_code_closes_without_cancelling_even_after_a_lost_reply(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    for lost in [false, true] {
+        add(&mut harness, &accounts, Some("codex"));
+        let dialog = dialog(&harness, &accounts);
+        let reply = if lost {
+            FakeReply::refused(503, "unavailable", "Try again.")
+        } else {
+            FakeReply::json(
+                409,
+                json!({"detail": {
+                    "code": "conflict", "reason": "sign_in_expired", "message": "Start again."
+                }}),
+            )
+        };
+        harness
+            .core
+            .route("POST", &path("/sign-ins/s5/code"), reply);
+        harness.update(|_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                let waiting = sign_in("s5", "waiting", "paste_into_app", None);
+                dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+                dialog.type_code(window, cx);
+                dialog.send_code("example".into(), cx);
+            })
+        });
+        harness.wait_until(|_, cx| !dialog.read(cx).busy);
+        if lost {
+            harness.update(|_, _, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    assert!(dialog.unanswered);
+                    let super::Stage::Running(action) = &mut dialog.stage else {
+                        unreachable!()
+                    };
+                    action.expires_at = Some("2000-01-01T00:00:00Z".into());
+                    cx.notify();
+                })
+            });
+        }
+        harness.draw();
+        let close = harness
+            .visual
+            .debug_bounds("sign-in-close")
+            .expect("expired sign-in");
+        harness
+            .visual
+            .simulate_click(close.center(), gpui::Modifiers::none());
+        harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    }
+    assert!(!harness.core.requests().iter().any(|r| r.method == "DELETE"));
+    harness.finish();
+}
+
+#[gpui::test]
+fn escaping_the_label_or_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    for code in [false, true] {
+        add(&mut harness, &accounts, Some("codex"));
+        if code {
+            let dialog = dialog(&harness, &accounts);
+            harness.update(|_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    let waiting = sign_in("s6", "waiting", "paste_into_app", None);
+                    dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+                    dialog.type_code(window, cx);
+                })
+            });
+        }
+        harness.draw();
+        harness.events.borrow_mut().clear();
+        harness.visual.simulate_keystrokes("escape");
+        harness.draw();
+        assert_eq!(
+            harness.read(|_, cx| accounts.read(cx).sign_in.is_some()),
+            code
+        );
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::super::super::ViewEvent::Focus))
+        );
+    }
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_lapsed_code_field_releases_only_its_own_focus(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    let mut waiting = sign_in("s7", "waiting", "paste_into_app", None);
+    for elsewhere in [true, false] {
+        harness.update(|_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+                dialog.type_code(window, cx);
+            })
+        });
+        harness.draw();
+        harness.events.borrow_mut().clear();
+        let other = harness.update(|_, window, cx| {
+            let other = cx.focus_handle();
+            if elsewhere {
+                window.focus(&other, cx);
+            }
+            dialog.update(cx, |dialog, cx| {
+                if elsewhere {
+                    let expired = sign_in("s7", "expired", "none", None);
+                    dialog.take(serde_json::from_value(expired).unwrap(), cx);
+                } else {
+                    // Force a redraw after the deadline without advancing the poll.
+                    waiting["expires_at"] = "2000-01-01T00:00:00Z".into();
+                    dialog.stage =
+                        super::Stage::Running(serde_json::from_value(waiting.clone()).unwrap());
+                    cx.notify();
+                }
+            });
+            other
+        });
+        harness.draw();
+        assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none()));
+        assert_eq!(
+            harness.update(|_, window, _| other.is_focused(window)),
+            elsewhere
+        );
+        let returned = harness
+            .events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, super::super::super::ViewEvent::Focus));
+        assert_ne!(returned, elsewhere);
+    }
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.core.route("POST", &path("/sign-ins/s8/code"), FakeReply::json(
+        409, json!({"detail": {
+            "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+        }})
+    ));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let waiting = sign_in("s8", "waiting", "paste_into_app", None);
+            dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+            dialog.send_code("example".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-close").is_some());
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let super::Stage::Running(action) = &mut dialog.stage else {
+                unreachable!()
+            };
+            action.expires_at = Some("2000-01-01T00:00:00Z".into());
+            cx.notify();
+        })
+    });
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let mut selection = dialog.selection.borrow_mut();
+            selection.select_all();
+            selection.copy(cx);
+        })
+    });
+    let text = harness
+        .visual
+        .read_from_clipboard()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(
+        text.contains("Signing in") && !text.contains("expired"),
+        "{text}"
+    );
+    let close = harness.visual.debug_bounds("sign-in-close").unwrap();
+    harness
+        .visual
+        .simulate_click(close.center(), gpui::Modifiers::none());
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(!harness.core.requests().iter().any(|r| r.method == "DELETE"));
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let mut waiting = sign_in(
+        "s4",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    let visible = harness.read(|_, cx| accounts.read(cx).visible.clone());
+    visible.set(false);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| {
+            dialog.take(serde_json::from_value(waiting.clone()).unwrap(), cx)
+        })
+    });
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("old".into()));
+    visible.set(true);
+    harness.core.route(
+        "POST", &path("/sign-ins/s4/code"),
+        FakeReply::json(409, json!({"detail": {
+            "code": "conflict", "reason": "code_not_expected", "message": "Not waiting for a code."
+        }})),
+    );
+    harness.visual.deactivate_window();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.open_page(true, cx);
+            assert_eq!(dialog.opened.as_deref(), Some("https://example.org/login"));
+            assert!(dialog.clipboard.is_none());
+        })
+    });
+    harness.update(|_, window, _| window.activate_window());
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            assert!(dialog.clipboard.is_none());
+            dialog.open_page(true, cx);
+            assert_eq!(dialog.clipboard, Some(Some("old".into())));
+            dialog.send_code("new".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).unanswered);
+    assert!(harness.read(|_, cx| dialog.read(cx).page().is_none()));
+    harness.core.route(
+        "DELETE",
+        &path("/sign-ins/s4"),
+        FakeReply::refused(503, "unavailable", "Try again."),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).unconfirmed);
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s4"), FakeReply::ok(&waiting));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !dialog.read(cx).reading);
+    assert!(harness.read(|_, cx| {
+        dialog
+            .read(cx)
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("Close again")
+    }));
+
+    // The deadline can pass while hidden. Resume on wake even if Core
+    // has not yet reported how the sign-in ended.
+    visible.set(false);
+    waiting["expires_at"] = "2000-01-01T00:00:00Z".into();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+        })
+    });
+    beat(&mut harness);
+    assert!(harness.read(|_, cx| dialog.read(cx)._poll.is_none()));
+    visible.set(true);
+    harness.core.route(
+        "GET",
+        &path("/sign-ins/s4"),
+        FakeReply::ok(sign_in("s4", "cancelled", "none", None)),
+    );
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.wake(cx));
+    });
+    harness.visual.run_until_parked();
+    beat(&mut harness);
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_device_page_waits_for_the_active_dialog_to_copy_its_code(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let mut device = sign_in(
+        "device",
+        "waiting",
+        "enter_on_site",
+        Some("https://example.org/device"),
+    );
+    device["runtime"] = "opencode".into();
+    device["user_code"] = "TEST-CODE".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/device"), FakeReply::ok(&device));
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("keep".into()));
+    harness.visual.deactivate_window();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.take(serde_json::from_value(device).unwrap(), cx);
+            assert!(dialog.opened.is_none());
+            dialog.visible.set(false);
+        })
+    });
+    harness.update(|_, window, _| window.activate_window());
+    beat(&mut harness);
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("keep")
+    );
+    harness.read(|_, cx| {
+        assert!(dialog.read(cx).opened.is_none());
+        dialog.read(cx).visible.set(true);
+    });
+    beat(&mut harness);
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("TEST-CODE")
+    );
+    assert_eq!(
+        harness.visual.opened_url().as_deref(),
+        Some("https://example.org/device")
+    );
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -299,6 +740,14 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         Some("https://example.org/device")
     );
     harness.draw();
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("WXYZ-1234")
+    );
     beat(&mut harness);
     harness
         .visual
@@ -311,6 +760,43 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         )
     });
     assert_eq!((picked, clipboard), (None, None));
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("ABC-123")
+    );
+    // Copy commands belong to the foreground dialog, not the accounts behind it.
+    harness.update(|pane, window, cx| {
+        for key in ["a", "c"] {
+            assert!(pane.key(
+                &gpui::Keystroke {
+                    modifiers: gpui::Modifiers::secondary_key(),
+                    key: key.into(),
+                    ..Default::default()
+                },
+                window,
+                cx
+            ));
+        }
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(text.contains("WXYZ-1234") && text.contains("Copied to clipboard"));
+        assert!(!text.contains("Work Max"));
+    });
+    harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.copy_device_code(true, cx)));
+    assert_eq!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("WXYZ-1234")
+    );
     // A cancel Core can't confirm says so; closing again leaves it.
     harness.core.enqueue(
         "DELETE",

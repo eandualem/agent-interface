@@ -81,7 +81,9 @@ fn saving(transition: &Transition, registration_id: &str) -> bool {
 fn left_on(snapshot: &Snapshot, transition: &Transition) -> String {
     let from = words::label(snapshot, &transition.from_account_id);
     // A figure only for a window Core names.
-    let account = snapshot.account(&transition.from_account_id);
+    let account = snapshot
+        .account(&transition.from_account_id)
+        .filter(|account| account.quota.fresh);
     let (left, window) = match (transition.window.as_deref(), account) {
         (Some("session"), Some(account)) => {
             (Some(words::session_left(&account.quota)), "this session")

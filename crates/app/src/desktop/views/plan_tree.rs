@@ -154,8 +154,10 @@ impl<'a> Tree<'a> {
 fn go(
     focus: Option<Focus>,
 ) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
-    move |pane, _, _, cx| {
-        if let Some(plans) = &pane.plans {
+    move |pane, event, _, cx| {
+        if !pane.selection.borrow().dragged(event)
+            && let Some(plans) = &pane.plans
+        {
             let focus = focus.clone();
             plans.update(cx, |plans, cx| plans.focus(focus, cx));
         }
@@ -1236,16 +1238,19 @@ fn direction_view(
                                 .text_color(c.text),
                             &t.text.group_title,
                         )
-                        .child(direction.title.clone()),
+                        .child(super::selection::row_text(
+                            tree.pane,
+                            &direction.title,
+                            cx,
+                        )),
                     )
                     // The agent's card says it in its head.
                     .when(!marked, |el| el.child(state())),
             )
             .when(!direction.summary.is_empty(), |el| {
-                el.child(
-                    ui::text(div().text_color(c.text_2), &t.text.row)
-                        .child(direction.summary.clone()),
-                )
+                el.child(ui::text(div().text_color(c.text_2), &t.text.row).child(
+                    super::selection::row_text(tree.pane, &direction.summary, cx),
+                ))
             })
             .children(strip(direction))
     };
@@ -1706,7 +1711,7 @@ fn work_row(
                             .text_color(c.text),
                         &t.text.group_title,
                     )
-                    .child(work.title.clone()),
+                    .child(super::selection::text(tree.pane, &work.title, cx)),
                 )
                 .child(
                     ui::text(

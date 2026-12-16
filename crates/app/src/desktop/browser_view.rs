@@ -593,20 +593,27 @@ fn clean_header(clean: &CleanView) -> Vec<gpui::AnyElement> {
 
 /// The header's mark on a page hidden behind the one its agent uses: its
 /// picture is a screenshot, and the page takes no input until it shows.
-fn view_only() -> impl IntoElement {
+fn view_only(stale: bool) -> impl IntoElement {
+    let (id, label, tone, tip) = if stale {
+        (
+            "browser-refresh-failed",
+            "View only · Refresh failed",
+            ui::Tone::Attention,
+            "The picture may be out of date. The app is trying to refresh it.",
+        )
+    } else {
+        (
+            "browser-view-only",
+            "View only",
+            ui::Tone::Quiet,
+            "The agent is using another page. This picture refreshes every second. You can use the page once it shows live.",
+        )
+    };
     div()
-        .id("browser-view-only")
+        .id(id)
         .flex_shrink_0()
-        .child(ui::tag("View only", ui::Tone::Quiet))
-        .tooltip(|_, cx| {
-            cx.new(|_| {
-                ui::Tip::new(
-                    "The agent is using another page. This picture refreshes every second; \
-                     you can use the page once it shows live.",
-                )
-            })
-            .into()
-        })
+        .child(ui::tag(label, tone))
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip)).into())
 }
 
 /// When a browser opened, as `since 10:12` today and `since 6 Dec` before.
@@ -734,12 +741,13 @@ impl Render for BrowserView {
                 named(self.watched.clone().unwrap_or_else(|| self.agent.clone())).flex_shrink_0(),
             )
             .when_some(site, |names, site| names.child("·").child(named(site)));
+        let stale = self.stream.as_ref().is_some_and(Stream::stale_picture);
         let header = ui::view_header("globe", "Browser")
             .child(names)
             // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
             .when(self.stream.as_ref().is_some_and(Stream::still), |header| {
-                header.child(view_only())
+                header.child(view_only(stale))
             })
             .when_some(self.clean.as_ref(), |header, clean| {
                 header.children(clean_header(clean))
@@ -771,6 +779,9 @@ impl Render for BrowserView {
                 quiet("Can't reach the browser's page. Trying again…").into_any_element()
             }
             (_, _, Some(State::Closed)) => quiet("This page was closed.").into_any_element(),
+            (_, None, _) if stale => {
+                quiet("Couldn't refresh the picture. Trying again…").into_any_element()
+            }
             // The whole page, as large as the pane holds it, drawn from the
             // full-resolution frame.
             (_, Some(frame), _) => {

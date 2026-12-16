@@ -489,6 +489,42 @@ impl SignInState {
     }
 }
 
+/// What the code brought back into the app looks like, as Core hints
+/// while the next action is [`NextAction::PasteIntoApp`]. Core still
+/// judges the code: this only says which text is worth offering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFormat {
+    /// The code and its state, joined by one `#`.
+    CodeWithState,
+    /// The code, or the whole address the browser ended on.
+    CodeOrCallbackUrl,
+    /// A format this version does not know: no hint.
+    #[serde(other)]
+    Unknown,
+}
+
+impl CodeFormat {
+    /// Whether `text`, trimmed, has the shape a code of `format` has; with
+    /// no format, any one word does.
+    pub fn admits(format: Option<Self>, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return false;
+        }
+        match format {
+            Some(Self::CodeWithState) => {
+                text.bytes().all(|b| b.is_ascii_graphic())
+                    && text.split_once('#').is_some_and(|(code, state)| {
+                        !code.is_empty() && !state.is_empty() && !state.contains('#')
+                    })
+            }
+            Some(Self::CodeOrCallbackUrl) => text.bytes().all(|b| b.is_ascii_graphic()),
+            Some(Self::Unknown) | None => true,
+        }
+    }
+}
+
 /// Why a sign-in failed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignInError {
@@ -519,6 +555,10 @@ pub struct SignIn {
     /// The code to enter there, for [`NextAction::EnterOnSite`].
     #[serde(default)]
     pub user_code: Option<String>,
+    /// What the code to bring back looks like, for
+    /// [`NextAction::PasteIntoApp`]; none when Core gives no hint.
+    #[serde(default)]
+    pub code_format: Option<CodeFormat>,
     /// Until when it can be finished, in RFC 3339.
     #[serde(default)]
     pub expires_at: Option<String>,
@@ -576,12 +616,6 @@ pub struct Selection {
     #[serde(rename = "expected_next_account_id")]
     pub next_account_id: String,
 }
-
-/// How many of an agent's latest restarts are read to find one. Each
-/// carries its message and evidence, so a long page could pass the
-/// response limit and never be read; one pushed out by later restarts is
-/// taken as ended.
-const RESTARTS_READ: u8 = 10;
 
 /// Where a restart stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -910,8 +944,8 @@ impl Connection {
             .map(|asked| asked.id)
     }
 
-    /// Where `agent`'s restart `id` stands, read from its latest restarts;
-    /// `None` once it is no longer among them. Runs on an I/O worker.
+    /// Find the restart Core accepted in its newest-first history.
+    /// Returns `None` if it is no longer retained. Runs on an I/O worker.
     pub fn agent_restart(&self, agent: &str, id: i64) -> Result<Option<Restarted>, Failure> {
         #[derive(Deserialize)]
         struct Item {
@@ -919,17 +953,53 @@ impl Connection {
             #[serde(flatten)]
             restarted: Restarted,
         }
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<Item>,
+            next_cursor: Option<String>,
+        }
         if !crate::valid_agent(agent) {
             return Err(Error::Invalid.into());
         }
-        let path = format!("/api/agents/{agent}/restarts?limit={RESTARTS_READ}");
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        refusal(&response)?;
-        let items: Vec<Item> = decode(&response.body)?;
-        Ok(items
-            .into_iter()
-            .find(|item| item.id == id)
-            .map(|item| item.restarted))
+        let mut limit = 10;
+        let mut cursor = String::from("start");
+        let mut before = None;
+        loop {
+            let path = format!(
+                "/api/agents/{agent}/restarts?limit={limit}&cursor={}",
+                encode(&cursor)
+            );
+            let response = match self.response(&path, None, RESPONSE_LIMIT) {
+                // Messages and evidence can push a page over the byte limit.
+                // Retry at the same cursor without dropping any restarts.
+                Err(Error::Invalid) if limit > 1 => {
+                    limit /= 2;
+                    continue;
+                }
+                response => response?,
+            };
+            refusal(&response)?;
+            let page: Page = decode(&response.body)?;
+            if page.items.is_empty() && page.next_cursor.is_some() {
+                return Err(Error::Invalid.into());
+            }
+            for item in page.items {
+                if before.is_some_and(|previous| item.id >= previous) {
+                    return Err(Error::Invalid.into());
+                }
+                if item.id == id {
+                    return Ok(Some(item.restarted));
+                }
+                if item.id < id {
+                    return Ok(None);
+                }
+                before = Some(item.id);
+            }
+            let Some(next) = page.next_cursor else {
+                return Ok(None);
+            };
+            cursor = next;
+        }
     }
 
     /// In the move `id`, keep the agent registered as `registration_id`

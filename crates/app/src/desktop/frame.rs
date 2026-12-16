@@ -388,7 +388,7 @@ impl Browser {
     }
 
     /// The account each agent pane of `leaf_agents` runs on, by leaf, for
-    /// its header: none until this machine's accounts are read.
+    /// its header, from the machine that hosts the agent.
     #[allow(clippy::type_complexity)]
     pub(super) fn tab_leaf_accounts(
         &self,
@@ -401,13 +401,24 @@ impl Browser {
             ),
         >,
     ) -> HashMap<String, super::views::PaneAccount> {
-        let Some(snapshot) = self.accounts_read() else {
-            return HashMap::new();
-        };
-        self.leaf_registrations(leaves, leaf_agents)
-            .filter_map(|(leaf, registration_id, runtime)| {
-                let account = super::views::pane_account(&snapshot, &registration_id, runtime)?;
-                Some((leaf.to_owned(), account))
+        let agents = self.active_agents();
+        leaves
+            .iter()
+            .filter_map(|leaf| {
+                let agents = agents?;
+                let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
+                let session = &leaf.attachment.as_ref()?.session;
+                let snapshot = if agents.runs_here(session) {
+                    self.accounts_read()?
+                } else {
+                    self.remote_accounts(&agents.machine(session)?.id)?
+                };
+                let account = super::views::pane_account(
+                    &snapshot,
+                    &agents.registration_id(session)?,
+                    runtime,
+                )?;
+                Some((leaf.id.clone(), account))
             })
             .collect()
     }
@@ -426,38 +437,20 @@ impl Browser {
             ),
         >,
     ) -> HashMap<String, super::views::running_low::LowCard> {
-        self.leaf_registrations(leaves, leaf_agents)
-            .filter_map(|(leaf, registration_id, runtime)| {
-                Some((leaf.to_owned(), self.low_card(&registration_id, runtime)?))
+        // Transition actions are only offered on this machine.
+        let agents = self.active_agents();
+        leaves
+            .iter()
+            .filter_map(move |leaf| {
+                let agents = agents?;
+                let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
+                let session = &leaf.attachment.as_ref()?.session;
+                if !agents.runs_here(session) {
+                    return None;
+                }
+                let registration_id = agents.registration_id(session)?;
+                Some((leaf.id.clone(), self.low_card(&registration_id, runtime)?))
             })
             .collect()
-    }
-
-    /// Each agent pane's leaf, registration and CLI, for agents on this
-    /// machine: the accounts read is this machine's, so an agent that runs
-    /// on another is never matched in it, even before the read moves on.
-    #[allow(clippy::type_complexity)]
-    fn leaf_registrations<'a>(
-        &'a self,
-        leaves: &'a [&agent_interface_model::Leaf],
-        leaf_agents: &'a HashMap<
-            String,
-            (
-                Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
-            ),
-        >,
-    ) -> impl Iterator<Item = (&'a str, String, &'a str)> + 'a {
-        let agents = self.active_agents();
-        leaves.iter().filter_map(move |leaf| {
-            let agents = agents?;
-            let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
-            let session = &leaf.attachment.as_ref()?.session;
-            if !agents.runs_here(session) {
-                return None;
-            }
-            let registration_id = agents.registration_id(session)?;
-            Some((leaf.id.as_str(), registration_id, runtime))
-        })
     }
 }

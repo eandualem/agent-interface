@@ -5,7 +5,7 @@ use agent_interface_roster::views::decisions::{
 };
 use gpui::{AnyElement, Context, Entity, SharedString, Stateful, Window, div, prelude::*, px};
 
-use super::super::ViewPane;
+use super::super::{ViewPane, selection::text as selectable};
 use super::{
     answer, asked, column, lock, note_field, open_link, opens, over_limit, plural,
     refused_characters, routing, submit, unwanted_note,
@@ -44,17 +44,25 @@ pub(super) fn queue(
         list = list.child(sent(&to, cx));
     }
     for (question, reason) in &pane.reports.waiting.gone {
-        list = list.child(ui::notice(
+        list = list.child(ui::notice_with(
             "triangle-alert",
-            format!("Not sent: “{question}”. {reason}"),
+            selectable(pane, &format!("Not sent: “{question}”. {reason}"), cx),
             None,
         ));
     }
     if let Some(failure) = pane.reports.waiting.failure.clone() {
-        list = list.child(ui::notice("triangle-alert", failure, None));
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, &failure, cx),
+            None,
+        ));
     }
     if let Some(failure) = pane.reports.waiting.link_failure() {
-        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, failure, cx),
+            None,
+        ));
     }
     if open.is_empty() && joining == 0 && asking == 0 {
         list = list.child(
@@ -266,7 +274,7 @@ fn card(
         div()
             .text_color(c.text)
             .font_weight(t.text.row_selected.weight())
-            .child(who.clone()),
+            .child(selectable(pane, &who, cx)),
     )
     // Only an orchestrator directly under the owner puts a decision.
     .child(
@@ -280,7 +288,11 @@ fn card(
         )
         .child("orchestrator"),
     )
-    .child(div().flex_1().child(format!("about {}", decision.about)))
+    .child(
+        div()
+            .flex_1()
+            .child(selectable(pane, &format!("about {}", decision.about), cx)),
+    )
     .child(if ready {
         div()
             .flex()
@@ -379,12 +391,15 @@ fn card(
                 .flex_col()
                 .gap(px(t.space.s4))
                 .child(
-                    ui::text(div().text_color(c.text), &t.text.card_title)
-                        .child(decision.question.clone()),
+                    ui::text(div().text_color(c.text), &t.text.card_title).child(selectable(
+                        pane,
+                        &decision.question,
+                        cx,
+                    )),
                 )
                 .child(
                     ui::text(div().text_color(c.text_2).line_clamp(2), &t.text.row)
-                        .child(decision.outline.clone()),
+                        .child(selectable(pane, &decision.outline, cx)),
                 ),
         )
         .child(options)
@@ -406,8 +421,10 @@ fn card(
         );
     }
     if let Some(reason) = waiting.refused.get(&id) {
-        card =
-            card.child(ui::text(div().text_color(c.attention_text), &t.text.status).child(*reason));
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .child(selectable(pane, reason, cx)),
+        );
     }
     if stale {
         let (id, revision) = (id.clone(), decision.revision);
@@ -617,7 +634,7 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         &t.text.doc_body,
     );
     for block in &decision.details {
-        prose = prose.child(block_element(block));
+        prose = prose.child(block_element(pane, block, cx));
     }
     let mut foot = ui::text(
         div()
@@ -703,17 +720,17 @@ pub(super) fn node_title(decision: &Decision, link: &Link) -> String {
 }
 
 /// One text block, as plain text.
-pub(super) fn block_element(block: &Block) -> AnyElement {
+pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     match block {
         Block::Heading { text } => ui::text(
             div().pt(px(t.space.s8)).text_color(c.text),
             &t.text.doc_heading,
         )
-        .child(text.clone())
+        .child(selectable(pane, text, cx))
         .into_any_element(),
         Block::Lead { text } | Block::Paragraph { text } => {
-            div().child(text.clone()).into_any_element()
+            div().child(selectable(pane, text, cx)).into_any_element()
         }
         Block::List { ordered, items } => div()
             .flex()
@@ -734,7 +751,7 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                                 "•".to_owned()
                             }),
                     )
-                    .child(div().flex_1().child(item.clone()))
+                    .child(div().flex_1().child(selectable(pane, item, cx)))
             }))
             .into_any_element(),
         Block::Option { title, text, .. } => div()
@@ -752,9 +769,9 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                 div()
                     .text_color(c.text)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title.clone()),
+                    .child(selectable(pane, title, cx)),
             )
-            .child(div().child(text.clone()))
+            .child(div().child(selectable(pane, text, cx)))
             .into_any_element(),
         Block::Table { header, rows } => div()
             .flex()
@@ -767,7 +784,10 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                             .flex()
                             .gap(px(t.space.s12))
                             .when(head, |el| el.text_color(c.text))
-                            .children(row.iter().map(|cell| div().flex_1().child(cell.clone())))
+                            .children(
+                                row.iter()
+                                    .map(|cell| div().flex_1().child(selectable(pane, cell, cx))),
+                            )
                     }),
             )
             .into_any_element(),
@@ -783,7 +803,7 @@ pub(super) fn block_element(block: &Block) -> AnyElement {
                     .font_family(t.font.mono.clone()),
                 &t.text.status,
             )
-            .child(text.clone())
+            .child(selectable(pane, text, cx))
             .into_any_element()
         }
         Block::Unknown => div()
