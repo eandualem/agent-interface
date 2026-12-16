@@ -88,10 +88,10 @@ pub enum Error {
 }
 
 /// The lowest Agent Interface Core version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.5.1. Agent Interface Core
+/// `version` the service reports from `GET /health`: 0.5.2. Agent Interface Core
 /// and Agent Interface release with matching versions, and each app works
 /// with the Agent Interface Core of its own release or newer.
-pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 1);
+pub const MINIMUM_CORE: semver::Version = semver::Version::new(0, 5, 2);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]

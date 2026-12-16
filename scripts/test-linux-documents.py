@@ -94,7 +94,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             status = 200
             if path == '/health':
                 # The version check the app makes before each connection.
-                body = dict(status='ok', version='0.5.1')
+                body = dict(status='ok', version='0.5.2')
             elif path == '/api/profile':
                 body = served
             elif path == '/api/documents/1':
