@@ -323,6 +323,7 @@ quick_messages = 352.0      # its messages beside the open message
 quick_reader = 360.0        # the least width of that open message; narrower, the agents step aside
 scene_mark = 152.0          # the app mark in the opening scene
 setup_column = 460.0        # the column every first-run screen sits in
+setup_window_width = 460.0  # compact onboarding window matches setup_column
 setup_stage = 576.0         # the first-run column’s vertical allowance
 setup_mark = 56.0           # the app mark once the scene has settled
 setup_control = 36.0        # fields and the main button on first-run screens

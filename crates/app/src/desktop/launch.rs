@@ -448,6 +448,10 @@ impl Browser {
     /// launch, once it has stopped changing. A maximized window keeps the
     /// size it had before, which it opens at when restored.
     fn remember_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // The compact onboarding window is not the workspace's saved geometry.
+        if self.onboarding.is_some() {
+            return;
+        }
         // A minimized window no longer says whether it is maximized.
         if window.is_fullscreen() || !window.is_visible() {
             return;
@@ -483,7 +487,7 @@ impl Browser {
     }
 
     fn save_window(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if window.is_fullscreen() || !window.is_visible() {
+        if self.onboarding.is_some() || window.is_fullscreen() || !window.is_visible() {
             return;
         }
         let maximized = window.is_maximized();
@@ -507,6 +511,43 @@ impl Browser {
             self.save_panel_settings("Window size not saved", cx);
         }
     }
+
+    /// Restore the workspace window when onboarding finishes: its saved or
+    /// default size, and the saved maximized state. Genuine first run opens
+    /// maximized; later or recovery onboarding restores the saved maximize
+    /// state. A fullscreen window is not resized and an already maximized one
+    /// is not zoomed.
+    pub(super) fn restore_window_after_onboarding(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+        first_run: bool,
+    ) {
+        let t = design::tokens();
+        let maximize = maximize_after_onboarding(first_run, settings::window_maximized());
+        let (target, maximize) = after_onboarding_window(
+            settings::window_size(),
+            maximize,
+            zoom::interface(),
+            &t.size,
+        );
+        // Do not resize or zoom a fullscreen window; clear any delayed zoom so
+        // leaving fullscreen does not maximize unexpectedly.
+        if window.is_fullscreen() {
+            self.maximize_when_shown = false;
+            return;
+        }
+        if !window.is_maximized() {
+            window.resize(target);
+            super::window_controls::center_window(window);
+        }
+        if maximize && !window.is_maximized() {
+            maximize_window_after_onboarding(window);
+        }
+        // The window is already on screen: never apply a second delayed zoom.
+        self.maximize_when_shown = false;
+        cx.notify();
+    }
 }
 
 /// Save every window's size or state still settling, before the app quits.
@@ -516,6 +557,76 @@ fn flush_windows(cx: &mut App) {
             let _ = browser.update(cx, |browser, window, cx| browser.flush_window(window, cx));
         }
     }
+}
+
+/// The workspace window's saved size, or the default, scaled for the current
+/// interface size as the window opens. A saved size never goes below the
+/// minimum.
+fn saved_window_size(
+    saved: Option<(u32, u32)>,
+    zoom: f32,
+    t: &design::Size,
+) -> gpui::Size<gpui::Pixels> {
+    let min = size(px(t.window_min_width), px(t.window_min_height));
+    saved.map_or(
+        size(px(t.window_width), px(t.window_height)),
+        |(width, height)| size(px(width as f32 / zoom), px(height as f32 / zoom)).max(&min),
+    )
+}
+
+/// Maximize the window when onboarding finishes. gpui's test window does not
+/// implement zoom; tests cover the maximize decision in
+/// `after_onboarding_window`.
+#[cfg(not(test))]
+fn maximize_window_after_onboarding(window: &gpui::Window) {
+    window.zoom_window();
+}
+
+#[cfg(test)]
+fn maximize_window_after_onboarding(_window: &gpui::Window) {}
+
+/// Whether onboarding completion maximizes the window: genuine first run
+/// always does; later or recovery onboarding keeps the saved maximize state.
+fn maximize_after_onboarding(first_run: bool, saved_maximized: bool) -> bool {
+    first_run || saved_maximized
+}
+
+/// The size and maximize state the workspace window takes when onboarding
+/// finishes.
+fn after_onboarding_window(
+    saved: Option<(u32, u32)>,
+    maximize: bool,
+    zoom: f32,
+    t: &design::Size,
+) -> (gpui::Size<gpui::Pixels>, bool) {
+    (saved_window_size(saved, zoom, t), maximize)
+}
+
+/// The minimum size a new window opens with: compact around the onboarding
+/// column during first-run onboarding, else the workspace minimum.
+fn window_min_size(onboarding: bool, t: &design::Size) -> gpui::Size<gpui::Pixels> {
+    let width = if onboarding {
+        t.setup_window_width
+    } else {
+        t.window_min_width
+    };
+    size(px(width), px(t.window_min_height))
+}
+
+/// The size and maximize state a new window opens with. A first-run onboarding
+/// window starts compact around the onboarding column and never starts
+/// maximized, so workspace geometry is not saved or shown behind it.
+fn initial_window_state(
+    onboarding: bool,
+    saved: Option<(u32, u32)>,
+    maximized: bool,
+    zoom: f32,
+    t: &design::Size,
+) -> (gpui::Size<gpui::Pixels>, bool) {
+    if onboarding {
+        return (size(px(t.setup_window_width), px(t.setup_stage)), false);
+    }
+    (saved_window_size(saved, zoom, t), maximized)
 }
 
 /// Open a native window. Another window takes the originating window's verified
@@ -529,16 +640,16 @@ pub(super) fn open_browser_with_status(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = design::tokens();
-    let min = size(px(t.size.window_min_width), px(t.size.window_min_height));
-    // As the window last was: its unmaximized size, and maximized if it was.
-    let initial = settings::window_size().map_or(
-        size(px(t.size.window_width), px(t.size.window_height)),
-        |(width, height)| {
-            let z = zoom::interface();
-            size(px(width as f32 / z), px(height as f32 / z)).max(&min)
-        },
+    let onboarding_start =
+        directory.is_none() && onboarding::first_run(&settings::Settings::current());
+    let min = window_min_size(onboarding_start, &t.size);
+    let (initial, maximize) = initial_window_state(
+        onboarding_start,
+        settings::window_size(),
+        settings::window_maximized(),
+        zoom::interface(),
+        &t.size,
     );
-    let maximize = settings::window_maximized();
     let mut options = window_options("Agent Interface", initial, min, t.size.controls_row_y, cx);
     if maximize {
         options.window_bounds = options
@@ -624,4 +735,94 @@ pub(super) fn open_browser_with_status(
     })
     .map(|_| ())
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onboarding_window_starts_compact_and_normal_windows_keep_saved_geometry() {
+        let t = design::tokens();
+        let compact = size(px(t.size.setup_window_width), px(t.size.setup_stage));
+
+        // Onboarding ignores saved geometry, never starts maximized, and uses
+        // a minimum width around the onboarding column.
+        let (initial, maximize) = initial_window_state(true, Some((1400, 900)), true, 1.5, &t.size);
+        assert_eq!(initial, compact);
+        assert!(!maximize);
+        assert_eq!(
+            window_min_size(true, &t.size),
+            size(px(t.size.setup_window_width), px(t.size.window_min_height))
+        );
+        assert_eq!(
+            window_min_size(false, &t.size),
+            size(px(t.size.window_min_width), px(t.size.window_min_height))
+        );
+
+        // A normal launch uses the saved size divided by the interface scale
+        // and keeps the saved maximize state.
+        let (initial, maximize) =
+            initial_window_state(false, Some((1400, 900)), true, 2.0, &t.size);
+        assert_eq!(initial, size(px(700.0), px(450.0)));
+        assert!(maximize);
+
+        // A saved size smaller than the minimum clamps to it.
+        let (initial, maximize) =
+            initial_window_state(false, Some((100, 100)), false, 1.0, &t.size);
+        assert_eq!(
+            initial,
+            size(px(t.size.window_min_width), px(t.size.window_min_height))
+        );
+        assert!(!maximize);
+
+        // Without a saved size, a normal launch uses the default size.
+        let (initial, maximize) = initial_window_state(false, None, false, 1.0, &t.size);
+        assert_eq!(
+            initial,
+            size(px(t.size.window_width), px(t.size.window_height))
+        );
+        assert!(!maximize);
+
+        // Restoring after onboarding uses the same saved-size calculation.
+        assert_eq!(
+            saved_window_size(Some((1040, 700)), 1.0, &t.size),
+            size(px(1040.0), px(700.0))
+        );
+
+        // Genuine first run opens maximized even when not saved as maximized,
+        // using the saved or default size as its restore target.
+        let (after, maximize) = after_onboarding_window(
+            Some((1040, 700)),
+            maximize_after_onboarding(true, false),
+            1.0,
+            &t.size,
+        );
+        assert_eq!(after, size(px(1040.0), px(700.0)));
+        assert!(maximize);
+        let (after, maximize) =
+            after_onboarding_window(None, maximize_after_onboarding(true, false), 1.0, &t.size);
+        assert_eq!(
+            after,
+            size(px(t.size.window_width), px(t.size.window_height))
+        );
+        assert!(maximize);
+
+        // Later or recovery onboarding keeps the saved maximize state.
+        assert!(maximize_after_onboarding(true, false));
+        assert!(maximize_after_onboarding(false, true));
+        assert!(!maximize_after_onboarding(false, false));
+
+        // Saved sizes clamp to the minimum as before.
+        let (after, _) = after_onboarding_window(
+            Some((100, 100)),
+            maximize_after_onboarding(true, false),
+            1.0,
+            &t.size,
+        );
+        assert_eq!(
+            after,
+            size(px(t.size.window_min_width), px(t.size.window_min_height))
+        );
+    }
 }

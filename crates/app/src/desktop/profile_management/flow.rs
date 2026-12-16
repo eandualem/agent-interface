@@ -1298,6 +1298,7 @@ impl Flow {
                         .size_full(),
                 )
             }),
+            self.first,
         )
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"

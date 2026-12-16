@@ -1196,7 +1196,7 @@ impl Onboarding {
                     }),
                     _ => None,
                 };
-                opening_content("first-run", height, *scene, parts, waiting)
+                opening_content("first-run", height, *scene, parts, waiting, true)
             }
         };
         let skip = scene.map(|s| {
@@ -1229,7 +1229,23 @@ impl Onboarding {
                 ))
             })
             .children(skip)
-            .child(interface_size())
+            .child(
+                div()
+                    .absolute()
+                    .top(px(t.space.s8))
+                    .right(px(t.space.s8))
+                    .child(
+                        ui::icon_button("onboarding-close", "x")
+                            .role(gpui::accesskit::Role::Button)
+                            .aria_label("Close Agent Interface")
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(|el| {
+                                el.border(px(t.size.focus_ring)).border_color(c.focus)
+                            })
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
+            )
     }
 }
 
@@ -1240,6 +1256,7 @@ pub(super) fn opening_content(
     scene: Option<scene::Scene>,
     parts: Option<(SharedString, SharedString, AnyElement)>,
     waiting: bool,
+    fit_window: bool,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let setup_top = ui::setup_top(height);
@@ -1328,6 +1345,7 @@ pub(super) fn opening_content(
         ),
         swap(line, tagline, tagline_shown),
         div().child(body),
+        fit_window,
     )
     .into_any_element()
 }
@@ -1355,55 +1373,6 @@ pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
         .cursor_pointer()
         .child("Skip")
         .child(ui::keycap("esc"))
-}
-
-pub(super) fn interface_size() -> gpui::Div {
-    let t = tokens();
-    let percent = super::zoom::percent();
-    let sizes = super::zoom::SIZES;
-    let at = sizes.iter().position(|v| *v == percent).unwrap_or(1);
-    let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
-        div()
-            .id(id)
-            .size(px(t.size.revision_step))
-            .rounded(px(t.radius.icon_button))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::icon(icon, t.size.icon, colors().muted))
-            .opacity(if next.is_some() { 1. } else { 0.4 })
-            .when_some(next, |el, next| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(ui::wash(true)))
-                    .on_click(move |_, _, cx| {
-                        if super::terms::pending() {
-                            // Persist together with acceptance, never before a folder choice.
-                            super::zoom::set(next);
-                        } else {
-                            remember(|s| s.interface_size = next);
-                        }
-                        super::zoom::relayout(cx);
-                    })
-            })
-    };
-    corner(false).occlude().child("Interface size").child(
-        div()
-            .flex()
-            .items_center()
-            .bg(ui::wash(false))
-            .rounded(px(t.radius.icon_button))
-            .child(step(
-                "setup-smaller",
-                "minus",
-                at.checked_sub(1).map(|i| sizes[i]),
-            ))
-            .child(
-                ui::mono(format!("{percent}%"))
-                    .w(px(t.space.s24 * 2.))
-                    .text_center(),
-            )
-            .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
-    )
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one

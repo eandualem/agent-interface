@@ -8,7 +8,7 @@ use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{Atom, ConnectionExt, PropMode},
+    protocol::xproto::{Atom, ConfigureWindowAux, ConnectionExt, PropMode},
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
@@ -101,4 +101,38 @@ pub(super) fn caption(window: &mut Window, cx: &mut App) -> bool {
             false
         }
     })
+}
+
+/// Center an X11 window on its screen's root after a resize. Wayland and
+/// non-X11 windows are ignored with a debug record.
+pub(super) fn center(window: &Window) {
+    if let Err(error) = center_x11(window) {
+        tracing::debug!(event = "center_window_unavailable", %error);
+    }
+}
+
+fn center_x11(window: &Window) -> Result<(), Box<dyn std::error::Error>> {
+    let window = match HasWindowHandle::window_handle(window)?.as_raw() {
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
+        _ => return Err("centering requires an X11 window".into()),
+    };
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .ok_or("X11 screen is missing")?
+        .root;
+    let root_geometry = connection.get_geometry(root)?.reply()?;
+    let geometry = connection.get_geometry(window)?.reply()?;
+    let (x, y) = super::centered_position(
+        u32::from(root_geometry.width),
+        u32::from(root_geometry.height),
+        u32::from(geometry.width),
+        u32::from(geometry.height),
+    );
+    connection.configure_window(window, &ConfigureWindowAux::new().x(x).y(y))?;
+    connection.flush()?;
+    Ok(())
 }

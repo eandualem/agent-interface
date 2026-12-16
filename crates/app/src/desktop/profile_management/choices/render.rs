@@ -1019,6 +1019,11 @@ impl Form {
             },
         ));
         let expected = ticket.clone();
+        let card = ui::setup_card(body.child(tail)).child(ui::setup_footer(
+            self.first,
+            ui::SetupStep::Orchestrator,
+            skip,
+        ));
         div()
             .id("guide-choices")
             .w_full()
@@ -1049,11 +1054,23 @@ impl Form {
                     cx.stop_propagation();
                 }),
             )
-            .child(ui::setup_card(body.child(tail)).child(ui::setup_footer(
-                self.first,
-                ui::SetupStep::Orchestrator,
-                skip,
-            )))
+            .when(self.first, |root| {
+                // The stage measures the whole card too; measuring the form's
+                // own bottom keeps expanding More options or sandbox help
+                // refitting the window when only this child updates.
+                root.relative().child(
+                    gpui::canvas(
+                        |bounds, window, cx| {
+                            ui::fit_setup_window(f32::from(bounds.bottom()), window, cx);
+                        },
+                        |_, (), _, _| (),
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            })
+            .child(card)
     }
 
     /// One copyable command block inside the sandbox warning's inline help.

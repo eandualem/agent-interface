@@ -11,11 +11,53 @@ use super::{
 #[cfg(target_os = "linux")]
 mod linux;
 
+/// Center position on a screen of `root` by `root_height` for a window
+/// `window_width` by `window_height`.
+fn centered_position(
+    root_width: u32,
+    root_height: u32,
+    window_width: u32,
+    window_height: u32,
+) -> (i32, i32) {
+    let axis = |root: u32, extent: u32| {
+        let offset = (i64::from(root) - i64::from(extent)) / 2;
+        offset.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    (
+        axis(root_width, window_width),
+        axis(root_height, window_height),
+    )
+}
+
+/// Center a window on its display after a programmatic resize. A no-op where
+/// the platform or window state does not support it.
+pub(super) fn center_window(window: &Window) {
+    if window.is_fullscreen() || window.is_maximized() || tiling_window_manager() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    linux::center(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+}
+
+/// Whether the app draws the window's own caption and resize edges.
+fn draws_client_chrome(
+    chrome: bool,
+    tiling: bool,
+    owned_caption: bool,
+    client_decorations: bool,
+    fullscreen: bool,
+) -> bool {
+    chrome && !tiling && (owned_caption || client_decorations) && !fullscreen
+}
+
 pub(super) fn frame(
     content: impl IntoElement,
     title: &'static str,
     window: &mut Window,
     _cx: &mut gpui::App,
+    chrome: bool,
 ) -> Div {
     // A tiling window manager places and frames its windows itself.
     let tiling = tiling_window_manager();
@@ -23,11 +65,15 @@ pub(super) fn frame(
     let owned_caption = !tiling && linux::caption(window, _cx);
     #[cfg(not(target_os = "linux"))]
     let owned_caption = false;
-    let client = !tiling
-        && (owned_caption
-            || (cfg!(target_os = "linux")
-                && matches!(window.window_decorations(), Decorations::Client { .. })))
-        && !window.is_fullscreen();
+    let client_decorations = cfg!(target_os = "linux")
+        && matches!(window.window_decorations(), Decorations::Client { .. });
+    let client = draws_client_chrome(
+        chrome,
+        tiling,
+        owned_caption,
+        client_decorations,
+        window.is_fullscreen(),
+    );
     let (t, c) = (tokens(), colors());
     let mut frame = div().relative().size_full().flex().flex_col();
     if client {
@@ -192,7 +238,26 @@ fn button(
 
 #[cfg(test)]
 mod tests {
-    use super::tiling_in;
+    use super::{centered_position, draws_client_chrome, tiling_in};
+
+    #[test]
+    fn a_window_centers_on_its_screen_for_typical_sizes() {
+        assert_eq!(centered_position(1920, 1080, 460, 600), (730, 240));
+        assert_eq!(centered_position(2560, 1440, 460, 700), (1050, 370));
+        assert_eq!(centered_position(1366, 768, 460, 420), (453, 174));
+        // Larger than the screen offsets only as far as needed to center.
+        assert_eq!(centered_position(400, 300, 460, 420), (-30, -60));
+    }
+
+    #[test]
+    fn client_chrome_can_be_omitted_while_onboarding() {
+        assert!(draws_client_chrome(true, false, true, true, false));
+        assert!(draws_client_chrome(true, false, false, true, false));
+        assert!(!draws_client_chrome(false, false, true, true, false));
+        assert!(!draws_client_chrome(true, true, true, true, false));
+        assert!(!draws_client_chrome(true, false, false, false, false));
+        assert!(!draws_client_chrome(true, false, true, true, true));
+    }
 
     fn tiling(pairs: &[(&str, &str)]) -> bool {
         tiling_in(|name| {
