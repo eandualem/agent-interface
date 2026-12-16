@@ -1282,6 +1282,15 @@ impl LiveAgents {
         agents
     }
 
+    #[cfg(test)]
+    pub(super) fn set_activity(&self, name: &str, activity: Activity) {
+        self.0
+            .current
+            .borrow_mut()
+            .activity
+            .insert(name.into(), Rc::new(activity));
+    }
+
     pub fn belongs_to(&self, identity: &Identity) -> bool {
         self.0.origin.as_ref() == Some(identity)
     }

@@ -45,6 +45,128 @@ fn local_agents_fixture(core: &FakeCore, state: &str) -> Value {
     parsed
 }
 
+fn retained_run(core: &FakeCore) -> (String, String) {
+    let run: Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runs/fixtures/run-stop-confirmed.json"
+    ))
+    .unwrap();
+    let path = format!("/api/runs/{}", run["run_id"].as_str().unwrap());
+    let session = run["session"].as_str().unwrap().to_owned();
+    core.route("GET", &path, FakeReply::ok(run));
+    (path, session)
+}
+
+#[gpui::test]
+fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
+    cx: &mut TestAppContext,
+) {
+    let core = FakeCore::start("remote-run");
+    route_default_core(&core);
+    let mut agents = local_agents_fixture(&core, "busy");
+    agents["items"][0]["machine"]["id"] = json!("other-machine");
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    let (path, session) = retained_run(&core);
+    core.enable_remote_terminal(&session, "watch", 100, 24, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .agent_target("worker")
+            .is_some_and(|a| a.remote_profile.is_some())
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.agent_target("worker").unwrap();
+            browser.open_run_view(&target, &session, "Review", window, cx);
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let pane = window
+        .read_with(&vcx, |browser, _| {
+            let leaf = browser.layout.as_ref().unwrap().model().pane().unwrap();
+            let saved = leaf.attachment.as_ref().unwrap();
+            assert_eq!(saved.remote_profile.as_deref(), Some(core.profile_id()));
+            assert_eq!(saved.session, session);
+            assert!(saved.source_socket.is_none());
+            leaf.id.clone()
+        })
+        .unwrap();
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+
+    let end = |vcx: &mut gpui::VisualTestContext, reason| {
+        core.end_remote_terminal(reason);
+        wait_until(vcx, window, |browser, cx| {
+            let terminal = browser.terminals[&pane].read(cx);
+            assert_eq!(terminal.access(), Some(Access::Watch));
+            terminal.terminal_view().unwrap().read(cx).ended()
+        });
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        vcx.run_until_parked();
+    };
+    core.enable_remote_terminal(&session, "watch", 100, 24, b"RECONNECTED".to_vec());
+    end(&mut vcx, "connection_lost");
+    wait_for_terminal_text(window, &mut vcx, &pane, "RECONNECTED");
+    end(&mut vcx, "access_ended");
+    close_browser(window, &mut vcx);
+    let requests = core
+        .requests()
+        .into_iter()
+        .map(|r| r.path)
+        .filter(|p| p == &path || p == "/api/terminals/open")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        requests,
+        [&path, "/api/terminals/open", &path, "/api/terminals/open"]
+    );
+}
+
+#[test]
+fn remote_run_refuses_typing_and_never_opens_an_expired_view() {
+    let core = FakeCore::start("run-expiry");
+    let (path, session) = retained_run(&core);
+    let connection = core.connection();
+    let refused = || {
+        connection
+            .open_terminal(&session)
+            .err()
+            .expect("must refuse")
+    };
+    for (code, transient) in [("machine_unreachable", true), ("unavailable", false)] {
+        core.route(
+            "POST",
+            "/api/terminals/open",
+            FakeReply::json(
+                503,
+                json!({
+                    "detail": {"code": code, "message": "cannot open"}
+                }),
+            ),
+        );
+        assert_eq!(
+            refused().kind() == std::io::ErrorKind::HostUnreachable,
+            transient
+        );
+    }
+    core.enable_remote_terminal(&session, "type", 80, 24, Vec::new());
+    assert_eq!(refused().kind(), std::io::ErrorKind::InvalidData);
+    use std::io::ErrorKind;
+    for (status, kind) in [
+        (503, ErrorKind::HostUnreachable),
+        (403, ErrorKind::Other),
+        (500, ErrorKind::Other),
+        (200, ErrorKind::InvalidData),
+    ] {
+        let before = core.request_cursor();
+        core.route("GET", &path, FakeReply::json(status, json!({})));
+        assert_eq!(refused().kind(), kind, "run lookup returned {status}");
+        assert_eq!(core.requests().len(), before + 1);
+    }
+    let before = core.request_cursor();
+    core.route("GET", &path, FakeReply::json(404, json!({})));
+    assert_eq!(refused().to_string(), "This run's view has ended.");
+    assert_eq!(core.requests().len(), before + 1);
+}
+
 /// Scenario 8:
 /// Open a remote-machine agent in Browser whose `FakeCore`
 /// `POST /api/terminals/open` upgrades to `agent-interface-terminal-v1` with

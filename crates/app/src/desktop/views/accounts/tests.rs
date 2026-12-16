@@ -26,10 +26,28 @@ fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
     let unknown = words::week_left(quota);
     assert_eq!(
         (unknown.text.as_str(), unknown.fraction),
-        ("Not known yet", None)
+        ("Unavailable", None)
     );
     quota.state = QuotaState::SignedOut;
     assert!(words::week_left(quota).low);
+}
+
+#[test]
+fn a_last_known_allowance_does_not_raise_an_alert_or_erase_attribution() {
+    let mut snapshot = snapshot();
+    let quota = &mut snapshot.runtimes[0].items[0].quota;
+    quota.state = QuotaState::Unknown;
+    quota.fresh = false;
+    quota.session_used_pct = None;
+    assert_eq!(words::session_left(quota).fraction, None);
+    assert_eq!(words::week_left(quota).fraction, Some(0.09));
+    let badge = super::pane_account(&snapshot, "r1", "codex").unwrap();
+    assert_eq!(badge.tip, "Runs on Personal · Last known 9% left this week");
+    assert!(!badge.low);
+    assert_eq!(
+        words::agent_share(&snapshot.agents[0], &snapshot),
+        Some(75.0)
+    );
 }
 
 #[test]
@@ -160,6 +178,19 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut sandboxed_only = snapshot.clone();
     sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
     assert!(!super::restartable(&sandboxed_only, editor));
+    // The same account can serve both bindings. An unsandboxed launch
+    // uses the mode advertised by Core even for a newly managed CLI.
+    let mut shared = snapshot.clone();
+    shared.runtimes[0].runtime = "opencode".into();
+    for account in &mut shared.runtimes[0].items {
+        account.runtime = "opencode".into();
+    }
+    for binding in &mut shared.agents {
+        binding.runtime = "opencode".into();
+        binding.effective_account_id = Some("a".into());
+    }
+    assert!(super::restartable(&shared, &shared.agents[1]));
+    assert_eq!(words::agent_share(&shared.agents[1], &shared), Some(25.0));
     // Nor without an account of its CLI to start on.
     let mut nowhere = editor.clone();
     nowhere.next_account_id = None;
@@ -502,14 +533,14 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
 
     // A restart Core took is held, with no second Restart now, until Core
     // says it ended; a failed one says why.
-    let history = "/api/agents/editor/restarts?limit=10";
+    let history = "/api/agents/editor/restarts?limit=10&cursor=start";
     harness
         .core
         .route("POST", restart, FakeReply::ok(serde_json::json!({"id": 7})));
     harness.core.route(
         "GET",
         history,
-        FakeReply::ok(serde_json::json!([{"id": 7, "status": "pending", "result": {}}])),
+        FakeReply::ok(serde_json::json!({"items": [{"id": 7, "status": "pending", "result": {}}], "next_cursor": null})),
     );
     harness.wait_until(|_, cx| accounts.read(cx).writable());
     harness
@@ -524,10 +555,10 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.core.route(
         "GET",
         history,
-        FakeReply::ok(serde_json::json!([
+        FakeReply::ok(serde_json::json!({"items": [
             {"id": 8, "status": "pending", "result": {}},
             {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
-        ])),
+        ], "next_cursor": null})),
     );
     // A refusal shown stays beside it, and while hidden the failure keeps
     // the pane through a profile switch until it is seen.
@@ -578,7 +609,16 @@ fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-paste-into-app.json"
     ));
     assert!(
-        words::sign_in_body(&paste, "Claude").ends_with("bring the code it shows you back here.")
+        words::sign_in_body(&paste, "Claude")
+            .ends_with("including the # in the middle, and bring it back here.")
+    );
+    let unhinted = SignIn {
+        code_format: None,
+        ..paste.clone()
+    };
+    assert!(
+        words::sign_in_body(&unhinted, "Claude")
+            .ends_with("bring the code it shows you back here.")
     );
     // Waiting with no page yet: nothing to approve.
     let mut starting = paste.clone();
@@ -832,6 +872,14 @@ fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
             "Personal has 9% left this week. It is saving its place first."
         )
     );
+    snapshot.runtimes[0].items[0].quota.fresh = false;
+    assert!(
+        !low_card(&snapshot, "r1", "codex")
+            .unwrap()
+            .body
+            .contains('%')
+    );
+    snapshot.runtimes[0].items[0].quota.fresh = true;
     // Another agent, another CLI, or a move past saving: no card.
     assert_eq!(low_card(&snapshot, "r2", "codex"), None);
     assert_eq!(low_card(&snapshot, "r1", "claude"), None);

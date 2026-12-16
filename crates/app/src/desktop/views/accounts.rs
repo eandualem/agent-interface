@@ -140,6 +140,7 @@ impl Awaiting {
 
 /// The pane's Accounts and Agents tabs over one machine's accounts.
 pub(in crate::desktop) struct Pane {
+    selection: std::cell::RefCell<super::selection::Selection>,
     connection: Connection,
     visible: Rc<Cell<bool>>,
     /// The snapshot last read; kept, with actions held, when a read fails.
@@ -219,6 +220,12 @@ impl Drop for Stream {
     }
 }
 
+impl super::selection::Selectable for Pane {
+    fn selection(&self) -> &std::cell::RefCell<super::selection::Selection> {
+        &self.selection
+    }
+}
+
 impl Pane {
     pub(super) fn new(
         connection: Connection,
@@ -226,6 +233,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pane = Self {
+            selection: Default::default(),
             connection,
             visible,
             snapshot: None,
@@ -301,6 +309,9 @@ impl Pane {
         }
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
+        }
+        if let Some((dialog, _)) = &self.sign_in {
+            dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
         self.read(cx);
         if self._poll.is_none() {
@@ -641,7 +652,7 @@ impl Pane {
         let dialog = cx.new(|cx| {
             sign_in::Dialog::add(connection, machine, visible, snapshot, runtime, window, cx)
         });
-        self.open_sign_in(dialog, cx);
+        self.open_sign_in(dialog, window, cx);
     }
 
     /// Sign in to `account` again.
@@ -664,10 +675,15 @@ impl Pane {
         let visible = self.visible.clone();
         let dialog =
             cx.new(|cx| sign_in::Dialog::renew(connection, machine, visible, account, window, cx));
-        self.open_sign_in(dialog, cx);
+        self.open_sign_in(dialog, window, cx);
     }
 
-    fn open_sign_in(&mut self, dialog: gpui::Entity<sign_in::Dialog>, cx: &mut Context<Self>) {
+    fn open_sign_in(
+        &mut self,
+        dialog: gpui::Entity<sign_in::Dialog>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         self.removing = None;
         let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
@@ -678,9 +694,16 @@ impl Pane {
             }
             cx.notify();
         });
-        let keys = cx.subscribe(&dialog, |_, _, _: &super::KeysBack, cx| {
-            cx.emit(super::KeysBack)
-        });
+        let keys = cx.subscribe_in(
+            &dialog,
+            window,
+            |_, _, field: &sign_in::FieldClosed, window, cx| {
+                // Core can finish while the owner is typing somewhere else.
+                if field.0.is_focused(window) {
+                    cx.emit(super::KeysBack);
+                }
+            },
+        );
         self.sign_in = Some((dialog, [ended, keys]));
         cx.notify();
     }
@@ -884,6 +907,13 @@ impl Pane {
         })
     }
 
+    pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if let Some((dialog, _)) = &self.sign_in {
+            return dialog.update(cx, |dialog, cx| dialog.selection.borrow_mut().key(key, cx));
+        }
+        self.selection.borrow_mut().key(key, cx)
+    }
+
     /// Whether the view is behind a revision Core announced, its quick
     /// rereads spent: its controls wait for a later read.
     fn stale(&self) -> bool {
@@ -931,10 +961,13 @@ pub(in crate::desktop) fn pane_account(
     let Some(id) = binding.effective_account_id.as_deref() else {
         return (binding.binding == BindingKind::Host).then(|| PaneAccount {
             label: "Host login".into(),
-            tip: "Runs on this machine's own login".into(),
+            tip: "Uses the login on the machine running the agent".into(),
             low: false,
         });
     };
+    if binding.binding != BindingKind::Managed {
+        return None;
+    }
     let account = snapshot.account(id)?;
     let (week, session) = (
         words::week_left(&account.quota),

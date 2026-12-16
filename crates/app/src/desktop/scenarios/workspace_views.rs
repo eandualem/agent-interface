@@ -1259,7 +1259,10 @@ fn escape_closes_a_quick_view_whose_panel_has_the_keys(cx: &mut TestAppContext) 
     window
         .update(&mut vcx, |browser, window, cx| {
             let panel = browser.quick.panel_for_test().expect("the panel is drawn");
+            window.blur(cx);
+            assert!(browser.reader_has_keys(window, cx));
             window.focus(&panel, cx);
+            assert!(browser.reader_has_keys(window, cx));
         })
         .expect("focus the panel");
     vcx.run_until_parked();

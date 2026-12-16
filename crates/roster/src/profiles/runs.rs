@@ -139,9 +139,9 @@ impl Run {
     /// The session showing its output, only when the service named this
     /// run's own view.
     pub fn view(&self) -> Option<&str> {
-        self.session.as_deref().filter(|session| {
-            is_view(session) && session.strip_prefix(VIEW) == Some(self.run_id.as_str())
-        })
+        self.session
+            .as_deref()
+            .filter(|session| view_id(session) == Some(self.run_id.as_str()))
     }
 }
 
@@ -151,9 +151,13 @@ const VIEW: &str = "run-";
 /// Whether `session` is named as a run's view is: `run-` and a run's ID. The
 /// service keeps these on a profile's tmux server; they are not shells.
 pub fn is_view(session: &str) -> bool {
-    session.strip_prefix(VIEW).is_some_and(|id| {
-        id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    view_id(session).is_some()
+}
+
+pub(super) fn view_id(session: &str) -> Option<&str> {
+    session
+        .strip_prefix(VIEW)
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// Who a review run asked, as the service wrote it.
@@ -640,8 +644,7 @@ impl Connection {
 
     /// One run by its ID, ended or not. Only an ID of 32 lowercase hex
     /// digits is put in the path. Runs on an I/O worker.
-    #[cfg(test)]
-    pub fn run(&self, run_id: &str) -> Result<Run, Error> {
+    pub(super) fn run(&self, run_id: &str) -> Result<Run, Error> {
         self.run_within(run_id, WAIT)
     }
 

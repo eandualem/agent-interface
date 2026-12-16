@@ -7,6 +7,7 @@
   "next_action": "paste_into_app",
   "url": "https://example.org/login",
   "user_code": null,
+  "code_format": "code_with_state",
   "expires_at": "2026-12-14T09:10:00Z",
   "error": null
 }

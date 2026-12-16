@@ -16,11 +16,22 @@ use super::{
 use crate::library::{Library, Update, WindowLayout};
 
 impl Browser {
+    /// A quick view keeps the keys when its last field goes away. A field
+    /// that still has focus handles its own edits.
+    pub(super) fn reader_has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        if self.quick.keyed() {
+            window.focused(cx).is_none_or(|focused| {
+                self.quick.is_panel(&focused) || self.navigation.as_ref() == Some(&focused)
+            })
+        } else {
+            self.navigation
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+        }
+    }
+
     pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let handled = self
-            .navigation
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window))
+        let handled = self.reader_has_keys(window, cx)
             && !self.profile_flow_here(cx)
             // A quick view open over the panes is what Copy reads; Notes,
             // no view's, leaves nothing under it to read.
@@ -489,32 +500,13 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
-        let went = if (current && self.select_agent_target(target))
-            || (target.remote_profile.is_none()
-                && self.open_session_tab(&target.origin, &target.name, &target.name, window, cx))
+        let current = target.remote_profile.is_none() || self.agent_target_is_current(target);
+        let went = if current
+            && (self.select_agent_target(target)
+                || self.open_session_tab(target, &target.name, window, cx))
         {
             self.save_notice = None;
             true
-        } else if current
-            && target.remote_profile.is_some()
-            && !self.saving
-            && !self.save_failed
-            && self.select_workspace_origin(&target.origin)
-            && let Some(layout) = &self.layout
-        {
-            let (base, mut proposed) = layout.save_snapshot();
-            let opened = proposed.add_tab(Some(target.name.clone()), "/".into(), true)
-                && proposed.attach(Some(Attachment {
-                    session: target.name.clone(),
-                    remote_profile: target.remote_profile.clone(),
-                    source_socket: None,
-                }));
-            if opened {
-                self.creation_from = Some(Selection::capture(layout.model()));
-                self.save_edit((base, proposed), window, cx);
-            }
-            opened
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
             false
@@ -531,25 +523,23 @@ impl Browser {
         cx.notify();
     }
 
-    /// Show a run's view, a session on the tmux server of the profile of
-    /// `origin`, the workspace its row was drawn in: the pane already showing
-    /// it, else a new tab there named after `name`.
+    /// Select this run's existing pane or open a tab on its agent's profile.
     pub(super) fn open_run_view(
         &mut self,
-        origin: &navigation_origin::Origin,
+        agent: &navigation_origin::AgentTarget,
         session: &str,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.agent_target_is_current(agent) {
+            return;
+        }
         let target = navigation_origin::AgentTarget {
-            origin: origin.clone(),
             name: session.to_owned(),
-            remote_profile: None,
+            ..agent.clone()
         };
-        if self.select_agent_target(&target)
-            || self.open_session_tab(origin, session, name, window, cx)
-        {
+        if self.select_agent_target(&target) || self.open_session_tab(&target, name, window, cx) {
             self.save_notice = None;
         } else {
             self.save_notice = Some("The run's view is unavailable.".into());
@@ -561,17 +551,15 @@ impl Browser {
         cx.notify();
     }
 
-    /// Open `session`, on the tmux server of the profile of `origin`'s
-    /// workspace, in a new tab there named after `name`.
+    /// Keep the original profile and transport when opening a new tab.
     fn open_session_tab(
         &mut self,
-        origin: &navigation_origin::Origin,
-        session: &str,
+        target: &navigation_origin::AgentTarget,
         name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.saving || self.save_failed || !self.select_workspace_origin(origin) {
+        if self.saving || self.save_failed || !self.select_workspace_origin(&target.origin) {
             return false;
         }
         let Some(layout) = &self.layout else {
@@ -586,11 +574,11 @@ impl Browser {
         };
         let (base, mut proposed) = layout.save_snapshot();
         let opened = proposed.add_tab(Some(tab_name(name)), "/".into(), true)
-            && proposed.attach(Some(Attachment {
-                session: session.to_owned(),
-                remote_profile: None,
-                source_socket: connection.tmux_socket().to_str().map(str::to_owned),
-            }));
+            && proposed.attach(Some(super::pane_open::profile_attachment(
+                connection,
+                target.name.clone(),
+                target.remote_profile.clone(),
+            )));
         if opened {
             self.creation_from = Some(Selection::capture(layout.model()));
             self.save_edit((base, proposed), window, cx);

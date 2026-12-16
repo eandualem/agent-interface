@@ -28,7 +28,7 @@ Agents and the maintainer run on this machine's default tmux server.
 
 - `develop` is the default and integration branch; `main` receives only maintainer-requested promotion PRs (merge commit). Use conventional commits (`feat:`, `fix:`, `docs:`, `chore:`) with a body explaining why.
 - Keep `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo nextest run` passing before every commit.
-- **CodeRabbit bot-author waiver (owner decision, 25 Nov 2026):** In `eandualem/agent-interface` only, a PR opened by the project's GitHub App (`agentinterface-agents[bot]`) that CodeRabbit skips as bot-authored needs no CodeRabbit review—completed independent review rounds serve as the review gate. Confirm CodeRabbit posted its bot-author skip notice (not an error, rate limit, or pending review), record the waiver in the delivery report (not public PR text), and address valid findings if CodeRabbit reviews anyway.
+- **CodeRabbit bot-author waiver (owner decision, 25 Nov 2026):** In `eandualem/agent-interface` only, a PR opened by the project's GitHub App (`agent-interface-app[bot]`) that CodeRabbit skips as bot-authored needs no CodeRabbit review—completed independent review rounds serve as the review gate. Confirm CodeRabbit posted its bot-author skip notice (not an error, rate limit, or pending review), record the waiver in the delivery report (not public PR text), and address valid findings if CodeRabbit reviews anyway.
 - Work at the depth the problem needs—progress matters more than token economy.
 
 ## Trying a feature in the installed app

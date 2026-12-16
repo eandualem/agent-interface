@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use agent_interface_model::{Attachment, Direction, View};
+use agent_interface_model::{Direction, View};
 use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
@@ -690,27 +690,12 @@ impl Render for Browser {
                                     window,
                                     cx,
                                 ),
-                                views::ViewEvent::RunView(session) => {
-                                    // Run views are kept on the profile's own server.
-                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
-                                    else {
-                                        return;
-                                    };
-                                    let attachment = Attachment {
-                                        remote_profile: None,
-                                        session: session.clone(),
-                                        source_socket: connection
-                                            .tmux_socket()
-                                            .to_str()
-                                            .map(str::to_owned),
-                                    };
-                                    browser.open_beside(
-                                        &leaf,
-                                        Beside::Session(attachment),
-                                        window,
-                                        cx,
-                                    )
-                                }
+                                views::ViewEvent::RunView(attachment) => browser.open_beside(
+                                    &leaf,
+                                    Beside::Session(attachment.clone()),
+                                    window,
+                                    cx,
+                                ),
                                 views::ViewEvent::Leave => {
                                     let view = sender.read(cx).view.clone();
                                     browser.leave_view(&leaf, &view, window, cx)
@@ -816,12 +801,13 @@ impl Render for Browser {
             });
         // A workspace whose profile is unavailable shows no pane: its
         // browsers stop being watched.
-        let shown_browsers = if self.profile_content_unavailable() {
+        let shown_panes = if self.profile_content_unavailable() {
             &[][..]
         } else {
             &drawn[..]
         };
-        self.sync_browser_views(shown_browsers, focused.as_deref(), window, cx);
+        self.follow_remote_accounts(shown_panes, focused.as_deref(), cx);
+        self.sync_browser_views(shown_panes, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
             if terminal.read(cx).is_window_hidden() != self.window_hidden {
@@ -1286,13 +1272,7 @@ impl Render for Browser {
                     // under it; Escape closes it once it has none of its
                     // own to close.
                     if browser.quick.keyed() {
-                        // Nothing focused, as when a field closes under
-                        // the keys, counts as the view's own, as does the
-                        // panel's own handle.
-                        let navigating = window.focused(cx).is_none_or(|focused| {
-                            browser.quick.is_panel(&focused)
-                                || browser.navigation.as_ref() == Some(&focused)
-                        });
+                        let navigating = browser.reader_has_keys(window, cx);
                         let escape = key.key == "escape" && !key.modifiers.modified();
                         if !navigating && !browser.quick.has_keys(window, cx) {
                             // Something under or beside the view took the

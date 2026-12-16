@@ -379,7 +379,7 @@ fn timeline(pane: &ViewPane, activity: &Activity, width: f32, cx: &Context<ViewP
         History::Failed(error) => legend.child(
             div()
                 .text_color(c.attention_text)
-                .child(format!("State history could not be read: {error}")),
+                .child(super::selection::text(pane, &format!("State history could not be read: {error}"), cx)),
         ),
     })
 }
@@ -504,7 +504,7 @@ pub(super) fn body(
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.text_2)
-                    .child(line(&entry.route)),
+                    .child(super::selection::text(pane, &line(&entry.route), cx)),
             )
             .child(
                 div()
@@ -517,13 +517,9 @@ pub(super) fn body(
                     .whitespace_nowrap()
                     .text_color(outcome)
                     .child(ui::dot(outcome))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(entry.outcome.replace('_', " ")),
-                    ),
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().child(
+                        super::selection::text(pane, &entry.outcome.replace('_', " "), cx),
+                    )),
             )
             .child(
                 div()
@@ -533,7 +529,7 @@ pub(super) fn body(
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
-                    .child(line(&entry.preview)),
+                    .child(super::selection::text(pane, &line(&entry.preview), cx)),
             ),
         );
     }

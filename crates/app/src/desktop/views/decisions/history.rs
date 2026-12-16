@@ -6,7 +6,11 @@ use agent_interface_roster::views::{
 };
 use gpui::{AnyElement, Context, SharedString, Stateful, Window, div, prelude::*, px};
 
-use super::super::{ViewPane, clock::Local};
+use super::super::{
+    ViewPane,
+    clock::Local,
+    selection::{row_text, text as selectable},
+};
 use super::{
     column,
     queue::{act, block_element, link_text, node_title, plan_of, trace_rows},
@@ -121,10 +125,18 @@ pub(super) fn history(
         .gap(px(t.space.s6))
         .child(head);
     if let Some(failure) = waiting.failure.clone() {
-        list = list.child(ui::notice("triangle-alert", failure, None));
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, &failure, cx),
+            None,
+        ));
     }
     if let Some(failure) = waiting.link_failure() {
-        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, failure, cx),
+            None,
+        ));
     }
     if waiting.choosing_agent {
         let mut choices = div().flex().flex_col().pb(px(t.space.s8));
@@ -228,7 +240,7 @@ pub(super) fn history(
 }
 
 /// What the person answered, on one line.
-fn answer_line(decision: &Decision) -> gpui::Div {
+fn answer_line(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let line = ui::text(
         div()
@@ -249,10 +261,14 @@ fn answer_line(decision: &Decision) -> gpui::Div {
                 Event::Withdrawn { reason } => Some(reason.clone()),
                 _ => None,
             });
-            line.child(match reason {
-                Some(reason) => format!("Withdrawn by the agent: {reason}"),
-                None => "Withdrawn by the agent".into(),
-            })
+            line.child(row_text(
+                pane,
+                &match reason {
+                    Some(reason) => format!("Withdrawn by the agent: {reason}"),
+                    None => "Withdrawn by the agent".into(),
+                },
+                cx,
+            ))
         }
         (DecisionState::Superseded, None, _) => {
             line.child("Replaced by a newer question before you answered")
@@ -267,17 +283,23 @@ fn answer_line(decision: &Decision) -> gpui::Div {
                         .text_color(c.text),
                     &t.text.status,
                 )
-                .child(choice.label.clone()),
+                .child(row_text(pane, &choice.label, cx)),
             );
             match (&answer.note, outcome) {
-                (Some(note), _) => line.child(format!("and added a note: {note}")),
-                (None, Some(outcome)) => line.child(outcome),
+                (Some(note), _) => {
+                    line.child(row_text(pane, &format!("and added a note: {note}"), cx))
+                }
+                (None, Some(outcome)) => line.child(row_text(pane, &outcome, cx)),
                 (None, None) => line,
             }
         }
-        (_, Some(answer), None) => line.child(format!(
-            "You wrote your own answer: {}",
-            answer.note.clone().unwrap_or_default()
+        (_, Some(answer), None) => line.child(row_text(
+            pane,
+            &format!(
+                "You wrote your own answer: {}",
+                answer.note.clone().unwrap_or_default()
+            ),
+            cx,
         )),
         _ => line.child("Closed"),
     }
@@ -330,9 +352,9 @@ fn answered(
                             &t.text.row
                         },
                     )
-                    .child(decision.question.clone()),
+                    .child(row_text(pane, &decision.question, cx)),
                 )
-                .child(answer_line(decision)),
+                .child(answer_line(pane, decision, cx)),
         )
         .child(
             ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(format!(
@@ -341,7 +363,10 @@ fn answered(
                 closed.map(|at| at.time()).unwrap_or_default()
             )),
         )
-        .on_click(cx.listener(move |pane, _, _, cx| {
+        .on_click(cx.listener(move |pane, event, _, cx| {
+            if pane.selection.borrow().dragged(event) {
+                return;
+            }
             let waiting = &mut pane.reports.waiting;
             waiting.shown = if waiting.shown.as_deref() == Some(id.as_str()) {
                 None
@@ -355,6 +380,7 @@ fn answered(
         return row;
     }
     let label = |text: &'static str| ui::text(div().text_color(c.muted), &t.text.label).child(text);
+    let outline = selectable(pane, &decision.outline, cx);
     let mut options = div()
         .flex()
         .flex_wrap()
@@ -378,7 +404,7 @@ fn answered(
                 .text_color(c.on_accent)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(ui::icon("check", t.size.icon - 1.0, c.on_accent))
-                .child(choice.label.clone())
+                .child(selectable(pane, &choice.label, cx))
                 .when(choice.recommended, |el| {
                     el.child(
                         ui::text(div().font_weight(gpui::FontWeight::NORMAL), &t.text.meta)
@@ -389,12 +415,28 @@ fn answered(
             chip.border(px(t.size.hairline))
                 .border_color(ui::rule_strong())
                 .text_color(c.muted)
-                .child(choice.label.clone())
+                .child(selectable(pane, &choice.label, cx))
                 .when(choice.recommended, |el| {
                     el.child(ui::text(div(), &t.text.meta).child("recommended"))
                 })
         });
     }
+    let details = (!decision.details.is_empty()).then(|| {
+        let mut prose = ui::text(
+            div()
+                .pt(px(t.space.s8))
+                .max_w(px(t.size.decision_prose))
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s10))
+                .text_color(c.text_2),
+            &t.text.doc_body,
+        );
+        for block in &decision.details {
+            prose = prose.child(block_element(pane, block, cx));
+        }
+        prose
+    });
     let mut next = div()
         .flex()
         .flex_col()
@@ -434,7 +476,7 @@ fn answered(
                             .text_color(c.muted),
                         &t.text.status,
                     )
-                    .child(when),
+                    .child(selectable(pane, &when, cx)),
                 )
                 .child(
                     div()
@@ -449,12 +491,15 @@ fn answered(
                             c.text_2
                         })
                         .when_some(unblocked, |el, node| {
-                            el.cursor_pointer()
-                                .on_click(cx.listener(move |pane, _, window, cx| {
-                                    super::open_link(pane, &node, window, cx)
-                                }))
+                            el.cursor_pointer().on_click(cx.listener(
+                                move |pane, event, window, cx| {
+                                    if !pane.selection.borrow().dragged(event) {
+                                        super::open_link(pane, &node, window, cx)
+                                    }
+                                },
+                            ))
                         })
-                        .child(text),
+                        .child(row_text(pane, &text, cx)),
                 ),
         );
     }
@@ -560,25 +605,9 @@ fn answered(
                     .flex_col()
                     .gap(px(t.space.s6))
                     .child(label("AS IT WAS PUT TO YOU"))
-                    .child(div().child(decision.outline.clone()))
+                    .child(outline)
                     .child(options)
-                    // What the agent wrote under the question, as it was.
-                    .children((!decision.details.is_empty()).then(|| {
-                        let mut prose = ui::text(
-                            div()
-                                .pt(px(t.space.s8))
-                                .max_w(px(t.size.decision_prose))
-                                .flex()
-                                .flex_col()
-                                .gap(px(t.space.s10))
-                                .text_color(c.text_2),
-                            &t.text.doc_body,
-                        );
-                        for block in &decision.details {
-                            prose = prose.child(block_element(block));
-                        }
-                        prose
-                    })),
+                    .children(details),
             )
             .child(next)
             .child(trace),
