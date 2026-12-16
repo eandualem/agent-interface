@@ -925,6 +925,28 @@ impl Render for Management {
                     body = body.child(div().flex().justify_end().child(menu));
                 }
                 if ready {
+                    let expected = ticket.clone();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(ui::group_title(
+                                "Agents",
+                                "Add an agent for a project folder and choose the tool it runs in.",
+                            ))
+                            .child(
+                                ui::button("new-agent-setup", "Add agent", ui::Button::Secondary)
+                                    .on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.choices(&expected, window, cx)
+                                    })),
+                            ),
+                    );
+                    if let Some((form, _)) = &self.choices {
+                        body = body.child(form.clone());
+                    }
+                }
+                if ready {
                     let id = item.profile_id.clone();
                     let name = item.display_name.clone();
                     let mut section = div()
@@ -979,25 +1001,6 @@ impl Render for Management {
                 }
                 if let Some(section) = &self.machines {
                     body = body.child(section.clone());
-                }
-                if ready {
-                    let expected = ticket.clone();
-                    body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(ui::group_title("Agents", ""))
-                            .child(
-                                ui::button("new-agent-setup", "Add agent", ui::Button::Secondary)
-                                    .on_click(cx.listener(move |pane, _, window, cx| {
-                                        pane.choices(&expected, window, cx)
-                                    })),
-                            ),
-                    );
-                    if let Some((form, _)) = &self.choices {
-                        body = body.child(form.clone());
-                    }
                 }
             }
             Page::Operation { snapshot, .. } => {

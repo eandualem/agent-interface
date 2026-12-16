@@ -119,8 +119,10 @@ fn said(event: &Event) -> Option<String> {
         "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.".into(),
         // Setup's message says which tool and why the machine can't sandbox it.
         "sandbox_unavailable" => match event.message.as_deref().map(|m| m.trim_end_matches('.')) {
-            Some(why) if !why.is_empty() => format!("Setup refused the request: {why}. Fix that on the agent's machine first."),
-            _ => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
+            Some(why) if !why.is_empty() => format!(
+                "Agent Interface Core can't sandbox this agent's tool on this machine: {why}. Fix the sandbox, or start the agent unsandboxed."
+            ),
+            _ => "Agent Interface Core can't sandbox this agent's tool on this machine. Fix the sandbox, or start the agent unsandboxed.".into(),
         },
         "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
         // A Core from before the choice refuses the field it doesn't know.
@@ -180,6 +182,8 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
         "Try again: it sends the same request."
     } else if !s.closed() {
         "What may follow isn't one this app knows, so it is kept open and not sent again. Look at the workspace, or forget it."
+    } else if event.and_then(|e| e.code.as_deref()) == Some("sandbox_unavailable") {
+        "Turn on Run unsandboxed and choose Start unsandboxed, or fix the sandbox and start again."
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
         "Only a new request can follow: change what you need and start again."
     } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
@@ -189,6 +193,10 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
     } else {
         "Not known what came of it: look at the workspace first."
     }
+}
+/// The stable code of the latest setup result in `snapshot`, when it has one.
+fn result_code(snapshot: Option<&Snapshot>) -> Option<&str> {
+    snapshot?.first_result.as_ref()?.code.as_deref()
 }
 /// What the guide's main button does once a start has stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -922,6 +930,14 @@ impl Pane {
             return None;
         };
         progress.as_deref().and_then(|p| p.event.step.as_deref())
+    }
+
+    /// The latest setup result's stable code, when one was recorded.
+    pub fn failure_code(&self) -> Option<&str> {
+        let Page::Operation { snapshot, .. } = &self.page else {
+            return None;
+        };
+        result_code(snapshot.as_deref())
     }
 
     /// Why a fresh start stopped, in a sentence, once it has.

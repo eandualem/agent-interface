@@ -34,7 +34,13 @@ starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
-agent instead. Existing profiles are not changed.
+agent instead. Existing profiles are not changed. If Agent Interface Core
+can't sandbox the chosen tool on this computer, the Orchestrator step says why
+and says the profile and service are set up but the agent did not start. Fix
+the sandbox and choose **Try the sandbox again**, or turn on **Run unsandboxed** and
+choose **Start unsandboxed**. An unsandboxed agent has no OS sandbox and runs as
+you under its CLI's own permission prompts, so use it only for folders you
+trust.
 
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
@@ -1030,7 +1036,10 @@ with; **Make it ROLE** confirms it.
 The rows from **Runs** to **Secrets** are what the agent itself may reach:
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
-  grants; **Unsandboxed** runs it without OS confinement. Choosing the other
+  grants; **Unsandboxed** runs it without OS confinement. When Agent Interface
+  Core can't sandbox an agent's tool on its machine, onboarding offers the
+  unsandboxed choice, and here the agent can be switched to **Unsandboxed**; it
+  then runs as you under its CLI's own permission prompts. Choosing the other
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.

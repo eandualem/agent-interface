@@ -370,6 +370,15 @@ configure_linux_sandbox() {
     fi
 }
 configure_linux_sandbox
+# Agent Interface Core's Linux agent sandbox needs unprivileged user namespaces.
+# Warn only; never fail the install or change system policy.
+warn_linux_agent_sandbox() {
+    [ "$platform" = unknown-linux-gnu ] || return 0
+    [ -z "$wsl_launcher" ] || return 0
+    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
+    [ -d /sys/kernel/security/apparmor ] || return 0
+    printf '%s\n' "Agent Interface: Agent Interface Core's Linux agent sandbox requires unprivileged user namespaces, but this system restricts them. Sandboxed agents will be refused until unprivileged user namespaces are allowed. You can still run agents unsandboxed; check 'agent-interface doctor' or see docs/INSTALL.md." >&2
+}
 printf '%s\n' 'Installing the app and its launcher...'
 if [ "$platform" = unknown-linux-gnu ]; then
     mkdir -p "$data/applications"
@@ -526,6 +535,7 @@ if [ "$legacy_desktop" = false ]; then
 else
     printf '\n%s\n' 'Installed a pre-0.5.0 Agent Interface release; skipping Agent Interface Core installation.'
 fi
+warn_linux_agent_sandbox
 
 }
 main "$@"

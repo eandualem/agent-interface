@@ -67,13 +67,18 @@ fn a_machine_that_cannot_sandbox_the_tool_says_why_and_is_not_sent_again() {
         Some("the agent's machine cannot sandbox codex: Landlock is not supported".into());
     s.first_result = Some(refused);
     assert!(!Command::Retry.allowed(Some(&s)));
+    assert_eq!(result_code(None), None);
+    assert_eq!(result_code(Some(&snapshot())), None);
     let (said, code) = outcome(&s).unwrap();
     assert_eq!(code, "sandbox_unavailable");
+    assert_eq!(result_code(Some(&s)), Some("sandbox_unavailable"));
     assert!(
-        said.contains("cannot sandbox codex: Landlock is not supported"),
+        said.contains("can't sandbox this agent's tool on this machine: the agent's machine cannot sandbox codex: Landlock is not supported"),
         "{said}"
     );
-    assert!(said.contains("Only a new request can follow"), "{said}");
+    assert!(said.contains("start the agent unsandboxed"), "{said}");
+    assert!(said.contains("Run unsandboxed"), "{said}");
+    assert!(!said.contains("Only a new request can follow"), "{said}");
 }
 /// A Rust-service profile socket that answers each connection in turn and
 /// returns the requests it read, lower-cased.

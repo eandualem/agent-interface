@@ -604,6 +604,7 @@ impl Form {
             .child(text)
         };
         let busy = self.busy(cx);
+        let sandbox_refused = self.sandbox_refused(cx);
         let failure = self
             .start
             .as_ref()
@@ -685,7 +686,7 @@ impl Form {
                             }
                             if ready {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
-                                    form.changed = true;
+                                    form.changed_choices();
                                 }
                                 form.picked = true;
                                 cx.notify();
@@ -707,6 +708,88 @@ impl Form {
             }
         };
         body = body.child(div().flex().flex_col().child(label("Runs in")).child(cards));
+        if sandbox_refused {
+            let tool = self
+                .runtime()
+                .map(|runtime| runtime.display_name.clone())
+                .unwrap_or_else(|| "the chosen tool".to_owned());
+            let expected = ticket.clone();
+            let mut warning = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .p(px(t.space.s8))
+                .rounded(px(t.radius.slot))
+                .border(px(t.size.hairline))
+                .border_color(c.line)
+                .bg(c.panel)
+                .child(note(
+                    format!(
+                        "Agent Interface Core can't sandbox {tool} on this machine, so the agent didn't start. Your profile and service are ready."
+                    )
+                    .into(),
+                    true,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(note(
+                            "Fix the sandbox on this machine, then try again, or:".into(),
+                            false,
+                        ))
+                        .child(
+                            ui::text_action("setup-retry-sandboxed", "Try the sandbox again")
+                                .on_click(cx.listener(|form, _, _, cx| {
+                                    form.retry_sandboxed(cx);
+                                })),
+                        )
+                        .child(
+                            ui::text_action("setup-sandbox-guide", "Install guide").on_click(
+                                |_, _, cx| cx.open_url("https://agentinterface.dev/docs/"),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::switch("run-unsandboxed", self.unsandboxed).on_click(
+                                cx.listener(move |form, _, _, cx| {
+                                    if form.finished
+                                        || form.busy(cx)
+                                        || !form.ticket.accepts(&expected)
+                                    {
+                                        return;
+                                    }
+                                    form.unsandboxed = !form.unsandboxed;
+                                    form.fallback_error = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            ui::text(
+                                div().flex_1().min_w_0().text_color(c.text),
+                                &t.text.meta,
+                            )
+                            .child("Run unsandboxed"),
+                        ),
+                )
+                .child(note(
+                    "No OS sandbox: the agent runs as you, under its CLI's own permission prompts. Only use this for folders you trust."
+                        .into(),
+                    false,
+                ));
+            if let Some(error) = &self.fallback_error {
+                warning = warning.child(attention(error.clone().into()));
+            }
+            body = body.child(warning);
+        }
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
@@ -825,13 +908,27 @@ impl Form {
                 .as_ref()
                 .and_then(|(pane, _)| pane.read(cx).again_label())
         });
-        let start = start_label(busy, again, tool, valid, &name);
-        let status = self
-            .start
-            .as_ref()
-            .filter(|_| busy)
-            .map(|(pane, _)| setup::stage(pane.read(cx).step(), &name));
+        let start = if sandbox_refused {
+            Some(if busy {
+                format!("Starting {name}…")
+            } else if self.unsandboxed {
+                "Start unsandboxed".to_owned()
+            } else {
+                "Start".to_owned()
+            })
+        } else {
+            start_label(busy, again, tool, valid, &name)
+        };
+        let status = if self.fallback_running {
+            Some("Starting without a sandbox…".to_owned())
+        } else {
+            self.start
+                .as_ref()
+                .filter(|_| busy)
+                .map(|(pane, _)| setup::stage(pane.read(cx).step(), &name))
+        };
         let problem = failure
+            .filter(|_| !sandbox_refused)
             .map(|failure| {
                 match self.start.as_ref().and_then(|(pane, _)| pane.read(cx).saved_open()) {
                     Some(true) if self.changed => format!(
@@ -1012,7 +1109,7 @@ impl Form {
                     )
                     .on_click(cx.listener(|form, _, _, cx| {
                         form.custom_brief = false;
-                        form.changed = true;
+                        form.changed_choices();
                         cx.notify();
                     })),
                 )
@@ -1020,7 +1117,7 @@ impl Form {
                     ui::segment("brief-own", "My own", self.custom_brief).on_click(cx.listener(
                         |form, _, _, cx| {
                             form.custom_brief = true;
-                            form.changed = true;
+                            form.changed_choices();
                             cx.notify();
                         },
                     )),
@@ -1056,7 +1153,7 @@ impl Form {
                             .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
                         {
                             form.model = model.clone();
-                            form.changed = true;
+                            form.changed_choices();
                             cx.notify();
                         }
                     })),
@@ -1079,7 +1176,7 @@ impl Form {
                             return;
                         }
                         form.greeting = !form.greeting;
-                        form.changed = true;
+                        form.changed_choices();
                         cx.notify();
                     },
                 )))
@@ -1102,7 +1199,7 @@ impl Form {
                                 return;
                             }
                             form.orchestrator = !form.orchestrator;
-                            form.changed = true;
+                            form.changed_choices();
                             cx.notify();
                         },
                     )),

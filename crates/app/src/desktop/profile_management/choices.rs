@@ -16,7 +16,7 @@ use crate::{
 use agent_interface_roster::{
     MachineState, ProfileMachine,
     profiles::{
-        AddError, Connection, Profile,
+        AddError, Connection, Error as ProfileError, Profile,
         runtime_catalog::{Authentication, Catalog, Runtime},
         setup::{
             Agent, Brief, Prepared,
@@ -134,6 +134,14 @@ pub(super) struct Form {
     accounts: BTreeMap<String, Authentication>,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
+    /// The person consented to starting unsandboxed after a sandbox refusal.
+    unsandboxed: bool,
+    /// The unsandboxed fallback start is running.
+    fallback_running: bool,
+    /// Why the unsandboxed fallback did not start.
+    fallback_error: Option<String>,
+    /// Counts fallback starts so a late answer after leaving is ignored.
+    fallback_ticket: Ticket,
     /// The revision of the start's saved request after which the tools and
     /// open setups were last read again.
     refreshed: Option<u64>,
@@ -161,7 +169,7 @@ impl Form {
         let place = cx.new(|cx| NameField::bare("", window, cx));
         let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
             if let NameEvent::Changed(_) = event {
-                form.changed = true;
+                form.changed_choices();
                 let typed = form.place.read(cx).value().to_owned();
                 form.name_from(place_name(&typed), named_from(&typed), cx);
                 cx.notify()
@@ -173,7 +181,7 @@ impl Form {
                 // Only an edit changes the request; a click or caret move doesn't.
                 cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
                     if let NameEvent::Changed(_) = event {
-                        form.changed = true;
+                        form.changed_choices();
                         cx.notify()
                     }
                 })
@@ -216,6 +224,10 @@ impl Form {
             connection: None,
             accounts: BTreeMap::new(),
             start: None,
+            unsandboxed: false,
+            fallback_running: false,
+            fallback_error: None,
+            fallback_ticket: Ticket::default(),
             refreshed: None,
             changed: false,
             picked: false,
@@ -224,6 +236,13 @@ impl Form {
         form.load(false, cx);
         form.read_machines(cx);
         form
+    }
+    /// A choice the start read changed: the next start sends new choices, and
+    /// any unsandboxed consent or fallback error belonged to the old ones.
+    fn changed_choices(&mut self) {
+        self.changed = true;
+        self.unsandboxed = false;
+        self.fallback_error = None;
     }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
@@ -259,7 +278,7 @@ impl Form {
                     form.runtime = form
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
-                    form.changed = true;
+                    form.changed_choices();
                 }
                 form.machines = machines;
                 form.agents = agents;
@@ -301,7 +320,7 @@ impl Form {
         {
             return;
         }
-        self.changed = true;
+        self.changed_choices();
         self.runtime = None;
         self.model = None;
         self.elsewhere = None;
@@ -428,7 +447,7 @@ impl Form {
                             // After a start, another tool is another request:
                             // Try again sends what the screen now shows.
                             if form.start.is_some() && form.runtime != before {
-                                form.changed = true;
+                                form.changed_choices();
                             }
                             if form.model.as_ref().is_some_and(|model| {
                                 !catalog.items().iter().any(|r| {
@@ -493,7 +512,7 @@ impl Form {
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
                 if let NameEvent::Changed(_) = event {
-                    form.changed = true;
+                    form.changed_choices();
                     cx.notify()
                 }
             }),
@@ -554,9 +573,20 @@ impl Form {
 
     /// The guide is starting: its choices wait.
     pub fn busy(&self, cx: &gpui::App) -> bool {
-        self.start
-            .as_ref()
-            .is_some_and(|(pane, _)| pane.read(cx).starting())
+        self.fallback_running
+            || self
+                .start
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).starting())
+    }
+
+    /// Whether the current start was refused because this machine cannot
+    /// sandbox the chosen tool.
+    fn sandbox_refused(&self, cx: &Context<Self>) -> bool {
+        !self.changed
+            && self.start.as_ref().is_some_and(|(pane, _)| {
+                pane.read(cx).failure_code() == Some("sandbox_unavailable")
+            })
     }
 
     /// Choose the previous or next tool that can run.
@@ -582,7 +612,7 @@ impl Form {
             None => 0,
         };
         if choose_tool(&mut self.runtime, &mut self.model, &ready[next]) {
-            self.changed = true;
+            self.changed_choices();
         }
         self.picked = true;
         cx.notify();
@@ -630,7 +660,7 @@ impl Form {
                     install::Outcome::Done | install::Outcome::Opened => {
                         form.installing.remove(&runtime);
                         form.select = Some(runtime);
-                        form.changed = true;
+                        form.changed_choices();
                         form.picked = true;
                         form.load(true, cx);
                     }
@@ -646,6 +676,15 @@ impl Form {
     /// nothing changed and the provider allows it, else the new choices.
     fn start_guide(&mut self, cx: &mut Context<Self>) {
         if self.busy(cx) {
+            return;
+        }
+        // A refused sandbox closes the setup request: with consent, start the
+        // agent unsandboxed through the service rather than another setup
+        // request that would fail the same way.
+        if self.sandbox_refused(cx) {
+            if self.unsandboxed {
+                self.start_unsandboxed(cx);
+            }
             return;
         }
         // While the request a start saved is open, Try again sends that
@@ -689,8 +728,84 @@ impl Form {
         self.refreshed = None;
         self.start = Some((pane, subscriptions));
         self.changed = false;
+        self.unsandboxed = false;
+        self.fallback_error = None;
         self.error = None;
         cx.notify();
+    }
+
+    /// Start the guide unsandboxed after the machine refused to sandbox its
+    /// tool. The refused setup request is closed, so this sends no new setup
+    /// request: it registers and starts the agent through the service's own
+    /// start and access routes.
+    fn start_unsandboxed(&mut self, cx: &mut Context<Self>) {
+        if self.finished || self.fallback_running || !self.unsandboxed {
+            return;
+        }
+        let Some((start, create)) = self.served_start(cx) else {
+            return;
+        };
+        let request_id = uuid::Uuid::now_v7().simple().to_string();
+        let orchestrator = self.orchestrator;
+        let profile = self.profile.clone();
+        let connection = self.connection.clone();
+        let ticket = self.fallback_ticket.begin();
+        self.fallback_running = true;
+        self.fallback_error = None;
+        let work = cx.background_executor().spawn(async move {
+            let connection = match connection {
+                Some(connection) => connection,
+                None => profile.connect().map_err(AddError::from)?,
+            };
+            if let Some(folder) = &create
+                && std::fs::create_dir_all(folder).is_err()
+            {
+                return Err(AddError::Refused(
+                    "The agent's folder could not be made. Choose another folder.".into(),
+                ));
+            }
+            connection.start_first_agent_unsandboxed(&start, &request_id, orchestrator)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |form, cx| {
+                if form.finished || !form.fallback_ticket.accepts(&ticket) {
+                    return;
+                }
+                form.fallback_running = false;
+                match result {
+                    Ok(started) => {
+                        form.fallback_error = None;
+                        form.finish(
+                            Event::Opened(Open::Agent {
+                                profile_id: form.profile.item().profile_id.clone(),
+                                name: started.name,
+                            }),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        form.fallback_error = Some(fallback_failure(error));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Forget the refused start and retry it with the sandbox after the
+    /// sandbox is fixed.
+    fn retry_sandboxed(&mut self, cx: &mut Context<Self>) {
+        if self.finished || self.busy(cx) {
+            return;
+        }
+        self.start = None;
+        self.refreshed = None;
+        self.unsandboxed = false;
+        self.fallback_error = None;
+        self.start_guide(cx);
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
@@ -818,6 +933,9 @@ impl Form {
 
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
+        if self.sandbox_refused(cx) {
+            return self.unsandboxed && !self.fallback_running && self.served_start(cx).is_some();
+        }
         let saved_open = self
             .start
             .as_ref()
@@ -853,7 +971,7 @@ impl Form {
                         && matches!(form.state, State::Ready { .. })
                     {
                         form.project = paths.into_iter().next().filter(|p| p.is_absolute());
-                        form.changed = true;
+                        form.changed_choices();
                         let name = form.project.as_deref().and_then(folder_name);
                         form.name_from(name, FROM_FOLDER, cx);
                         cx.notify();
@@ -918,7 +1036,25 @@ impl Form {
         }
         self.finished = true;
         self.ticket.cancel();
+        self.fallback_ticket.cancel();
         cx.emit(event);
+    }
+}
+/// Why the unsandboxed fallback could not start, in words for the person.
+fn fallback_failure(error: AddError) -> String {
+    match error {
+        AddError::Refused(reason) => reason,
+        AddError::NeedsPro(feature) => feature.needs_pro().into(),
+        AddError::Connection(ProfileError::Refused(status)) => {
+            format!("The profile refused the start ({status}).")
+        }
+        AddError::Connection(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
+            "This profile's service changed. Go back and open the profile again.".into()
+        }
+        AddError::Connection(ProfileError::Invalid) => {
+            "The profile could not accept the start request.".into()
+        }
+        AddError::Connection(_) => "The profile could not be reached. Try again.".into(),
     }
 }
 fn load_choices(

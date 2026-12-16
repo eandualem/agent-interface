@@ -1,8 +1,15 @@
 //! A profile's first agent under the Rust service: `POST /api/agents/start`
 //! on the profile's socket, the request `agent-interface start` sends.
 
-use crate::profiles::{
-    AddError, Connection, Error, added, runtime_catalog::Catalog, successful, valid_id,
+use crate::{
+    lifecycle::Outcome,
+    profiles::{
+        AddError, Connection, Error,
+        access::{Failure, Mode, Role},
+        added,
+        runtime_catalog::Catalog,
+        successful, valid_id,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -252,6 +259,123 @@ impl Connection {
             return Err(Error::Invalid.into());
         }
         Ok(started)
+    }
+
+    /// Start `start` when the machine refused to sandbox it: let the setup
+    /// start register the agent, verify it is registered, switch it to the
+    /// unsandboxed mode (and place it as the orchestrator when `orchestrator`),
+    /// then start the registered agent.
+    ///
+    /// A start that already ran sandboxed is returned as it is. A refusal of
+    /// the first start is tolerated only when the agent is registered
+    /// afterwards; otherwise the refusal reason is returned and no access
+    /// change is sent. An unsandboxed agent has no OS sandbox and runs as the
+    /// user under its CLI's own permission prompts.
+    pub fn start_first_agent_unsandboxed(
+        &self,
+        start: &Start,
+        request_id: &str,
+        orchestrator: bool,
+    ) -> Result<Started, AddError> {
+        let spelled = request_id.len() == 32
+            && request_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !spelled {
+            return Err(Error::Invalid.into());
+        }
+        let body = serde_json::to_vec(start).map_err(|_| Error::Invalid)?;
+        let name = start.name();
+        // An agent that already exists is not this request's to retarget into
+        // the unsandboxed mode: only a start this request registers is ours.
+        if self
+            .agent_names()?
+            .iter()
+            .any(|registered| registered == name)
+        {
+            return Err(AddError::Refused(format!(
+                "An agent named {name} already exists in this profile."
+            )));
+        }
+        let response = self.write_within(
+            "POST",
+            "/api/agents/start",
+            Some(body),
+            Some(request_id),
+            STARTING,
+        )?;
+        // The service sent the start on but doesn't know what came of it. As
+        // after a lost reply, only the same request ID may ask again.
+        if outcome_unknown(&response) {
+            return Err(Error::Unavailable.into());
+        }
+        let refusal = if (200..300).contains(&response.status) {
+            let started: Started =
+                serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+            if !crate::valid_agent(&started.name) {
+                return Err(Error::Invalid.into());
+            }
+            if started.ok {
+                return Ok(started);
+            }
+            crate::lifecycle::start_reason(started.reason.as_deref())
+        } else {
+            refused_start(&response).or_else(|| crate::lifecycle::service_reason(&response.body))
+        };
+        let reason =
+            refusal.unwrap_or_else(|| "Agent Interface Core refused the start.".to_owned());
+        if !self
+            .agent_names()?
+            .iter()
+            .any(|registered| registered == name)
+        {
+            return Err(AddError::Refused(reason));
+        }
+        let preflight = self
+            .mode_preflight(name, Mode::Unsandboxed)
+            .map_err(access_failure)?;
+        if !preflight.compatible {
+            let reasons: Vec<&str> = preflight
+                .reasons
+                .iter()
+                .map(String::as_str)
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            return Err(AddError::Refused(if reasons.is_empty() {
+                "This agent cannot run unsandboxed on this machine.".to_owned()
+            } else {
+                reasons.join(" ")
+            }));
+        }
+        self.set_mode(name, Mode::Unsandboxed)
+            .map_err(access_failure)?;
+        if orchestrator {
+            self.place(name, Role::Orchestrator, None)
+                .map_err(access_failure)?;
+        }
+        match self.start_agent(name, false) {
+            Outcome::Accepted(_) | Outcome::AlreadyRunning => Ok(Started {
+                ok: true,
+                name: name.into(),
+                ready: Readiness::NotWaited,
+                reason: None,
+                evidence: Vec::new(),
+            }),
+            Outcome::Refused(reason) => Err(AddError::Refused(reason)),
+            Outcome::Unknown => Err(AddError::Connection(Error::Unavailable)),
+        }
+    }
+}
+
+/// An access change refused during a start: Core's sentence stays, a stale
+/// record asks for another try, and connection failures stay connection errors.
+fn access_failure(failure: Failure) -> AddError {
+    match failure {
+        Failure::Refused(refusal) => AddError::Refused(refusal.message),
+        Failure::Connection(error) => AddError::Connection(error),
+        Failure::Stale(_) | Failure::StalePolicies(_) | Failure::StaleSites => {
+            AddError::Refused("The agent's access record changed. Try again.".to_owned())
+        }
     }
 }
 
@@ -577,5 +701,191 @@ mod tests {
         assert!(requests[4].starts_with("GET /api/profile/machines HTTP/1.1\r\n"));
         assert!(requests[5].starts_with("GET /api/agents HTTP/1.1\r\n"));
         assert!(requests[6].starts_with("GET /api/profile/machines/m1/runtimes HTTP/1.1\r\n"));
+    }
+
+    fn access_record(mode: &str) -> serde_json::Value {
+        json!({
+            "schema_version": 1,
+            "name": "guide",
+            "revision": 2,
+            "mode": mode,
+            "unsandboxed_skip_prompts": false,
+            "execution_access": {
+                "grants": [],
+                "reach": {"kind": "repositories", "items": []}
+            },
+            "target_scope": {"kind": "team", "agents": []},
+            "capabilities": {}
+        })
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_switches_mode_places_and_starts_registered_agent() {
+        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
+        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let refusal = json!({"detail": {
+            "code": "start_refused",
+            "message": "the agent's machine cannot sandbox codex: /proc/self/setgroups: EACCES"
+        }});
+        let preflight = json!({
+            "compatible": true,
+            "reasons": [],
+            "native_session_resets": false,
+            "session_reset_notice": null,
+            "running": false,
+            "unsandboxed_skip_prompts_cleared": false,
+            "warning": null
+        });
+        let changed = json!({
+            "access": access_record("unsandboxed"),
+            "native_session_resets": false,
+            "session_reset_notice": null
+        });
+        let placed = json!({"name": "guide", "role": "orchestrator", "superior": null});
+        let started_reply = json!({
+            "ok": true,
+            "session": "guide",
+            "already_existed": false,
+            "ready": "not_waited",
+            "reason": null
+        });
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (422, refusal),
+            (200, json!({"items": [{"name": "guide", "state": "idle"}]})),
+            (200, preflight),
+            (200, changed),
+            (200, placed),
+            (200, started_reply),
+        ]);
+
+        assert_eq!(
+            connection.start_first_agent_unsandboxed(&start, "too-short", true),
+            Err(AddError::Connection(Error::Invalid))
+        );
+        let started = connection
+            .start_first_agent_unsandboxed(&start, req_id, true)
+            .unwrap();
+        assert_eq!(
+            started,
+            Started {
+                ok: true,
+                name: "guide".into(),
+                ready: Readiness::NotWaited,
+                reason: None,
+                evidence: Vec::new(),
+            }
+        );
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 8);
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
+        assert!(
+            requests[2]
+                .to_ascii_lowercase()
+                .contains(&format!("x-agent-interface-request-id: {req_id}\r\n"))
+        );
+        let start_body: serde_json::Value =
+            serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(start_body["name"], "guide");
+        assert_eq!(start_body["dir"], "/tmp/work");
+        assert_eq!(start_body["runtime"], "codex");
+        assert!(requests[3].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(
+            requests[4]
+                .starts_with("GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1\r\n")
+        );
+        assert!(requests[5].starts_with("PUT /api/agents/guide/mode HTTP/1.1\r\n"));
+        let mode_body: serde_json::Value =
+            serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(mode_body, json!({"mode": "unsandboxed"}));
+        assert!(requests[6].starts_with("PUT /api/agents/guide/place HTTP/1.1\r\n"));
+        let place_body: serde_json::Value =
+            serde_json::from_str(requests[6].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            place_body,
+            json!({"role": "orchestrator", "superior": null})
+        );
+        assert!(requests[7].starts_with("POST /api/agents/guide/start HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_refuses_when_refused_start_did_not_register_agent() {
+        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
+        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let message = "the agent's machine cannot sandbox codex: /proc/self/setgroups: EACCES";
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (
+                422,
+                json!({"detail": {"code": "start_refused", "message": message}}),
+            ),
+            (200, json!({"items": []})),
+        ]);
+        assert_eq!(
+            connection.start_first_agent_unsandboxed(&start, req_id, true),
+            Err(AddError::Refused(message.into()))
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
+        assert!(requests[3].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.starts_with("PUT /api/agents/guide/mode"))
+        );
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_refuses_an_already_registered_agent_before_starting() {
+        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
+        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let (connection, server) = served(vec![(
+            200,
+            json!({"items": [{"name": "guide", "state": "idle"}]}),
+        )]);
+        assert!(matches!(
+            connection.start_first_agent_unsandboxed(&start, req_id, true),
+            Err(AddError::Refused(reason)) if reason.contains("guide") && reason.contains("already exists")
+        ));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.starts_with("POST /api/agents"))
+        );
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_returns_an_agent_already_started_sandboxed() {
+        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
+        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "name": "guide",
+                    "ready": "ready",
+                    "reason": null,
+                    "evidence": []
+                }),
+            ),
+        ]);
+        let started = connection
+            .start_first_agent_unsandboxed(&start, req_id, true)
+            .unwrap();
+        assert!(started.ok);
+        assert_eq!(started.ready, Readiness::Ready);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
     }
 }

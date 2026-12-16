@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, icon, tag, text};
+use super::{Button, Tone, button, button_frame, disabled_setup_button, icon, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -844,24 +844,25 @@ pub fn setup_button(
     enabled: bool,
     busy: bool,
 ) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let id = id.into();
-    let frame = if busy {
+    if busy {
         busy_button(id, label)
+            .w_full()
+            .h(px(t.size.setup_control))
+            .justify_center()
+            .rounded(px(t.radius.row))
+            .font_weight(t.text.setup_title.weight())
     } else if enabled {
         button(id, label, Button::Primary)
+            .w_full()
+            .h(px(t.size.setup_control))
+            .justify_center()
+            .rounded(px(t.radius.row))
+            .font_weight(t.text.setup_title.weight())
     } else {
-        button(id, label, Button::Secondary)
-            .bg(c.field)
-            .text_color(c.muted)
-            .cursor_default()
-    };
-    frame
-        .w_full()
-        .h(px(t.size.setup_control))
-        .justify_center()
-        .rounded(px(t.radius.row))
-        .font_weight(t.text.setup_title.weight())
+        disabled_setup_button(id, label)
+    }
 }
 
 /// A text field's frame on a first-run screen: `setup_control` tall, in the
