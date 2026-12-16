@@ -709,6 +709,10 @@ impl Dialog {
                 match sent {
                     Ok(action) => dialog.take(action, cx),
                     Err(failure) if missing(&failure) => dialog.lose(cx),
+                    Err(failure) if completed(&failure) => {
+                        dialog.finished = true;
+                        dialog.unreachable = false;
+                    }
                     Err(Failure::Refused(refusal))
                         if refusal.reason.as_deref() == Some("sign_in_expired") =>
                     {
@@ -730,9 +734,7 @@ impl Dialog {
                         // Core moved past the code, or may have taken it.
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
-                            if matches!(refusal.reason.as_deref(), Some(
-                                "already_completed" | "code_not_expected"
-                            )));
+                                if refusal.reason.as_deref() == Some("code_not_expected"));
                         dialog.note = Some(words::refusal(failure, None));
                     }
                 }
@@ -788,12 +790,9 @@ impl Dialog {
                     // beat reads what holds.
                     Err(failure) => {
                         dialog.cancelling = false;
-                        if matches!(
-                            &failure,
-                            Failure::Refused(refusal)
-                                if refusal.reason.as_deref() == Some("already_completed")
-                        ) {
+                        if completed(&failure) {
                             dialog.finished = true;
+                            dialog.unreachable = false;
                         } else {
                             dialog.unconfirmed = true;
                             dialog.note = Some(format!(
@@ -853,6 +852,12 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
         .filter(|active| active.runtime == *runtime && !active.state.ended())
         .filter_map(|active| connection.account_sign_in(machine, &active.id).ok())
         .find(|action| !action.state.ended() && action.account_id.as_ref() == Some(account_id))
+}
+
+/// Core finished before the code or cancellation arrived. Read the outcome.
+fn completed(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused(refusal)
+        if refusal.reason.as_deref() == Some("already_completed"))
 }
 
 /// Whether Core says it doesn't know the sign-in.

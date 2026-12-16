@@ -403,12 +403,28 @@ fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppCon
     let (mut harness, accounts) = open(cx);
     add(&mut harness, &accounts, Some("codex"));
     let dialog = dialog(&harness, &accounts);
+    harness.core.route("POST", &path("/sign-ins/s8/code"), FakeReply::json(
+        409, json!({"detail": {
+            "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+        }})
+    ));
     harness.update(|_, _, cx| {
         dialog.update(cx, |dialog, cx| {
-            let mut waiting = sign_in("s8", "waiting", "paste_into_app", None);
-            waiting["expires_at"] = "2000-01-01T00:00:00Z".into();
-            dialog.finished = true;
+            let waiting = sign_in("s8", "waiting", "paste_into_app", None);
             dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+            dialog.send_code("example".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-close").is_some());
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let super::Stage::Running(action) = &mut dialog.stage else {
+                unreachable!()
+            };
+            action.expires_at = Some("2000-01-01T00:00:00Z".into());
+            cx.notify();
         })
     });
     harness.draw();
@@ -429,6 +445,12 @@ fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppCon
         text.contains("Signing in") && !text.contains("expired"),
         "{text}"
     );
+    let close = harness.visual.debug_bounds("sign-in-close").unwrap();
+    harness
+        .visual
+        .simulate_click(close.center(), gpui::Modifiers::none());
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(!harness.core.requests().iter().any(|r| r.method == "DELETE"));
     harness.finish();
 }
 
