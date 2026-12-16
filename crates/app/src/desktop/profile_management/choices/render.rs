@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// Commands shown in the sandbox warning's inline help: each works from any
+/// folder and copies exactly as written.
+const SANDBOX_CHECK: &str = "sysctl kernel.apparmor_restrict_unprivileged_userns";
+const SANDBOX_DOCTOR: &str = "\"$HOME/.local/bin/agent-interface\" doctor";
+const SANDBOX_RESTART: &str = "\"$HOME/.local/bin/agent-interface\" service restart";
+
 /// A row of the form: `label` in the label column, then `control`.
 fn line(label: &'static str, control: gpui::AnyElement) -> gpui::Div {
     let (t, c) = (tokens(), colors());
@@ -604,11 +610,15 @@ impl Form {
             .child(text)
         };
         let busy = self.busy(cx);
+        let sandbox_failure = self.sandbox_failure(cx);
         let sandbox_refused = self.sandbox_refused(cx);
-        let failure = self
-            .start
-            .as_ref()
-            .and_then(|(pane, _)| pane.read(cx).failure());
+        let failure = if sandbox_failure {
+            None
+        } else {
+            self.start
+                .as_ref()
+                .and_then(|(pane, _)| pane.read(cx).failure())
+        };
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
@@ -717,40 +727,75 @@ impl Form {
             let mut warning = div()
                 .flex()
                 .flex_col()
-                .gap(px(t.space.s6))
-                .p(px(t.space.s8))
+                .gap(px(t.space.s8))
+                .p(px(t.space.s12))
                 .rounded(px(t.radius.slot))
                 .border(px(t.size.hairline))
                 .border_color(c.line)
                 .bg(c.panel)
-                .child(note(
-                    format!(
+                .child(
+                    ui::text(div().text_color(c.attention_text), &t.text.body).child(format!(
                         "Agent Interface Core can't sandbox {tool} on this machine, so the agent didn't start. Your profile and service are ready."
-                    )
-                    .into(),
-                    true,
-                ))
+                    )),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(px(t.space.s8))
-                        .child(note(
-                            "Fix the sandbox on this machine, then try again, or:".into(),
-                            false,
-                        ))
+                        .child(ui::tag("Recommended", ui::Tone::Tag))
                         .child(
-                            ui::text_action("setup-retry-sandboxed", "Try the sandbox again")
-                                .on_click(cx.listener(|form, _, _, cx| {
-                                    form.retry_sandboxed(cx);
-                                })),
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child("Fix the sandbox"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button(
+                                "setup-retry-sandboxed",
+                                "Try the sandbox again",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|form, _, _, cx| {
+                                form.retry_sandboxed(cx);
+                            })),
                         )
                         .child(
-                            ui::text_action("setup-sandbox-guide", "Install guide").on_click(
-                                |_, _, cx| cx.open_url("https://agentinterface.dev/docs/"),
-                            ),
+                            ui::button(
+                                "setup-sandbox-help",
+                                if self.sandbox_help {
+                                    "Hide sandbox help"
+                                } else {
+                                    "How to fix the sandbox"
+                                },
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|form, _, _, cx| {
+                                form.toggle_sandbox_help(cx);
+                            })),
                         ),
+                );
+            if self.sandbox_help {
+                warning = warning.child(self.sandbox_help_details(cx));
+            }
+            warning = warning
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child("Or run unsandboxed"),
+                        )
+                        .child(ui::tag("No OS sandbox", ui::Tone::Quiet)),
                 )
                 .child(
                     div()
@@ -775,7 +820,7 @@ impl Form {
                         .child(
                             ui::text(
                                 div().flex_1().min_w_0().text_color(c.text),
-                                &t.text.meta,
+                                &t.text.row,
                             )
                             .child("Run unsandboxed"),
                         ),
@@ -1009,6 +1054,110 @@ impl Form {
                 ui::SetupStep::Orchestrator,
                 skip,
             )))
+    }
+
+    /// One copyable command block inside the sandbox warning's inline help.
+    fn sandbox_command_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        command: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let copied = self.copied_sandbox == Some(id);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(label))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .p(px(t.space.s8))
+                    .rounded(px(t.radius.row))
+                    .bg(c.field)
+                    .border(px(t.size.hairline))
+                    .border_color(c.line_strong)
+                    .child(
+                        ui::text(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .font_family(t.font.mono.clone())
+                                .text_color(c.text),
+                            &t.text.row,
+                        )
+                        .child(command),
+                    )
+                    .child(
+                        ui::button(
+                            id,
+                            if copied { "Copied" } else { "Copy" },
+                            ui::Button::Secondary,
+                        )
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |form, _, _, cx| {
+                            form.copy_sandbox_command(id, command, cx);
+                        })),
+                    ),
+            )
+    }
+
+    /// Inline, OS-specific sandbox repair guidance and copyable commands.
+    fn sandbox_help_details(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let guidance = if cfg!(target_os = "linux") {
+            if linux_userns_restricted() {
+                let mut text = String::from(
+                    "This Linux machine restricts unprivileged user namespaces with AppArmor, which Core's sandbox needs. An administrator must allow them for the system, then restart Core and choose Try the sandbox again.",
+                );
+                if wsl_environment() {
+                    text.push_str(" Inside WSL, apply these Linux steps inside your distribution.");
+                }
+                text
+            } else {
+                "Linux needs unprivileged user namespaces, kernel 6.12 or newer, and pasta for Core's sandbox. Run the doctor command to see what is missing.".to_owned()
+            }
+        } else if cfg!(target_os = "macos") {
+            "macOS uses Seatbelt for Core's sandbox, which needs no setup. If it still refuses, run the doctor command to see what Core reports.".to_owned()
+        } else {
+            "Run the doctor command to see what Core's sandbox needs on this system.".to_owned()
+        };
+        let mut help = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .child(ui::text(div().text_color(c.muted), &t.text.body).child(guidance));
+        if cfg!(target_os = "linux") {
+            help = help.child(self.sandbox_command_row(
+                "sandbox-copy-check",
+                "Check AppArmor restriction",
+                SANDBOX_CHECK,
+                cx,
+            ));
+        }
+        help = help
+            .child(self.sandbox_command_row(
+                "sandbox-copy-doctor",
+                "Check what Core needs",
+                SANDBOX_DOCTOR,
+                cx,
+            ))
+            .child(self.sandbox_command_row(
+                "sandbox-copy-restart",
+                "Restart Core after the change",
+                SANDBOX_RESTART,
+                cx,
+            ))
+            .child(
+                ui::text(div().text_color(c.muted), &t.text.body)
+                    .child("Commands work from any folder; no cd is needed. The app never changes these settings."),
+            );
+        help
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup

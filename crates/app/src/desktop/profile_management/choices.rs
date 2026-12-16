@@ -142,6 +142,10 @@ pub(super) struct Form {
     fallback_error: Option<String>,
     /// Counts fallback starts so a late answer after leaving is ignored.
     fallback_ticket: Ticket,
+    /// The sandbox warning's inline repair help is open.
+    sandbox_help: bool,
+    /// The inline sandbox command just copied, for Copy/Copied feedback.
+    copied_sandbox: Option<&'static str>,
     /// The revision of the start's saved request after which the tools and
     /// open setups were last read again.
     refreshed: Option<u64>,
@@ -228,6 +232,8 @@ impl Form {
             fallback_running: false,
             fallback_error: None,
             fallback_ticket: Ticket::default(),
+            sandbox_help: false,
+            copied_sandbox: None,
             refreshed: None,
             changed: false,
             picked: false,
@@ -243,6 +249,33 @@ impl Form {
         self.changed = true;
         self.unsandboxed = false;
         self.fallback_error = None;
+        self.sandbox_help = false;
+        self.copied_sandbox = None;
+    }
+
+    /// Show or hide the sandbox warning's inline repair help.
+    fn toggle_sandbox_help(&mut self, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
+        self.sandbox_help = !self.sandbox_help;
+        self.copied_sandbox = None;
+        cx.notify();
+    }
+
+    /// Copy one inline sandbox command and remember it for Copy/Copied feedback.
+    fn copy_sandbox_command(
+        &mut self,
+        id: &'static str,
+        command: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.finished {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()));
+        self.copied_sandbox = Some(id);
+        cx.notify();
     }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
@@ -580,13 +613,17 @@ impl Form {
                 .is_some_and(|(pane, _)| pane.read(cx).starting())
     }
 
+    /// Whether the current start pane recorded a sandbox refusal.
+    fn sandbox_failure(&self, cx: &Context<Self>) -> bool {
+        self.start
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).failure_code() == Some("sandbox_unavailable"))
+    }
+
     /// Whether the current start was refused because this machine cannot
-    /// sandbox the chosen tool.
+    /// sandbox the chosen tool and the choices still match that start.
     fn sandbox_refused(&self, cx: &Context<Self>) -> bool {
-        !self.changed
-            && self.start.as_ref().is_some_and(|(pane, _)| {
-                pane.read(cx).failure_code() == Some("sandbox_unavailable")
-            })
+        !self.changed && self.sandbox_failure(cx)
     }
 
     /// Choose the previous or next tool that can run.
@@ -678,6 +715,8 @@ impl Form {
         if self.busy(cx) {
             return;
         }
+        self.sandbox_help = false;
+        self.copied_sandbox = None;
         // A refused sandbox closes the setup request: with consent, start the
         // agent unsandboxed through the service rather than another setup
         // request that would fail the same way.
@@ -805,6 +844,8 @@ impl Form {
         self.refreshed = None;
         self.unsandboxed = false;
         self.fallback_error = None;
+        self.sandbox_help = false;
+        self.copied_sandbox = None;
         self.start_guide(cx);
     }
 
@@ -1040,6 +1081,26 @@ impl Form {
         cx.emit(event);
     }
 }
+/// Whether Linux AppArmor restricts unprivileged user namespaces, which
+/// Agent Interface Core's sandbox needs.
+fn linux_userns_restricted() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .is_ok_and(|value| value.trim() == "1")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Whether this runs inside a WSL Linux distribution.
+fn wsl_environment() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
+}
+
 /// Why the unsandboxed fallback could not start, in words for the person.
 fn fallback_failure(error: AddError) -> String {
     match error {

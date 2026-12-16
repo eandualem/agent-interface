@@ -918,8 +918,20 @@ fn guide_sandbox_refusal_requires_unsandboxed_consent_before_starting(
         assert!(view.changed);
         assert!(!view.unsandboxed);
         assert!(view.fallback_error.is_none());
+        assert!(view.sandbox_failure(cx));
         assert!(!view.sandbox_refused(cx));
         assert!(view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    form.update_in(cx, |view, _, cx| {
+        // The fresh setup request sent the changed choices and was refused
+        // again: the warning applies to the new choices, with changed reset.
+        assert!(!view.changed);
+        assert!(view.sandbox_failure(cx));
+        assert!(view.sandbox_refused(cx));
     });
 }
 
@@ -951,9 +963,13 @@ fn guide_retry_sandboxed_immediately_sends_a_fresh_setup_request(cx: &mut gpui::
         assert!(view.sandbox_refused(cx));
         view.unsandboxed = true;
         view.fallback_error = Some("old error".into());
+        view.sandbox_help = true;
+        view.copied_sandbox = Some("sandbox-copy-doctor");
         view.retry_sandboxed(cx);
         assert!(!view.unsandboxed);
         assert!(view.fallback_error.is_none());
+        assert!(!view.sandbox_help);
+        assert!(view.copied_sandbox.is_none());
         assert!(!view.changed);
         assert!(view.start.is_some());
         assert!(!view.sandbox_refused(cx));
@@ -1193,4 +1209,73 @@ fn guide_sandbox_fallback_failure_shows_error_without_opening_agent(cx: &mut gpu
             ("GET".into(), "/api/agents".into()),
         ]
     );
+}
+
+#[gpui::test]
+fn guide_sandbox_help_toggles_copies_commands_and_resets_on_choice_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("sandbox-help");
+    std::fs::create_dir(&project).unwrap();
+    let (_server, guide_profile, connection, client) =
+        sandbox_guide_fixture("choices-sandbox-help", &root);
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
+        form.project = Some(project);
+        form.as_guide(false, Some(connection), window, cx);
+        form
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    form.update_in(cx, |view, _, cx| {
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.sandbox_refused(cx));
+        assert!(!view.sandbox_help);
+        view.toggle_sandbox_help(cx);
+        assert!(view.sandbox_help);
+        view.copy_sandbox_command(
+            "sandbox-copy-doctor",
+            "\"$HOME/.local/bin/agent-interface\" doctor",
+            cx,
+        );
+        assert_eq!(view.copied_sandbox, Some("sandbox-copy-doctor"));
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("\"$HOME/.local/bin/agent-interface\" doctor".into())
+    );
+
+    form.update_in(cx, |view, _, cx| {
+        view.toggle_sandbox_help(cx);
+        assert!(!view.sandbox_help);
+        assert_eq!(view.copied_sandbox, None);
+    });
+    form.update_in(cx, |view, _, cx| {
+        view.toggle_sandbox_help(cx);
+        view.copy_sandbox_command(
+            "sandbox-copy-check",
+            "sysctl kernel.apparmor_restrict_unprivileged_userns",
+            cx,
+        );
+        assert!(view.sandbox_help);
+        assert_eq!(view.copied_sandbox, Some("sandbox-copy-check"));
+        view.name
+            .update(cx, |field, cx| field.set_value("worker", cx));
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.changed);
+        assert!(!view.sandbox_help);
+        assert_eq!(view.copied_sandbox, None);
+        assert!(!view.sandbox_refused(cx));
+    });
 }

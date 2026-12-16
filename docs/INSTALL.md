@@ -171,15 +171,27 @@ sysctl kernel.apparmor_restrict_unprivileged_userns
 ```
 
 When it reports `= 1`, Agent Interface Core cannot sandbox the agent's tool and
-refuses the start with `/proc/self/setgroups: EACCES`. You can either allow
-unprivileged user namespaces through an OS or AppArmor change for your system,
-or run the agent without the OS sandbox:
+refuses the start with `/proc/self/setgroups: EACCES`. The app never changes
+system settings or runs these commands for you. They work from any directory:
 
-- To allow them, apply the change appropriate for your distribution, restart
-  Agent Interface Core's service with `agent-interface service restart`, and
-  verify the result with `agent-interface doctor`. On Ubuntu 24.04 LTS,
-  `agent-interface docs getting-started` also covers the kernel and `pasta`
-  requirements for the sandbox.
+```sh
+"$HOME/.local/bin/agent-interface" doctor
+"$HOME/.local/bin/agent-interface" service restart
+```
+
+You can either allow unprivileged user namespaces through an OS or AppArmor
+change for your system, or run the agent without the OS sandbox:
+
+- To allow them on Ubuntu, an administrator can temporarily allow unprivileged
+  user namespaces with
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This weakens
+  system-wide hardening; revert it when you no longer need it, or use a
+  persistent `/etc/sysctl.d/...` setting appropriate for the system. Then
+  restart Agent Interface Core's service with
+  `"$HOME/.local/bin/agent-interface" service restart` and verify the result
+  with `"$HOME/.local/bin/agent-interface" doctor`. On Ubuntu 24.04 LTS,
+  `"$HOME/.local/bin/agent-interface" docs getting-started` also covers the
+  kernel and `pasta` requirements for the sandbox.
 - To run the agent unsandboxed, choose **Run unsandboxed** and **Start
   unsandboxed** on the onboarding Orchestrator step after the sandbox refusal,
   or change an existing agent with `agent-interface access mode NAME unsandboxed`.
