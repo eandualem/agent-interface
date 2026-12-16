@@ -2574,28 +2574,18 @@ fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance()
         setup: Some(serde_json::from_str(github_fixture!("github-bot-setup-failed.json")).unwrap()),
         ..Default::default()
     };
-    let problem = read.identity.as_ref().unwrap().problem.clone().unwrap();
+    let mut problem = read.identity.as_ref().unwrap().problem.clone().unwrap();
     let detail = problem.message.clone();
     assert!(github::app_messages(&read).1.is_some());
-    read.setup.as_mut().unwrap().problem = Some(problem);
+    read.setup.as_mut().unwrap().problem = Some(problem.clone());
     assert_eq!(github::app_messages(&read), (Some(detail.clone()), None));
-    read.identity
-        .as_mut()
-        .unwrap()
-        .problem
-        .as_mut()
-        .unwrap()
-        .message
-        .clear();
+    problem.message.clear();
+    read.identity.as_mut().unwrap().problem = Some(problem.clone());
+    // A replacement's failure belongs to its own attempt.
+    assert_eq!(github::app_messages(&read).1, Some(detail.clone()));
+    read.setup.as_mut().unwrap().source = Source::Configured;
     assert_eq!(github::app_messages(&read), (Some(detail), None));
-    read.setup
-        .as_mut()
-        .unwrap()
-        .problem
-        .as_mut()
-        .unwrap()
-        .message
-        .clear();
+    read.setup.as_mut().unwrap().problem = Some(problem);
     assert_eq!(
         github::app_messages(&read),
         (
@@ -2621,6 +2611,7 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     draw_window(&mut h.visual);
     let row = h.visual.debug_bounds("github-installation-0").unwrap();
     let gear = h.visual.debug_bounds("github-settings-0").unwrap();
+    assert!(row.size.height > px(tokens().size.group_row));
     assert!((row.center().y - gear.center().y).abs() <= px(1.0));
     assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
     h.finish();

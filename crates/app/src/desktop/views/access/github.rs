@@ -1266,12 +1266,14 @@ pub(super) fn app_messages(read: &Read) -> (Option<String>, Option<String>) {
     if warning == note {
         return (warning, None);
     }
-    if identity.is_some_and(|p| p.code == "verification_failed")
+    // A failed replacement may describe a different App.
+    if setup.source == Source::Configured
+        && setup.state == SetupState::Failed
+        && identity.is_some_and(|p| p.code == "verification_failed")
         && setup
             .problem
             .as_ref()
             .is_some_and(|p| p.code == "verification_failed")
-        && setup.state == SetupState::Failed
     {
         if warning.as_deref() == Some(VERIFICATION_FAILED) {
             return (note, None);
@@ -1363,6 +1365,7 @@ fn installations(setup: &Setup, confirming: Option<bool>, cx: &mut Context<GitHu
             .flex()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex_wrap()
             .items_center()
             .gap(px(t.space.s10))
