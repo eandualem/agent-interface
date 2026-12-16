@@ -1225,7 +1225,9 @@ confirming changes: who each agent acts as before and after, and repositories
 granted to it that the App still doesn't reach. If that changed after it was shown, the
 tab shows it again and asks you to confirm once more. **Cancel setup** stops
 an attempt at any step; a connected App stays. With an App, **Verify again**
-checks it, and **Replace with a new App** asks first; the old App stays in
+checks it. If verification fails, the App card shows the reason Core gives.
+Use the gear on an installation to open its settings on GitHub.
+**Replace with a new App** asks first. The old App stays in
 use until the new one is confirmed, and the same two switches say what the new
 one may write. The App's private key never passes
 through Agent Interface.

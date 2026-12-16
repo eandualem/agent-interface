@@ -2565,6 +2565,58 @@ impl AccessHarness {
     }
 }
 
+#[test]
+fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance() {
+    let mut read = github::Read {
+        identity: Some(serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-unknown.json"
+        )).unwrap()),
+        setup: Some(serde_json::from_str(github_fixture!("github-bot-setup-failed.json")).unwrap()),
+        ..Default::default()
+    };
+    let mut problem = read.identity.as_ref().unwrap().problem.clone().unwrap();
+    let detail = problem.message.clone();
+    assert!(github::app_messages(&read).1.is_some());
+    read.setup.as_mut().unwrap().problem = Some(problem.clone());
+    assert_eq!(github::app_messages(&read), (Some(detail.clone()), None));
+    problem.message.clear();
+    read.identity.as_mut().unwrap().problem = Some(problem.clone());
+    // A replacement's failure belongs to its own attempt.
+    assert_eq!(github::app_messages(&read).1, Some(detail.clone()));
+    read.setup.as_mut().unwrap().source = Source::Configured;
+    assert_eq!(github::app_messages(&read), (Some(detail), None));
+    read.setup.as_mut().unwrap().problem = Some(problem);
+    assert_eq!(
+        github::app_messages(&read),
+        (
+            Some("Verification could not finish. Try again.".into()),
+            None
+        )
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {
+    let mut setup: Value =
+        serde_json::from_str(github_fixture!("github-bot-setup-connected.json")).unwrap();
+    setup["installations"][0]["repositories"] = json!([
+        "example-org/project",
+        "example-org/desktop",
+        "example-org/service",
+        "example-org/docs"
+    ]);
+    let mut h = AccessHarness::open_github(cx, "github-settings", FakeReply::ok(&setup));
+    h.visual.simulate_resize(gpui::size(px(640.0), px(800.0)));
+    draw_window(&mut h.visual);
+    let row = h.visual.debug_bounds("github-installation-0").unwrap();
+    let gear = h.visual.debug_bounds("github-settings-0").unwrap();
+    assert!(row.size.height > px(tokens().size.group_row));
+    assert!((row.center().y - gear.center().y).abs() <= px(1.0));
+    assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
+    h.finish();
+}
+
 #[gpui::test]
 fn copying_a_github_notice_takes_precedence_over_the_child_selection(
     cx: &mut gpui::TestAppContext,
