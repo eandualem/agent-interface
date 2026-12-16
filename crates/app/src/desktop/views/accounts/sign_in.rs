@@ -402,14 +402,14 @@ impl Dialog {
 
     /// Show the sign-in as Core holds it now.
     fn take(&mut self, action: SignIn, cx: &mut Context<Self>) {
+        if action.state != SignInState::Waiting || action.next_action != NextAction::PasteIntoApp {
+            self.picked = None;
+            self.stop_typing(cx);
+        }
         if action.state == SignInState::SignedIn {
             cx.emit(Ended::SignedIn(action.account_id.clone()));
         } else if action.state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
             cx.emit(Ended::Closed);
-        }
-        if action.state != SignInState::Waiting || action.next_action != NextAction::PasteIntoApp {
-            self.picked = None;
-            self.typing = None;
         }
         let ended = action.state.ended();
         if self.unanswered || (ended && self.unconfirmed) {
@@ -433,7 +433,6 @@ impl Dialog {
                     && action.next_action == NextAction::EnterOnSite
                     && !self.cancelling
                     && !self.unconfirmed
-                    && !self.lapsed()
             })
             .and_then(|action| action.user_code.as_deref())
             .filter(|code| !code.is_empty())
@@ -453,7 +452,6 @@ impl Dialog {
         let action = self.under_way()?;
         if action.state != SignInState::Waiting
             || action.next_action == NextAction::None
-            || self.lapsed()
             || self.unanswered
             || self.cancelling
             || self.unconfirmed
@@ -520,6 +518,10 @@ impl Dialog {
     /// One beat while the sign-in is under way: look for a code on the
     /// clipboard, and read the sign-in again. Returns whether to go on.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.typing.is_some() && self.lapsed() {
+            self.stop_typing(cx);
+            cx.notify();
+        }
         let Some(action) = self.poll_action() else {
             self._poll = None;
             return false;
@@ -572,15 +574,16 @@ impl Dialog {
         self.gone = true;
         self._poll = None;
         self.picked = None;
-        self.typing = None;
+        self.stop_typing(cx);
         self.note = Some("This sign-in is no longer under way.".into());
         cx.notify();
     }
 
     /// The sign-in, while it is still under way.
     fn under_way(&self) -> Option<&SignIn> {
-        self.action()
-            .filter(|action| !action.state.ended() && !self.gone && !self.finished)
+        self.action().filter(|action| {
+            !action.state.ended() && !self.gone && !self.finished && !self.lapsed()
+        })
     }
 
     /// Whether the clipboard may be looked at: Usage is shown, in the
@@ -591,8 +594,7 @@ impl Dialog {
 
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
-        !self.lapsed()
-            && !self.unanswered
+        !self.unanswered
             && !self.cancelling
             && !self.unconfirmed
             && self.under_way().is_some_and(|action| {
@@ -646,7 +648,7 @@ impl Dialog {
                 dialog.send_code(code, cx);
             }
             NameEvent::Cancel => {
-                dialog.typing = None;
+                dialog.stop_typing(cx);
                 cx.notify();
             }
             NameEvent::Changed(_) => {}
@@ -656,20 +658,27 @@ impl Dialog {
         cx.notify();
     }
 
+    fn stop_typing(&mut self, cx: &mut Context<Self>) {
+        if self.typing.take().is_some() && self.visible.get() {
+            cx.emit(super::super::KeysBack);
+        }
+    }
+
     /// Send the code the owner confirmed.
     fn send_code(&mut self, code: String, cx: &mut Context<Self>) {
-        let Some(id) = self.action().map(|action| action.id.clone()) else {
-            return;
-        };
         if self.busy || code.is_empty() || !self.wants_code() {
             return;
         }
+        let Some(action) = self.action().cloned() else {
+            return;
+        };
+        let id = action.id.clone();
         self.busy = true;
         self.generation += 1;
         let generation = self.generation;
         self.note = None;
         self.picked = None;
-        self.typing = None;
+        self.stop_typing(cx);
         let (connection, machine) = (self.connection.clone(), self.machine.clone());
         let sent = cx
             .background_executor()
@@ -685,6 +694,21 @@ impl Dialog {
                 match sent {
                     Ok(action) => dialog.take(action, cx),
                     Err(failure) if missing(&failure) => dialog.lose(cx),
+                    Err(Failure::Refused(refusal))
+                        if refusal.reason.as_deref() == Some("sign_in_expired") =>
+                    {
+                        dialog.unreachable = false;
+                        dialog.take(
+                            SignIn {
+                                state: SignInState::Expired,
+                                next_action: NextAction::None,
+                                url: None,
+                                user_code: None,
+                                ..action
+                            },
+                            cx,
+                        );
+                    }
                     // The next beat reads where it stands; a code Core may
                     // have taken holds the next until then.
                     Err(failure) => {
@@ -692,7 +716,7 @@ impl Dialog {
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
                             if matches!(refusal.reason.as_deref(), Some(
-                                "already_completed" | "sign_in_expired" | "code_not_expected"
+                                "already_completed" | "code_not_expected"
                             )));
                         dialog.note = Some(words::refusal(failure, None));
                     }
@@ -709,6 +733,10 @@ impl Dialog {
         let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
             if !(self.busy && self.stage == Stage::Starting) {
+                if self.stage == Stage::Choose {
+                    cx.emit(super::super::KeysBack);
+                }
+                self.stop_typing(cx);
                 cx.emit(Ended::Closed);
             }
             return;
@@ -727,7 +755,7 @@ impl Dialog {
         self.busy = true;
         self.generation += 1;
         self.picked = None;
-        self.typing = None;
+        self.stop_typing(cx);
         self.note = None;
         let (connection, machine) = (self.connection.clone(), self.machine.clone());
         let cancelled = cx
@@ -1062,28 +1090,28 @@ impl Dialog {
         let over;
         // Being cancelled, its challenge is not offered either, though
         // until Core confirms it, it is not said to be cancelled.
-        let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended();
-        let action =
-            if (self.gone || self.lapsed() || self.finished || self.unanswered || cancelling)
-                && !action.state.ended()
-            {
-                over = SignIn {
-                    // Completed, its outcome not read yet: being signed in.
-                    state: if self.finished || self.unanswered {
-                        SignInState::SigningIn
-                    } else if cancelling {
-                        action.state
-                    } else {
-                        SignInState::Expired
-                    },
-                    url: None,
-                    user_code: None,
-                    ..action.clone()
-                };
-                &over
-            } else {
-                action
+        let expired = self.lapsed();
+        let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended() && !expired;
+        let action = if (self.gone || expired || self.finished || self.unanswered || cancelling)
+            && !action.state.ended()
+        {
+            over = SignIn {
+                // A missing reply cannot extend a challenge's deadline.
+                state: if expired || self.gone {
+                    SignInState::Expired
+                } else if self.finished || self.unanswered {
+                    SignInState::SigningIn
+                } else {
+                    action.state
+                },
+                url: None,
+                user_code: None,
+                ..action.clone()
             };
+            &over
+        } else {
+            action
+        };
         let ended = action.state.ended() || self.gone;
         let status_color = match action.state {
             SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
@@ -1287,6 +1315,7 @@ impl Dialog {
                 el.child(
                     buttons().child(
                         ui::button("sign-in-close", "Close", Button::Quiet)
+                            .debug_selector(|| "sign-in-close".into())
                             .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                     ),
                 )

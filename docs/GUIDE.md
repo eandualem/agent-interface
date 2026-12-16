@@ -481,6 +481,7 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
+Once the sign-in expires, choose **Close** to dismiss it immediately.
 Where Core can keep a
 login you made in an agent's terminal, the Accounts tab asks whether to keep
 it as an account, under a name you choose, or dismiss it.

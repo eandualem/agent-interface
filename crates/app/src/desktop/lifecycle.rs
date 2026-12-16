@@ -16,11 +16,22 @@ use super::{
 use crate::library::{Library, Update, WindowLayout};
 
 impl Browser {
+    /// A quick view keeps the keys when its last field goes away. A field
+    /// that still has focus handles its own edits.
+    pub(super) fn reader_has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        if self.quick.keyed() {
+            window.focused(cx).is_none_or(|focused| {
+                self.quick.is_panel(&focused) || self.navigation.as_ref() == Some(&focused)
+            })
+        } else {
+            self.navigation
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+        }
+    }
+
     pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let handled = self
-            .navigation
-            .as_ref()
-            .is_some_and(|focus| focus.is_focused(window))
+        let handled = self.reader_has_keys(window, cx)
             && !self.profile_flow_here(cx)
             // A quick view open over the panes is what Copy reads; Notes,
             // no view's, leaves nothing under it to read.

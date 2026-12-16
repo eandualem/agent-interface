@@ -1272,13 +1272,7 @@ impl Render for Browser {
                     // under it; Escape closes it once it has none of its
                     // own to close.
                     if browser.quick.keyed() {
-                        // Nothing focused, as when a field closes under
-                        // the keys, counts as the view's own, as does the
-                        // panel's own handle.
-                        let navigating = window.focused(cx).is_none_or(|focused| {
-                            browser.quick.is_panel(&focused)
-                                || browser.navigation.as_ref() == Some(&focused)
-                        });
+                        let navigating = browser.reader_has_keys(window, cx);
                         let escape = key.key == "escape" && !key.modifiers.modified();
                         if !navigating && !browser.quick.has_keys(window, cx) {
                             // Something under or beside the view took the

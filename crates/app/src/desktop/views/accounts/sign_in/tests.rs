@@ -261,6 +261,94 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
 }
 
 #[gpui::test]
+fn expired_code_closes_without_cancelling_even_after_a_lost_reply(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    for lost in [false, true] {
+        add(&mut harness, &accounts, Some("codex"));
+        let dialog = dialog(&harness, &accounts);
+        let reply = if lost {
+            FakeReply::refused(503, "unavailable", "Try again.")
+        } else {
+            FakeReply::json(
+                409,
+                json!({"detail": {
+                    "code": "conflict", "reason": "sign_in_expired", "message": "Start again."
+                }}),
+            )
+        };
+        harness
+            .core
+            .route("POST", &path("/sign-ins/s5/code"), reply);
+        harness.update(|_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                let waiting = sign_in("s5", "waiting", "paste_into_app", None);
+                dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+                dialog.type_code(window, cx);
+                dialog.send_code("example".into(), cx);
+            })
+        });
+        harness.wait_until(|_, cx| !dialog.read(cx).busy);
+        if lost {
+            harness.update(|_, _, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    assert!(dialog.unanswered);
+                    let super::Stage::Running(action) = &mut dialog.stage else {
+                        unreachable!()
+                    };
+                    action.expires_at = Some("2000-01-01T00:00:00Z".into());
+                    cx.notify();
+                })
+            });
+        }
+        harness.draw();
+        let close = harness
+            .visual
+            .debug_bounds("sign-in-close")
+            .expect("expired sign-in");
+        harness
+            .visual
+            .simulate_click(close.center(), gpui::Modifiers::none());
+        harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    }
+    assert!(!harness.core.requests().iter().any(|r| r.method == "DELETE"));
+    harness.finish();
+}
+
+#[gpui::test]
+fn escaping_the_label_or_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    for code in [false, true] {
+        add(&mut harness, &accounts, Some("codex"));
+        if code {
+            let dialog = dialog(&harness, &accounts);
+            harness.update(|_, window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    let waiting = sign_in("s6", "waiting", "paste_into_app", None);
+                    dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+                    dialog.type_code(window, cx);
+                })
+            });
+        }
+        harness.draw();
+        harness.events.borrow_mut().clear();
+        harness.visual.simulate_keystrokes("escape");
+        harness.draw();
+        assert_eq!(
+            harness.read(|_, cx| accounts.read(cx).sign_in.is_some()),
+            code
+        );
+        assert!(
+            harness
+                .events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::super::super::ViewEvent::Focus))
+        );
+    }
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
     let mut waiting = sign_in(
