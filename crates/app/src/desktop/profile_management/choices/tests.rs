@@ -388,6 +388,8 @@ fn fake_runtimes_cli(
     std::fs::write(&runtimes_file, runtimes_json.to_string()).unwrap();
     let setup_file = dir.join("setup_reply.json");
     let setup_exit = dir.join("setup_exit");
+    let setup_log = dir.join("setup_requests.log");
+    std::fs::write(&setup_log, "").unwrap();
     if let Some((code, body)) = setup_result {
         std::fs::write(&setup_file, body.to_string()).unwrap();
         std::fs::write(&setup_exit, code.to_string()).unwrap();
@@ -399,6 +401,7 @@ if [ "$1" = "runtimes" ]; then
 fi
 if [ "$1" = "setup" ] && [ "$2" = "--file" ] && [ "$4" = "--jsonl" ]; then
     req=$(/bin/cat "$3")
+    printf '%s\n' "$req" >> "$SETUP_LOG"
     req_id=$(printf '%s' "$req" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
     sed "s/__REQ_ID__/$req_id/g" "$SETUP_FILE"
     printf '\n'
@@ -415,6 +418,7 @@ exit 2
             ("RUNTIMES_FILE".into(), runtimes_file.into_os_string()),
             ("SETUP_FILE".into(), setup_file.into_os_string()),
             ("SETUP_EXIT".into(), setup_exit.into_os_string()),
+            ("SETUP_LOG".into(), setup_log.into_os_string()),
         ],
     )
 }
@@ -1123,6 +1127,13 @@ fn owned_orchestrator() -> OwnedAgent {
     }
 }
 
+fn request_id_from_setup(line: &str) -> String {
+    let marker = "\"request_id\":\"";
+    let start = line.find(marker).expect("request id") + marker.len();
+    let rest = &line[start..];
+    rest[..rest.find('"').expect("request id end")].to_owned()
+}
+
 fn saved_record(view: &Form, cx: &Context<Form>, owned: Option<OwnedAgent>) -> FallbackRecord {
     let (start, create) = view.served_start(cx).expect("served start");
     let sent = owned.is_some();
@@ -1208,6 +1219,14 @@ fn guide_sandbox_refusal_requires_unsandboxed_consent_before_starting(
         );
         assert_eq!(state, (false, true, true));
     });
+    let log = std::fs::read_to_string(root.join("setup_requests.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].contains("\"worker\""));
+    assert_ne!(
+        request_id_from_setup(lines[0]),
+        request_id_from_setup(lines[1])
+    );
 }
 
 #[gpui::test]
