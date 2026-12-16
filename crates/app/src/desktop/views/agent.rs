@@ -15,6 +15,7 @@ use agent_interface_roster::{
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
+use super::selection::{self, Selectable};
 use super::{
     Target, ViewPane, ago, ago_now, count, home, line, list, mono, policies, reader, since, skills,
     usage,
@@ -439,7 +440,7 @@ pub(super) fn policies_section<V: 'static>(
     ui::grouped_page("agent-policies", column).into_any_element()
 }
 
-pub(super) fn usage_section(agent: &Agent) -> AnyElement {
+pub(super) fn usage_section<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V>) -> AnyElement {
     let usage: &Usage = match &agent.usage {
         None => return waiting("Reading its usage…"),
         Some(Err(error)) => return failed(error),
@@ -458,7 +459,11 @@ pub(super) fn usage_section(agent: &Agent) -> AnyElement {
         .flex_shrink_0()
         .items_baseline()
         .gap(px(t.space.s12))
-        .child(ui::text(div(), &t.text.figure).child(count(usage.totals.total)))
+        .child(ui::text(div(), &t.text.figure).child(selection::text(
+            view,
+            &count(usage.totals.total),
+            cx,
+        )))
         .child(
             ui::text(div().flex_1().min_w_0().text_color(c.muted), &t.text.body).child(format!(
                 "tokens in the last 24 h, {sessions} CLI session{}{}{}",
@@ -506,7 +511,7 @@ pub(super) fn usage_section(agent: &Agent) -> AnyElement {
                     .text_color(c.muted),
                 &t.text.status,
             )
-            .child(mono(short).text_color(c.text))
+            .child(ui::mono_with(selection::text(view, &short, cx)).text_color(c.text))
             .child(
                 div()
                     .flex_1()
@@ -522,7 +527,10 @@ pub(super) fn usage_section(agent: &Agent) -> AnyElement {
                         session.models.join(", ")
                     )),
             )
-            .child(mono(count(session.tokens.total)).text_color(c.text_2))
+            .child(
+                ui::mono_with(selection::text(view, &count(session.tokens.total), cx))
+                    .text_color(c.text_2),
+            )
             .child(usage::coverage(&session.coverage)),
         );
     }
@@ -587,7 +595,7 @@ pub(super) enum StopStep {
 /// What the Background rows offer for runs.
 pub(super) struct RunActions<'a, V> {
     /// Opens a run's view, for each run whose view lasts.
-    pub open_view: Option<fn(&mut V, String, &mut Context<V>)>,
+    pub open_view: fn(&mut V, String, &mut Context<V>),
     /// Takes a step in asking an active run to stop.
     pub stop: fn(&mut V, StopStep, &mut Context<V>),
     pub stopping: &'a RunStop,
@@ -598,7 +606,8 @@ pub(super) struct RunActions<'a, V> {
 /// `state` is the agent's state as the pane's header shows it: the card's
 /// details apply only while it is the state they were read with. `runs` are
 /// the agent's from its profile's roster.
-pub(super) fn overview<V: 'static>(
+pub(super) fn overview<V: Selectable>(
+    view: &V,
     agent: &Agent,
     state: AgentState,
     runs: &Runs,
@@ -625,8 +634,11 @@ pub(super) fn overview<V: 'static>(
         .gap(px(t.space.s16));
     if let Some(stale) = &stale_evidence {
         body = body.child(
-            ui::text(div().text_color(c.attention_text), &t.text.body)
-                .child(format!("Stale state · {}", line(stale))),
+            ui::text(div().text_color(c.attention_text), &t.text.body).child(selection::text(
+                view,
+                &format!("Stale state · {}", line(stale)),
+                cx,
+            )),
         );
     }
     if state.needs_you() && matching {
@@ -668,7 +680,8 @@ pub(super) fn overview<V: 'static>(
                     })),
                 )
                 .children(agent.last_message.as_ref().map(|message| {
-                    ui::text(div().text_color(c.text), &t.text.doc_body).child(message.clone())
+                    ui::text(div().text_color(c.text), &t.text.doc_body)
+                        .child(selection::text(view, message, cx))
                 }))
                 .child(
                     ui::text(div().text_color(c.muted), &t.text.meta)
@@ -676,8 +689,13 @@ pub(super) fn overview<V: 'static>(
                 ),
         );
     } else if matching && let Some(detail) = &agent.detail {
-        body = body
-            .child(ui::text(div().text_color(c.attention_text), &t.text.body).child(line(detail)));
+        body = body.child(
+            ui::text(div().text_color(c.attention_text), &t.text.body).child(selection::text(
+                view,
+                &line(detail),
+                cx,
+            )),
+        );
     }
     let working = match (agent.current_issue, &agent.current_repo) {
         (Some(issue), Some(repo)) => format!("{repo}#{issue}"),
@@ -691,16 +709,18 @@ pub(super) fn overview<V: 'static>(
     if agent.tags.is_empty() {
         tags = tags.child(mono("none"));
     }
-    let waiting = agent
-        .waiting
-        .as_ref()
-        .map(|waiting| ui::fact("Waiting on", div().child(waits(waiting, now() as f64))));
+    let waiting = agent.waiting.as_ref().map(|waiting| {
+        ui::fact(
+            "Waiting on",
+            div().child(selection::text(view, &waits(waiting, now() as f64), cx)),
+        )
+    });
     let queue = deliveries(
         agent.held_queue.as_ref(),
         agent.queued,
         agent.delivery.as_deref(),
     )
-    .map(|text| ui::fact("Deliveries", div().child(text)));
+    .map(|text| ui::fact("Deliveries", selection::text(view, &text, cx)));
     body = body.child(
         div()
             .flex_shrink_0()
@@ -713,7 +733,7 @@ pub(super) fn overview<V: 'static>(
                 div()
                     .flex()
                     .child(
-                        mono(agent.runtime.clone())
+                        ui::mono_with(selection::text(view, &agent.runtime, cx))
                             .flex_shrink_0()
                             .text_color(c.text),
                     )
@@ -724,24 +744,43 @@ pub(super) fn overview<V: 'static>(
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_color(c.muted)
-                            .child(format!(
-                                " · {}",
-                                model_label(agent.model.as_deref(), agent.model_source.as_deref())
+                            .child(selection::text(
+                                view,
+                                &format!(
+                                    " · {}",
+                                    model_label(
+                                        agent.model.as_deref(),
+                                        agent.model_source.as_deref()
+                                    )
+                                ),
+                                cx,
                             )),
                     ),
             ))
-            .children(machine_label.map(|machine| ui::fact("Machine", div().child(machine))))
-            .child(ui::fact("Directory", mono(agent.dir.clone())))
+            .children(machine_label.map(|machine| {
+                ui::fact("Machine", div().child(selection::text(view, &machine, cx)))
+            }))
+            .child(ui::fact(
+                "Directory",
+                ui::mono_with(selection::text(view, &agent.dir, cx)),
+            ))
             .child(ui::fact(
                 "Watches",
-                mono(if agent.watches.is_empty() {
-                    "nothing".into()
-                } else {
-                    agent.watches.join(" · ")
-                }),
+                ui::mono_with(selection::text(
+                    view,
+                    &if agent.watches.is_empty() {
+                        "nothing".into()
+                    } else {
+                        agent.watches.join(" · ")
+                    },
+                    cx,
+                )),
             ))
             .child(ui::fact("Tags", tags))
-            .child(ui::fact("Working on", mono(working)))
+            .child(ui::fact(
+                "Working on",
+                ui::mono_with(selection::text(view, &working, cx)),
+            ))
             .children(waiting)
             .children(queue)
             .child(ui::fact(
@@ -755,17 +794,21 @@ pub(super) fn overview<V: 'static>(
     );
     let holding: Vec<_> = agent.received.iter().filter(|m| held(m)).collect();
     body = body.child(messages(
+        view,
+        cx,
         &format!("HELD FOR IT · {}", holding.len()),
         "delivered once it is free",
         &holding,
     ));
     let recent: Vec<_> = agent.received.iter().filter(|m| !held(m)).collect();
     body = body.child(messages(
+        view,
+        cx,
         &format!("RECENT DELIVERIES · {}", recent.len()),
         "newest first",
         &recent,
     ));
-    body = body.children(background(agent, runs, cx, actions));
+    body = body.children(background(view, agent, runs, cx, actions));
     body.into_any_element()
 }
 
@@ -970,7 +1013,8 @@ fn reported(counts: Background, rows: usize, active: usize) -> Option<String> {
 
 /// What the agent runs in the background; nothing for a service that doesn't
 /// report it.
-fn background<V: 'static>(
+fn background<V: Selectable>(
+    view: &V,
     agent: &Agent,
     runs: &Runs,
     cx: &mut Context<V>,
@@ -986,7 +1030,10 @@ fn background<V: 'static>(
         .child(ui::view_heading("BACKGROUND", "finished ones since this app opened").px(px(0.0)));
     let rows = background_rows(agent, runs, now() as f64);
     if let Some(said) = reported(counts, rows.len(), runs.active().len()) {
-        section = section.child(ui::text(div().text_color(c.muted), &t.text.status).child(said));
+        section = section.child(
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child(selection::text(view, &said, cx)),
+        );
     }
     for row in rows {
         section = section.child(
@@ -1000,9 +1047,19 @@ fn background<V: 'static>(
                     .w(px(t.size.fact_label))
                     .text_color(c.muted),
             )
-            .child(div().flex_shrink_0().text_color(c.text_2).child(row.when))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(c.text_2)
+                    .child(selection::text(view, &row.when, cx)),
+            )
             .when(!row.result.is_empty(), |el| {
-                el.child(div().flex_shrink_0().text_color(c.text_2).child(row.result))
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(c.text_2)
+                        .child(selection::text(view, &row.result, cx)),
+                )
             })
             .child(
                 div()
@@ -1012,9 +1069,10 @@ fn background<V: 'static>(
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
-                    .child(row.text),
+                    .child(selection::text(view, &row.text, cx)),
             )
-            .when_some(actions.open_view.zip(row.view), |el, (open, view)| {
+            .when_some(row.view, |el, view| {
+                let open = actions.open_view;
                 el.child(
                     ui::link(div().id(SharedString::from(format!("run-view-{view}"))))
                         .child("View")
@@ -1067,7 +1125,13 @@ fn stopping_word(id: &str) -> gpui::Stateful<Div> {
     .child("Stopping…")
 }
 
-fn messages(label: &str, note: &'static str, messages: &[&Received]) -> gpui::Div {
+fn messages<V: Selectable>(
+    view: &V,
+    cx: &Context<V>,
+    label: &str,
+    note: &'static str,
+    messages: &[&Received],
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let mut section = div()
         .flex_shrink_0()
@@ -1105,14 +1169,14 @@ fn messages(label: &str, note: &'static str, messages: &[&Received]) -> gpui::Di
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(c.muted)
-                    .child(line(&message.preview)),
+                    .child(selection::text(view, &line(&message.preview), cx)),
             ),
         );
     }
     section
 }
 
-pub(super) fn connections(agent: &Agent) -> AnyElement {
+pub(super) fn connections<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let card = |title: &'static str, state: String, main: String, sub: String| {
         div()
@@ -1133,10 +1197,19 @@ pub(super) fn connections(agent: &Agent) -> AnyElement {
                 )
                 .child(title)
                 .child(div().flex_1())
-                .child(ui::text(div().text_color(c.ok), &t.text.meta).child(state)),
+                .child(
+                    ui::text(div().text_color(c.ok), &t.text.meta)
+                        .child(selection::text(view, &state, cx)),
+                ),
             )
-            .child(ui::text(div().text_color(c.text), &t.text.body).child(main))
-            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(sub))
+            .child(
+                ui::text(div().text_color(c.text), &t.text.body)
+                    .child(selection::text(view, &main, cx)),
+            )
+            .child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child(selection::text(view, &sub, cx)),
+            )
     };
     let github = card(
         "GITHUB",

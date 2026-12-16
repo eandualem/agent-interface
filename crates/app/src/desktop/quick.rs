@@ -8,7 +8,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -356,6 +356,8 @@ struct Counts {
     /// failed: the count stands, but panes name no account from it.
     accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
     accounts_failed: Rc<Cell<bool>>,
+    /// Only machines hosting a visible pane. Never used for Usage or actions.
+    remote: HashMap<String, RemoteAccounts>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
@@ -374,6 +376,68 @@ struct Counts {
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
+}
+
+struct RemoteAccounts {
+    shown: Option<Rc<Snapshot>>,
+    revision: u64,
+    behind: u8,
+    wake: mpsc::UnboundedSender<()>,
+    _reader: Task<()>,
+}
+
+impl RemoteAccounts {
+    fn start(connection: Connection, machine: String, cx: &mut Context<Browser>) -> Self {
+        let (wake, mut woken) = mpsc::unbounded();
+        let reader = cx.spawn(async move |browser, cx| {
+            loop {
+                let (source, id) = (connection.clone(), machine.clone());
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { source.runtime_accounts(&id, None) })
+                    .await;
+                let updated = browser.update(cx, |browser, cx| {
+                    let counts = browser.quick.counts.as_mut()?;
+                    let remote = counts.remote.get_mut(&machine)?;
+                    let read = match read {
+                        Ok(snapshot) if snapshot.revision < remote.revision => {
+                            // A late read cannot erase a newer badge. If a
+                            // change invalidated it, catch up promptly.
+                            if remote.shown.is_none() && remote.behind < views::BEHIND_TRIES {
+                                remote.behind += 1;
+                                return Some(views::BEHIND_EVERY);
+                            }
+                            return Some(COUNTS_EVERY);
+                        }
+                        Ok(snapshot) => {
+                            remote.revision = snapshot.revision;
+                            remote.behind = 0;
+                            Some(snapshot)
+                        }
+                        Err(_) => None,
+                    };
+                    if remote.shown.as_deref() != read.as_ref() {
+                        remote.shown = read.map(Rc::new);
+                        cx.notify();
+                    }
+                    Some(COUNTS_EVERY)
+                });
+                let Ok(Some(every)) = updated else {
+                    break;
+                };
+                let timer = cx.background_executor().timer(every);
+                let _ = futures::future::select(timer, woken.next()).await;
+                while woken.try_recv().is_ok() {}
+            }
+        });
+        Self {
+            shown: None,
+            revision: 0,
+            behind: 0,
+            wake,
+            _reader: reader,
+        }
+    }
 }
 
 /// An answer to a running-low card.
@@ -458,6 +522,7 @@ impl Counts {
             responses_page: None,
             accounts,
             accounts_failed,
+            remote: HashMap::new(),
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
@@ -585,6 +650,28 @@ impl Counts {
         let (live, mut changes) = views::follow_accounts(connection.clone());
         let task = cx.spawn(async move |browser, cx| {
             while let Some(change) = changes.next().await {
+                if change
+                    .as_ref()
+                    .is_none_or(|change| change.machine != machine)
+                {
+                    let _ = browser.update(cx, |browser, cx| {
+                        let Some(counts) = &mut browser.quick.counts else {
+                            return;
+                        };
+                        for (id, remote) in &mut counts.remote {
+                            if let Some(change) = &change {
+                                if change.machine != *id || change.revision <= remote.revision {
+                                    continue;
+                                }
+                                remote.revision = change.revision;
+                                remote.behind = 0;
+                                remote.shown = None;
+                                cx.notify();
+                            }
+                            let _ = remote.wake.unbounded_send(());
+                        }
+                    });
+                }
                 let newer = change.is_none_or(|change| {
                     let revision = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
                     let newer = change.machine == machine && change.revision > revision;
@@ -975,6 +1062,54 @@ impl Browser {
         counts.accounts.borrow().clone()
     }
 
+    pub(super) fn remote_accounts(&self, machine: &str) -> Option<Rc<Snapshot>> {
+        self.quick
+            .counts
+            .as_ref()?
+            .remote
+            .get(machine)?
+            .shown
+            .clone()
+    }
+
+    /// Keep one independent reader per visible remote host. Dropping its
+    /// task also discards its snapshot when the last pane leaves the tab.
+    pub(super) fn follow_remote_accounts(
+        &mut self,
+        drawn: &[agent_interface_model::Leaf],
+        focused: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut hosts = HashSet::new();
+        if !self.window_hidden
+            && let Some(agents) = self.active_agents()
+        {
+            let states = agents.active();
+            for leaf in drawn {
+                if focused.is_some_and(|id| leaf.id != id) {
+                    continue;
+                }
+                if let Some(attachment) = &leaf.attachment
+                    && self
+                        .attachment_state(attachment, states.as_deref())
+                        .is_some()
+                    && !agents.runs_here(&attachment.session)
+                    && let Some(machine) = agents.machine(&attachment.session)
+                {
+                    hosts.insert(machine.id);
+                }
+            }
+        }
+        if let Some(counts) = &mut self.quick.counts {
+            counts.remote.retain(|machine, _| hosts.contains(machine));
+            for machine in hosts {
+                counts.remote.entry(machine.clone()).or_insert_with(|| {
+                    RemoteAccounts::start(counts.connection.clone(), machine, cx)
+                });
+            }
+        }
+    }
+
     /// Read the counts for `connection`'s profile while the window shows,
     /// and none for another's.
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
@@ -1055,11 +1190,12 @@ impl Browser {
 
     /// Pause what the quick views read while the window is not visible;
     /// the next frame after it shows again resumes them.
-    pub(super) fn pause_quick(&self, cx: &gpui::App) {
+    pub(super) fn pause_quick(&mut self, cx: &gpui::App) {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, false, cx);
         }
-        if let Some(counts) = &self.quick.counts {
+        if let Some(counts) = &mut self.quick.counts {
+            counts.remote.clear();
             counts.set_active(false);
         }
     }

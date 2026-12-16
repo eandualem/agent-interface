@@ -196,6 +196,8 @@ impl Pane {
                 (on, _) => on_off(on).into_any_element(),
             };
             card = card.child(capability_row(
+                self,
+                cx,
                 at == 0,
                 model::capability_label(capability).to_owned(),
                 sentence,
@@ -210,6 +212,8 @@ impl Pane {
             .collect();
         for key in unknown {
             card = card.child(capability_row(
+                self,
+                cx,
                 false,
                 key.clone(),
                 access.consequences.get(key).cloned(),
@@ -232,6 +236,8 @@ impl Pane {
 
 /// A capability's line: its name and control, with its sentence below.
 fn capability_row(
+    pane: &Pane,
+    cx: &Context<Pane>,
     first: bool,
     label: String,
     sentence: Option<String>,
@@ -252,7 +258,8 @@ fn capability_row(
                 .child(control),
         )
         .children(sentence.map(|sentence| {
-            meta(sentence)
+            ui::text(div().text_color(c.muted), &t.text.meta)
+                .child(super::super::selection::text(pane, &sentence, cx))
                 .pl(px(t.space.s12))
                 .pr(px(t.space.s12))
                 .pb(px(t.space.s8))

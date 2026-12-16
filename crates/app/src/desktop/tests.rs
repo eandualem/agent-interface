@@ -290,6 +290,18 @@ impl FakeCore {
         received
     }
 
+    pub fn end_remote_terminal(&self, reason: &str) {
+        use std::io::Write;
+        let mut streams = self.upgraded_sockets.lock().unwrap();
+        let stream = streams.last_mut().expect("open terminal");
+        writeln!(
+            stream,
+            "{}",
+            serde_json::json!({"type":"ended", "reason":reason})
+        )
+        .unwrap();
+    }
+
     pub fn connection(&self) -> agent_interface_roster::profiles::Connection {
         self.connection.clone()
     }

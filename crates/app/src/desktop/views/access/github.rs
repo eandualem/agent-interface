@@ -3,6 +3,7 @@
 //! sign-in. All of it runs on the profile's home machine; a member machine
 //! is told which machine to open instead. The pane reads it again while the
 //! view is shown, which also follows a pending sign-in.
+use super::super::selection;
 use super::{inline_error, section};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
@@ -44,6 +45,7 @@ pub(super) struct Replacing {
 }
 
 pub(super) struct GitHub {
+    pub(super) selection: std::cell::RefCell<selection::Selection>,
     connection: Connection,
     pub(super) read: Option<Read>,
     reading: bool,
@@ -78,6 +80,7 @@ pub(super) struct GitHub {
 impl GitHub {
     pub(super) fn new(connection: Connection) -> Self {
         Self {
+            selection: Default::default(),
             connection,
             read: None,
             reading: false,
@@ -596,8 +599,20 @@ fn actions() -> Div {
         .pt(px(t.space.s4))
 }
 
+impl selection::Selectable for GitHub {
+    fn selection(&self) -> &std::cell::RefCell<selection::Selection> {
+        &self.selection
+    }
+}
+
 impl Render for GitHub {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx))
+    }
+}
+
+impl GitHub {
+    fn body(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let t = tokens();
         let body = div()
             .id("access-github")
@@ -615,7 +630,7 @@ impl Render for GitHub {
         };
         let mut body = body.children(self.note.clone().map(|(text, warning)| {
             if warning {
-                inline_error(text)
+                inline_error(selection::text(self, &text, cx))
             } else {
                 meta(text)
             }
@@ -635,11 +650,16 @@ impl Render for GitHub {
                 "GITHUB APP",
                 None,
                 card()
-                    .child(self.summary(read.identity.as_ref(), true))
+                    .child(self.summary(read.identity.as_ref(), true, cx))
                     .child(
                         row(false)
                             .child(ui::icon("lock", t.size.icon, colors().muted))
-                            .child(div().flex_1().min_w_0().child(place)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(selection::text(self, &place, cx)),
+                            ),
                     ),
             ));
             return body;
@@ -650,7 +670,7 @@ impl Render for GitHub {
 
 impl GitHub {
     /// The App's line: its bot and what GitHub last said of it.
-    fn summary(&self, identity: Option<&Identity>, first: bool) -> Div {
+    fn summary(&self, identity: Option<&Identity>, first: bool, cx: &Context<Self>) -> Div {
         use agent_interface_roster::profiles::github_identity::AppState;
         let (t, c) = (tokens(), colors());
         let Some(identity) = identity else {
@@ -675,7 +695,10 @@ impl GitHub {
         row(first)
             .child(ui::icon("bot", t.size.icon, c.muted))
             .child(match name {
-                Some(login) => ui::text(ui::mono(login).text_color(c.text), &t.text.status),
+                Some(login) => ui::text(
+                    ui::mono_with(selection::text(self, &login, cx)).text_color(c.text),
+                    &t.text.status,
+                ),
                 None if configured => div().text_color(c.text).child("GitHub App"),
                 None => div().text_color(c.text).child("No GitHub App"),
             })
@@ -691,7 +714,7 @@ impl GitHub {
     fn app(&self, read: &Read, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let identity = read.identity.as_ref();
-        let mut lines = card().child(self.summary(identity, true));
+        let mut lines = card().child(self.summary(identity, true, cx));
         if let Some(problem) = identity
             .and_then(|i| i.problem.as_ref())
             .and_then(problem_words)
@@ -700,7 +723,12 @@ impl GitHub {
                 row(false)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
-                    .child(div().flex_1().min_w_0().child(problem)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(selection::text(self, &problem, cx)),
+                    ),
             );
         }
         if let Some(unread) = &read.unread {
@@ -947,7 +975,13 @@ impl GitHub {
         let mut head = card().child(
             row(true)
                 .child(ui::icon("clock", t.size.icon, c.muted))
-                .child(div().flex_1().min_w_0().text_color(c.text).child(words))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(c.text)
+                        .child(selection::text(self, &words, cx)),
+                )
                 .child(ui::tag(step, Tone::Tag)),
         );
         if let Some(problem) = setup.problem.as_ref().and_then(problem_words) {
@@ -1042,7 +1076,7 @@ impl GitHub {
         // A connected sign-in says whose token it stored, and only while
         // one is: it may have been replaced or removed since.
         if let Some(sign_in) = sign_in.filter(|s| stored || s.state != SignInState::Connected) {
-            lines = sign_in_lines(sign_in, lines);
+            lines = sign_in_lines(self, cx, sign_in, lines);
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
         // What signing in turns on, as Settings and each agent's row say it:
@@ -1054,7 +1088,7 @@ impl GitHub {
             column = column.child(meta(off.clone()));
         }
         if let Some(note) = &self.sign_in_note {
-            column = column.child(inline_error(note.clone()));
+            column = column.child(inline_error(selection::text(self, note, cx)));
         }
         if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
             return column;
@@ -1112,7 +1146,7 @@ impl GitHub {
 }
 
 /// The lines a sign-in adds to the account's card.
-fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
+fn sign_in_lines(view: &GitHub, cx: &Context<GitHub>, sign_in: &SignIn, mut lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     match sign_in.state {
         SignInState::Pending => {
@@ -1127,7 +1161,7 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
             let mut code_row = row(false)
                 .child(ui::icon("lock", t.size.icon, c.muted))
                 .child(ui::text(
-                    ui::mono(code.clone()).text_color(c.text),
+                    ui::mono_with(selection::text(view, &code, cx)).text_color(c.text),
                     &t.text.empty_title,
                 ))
                 .child(
@@ -1183,12 +1217,11 @@ fn sign_in_lines(sign_in: &SignIn, mut lines: Div) -> Div {
                 row(false)
                     .text_color(c.attention_text)
                     .child(ui::icon("triangle-alert", t.size.icon, c.attention_text))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(sign_in_outcome_words(sign_in)),
-                    ),
+                    .child(div().flex_1().min_w_0().child(selection::text(
+                        view,
+                        &sign_in_outcome_words(sign_in),
+                        cx,
+                    ))),
             );
         }
     }

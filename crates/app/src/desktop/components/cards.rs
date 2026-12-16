@@ -631,6 +631,10 @@ pub fn callout(kind: Callout, title: Option<&'static str>, content: impl IntoEle
 /// A notice above a record, such as a correction: an icon, what happened and
 /// an action on the right.
 pub fn notice(name: &str, message: impl Into<SharedString>, action: Option<Stateful<Div>>) -> Div {
+    notice_with(name, message.into(), action)
+}
+
+pub fn notice_with(name: &str, message: impl IntoElement, action: Option<Stateful<Div>>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -648,7 +652,7 @@ pub fn notice(name: &str, message: impl Into<SharedString>, action: Option<State
         &t.text.body,
     )
     .child(icon(name, t.size.icon, c.accent))
-    .child(div().flex_1().min_w_0().child(message.into()))
+    .child(div().flex_1().min_w_0().child(message))
     .children(action.map(link))
 }
 

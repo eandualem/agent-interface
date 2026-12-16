@@ -159,7 +159,16 @@ fn sign_ins_captures_moves_and_events_read() {
         )
     );
     let paste: SignIn = read("sign-in-paste-into-app");
-    assert_eq!(paste.next_action, NextAction::PasteIntoApp);
+    assert_eq!(
+        (paste.next_action, paste.code_format),
+        (NextAction::PasteIntoApp, Some(CodeFormat::CodeWithState))
+    );
+    // A format this version doesn't know is no hint.
+    let mut later = fixture("sign-in-paste-into-app");
+    later["code_format"] = "magic_link".into();
+    let later: SignIn = serde_json::from_value(later).unwrap();
+    assert_eq!(later.code_format, Some(CodeFormat::Unknown));
+    assert_eq!(device.code_format, None);
     let done: SignIn = read("sign-in-signed-in");
     assert!(done.state.ended() && done.account_id.as_deref() == Some("c"));
     let states: Vec<SignIn> = read("sign-in-states");
@@ -194,6 +203,35 @@ fn sign_ins_captures_moves_and_events_read() {
         ),
         ("restarted", Some(1), Some("b"))
     );
+}
+
+#[test]
+fn only_text_shaped_like_the_hinted_code_is_admitted() {
+    use CodeFormat::*;
+    let url = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y&scope=a%20b";
+    let cases = [
+        (Some(CodeWithState), " abc-123#state_9 \n", true),
+        (Some(CodeWithState), "abc-123", false),
+        (Some(CodeWithState), "#state", false),
+        (Some(CodeWithState), "abc#", false),
+        (Some(CodeWithState), "a#b#c", false),
+        (Some(CodeWithState), "abc #state", false),
+        (Some(CodeWithState), "abc#st\u{e9}te", false),
+        (Some(CodeOrCallbackUrl), "4/0Ab-x_y", true),
+        (Some(CodeOrCallbackUrl), url, true),
+        (Some(CodeOrCallbackUrl), "Meeting notes for Monday", false),
+        (Some(Unknown), "ABC-123", true),
+        (None, "ABC-123", true),
+        (None, "two words", false),
+        (None, "  ", false),
+    ];
+    for (format, text, admitted) in cases {
+        assert_eq!(
+            CodeFormat::admits(format, text),
+            admitted,
+            "{format:?} {text:?}"
+        );
+    }
 }
 
 /// Each change is sent as Core's fixture pack has it.
@@ -358,16 +396,41 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
 }
 
 #[test]
+fn restart_history_stops_at_older_ids_and_refuses_pages_without_progress() {
+    let page = |id| json!({"items": [{"id": id, "status": "completed"}], "next_cursor":"older"});
+    let (c, server) = served(vec![
+        (200, page(6)),
+        (200, page(9)),
+        (200, page(9)),
+        (200, json!({"items":[], "next_cursor":"older"})),
+    ]);
+    assert_eq!(c.agent_restart("coder", 7), Ok(None));
+    for _ in 0..2 {
+        assert_eq!(
+            c.agent_restart("coder", 7),
+            Err(Failure::Connection(Error::Invalid))
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id() {
     let stale = json!({"detail": {
         "reason": "stale_selection",
         "message": "The agent now starts on another account."
     }});
-    let history = json!([
-        {"id": 8, "status": "pending", "result": {}},
+    let recent = json!({"items": [{"id": 8, "status": "pending"}], "next_cursor": "older"});
+    let earlier = json!({"items": [
         {"id": 7, "status": "failed", "result": {"reason": "Its machine went offline."}}
+    ], "next_cursor": null});
+    let (c, server) = served(vec![
+        (200, json!({"id": 7})),
+        (409, stale),
+        (200, recent),
+        (200, json!("x".repeat(RESPONSE_LIMIT))),
+        (200, earlier),
     ]);
-    let (c, server) = served(vec![(200, json!({"id": 7})), (409, stale), (200, history)]);
     let selection = Selection {
         registration_id: "r1".into(),
         runtime: "codex".into(),
@@ -405,5 +468,7 @@ fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id()
             "start": true
         })
     );
-    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10 HTTP/1.1"));
+    assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=start "));
+    assert!(requests[4].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=older "));
+    assert!(requests[5].starts_with("GET /api/agents/coder/restarts?limit=5&cursor=older "));
 }

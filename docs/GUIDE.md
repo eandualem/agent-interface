@@ -110,7 +110,9 @@ with independent navigation and terminal connections. Closing one leaves the
 other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
-Text in Skills, policies, agent briefs and record readers supports drag selection,
+You can select and copy text in decisions, including expanded details and
+history, account dialogs, usage figures, agent details and activity records.
+Text in these views, skills, policies and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
 a skill or policy copies its whole text. The Edit menu offers Copy and Select All; on macOS
@@ -152,8 +154,9 @@ browser by its page's site, and its swarms with their members, each member
 shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
 members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
-Click a run that has a view, under an agent on this machine, to watch its
-output read-only in a new tab, or in the pane already showing it.
+Click a run that has a view to watch its output read-only in a new tab
+or in the pane already showing it. This also works for agents on another
+machine in the same profile.
 When Agent Interface Core reports a swarm’s stage, it appears below the swarm name.
 **Developing** shows elapsed time against the expected duration. **Ready to merge**
 shows the swarm’s place in the queue. **Merging** shows the current merge step
@@ -453,7 +456,13 @@ background runs, connections, skills, next-start policies and usage;
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
 **Usage** shows the accounts each CLI is signed in to on this machine.
 Its **Accounts** tab lists them by CLI with how much of the session and
-the week is left and which agents use each one; a CLI that limits what
+the week is left and which agents use each one. **Last known** shows an
+older reading. Select the account to see when Core checked it. **Unavailable** means
+the provider has no reading for that window. Core may still be able to show
+each agent's share of usage. Several agents can use the same account.
+An agent's pane header shows the account it runs on, even on another
+machine. The Usage dot still reports only this machine's accounts.
+A CLI that limits what
 its accounts can do here says why under its name. Choose an account to make
 it its CLI's default, decide what its agents do when it runs low, or remove
 it. The **Agents** tab shows which account each agent runs on: keep an agent
@@ -463,10 +472,17 @@ accounts, so moving an agent is a restart, not a resume.
 Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
 **Sign in**, an account's **Sign in again** where Core can renew one, and
 **Add a … account…** at the foot of an agent's account menu) names the account and opens
-the provider's sign-in page in your browser. When the page gives you a code
+the provider's sign-in page in your browser. If **Finish in your browser**
+shows a device code, the app copies it to the clipboard. Paste it on the
+provider's page. Use **Copy** beside the code to copy it again.
+When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
 offers what you copied since it opened and sends it only once you choose
-**Send code**. Closing the dialog cancels a sign-in under way. Where Core can keep a
+**Send code**. If the app loses the reply, it checks the sign-in before
+offering the page again. Closing the dialog asks Core to cancel a sign-in
+under way. If Core can't confirm, you can close again to leave the dialog.
+Once the sign-in expires, choose **Close** to dismiss it immediately.
+Where Core can keep a
 login you made in an agent's terminal, the Accounts tab asks whether to keep
 it as an account, under a name you choose, or dismiss it.
 A dot beside **Usage** in the status row means something there needs
@@ -505,11 +521,13 @@ An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
 that ended stay listed after the app restarts, while Agent Interface Core still
-has them. A run
-that Agent Interface Core keeps a view of shows **View** when the agent runs on this
-machine. It opens the run's output read-only in a pane beside the card. A view
-lasts about 30 minutes after the run's output ends; then the pane says it has
-ended and does not reconnect. A queued or running run shows **Stop**; choose
+has them. Choose **View** to watch a run's output in a read-only pane beside
+the card. You can select and copy text while the run is on another machine.
+If the connection drops, the pane tries to reconnect while the view is
+available. Both machines need a version of Agent Interface Core that supports
+remote run views. A view lasts about 30 minutes after the run's output ends.
+Once the view expires, the pane stops reconnecting.
+A queued or running run shows **Stop**; choose
 **Stop run** to confirm, or **Keep** (or Escape) to leave it. A queued run is
 withdrawn at once; a running one shows "stopping" until it ends. The row says
 who asked, and says "stopped by" only once Agent Interface Core confirmed the stop: a
@@ -678,8 +696,8 @@ row. Once the prompt holds text, the arrows move its caret instead, and the
 list shows every matching row under its agent, so typing `coder` finds the
 swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
-shows a run's output, read-only, when the service names a view for it; a
-review without one, or a run whose agent runs on another machine, cannot be chosen. Connections and the tmux sessions that
+shows a run's read-only output when the service provides a view. A review
+without a view cannot be chosen. Connections and the tmux sessions that
 belong to no agent are answers to a search: type a connection's name, or
 `connections`, for a row per connection of the profile and **All
 connections**, each opening Connections in the pane. The number keys choose
@@ -877,7 +895,9 @@ A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the
 one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
-input until it shows live again. When the browser closes the view says
+input until it shows live again. If the header says **Refresh failed**,
+the picture may be out of date. The app keeps trying and clears the warning
+when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
 ## Connections

@@ -12,6 +12,24 @@ use super::{
 };
 use crate::library::{Library, WindowLayout};
 
+/// Only a local attachment carries a tmux socket. A remote one is reopened
+/// through the same profile even if the workspace selection changes.
+pub(super) fn profile_attachment(
+    connection: &agent_interface_roster::profiles::Connection,
+    session: String,
+    remote_profile: Option<String>,
+) -> Attachment {
+    Attachment {
+        session,
+        source_socket: if remote_profile.is_none() {
+            connection.tmux_socket().to_str().map(str::to_owned)
+        } else {
+            None
+        },
+        remote_profile,
+    }
+}
+
 impl Browser {
     /// Open a terminal from an empty pane's chooser, only if the pane is
     /// still empty once shared changes are applied.

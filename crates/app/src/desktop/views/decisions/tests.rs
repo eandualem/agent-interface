@@ -242,6 +242,46 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn copying_a_decision_includes_only_visible_details(cx: &mut gpui::TestAppContext) {
+        let mut harness = WaitingHarness::open(cx, "copy-decision");
+        for expanded in [false, true] {
+            if expanded {
+                harness
+                    .window
+                    .update(&mut harness.visual, |pane, _, cx| {
+                        pane.reports.waiting.open.insert(DECISION_BUILDS.to_owned());
+                        cx.notify();
+                    })
+                    .unwrap();
+                draw_window(&mut harness.visual);
+            }
+            harness
+                .window
+                .update(&mut harness.visual, |pane, window, cx| {
+                    for key in ["a", "c"] {
+                        assert!(pane.key(
+                            &Keystroke {
+                                modifiers: Modifiers::secondary_key(),
+                                key: key.into(),
+                                ..Default::default()
+                            },
+                            window,
+                            cx
+                        ));
+                    }
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .unwrap();
+                    assert!(text.contains("Resume the paused builds tonight?"));
+                    assert_eq!(text.contains("What is happening"), expanded);
+                })
+                .unwrap();
+        }
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn submitting_a_picked_option_sends_post_answers_removing_closed_decision(
         cx: &mut gpui::TestAppContext,
     ) {
