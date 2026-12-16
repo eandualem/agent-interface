@@ -45,15 +45,6 @@ pub fn pending() -> bool {
     PENDING.load(Ordering::Relaxed)
 }
 
-/// The compact single-card window the Terms page opens in, matching first-run
-/// onboarding.
-fn window_sizes(t: &super::design::Size) -> (gpui::Size<gpui::Pixels>, gpui::Size<gpui::Pixels>) {
-    (
-        size(px(t.setup_window_width), px(t.setup_stage)),
-        size(px(t.setup_window_width), px(t.window_min_height)),
-    )
-}
-
 /// Show the acceptance screen in a window of its own. Accept saves the
 /// version and time, then runs `then`, which opens the app as usual; Quit
 /// quits.
@@ -64,11 +55,10 @@ pub fn show(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = tokens();
-    let (initial, min) = window_sizes(&t.size);
     let options = super::window_options(
         "Agent Interface",
-        initial,
-        min,
+        size(px(t.size.window_width), px(t.size.window_height)),
+        size(px(t.size.window_min_width), px(t.size.window_min_height)),
         t.size.window_controls_y,
         cx,
     );
@@ -460,7 +450,7 @@ impl Terms {
             scene,
             Some((title.into(), line.into(), card.into_any_element())),
             false,
-            true,
+            false,
         );
         let content = div()
             .relative()
@@ -494,49 +484,23 @@ impl Terms {
             })
             .when(
                 self.clock.is_some() && scene.is_none() && !self.saving,
-                |root| root.child(replay_control(cx)),
-            )
-            .child(close_control());
-        super::window_controls::frame(content, "Agent Interface", window, cx, false)
+                |root| {
+                    root.child(
+                        onboarding::corner(true)
+                            .id("replay-opening")
+                            .cursor_pointer()
+                            .child(ui::icon("refresh-cw", t.size.icon, c.muted))
+                            .child("Replay the opening")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.clock = Some(scene::Clock::default());
+                                cx.notify();
+                            })),
+                    )
+                },
+            );
+        super::window_controls::frame(content, "Agent Interface", window, cx, true)
             .bg(ui::window_fill())
     }
-}
-
-fn replay_control(cx: &mut Context<Terms>) -> gpui::Stateful<gpui::Div> {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .absolute()
-            .top(px(t.space.s8))
-            .left(px(t.space.s8))
-            .flex()
-            .items_center()
-            .gap(px(t.space.s10))
-            .text_color(c.muted),
-        &t.text.status,
-    )
-    .id("replay-opening")
-    .cursor_pointer()
-    .child(ui::icon("refresh-cw", t.size.icon, c.muted))
-    .child("Replay the opening")
-    .on_click(cx.listener(|view, _, _, cx| {
-        view.clock = Some(scene::Clock::default());
-        cx.notify();
-    }))
-}
-
-fn close_control() -> impl IntoElement {
-    let t = tokens();
-    div()
-        .absolute()
-        .top(px(t.space.s8))
-        .right(px(t.space.s8))
-        .child(
-            ui::icon_button("terms-close", "x")
-                .role(gpui::accesskit::Role::Button)
-                .aria_label("Close Agent Interface")
-                .on_click(|_, _, cx| cx.quit()),
-        )
 }
 
 #[cfg(test)]
@@ -560,23 +524,4 @@ pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::Visual
         .unwrap();
     clock.set(tokens().motion.scene_ms);
     cx.refresh().unwrap();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terms_window_opens_compact_for_single_card() {
-        let t = tokens();
-        let (initial, min) = window_sizes(&t.size);
-        assert_eq!(
-            initial,
-            size(px(t.size.setup_window_width), px(t.size.setup_stage))
-        );
-        assert_eq!(
-            min,
-            size(px(t.size.setup_window_width), px(t.size.window_min_height))
-        );
-    }
 }
