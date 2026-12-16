@@ -1032,7 +1032,7 @@ impl Onboarding {
                     .child(scene::ticker(self.clock.clone()))
             })
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if view.close_key(event, window, cx) {
+                if view.close_key(event, window, cx) || view.needs_key(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))

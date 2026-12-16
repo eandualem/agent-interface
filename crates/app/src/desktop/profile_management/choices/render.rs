@@ -810,7 +810,7 @@ impl Form {
             }
             body = body.child(warning);
         }
-        if self.fallback_stale(cx) {
+        if self.fallback_needs_recovery(cx) {
             body = body.child(self.fallback_recovery(cx));
         }
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
@@ -1202,7 +1202,7 @@ impl Form {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(ui::switch("Greeting", self.greeting).on_click(
-                    cx.listener(move |form, _, _, cx| form.toggle_greeting(&expected, cx)),
+                    cx.listener(move |form, _, _, cx| form.toggle(Toggle::Greeting, &expected, cx)),
                 ))
                 .child(quiet("The orchestrator says hello first"))
                 .into_any_element(),
@@ -1216,9 +1216,11 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(ui::switch("Orchestrator", self.orchestrator).on_click(
-                    cx.listener(move |form, _, _, cx| form.toggle_orchestrator(&expected, cx)),
-                ))
+                .child(
+                    ui::switch("Orchestrator", self.orchestrator).on_click(cx.listener(
+                        move |form, _, _, cx| form.toggle(Toggle::Orchestrator, &expected, cx),
+                    )),
+                )
                 .child(quiet(
                     "It speaks for the profile and may reach beyond its own repository",
                 ))

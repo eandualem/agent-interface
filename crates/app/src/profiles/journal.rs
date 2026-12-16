@@ -66,6 +66,17 @@ struct Lock {
     file: File,
 }
 
+/// Holds the profile setup slot for a direct fallback while it runs.
+pub struct Reservation {
+    file: File,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let _ = sys::flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         // A concurrent fork can inherit this open file description until exec.
@@ -222,6 +233,61 @@ impl Journal {
             check(record)?;
         }
         self.save_locked(id, None, payload).map_err(E::from)
+    }
+
+    /// Whether a direct fallback currently holds the profile setup slot.
+    pub(super) fn fallback_held(&self) -> Result<bool, Error> {
+        private(&self.directory, true)?;
+        let fd = match sys::openat(
+            &self.directory,
+            ".fallback",
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(_) => return Err(Error::Unsafe),
+        };
+        let file = File::from(fd);
+        private(&file, false)?;
+        match sys::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {
+                let _ = sys::flock(&file, FlockOperation::Unlock);
+                Ok(false)
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
+            Err(_) => Err(Error::Unavailable),
+        }
+    }
+
+    /// Check every record and claim the setup slot under the journal lock.
+    pub(super) fn reserve_fallback_checked<E: From<Error>>(
+        &self,
+        mut check: impl FnMut(Record) -> Result<(), E>,
+    ) -> Result<Reservation, E> {
+        let _lock = self.lock()?;
+        self.directory.sync_all().map_err(|_| Error::Unavailable)?;
+        if self.fallback_held()? {
+            return Err(Error::Busy.into());
+        }
+        for key in self.ids_locked()? {
+            let record = self.read_locked(&key)?.ok_or(Error::Unavailable)?;
+            check(record)?;
+        }
+        let fd = sys::openat(
+            &self.directory,
+            ".fallback",
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| Error::Unsafe)?;
+        let file = File::from(fd);
+        private(&file, false)?;
+        match sys::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Reservation { file }),
+            Err(rustix::io::Errno::WOULDBLOCK) => Err(Error::Busy.into()),
+            Err(_) => Err(Error::Unavailable.into()),
+        }
     }
 
     fn save_locked(

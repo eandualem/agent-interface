@@ -237,11 +237,11 @@ pub enum OwnedPhase {
     /// Registered by the refused setup start; mode, placement and start remain.
     Unsandboxed,
     /// The direct start succeeded sandboxed and only orchestrator placement
-    /// remains; the successful start is returned once placement succeeds.
-    SandboxedPlacement {
-        /// The successful start to return once placement succeeds.
-        started: Started,
-    },
+    /// remains; a retry applies placement and confirms the launch again.
+    SandboxedPlacement,
+    /// The registration changed, disappeared, or could not be verified. The
+    /// attempt is refused until the person abandons it.
+    Invalidated,
 }
 
 /// An agent this request registered during an unsandboxed fallback. It stays
@@ -275,6 +275,9 @@ pub struct UnsandboxedStart<'a> {
     pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
     /// Set true when the first setup start is about to be sent, if provided.
     pub first_start_sent: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Whether the person confirmed changing a registration adopted after a
+    /// refused start; false stops before any access write.
+    pub confirm_adoption: bool,
 }
 
 impl UnsandboxedStart<'_> {
@@ -466,10 +469,12 @@ impl Connection {
         let name = request.start.name();
         if let Some(agent) = owned.clone() {
             self.verify_owned(owned, &request)?;
-            if let OwnedPhase::SandboxedPlacement { started } = agent.phase {
+            if matches!(agent.phase, OwnedPhase::SandboxedPlacement) {
                 request.ensure_running()?;
                 self.place(name, Role::Orchestrator, None)
                     .map_err(access_failure)?;
+                request.ensure_running()?;
+                let started = self.start_registered_agent(request.start)?;
                 *owned = None;
                 return Ok(started);
             }
@@ -479,23 +484,25 @@ impl Connection {
             self.guard_no_existing(request.start)?;
         }
         match self.first_start(&request)? {
-            FirstStart::Started(started) => {
-                return self.finish_sandboxed_start(&request, started, owned);
-            }
-            FirstStart::Refused(reason) => match self.agent_registration(name)? {
-                Registration::Owned(registration_id) => {
-                    *owned = Some(OwnedAgent {
-                        name: name.into(),
-                        registration_id,
-                        phase: OwnedPhase::Unsandboxed,
-                    });
-                }
-                Registration::Missing | Registration::Unverified => {
+            FirstStart::Started(started) => self.finish_sandboxed_start(&request, started, owned),
+            FirstStart::Refused(reason) => {
+                let Registration::Owned(registration_id) = self.agent_registration(name)? else {
                     return Err(AddError::Refused(reason));
+                };
+                *owned = Some(OwnedAgent {
+                    name: name.into(),
+                    registration_id,
+                    phase: OwnedPhase::Unsandboxed,
+                });
+                if !request.confirm_adoption {
+                    return Err(AddError::Refused(
+                        "Core registered an agent after refusing the sandbox. Confirm starting it unsandboxed."
+                            .into(),
+                    ));
                 }
-            },
+                self.activate_unsandboxed(&request, owned)
+            }
         }
-        self.activate_unsandboxed(&request, owned)
     }
 
     /// A sandboxed start already runs; keep its placement pending across a
@@ -520,15 +527,16 @@ impl Connection {
         *owned = Some(OwnedAgent {
             name: name.into(),
             registration_id,
-            phase: OwnedPhase::SandboxedPlacement {
-                started: started.clone(),
-            },
+            phase: OwnedPhase::SandboxedPlacement,
         });
         request.ensure_running()?;
         self.place(name, Role::Orchestrator, None)
             .map_err(access_failure)?;
+        request.ensure_running()?;
+        let confirmed = self.start_registered_agent(request.start)?;
         *owned = None;
-        Ok(started)
+        let _ = started;
+        Ok(confirmed)
     }
 
     /// Check an owned registration is still the agent this fallback registered.
@@ -538,32 +546,38 @@ impl Connection {
         request: &UnsandboxedStart<'_>,
     ) -> Result<(), AddError> {
         let name = request.start.name();
-        let Some(agent) = owned.as_ref() else {
+        let Some(agent) = owned.clone() else {
             return Ok(());
         };
+        if matches!(agent.phase, OwnedPhase::Invalidated) {
+            return Err(AddError::Refused(
+                "The registration from an earlier attempt is no longer valid. Abandon that saved attempt before starting again."
+                    .into(),
+            ));
+        }
         if agent.name != name {
             return Err(AddError::Refused(format!(
                 "An earlier attempt registered the agent {}. Start or remove {} before starting {name}.",
                 agent.name, agent.name
             )));
         }
-        let expected = agent.registration_id.clone();
+        let expected = agent.registration_id;
         match self.agent_registration(name)? {
             Registration::Owned(registration_id) if registration_id == expected => Ok(()),
             Registration::Owned(_) => {
-                *owned = None;
+                invalidate(owned);
                 Err(AddError::Refused(
                     "The agent registered by the earlier attempt has a different registration now. Start the agent again.".into(),
                 ))
             }
             Registration::Missing => {
-                *owned = None;
+                invalidate(owned);
                 Err(AddError::Refused(
                     "The agent registered by the earlier attempt is no longer there. Start the agent again.".into(),
                 ))
             }
             Registration::Unverified => {
-                *owned = None;
+                invalidate(owned);
                 Err(AddError::Refused(
                     "The agent registered by the earlier attempt could not be verified. Start the agent again.".into(),
                 ))
@@ -689,13 +703,13 @@ impl Connection {
         match self.agent_registration(name)? {
             Registration::Owned(current) if current == registration_id => Ok(()),
             Registration::Owned(_) => {
-                *owned = None;
+                invalidate(owned);
                 Err(AddError::Refused(
                     "The agent's registration changed before it could be switched to the unsandboxed mode. Try again.".into(),
                 ))
             }
             Registration::Missing | Registration::Unverified => {
-                *owned = None;
+                invalidate(owned);
                 Err(AddError::Refused(
                     "The agent's registration could not be verified before switching to the unsandboxed mode. Try again.".into(),
                 ))
@@ -792,6 +806,12 @@ fn start_status_refusal(start: &Start, response: &crate::transport::local::Respo
         )
     });
     AddError::Refused(reason)
+}
+
+fn invalidate(owned: &mut Option<OwnedAgent>) {
+    if let Some(agent) = owned {
+        agent.phase = OwnedPhase::Invalidated;
+    }
 }
 
 /// An access change refused during a start: Core's sentence stays, a stale
@@ -925,6 +945,7 @@ mod tests {
             replay: false,
             cancel: None,
             first_start_sent: None,
+            confirm_adoption: true,
         }
     }
 
@@ -1373,6 +1394,47 @@ mod tests {
     }
 
     #[test]
+    fn start_first_agent_unsandboxed_requires_confirmation_before_adopting() {
+        let start = guide_start();
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (422, sandbox_refusal()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+        ]);
+        let mut owned = None;
+        let mut request = want(&start, REQ_ID, true);
+        request.confirm_adoption = false;
+        let result = connection.start_first_agent_unsandboxed(request, &mut owned);
+        assert!(matches!(
+            result,
+            Err(AddError::Refused(reason)) if reason.contains("Confirm")
+        ));
+        assert_eq!(
+            owned,
+            Some(OwnedAgent {
+                name: "guide".into(),
+                registration_id: GUIDE_REGISTRATION.into(),
+                phase: OwnedPhase::Unsandboxed,
+            })
+        );
+        let requests = server.join().unwrap();
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+            ],
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.starts_with("PUT /api/agents/")
+                    && !request.starts_with("POST /api/agents/guide/"))
+        );
+    }
+
+    #[test]
     fn start_first_agent_unsandboxed_refuses_an_already_registered_agent_before_starting() {
         let start = guide_start();
         let (connection, server) = served(vec![(200, registered_guide(OTHER_REGISTRATION))]);
@@ -1405,7 +1467,10 @@ mod tests {
             let result =
                 connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
             assert!(matches!(result, Err(AddError::Refused(reason)) if reason.contains(expected)));
-            assert_eq!(owned, None);
+            assert!(matches!(
+                owned.as_ref().map(|agent| &agent.phase),
+                Some(OwnedPhase::Invalidated)
+            ));
             let requests = server.join().unwrap();
             assert_request_lines(&requests, &["GET /api/agents HTTP/1.1"]);
             assert_no_mutation(&requests);
@@ -1511,6 +1576,7 @@ mod tests {
             (200, reply.clone()),
             (200, registered_guide(GUIDE_REGISTRATION)),
             (200, placed_orchestrator()),
+            (200, start_reply("ready")),
         ]);
         let mut owned = None;
         let started = connection
@@ -1525,6 +1591,7 @@ mod tests {
                 "POST /api/agents/start HTTP/1.1",
                 "GET /api/agents HTTP/1.1",
                 "PUT /api/agents/guide/place HTTP/1.1",
+                "POST /api/agents/guide/start HTTP/1.1",
             ],
         );
         assert_eq!(request_body(&requests[2])["wait"], true);
@@ -1712,7 +1779,7 @@ mod tests {
         assert!(matches!(
             owned.as_ref(),
             Some(OwnedAgent {
-                phase: OwnedPhase::SandboxedPlacement { .. },
+                phase: OwnedPhase::SandboxedPlacement,
                 ..
             })
         ));
@@ -1730,6 +1797,7 @@ mod tests {
         let (connection, server) = served(vec![
             (200, registered_guide(GUIDE_REGISTRATION)),
             (200, placed_orchestrator()),
+            (200, start_reply("ready")),
         ]);
         let started = connection
             .start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned)
@@ -1741,6 +1809,7 @@ mod tests {
             &[
                 "GET /api/agents HTTP/1.1",
                 "PUT /api/agents/guide/place HTTP/1.1",
+                "POST /api/agents/guide/start HTTP/1.1",
             ],
         );
     }
@@ -1761,6 +1830,39 @@ mod tests {
             ))
         );
         assert_eq!(owned, None);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_refuses_after_ownership_invalidation() {
+        let start = guide_start();
+        let (connection, server) = served(vec![(200, registered_guide(OTHER_REGISTRATION))]);
+        let mut owned = Some(owned_guide());
+        let result =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+        assert!(
+            matches!(result, Err(AddError::Refused(reason)) if reason.contains("different registration"))
+        );
+        assert!(matches!(
+            owned.as_ref().map(|agent| &agent.phase),
+            Some(OwnedPhase::Invalidated)
+        ));
+        let requests = server.join().unwrap();
+        assert_request_lines(&requests, &["GET /api/agents HTTP/1.1"]);
+
+        // The invalidated token stays refused without another lookup or write.
+        let (connection, server) = served(vec![]);
+        let mut replay = want(&start, REQ_ID, true);
+        replay.replay = true;
+        let result = connection.start_first_agent_unsandboxed(replay, &mut owned);
+        assert!(matches!(
+            result,
+            Err(AddError::Refused(reason)) if reason.contains("no longer valid")
+        ));
+        assert!(matches!(
+            owned.as_ref().map(|agent| &agent.phase),
+            Some(OwnedPhase::Invalidated)
+        ));
         assert_eq!(server.join().unwrap().len(), 1);
     }
 

@@ -152,6 +152,37 @@ impl Onboarding {
         false
     }
 
+    /// Keys on a Needs primary action: Tab returns to Close.
+    pub(super) fn needs_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(focus) = &self.needs_focus else {
+            return false;
+        };
+        if !focus.is_focused(window) {
+            return false;
+        }
+        if event.keystroke.key.as_str() != "tab" {
+            return false;
+        }
+        let keys = &event.keystroke.modifiers;
+        if keys.platform {
+            return false;
+        }
+        if keys.control {
+            return false;
+        }
+        if keys.alt {
+            return false;
+        }
+        let close = self.ensure_close_focus(cx);
+        window.focus(&close, cx);
+        true
+    }
+
     /// Keys on the opening scene: Tab goes to Close, other keys skip.
     pub(super) fn scene_key(
         &mut self,

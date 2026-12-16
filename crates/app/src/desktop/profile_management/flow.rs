@@ -784,15 +784,24 @@ impl Flow {
         let (first, connection) = (self.first, self.connection.clone());
         let skip = "Skip for now";
         let close_focus = self.close_focus.clone();
+        let keep_close = close_focus
+            .as_ref()
+            .is_some_and(|close| close.is_focused(window));
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
-            if let Some(close) = close_focus {
+            if let Some(close) = close_focus.clone() {
                 form.set_close_focus(close, cx);
             }
             form
         });
-        window.focus(&form.read(cx).name_focus(cx), cx);
+        if keep_close {
+            if let Some(close) = &close_focus {
+                window.focus(close, cx);
+            }
+        } else {
+            window.focus(&form.read(cx).name_focus(cx), cx);
+        }
         let events = cx.subscribe_in(&form, window, |flow, form, event, window, cx| {
             if !flow.form.as_ref().is_some_and(|(active, _)| active == form) {
                 return;

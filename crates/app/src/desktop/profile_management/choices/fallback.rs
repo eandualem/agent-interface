@@ -1,7 +1,8 @@
 //! Consent-gated unsandboxed start after Core refused the sandbox.
 
 use super::*;
-use agent_interface_roster::profiles::setup::start::{Started, UnsandboxedStart};
+use crate::profiles::setup_controller::Error as SetupError;
+use agent_interface_roster::profiles::setup::start::{OwnedPhase, Started, UnsandboxedStart};
 
 /// The choices shown when a fallback attempt began, for explicit resume.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -43,12 +44,23 @@ pub(super) struct FallbackRecord {
     pub(super) request_id: String,
     pub(super) owned: Option<OwnedAgent>,
     pub(super) sent: bool,
+    #[serde(default)]
+    pub(super) attempted: bool,
+    #[serde(default)]
+    pub(super) confirmed: bool,
     pub(super) display: FallbackDisplay,
 }
 
 impl FallbackRecord {
-    fn has_core_state(&self) -> bool {
-        self.owned.is_some() || self.sent
+    pub(super) fn has_core_state(&self) -> bool {
+        self.owned.is_some() || self.sent || self.attempted
+    }
+
+    fn invalidated(&self) -> bool {
+        matches!(
+            self.owned.as_ref().map(|agent| &agent.phase),
+            Some(OwnedPhase::Invalidated)
+        )
     }
 
     fn matches(&self, form: &Form, cx: &Context<Form>) -> bool {
@@ -70,6 +82,7 @@ struct Job {
     owned: Option<OwnedAgent>,
     replay: bool,
     sent: bool,
+    confirmed: bool,
     cancel: Arc<AtomicBool>,
     recovery_path: PathBuf,
     record: FallbackRecord,
@@ -128,14 +141,65 @@ impl Form {
 
     /// Explicitly give up the saved fallback attempt.
     pub(super) fn abandon_saved_fallback(&mut self, cx: &mut Context<Self>) {
-        if self.fallback_record.take().is_some() {
-            save_fallback_record(&self.library, &self.profile.item().profile_id, None);
-            self.fallback_error = Some(
-                "The saved unsandboxed attempt was abandoned. Its agent may still exist in Core; remove it there before starting another with the same name."
-                    .into(),
-            );
+        if self.fallback_record.is_none() {
+            return;
+        }
+        match save_fallback_record(&self.library, &self.profile.item().profile_id, None) {
+            Ok(()) => {
+                self.fallback_record = None;
+                self.fallback_error = Some(
+                    "The saved unsandboxed attempt was abandoned. Its agent may still exist in Core; remove it there before starting another with the same name."
+                        .into(),
+                );
+            }
+            Err(_) => {
+                self.fallback_error = Some(
+                    "The saved unsandboxed attempt could not be removed. Check the profile's recovery storage and try again."
+                        .into(),
+                );
+            }
         }
         cx.notify();
+    }
+
+    /// Start an unsandboxed fallback after a sandbox refusal, when consented.
+    pub(super) fn try_refused_sandbox(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sandbox_refused(cx) {
+            return false;
+        }
+        if self.unsandboxed {
+            self.start_unsandboxed(cx);
+        }
+        true
+    }
+
+    /// Start a saved fallback when Start is pressed and it is ready.    /// Start a saved fallback when Start is pressed and it is ready.
+    pub(super) fn try_saved_fallback(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.fallback_open() {
+            return false;
+        }
+        if self.unsandboxed && self.fallback_ready(cx) {
+            self.start_unsandboxed(cx);
+        } else {
+            cx.notify();
+        }
+        true
+    }
+
+    fn can_start_unsandboxed(&self, cx: &Context<Self>) -> bool {
+        if self.finished {
+            return false;
+        }
+        if self.fallback_running {
+            return false;
+        }
+        if !self.unsandboxed {
+            return false;
+        }
+        if self.fallback_blocked(cx) || self.fallback_needs_confirm(cx) {
+            return false;
+        }
+        true
     }
 
     /// Start the guide unsandboxed after the machine refused to sandbox its
@@ -143,17 +207,13 @@ impl Form {
     /// request: it registers and starts the agent through the service's own
     /// start and access routes.
     pub(super) fn start_unsandboxed(&mut self, cx: &mut Context<Self>) {
-        if self.finished {
-            return;
-        }
-        if self.fallback_running {
-            return;
-        }
-        if !self.unsandboxed {
-            return;
-        }
-        if self.fallback_stale(cx) {
-            cx.notify();
+        if !self.can_start_unsandboxed(cx) {
+            if self.locked(cx) {
+                return;
+            }
+            if self.unsandboxed {
+                cx.notify();
+            }
             return;
         }
         let Some((start, create)) = self.served_start(cx) else {
@@ -187,6 +247,32 @@ impl Form {
             .as_ref()
             .map(|record| record.start.name().to_owned())
             .unwrap_or_default();
+        let invalidated = self.fallback_invalidated();
+        let needs_confirm = self.fallback_needs_confirm(cx);
+        let registration = self
+            .fallback_record
+            .as_ref()
+            .and_then(|record| record.owned.as_ref())
+            .map(|agent| agent.registration_id.clone())
+            .unwrap_or_default();
+        let message = if invalidated {
+            format!(
+                "The registration from the earlier unsandboxed attempt for {name} is no longer valid."
+            )
+        } else if needs_confirm {
+            format!(
+                "Core refused the sandbox and registered {name} (registration {registration}) for this attempt."
+            )
+        } else {
+            format!("An earlier unsandboxed attempt registered {name} with different choices.")
+        };
+        let detail = if invalidated {
+            "Abandon the saved attempt before starting again."
+        } else if needs_confirm {
+            "Confirm changing this exact registration to unsandboxed and starting it, or abandon the saved attempt."
+        } else {
+            "Resume the saved setup to use its choices again, or abandon it before starting with the new choices."
+        };
         div()
             .flex()
             .flex_col()
@@ -196,39 +282,44 @@ impl Form {
             .border(px(t.size.hairline))
             .border_color(c.line)
             .bg(c.panel)
-            .child(
-                ui::text(div().text_color(c.text), &t.text.body).child(format!(
-                    "An earlier unsandboxed attempt registered {name} with different choices."
-                )),
-            )
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.meta).child(
-                    "Resume the saved setup to use its choices again, or abandon it before starting with the new choices.",
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::button(
-                            "fallback-resume",
-                            "Resume saved setup",
-                            ui::Button::Secondary,
-                        )
-                        .on_click(cx.listener(|form, _, _, cx| form.resume_saved_fallback(cx))),
-                    )
-                    .child(
-                        ui::button(
-                            "fallback-abandon",
-                            "Abandon saved attempt",
-                            ui::Button::Secondary,
-                        )
-                        .on_click(cx.listener(|form, _, _, cx| form.abandon_saved_fallback(cx))),
-                    ),
-            )
+            .child(ui::text(div().text_color(c.text), &t.text.body).child(message))
+            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(detail))
+            .child(self.fallback_recovery_buttons(cx, invalidated, needs_confirm))
+    }
+
+    fn fallback_recovery_buttons(
+        &self,
+        cx: &mut Context<Self>,
+        invalidated: bool,
+        needs_confirm: bool,
+    ) -> gpui::Div {
+        let t = tokens();
+        let confirm = ui::button(
+            "fallback-confirm",
+            "Confirm unsandboxed start",
+            ui::Button::Primary,
+        )
+        .on_click(cx.listener(|form, _, _, cx| form.confirm_saved_fallback(cx)));
+        let resume = ui::button(
+            "fallback-resume",
+            "Resume saved setup",
+            ui::Button::Secondary,
+        )
+        .on_click(cx.listener(|form, _, _, cx| form.resume_saved_fallback(cx)));
+        let abandon = ui::button(
+            "fallback-abandon",
+            "Abandon saved attempt",
+            ui::Button::Secondary,
+        )
+        .on_click(cx.listener(|form, _, _, cx| form.abandon_saved_fallback(cx)));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s8))
+            .when(needs_confirm, |row| row.child(confirm))
+            .when(!invalidated && !needs_confirm, |row| row.child(resume))
+            .child(abandon)
     }
 
     fn fallback_job(
@@ -237,15 +328,20 @@ impl Form {
         create: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Job {
-        let (request_id, owned, replay, sent, orchestrator) = match &self.fallback_record {
-            Some(record) if record.matches(self, cx) => (
+        let existing = self
+            .fallback_record
+            .as_ref()
+            .filter(|record| record.matches(self, cx));
+        let (request_id, owned, replay, sent, confirmed, orchestrator) = match existing {
+            Some(record) => (
                 record.request_id.clone(),
                 record.owned.clone(),
-                record.sent && record.owned.is_none(),
+                (record.sent || record.attempted) && record.owned.is_none(),
                 record.sent,
+                record.confirmed,
                 record.orchestrator,
             ),
-            _ => {
+            None => {
                 let request_id = uuid::Uuid::now_v7().simple().to_string();
                 let display = FallbackDisplay::capture(self, cx);
                 self.fallback_record = Some(FallbackRecord {
@@ -255,9 +351,11 @@ impl Form {
                     request_id: request_id.clone(),
                     owned: None,
                     sent: false,
+                    attempted: false,
+                    confirmed: false,
                     display,
                 });
-                (request_id, None, false, false, self.orchestrator)
+                (request_id, None, false, false, false, self.orchestrator)
             }
         };
         self.fallback_cancel.store(false, Ordering::Release);
@@ -265,11 +363,6 @@ impl Form {
             .fallback_record
             .clone()
             .expect("fallback record made before job");
-        save_fallback_record(
-            &self.library,
-            &self.profile.item().profile_id,
-            Some(&record),
-        );
         Job {
             connection: self.connection.clone(),
             profile: self.profile.clone(),
@@ -282,6 +375,7 @@ impl Form {
             owned,
             replay,
             sent,
+            confirmed,
             cancel: self.fallback_cancel.clone(),
             recovery_path: recovery_path(&self.library, &self.profile.item().profile_id),
             record,
@@ -292,8 +386,19 @@ impl Form {
         self.fallback_running = false;
         self.set_editing(true, cx);
         let Outcome { result, record } = outcome;
+        let awaiting_confirm = record.as_ref().is_some_and(|record| {
+            !record.confirmed
+                && matches!(
+                    record.owned.as_ref().map(|agent| &agent.phase),
+                    Some(OwnedPhase::Unsandboxed)
+                )
+        });
         self.fallback_record = record;
         match result {
+            _ if awaiting_confirm => {
+                self.fallback_error = None;
+                cx.notify();
+            }
             Ok(started) if started.ok => {
                 self.fallback_record = None;
                 self.fallback_error = None;
@@ -332,36 +437,58 @@ impl Form {
         self.copied_sandbox = None;
         self.start_guide(cx);
     }
-    /// Whether the form may still edit choices for `ticket`.
-    pub(super) fn ticket_live(&self, ticket: &Arc<AtomicBool>, cx: &gpui::App) -> bool {
-        if self.locked(cx) {
-            return false;
-        }
-        self.ticket.accepts(ticket)
+    /// Whether a saved fallback attempt still owns recovery state.
+    pub(super) fn fallback_open(&self) -> bool {
+        self.fallback_record
+            .as_ref()
+            .is_some_and(FallbackRecord::has_core_state)
     }
 
-    /// Whether a machine click may switch this form's machine.
-    pub(super) fn choose_machine_allowed(
-        &mut self,
-        again: bool,
-        clicked: Option<&str>,
-        cx: &gpui::App,
-    ) -> bool {
-        if self.locked(cx) {
-            return false;
-        }
-        if again {
-            return true;
-        }
-        switch_machine(&mut self.machine, &self.machines, clicked)
+    fn fallback_invalidated(&self) -> bool {
+        self.fallback_record
+            .as_ref()
+            .is_some_and(FallbackRecord::invalidated)
     }
 
-    /// Whether the form is finished or busy with a start.
-    pub(super) fn locked(&self, cx: &gpui::App) -> bool {
-        if self.finished {
+    /// Whether the saved fallback needs the recovery panel shown.
+    pub(super) fn fallback_needs_recovery(&self, cx: &Context<Self>) -> bool {
+        if self.fallback_blocked(cx) {
             return true;
         }
-        self.busy(cx)
+        self.fallback_needs_confirm(cx)
+    }
+
+    /// Whether the saved fallback cannot start until resumed or abandoned.    /// Whether the saved fallback cannot start until resumed or abandoned.
+    pub(super) fn fallback_blocked(&self, cx: &Context<Self>) -> bool {
+        self.fallback_stale(cx) || self.fallback_invalidated()
+    }
+
+    /// Whether a refusal registered an agent that needs explicit confirmation.
+    pub(super) fn fallback_needs_confirm(&self, cx: &Context<Self>) -> bool {
+        let Some(record) = &self.fallback_record else {
+            return false;
+        };
+        if record.confirmed || record.invalidated() {
+            return false;
+        }
+        if !matches!(
+            record.owned.as_ref().map(|agent| &agent.phase),
+            Some(OwnedPhase::Unsandboxed)
+        ) {
+            return false;
+        }
+        record.matches(self, cx)
+    }
+
+    /// Confirm changing the registration this attempt created and start it.
+    pub(super) fn confirm_saved_fallback(&mut self, cx: &mut Context<Self>) {
+        let Some(record) = &mut self.fallback_record else {
+            return;
+        };
+        record.confirmed = true;
+        self.unsandboxed = true;
+        self.fallback_error = None;
+        self.start_unsandboxed(cx);
     }
 
     /// Whether an unsandboxed fallback may start for the shown choices.
@@ -372,7 +499,7 @@ impl Form {
         if self.fallback_running {
             return false;
         }
-        if self.fallback_stale(cx) {
+        if self.fallback_blocked(cx) || self.fallback_needs_confirm(cx) {
             return false;
         }
         self.served_start(cx).is_some()
@@ -404,20 +531,27 @@ pub(super) fn save_fallback_record(
     library: &std::path::Path,
     profile_id: &str,
     record: Option<&FallbackRecord>,
-) {
-    let path = recovery_path(library, profile_id);
-    match record.filter(|record| record.has_core_state()) {
+) -> std::io::Result<()> {
+    write_recovery(
+        &recovery_path(library, profile_id),
+        record.filter(|record| record.has_core_state()),
+    )
+}
+
+fn write_recovery(path: &std::path::Path, record: Option<&FallbackRecord>) -> std::io::Result<()> {
+    match record {
         Some(record) => {
             if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent)?;
             }
-            if let Ok(bytes) = serde_json::to_vec(record) {
-                let _ = std::fs::write(path, bytes);
-            }
+            let bytes = serde_json::to_vec(record)
+                .map_err(|_| std::io::Error::other("recovery record could not be encoded"))?;
+            std::fs::write(path, bytes)
         }
-        None => {
-            let _ = std::fs::remove_file(path);
-        }
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
     }
 }
 
@@ -428,16 +562,17 @@ fn cancelled(flag: &AtomicBool) -> bool {
 fn run(mut job: Job) -> Outcome {
     let mut owned = job.owned.take();
     let mut sent = job.sent;
-    let result = if cancelled(&job.cancel) {
+    let mut record = job.record.clone();
+    let mut result = if cancelled(&job.cancel) {
         Err(AddError::Refused(
             "Starting the agent was cancelled.".into(),
         ))
     } else {
-        attempt(&job, &mut owned, &mut sent)
+        attempt(&job, &mut owned, &mut sent, &mut record)
     };
-    let mut record = job.record;
     record.owned = owned;
     record.sent = sent;
+    record.attempted = false;
     let record = if matches!(result, Ok(ref started) if started.ok) && !cancelled(&job.cancel) {
         None
     } else if record.has_core_state() {
@@ -445,33 +580,71 @@ fn run(mut job: Job) -> Outcome {
     } else {
         None
     };
-    match &record {
-        Some(record) => {
-            if let Some(parent) = job.recovery_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(bytes) = serde_json::to_vec(record) {
-                let _ = std::fs::write(&job.recovery_path, bytes);
-            }
-        }
-        None => {
-            let _ = std::fs::remove_file(&job.recovery_path);
-        }
+    if write_recovery(&job.recovery_path, record.as_ref()).is_err() {
+        result = Err(AddError::Refused(
+            "The start result could not be saved safely. Check the agent in Agent Interface Core before trying again."
+                .into(),
+        ));
+        return Outcome {
+            result,
+            record: None,
+        };
     }
     Outcome { result, record }
+}
+
+fn reserve_slot(job: &Job) -> Result<crate::profiles::journal::Reservation, AddError> {
+    let Some(controller) = job.controller.as_deref() else {
+        return Err(AddError::Refused(
+            "Setup storage is unavailable, so the agent was not started.".into(),
+        ));
+    };
+    match controller.reserve_fallback(&job.profile_id, &|| true) {
+        Ok(reservation) => Ok(reservation),
+        Err(SetupError::Pending) => Err(AddError::Refused(
+            "An earlier first-agent setup is still open. Finish, cancel or forget it under \
+             Earlier setups first."
+                .into(),
+        )),
+        Err(SetupError::Storage(crate::profiles::journal::Error::Busy)) => Err(AddError::Refused(
+            "Another first-agent setup is already running. Wait for it to finish.".into(),
+        )),
+        Err(_) => Err(AddError::Refused(
+            "Earlier first-agent setups could not be read, so nothing was started. Check them \
+             under Earlier setups first."
+                .into(),
+        )),
+    }
+}
+
+fn check_cancel(job: &Job) -> Result<(), AddError> {
+    if cancelled(&job.cancel) {
+        return Err(AddError::Refused(
+            "Starting the agent was cancelled.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn write_intent(job: &Job, record: &mut FallbackRecord) -> Result<(), AddError> {
+    record.attempted = true;
+    if write_recovery(&job.recovery_path, Some(record)).is_err() {
+        record.attempted = false;
+        return Err(AddError::Refused(
+            "The setup recovery record could not be saved, so the agent was not started.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn attempt(
     job: &Job,
     owned: &mut Option<OwnedAgent>,
     sent: &mut bool,
+    record: &mut FallbackRecord,
 ) -> Result<Started, AddError> {
-    admit_unsandboxed(job.controller.as_deref(), &job.profile_id)?;
-    if cancelled(&job.cancel) {
-        return Err(AddError::Refused(
-            "Starting the agent was cancelled.".into(),
-        ));
-    }
+    let _reservation = reserve_slot(job)?;
+    check_cancel(job)?;
     let connection = match &job.connection {
         Some(connection) => connection.clone(),
         None => job.profile.connect().map_err(AddError::from)?,
@@ -483,11 +656,8 @@ fn attempt(
             "The agent's folder could not be made. Choose another folder.".into(),
         ));
     }
-    if cancelled(&job.cancel) {
-        return Err(AddError::Refused(
-            "Starting the agent was cancelled.".into(),
-        ));
-    }
+    check_cancel(job)?;
+    write_intent(job, record)?;
     let first_sent = AtomicBool::new(false);
     let request = UnsandboxedStart {
         start: &job.start,
@@ -496,32 +666,11 @@ fn attempt(
         replay: job.replay,
         cancel: Some(job.cancel.as_ref()),
         first_start_sent: Some(&first_sent),
+        confirm_adoption: job.confirmed,
     };
     let result = connection.start_first_agent_unsandboxed(request, owned);
     *sent = *sent || first_sent.load(Ordering::Acquire);
     result
-}
-
-/// Refuse an unsandboxed fallback while this profile has an open setup request
-/// in the journal, or when the journal cannot be read. Only a guide has a
-/// controller; its pending read fails closed before Core is touched.
-fn admit_unsandboxed(controller: Option<&Controller>, profile_id: &str) -> Result<(), AddError> {
-    let Some(controller) = controller else {
-        return Ok(());
-    };
-    match controller.pending(profile_id, &|| true) {
-        Ok(pending) if pending.is_empty() => Ok(()),
-        Ok(_) => Err(AddError::Refused(
-            "An earlier first-agent setup is still open. Finish, cancel or forget it under \
-             Earlier setups first."
-                .into(),
-        )),
-        Err(_) => Err(AddError::Refused(
-            "Earlier first-agent setups could not be read, so nothing was started. Check them \
-             under Earlier setups first."
-                .into(),
-        )),
-    }
 }
 
 /// Why the unsandboxed fallback could not start, in words for the person.

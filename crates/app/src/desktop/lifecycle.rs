@@ -451,7 +451,7 @@ impl Browser {
         self.profile_flow = None;
         // First run belongs to the default library: another library ends it,
         // unfinished, so it returns at the next launch.
-        self.onboarding = None;
+        let onboarding = self.onboarding.take().is_some();
         let first_run = std::mem::take(&mut self.onboarding_first_run);
         self.deferred_upgrade_onboarding = None;
         self.first_open = false;
@@ -497,8 +497,8 @@ impl Browser {
         self.error = None;
         self.loading = true;
         self.start_reader(cx);
-        if first_run {
-            self.restore_window_after_onboarding(window, cx, true);
+        if onboarding || first_run {
+            self.restore_window_after_onboarding(window, cx, first_run);
         }
     }
 

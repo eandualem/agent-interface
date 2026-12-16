@@ -973,6 +973,15 @@ fn submit_unsandboxed(cx: &mut gpui::VisualTestContext, form: &Entity<Form>) {
     cx.run_until_parked();
 }
 
+fn confirm_fallback(cx: &mut gpui::VisualTestContext, form: &Entity<Form>) {
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.fallback_needs_confirm(cx));
+        view.confirm_saved_fallback(cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+}
+
 fn expect_sandbox_refused(cx: &mut gpui::VisualTestContext, form: &Entity<Form>) {
     form.update(cx, |view, cx| {
         assert!(view.sandbox_refused(cx));
@@ -1144,6 +1153,8 @@ fn saved_record(view: &Form, cx: &Context<Form>, owned: Option<OwnedAgent>) -> F
         request_id: REQUEST.into(),
         owned,
         sent,
+        attempted: false,
+        confirmed: true,
         display: FallbackDisplay::capture(view, cx),
     }
 }
@@ -1203,7 +1214,8 @@ fn guide_sandbox_refusal_requires_unsandboxed_consent_before_starting(
             view.sandbox_refused(cx),
             view.can_start(cx),
         );
-        assert_eq!(state, (true, false, true, true, true, true, false, true));
+        assert_eq!(state, (true, false, true, true, true, true, false, false));
+        view.abandon_saved_fallback(cx);
         let ticket = view.ticket.0.clone();
         view.submit(&ticket, cx);
     });
@@ -1219,14 +1231,7 @@ fn guide_sandbox_refusal_requires_unsandboxed_consent_before_starting(
         );
         assert_eq!(state, (false, true, true));
     });
-    let log = std::fs::read_to_string(root.join("setup_requests.log")).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[1].contains("\"worker\""));
-    assert_ne!(
-        request_id_from_setup(lines[0]),
-        request_id_from_setup(lines[1])
-    );
+    assert_worker_retry_log(&root);
 }
 
 #[gpui::test]
@@ -1271,34 +1276,14 @@ fn assert_retry_cleared(view: &mut Form, cx: &mut Context<Form>) {
     assert_eq!(cleared, (false, true, false, true, false, true, false));
 }
 
-#[gpui::test]
-fn guide_sandbox_fallback_starts_unsandboxed_and_opens_agent(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let (server, guide_profile, connection, client) =
-        sandbox_guide_fixture("choices-sandbox-start", &root);
-    let profile_id = guide_profile.item().profile_id.clone();
-    standard_fallback_routes(&server, GUIDE_REGISTRATION);
-    successful_place_route(&server);
-    let fixture = (guide_profile, connection, client);
-    let (form, cx) = open_sandbox_form(cx, &root, "sandbox-start", fixture);
-    let watch = watch_opened(cx, &form);
-    submit_form(cx, &form);
-    expect_sandbox_refused(cx, &form);
-
-    let cursor = server.request_cursor();
-    submit_unsandboxed(cx, &form);
-
-    assert_eq!(
-        *watch.seen.borrow(),
-        Some((profile_id, "orchestrator".into()))
-    );
+fn assert_start_fallback_requests(server: &FakeCore, cursor: usize) {
     assert_requests(
-        &server,
+        server,
         cursor,
         &[
             ("GET", "/api/agents"),
             ("POST", "/api/agents/start"),
+            ("GET", "/api/agents"),
             ("GET", "/api/agents"),
             (
                 "GET",
@@ -1333,13 +1318,51 @@ fn guide_sandbox_fallback_starts_unsandboxed_and_opens_agent(cx: &mut gpui::Test
         (Some("orchestrator"), Some("claude"), Some(true))
     );
     assert_eq!(
-        (after[5].json(), after[6].json(), after[7].json()),
+        (after[6].json(), after[7].json(), after[8].json()),
         (
             json!({"mode": "unsandboxed"}),
             json!({"role": "orchestrator", "superior": null}),
             json!({"resume": false, "wait": true}),
         )
     );
+}
+
+fn assert_worker_retry_log(root: &std::path::Path) {
+    let log = std::fs::read_to_string(root.join("setup_requests.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].contains("\"worker\""));
+    assert_ne!(
+        request_id_from_setup(lines[0]),
+        request_id_from_setup(lines[1])
+    );
+}
+
+#[gpui::test]
+fn guide_sandbox_fallback_starts_unsandboxed_and_opens_agent(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, guide_profile, connection, client) =
+        sandbox_guide_fixture("choices-sandbox-start", &root);
+    let profile_id = guide_profile.item().profile_id.clone();
+    standard_fallback_routes(&server, GUIDE_REGISTRATION);
+    successful_place_route(&server);
+    let fixture = (guide_profile, connection, client);
+    let (form, cx) = open_sandbox_form(cx, &root, "sandbox-start", fixture);
+    let watch = watch_opened(cx, &form);
+    submit_form(cx, &form);
+    expect_sandbox_refused(cx, &form);
+
+    let cursor = server.request_cursor();
+    submit_unsandboxed(cx, &form);
+    assert_eq!(*watch.seen.borrow(), None);
+    confirm_fallback(cx, &form);
+
+    assert_eq!(
+        *watch.seen.borrow(),
+        Some((profile_id, "orchestrator".into()))
+    );
+    assert_start_fallback_requests(&server, cursor);
     assert_fallback_reset(cx, &form);
 }
 
@@ -1393,6 +1416,7 @@ fn guide_sandbox_fallback_failure_shows_error_without_opening_agent(cx: &mut gpu
 fn fail_after_place(cx: &mut gpui::VisualTestContext, form: &Entity<Form>, server: &FakeCore) {
     let cursor = server.request_cursor();
     submit_unsandboxed(cx, form);
+    confirm_fallback(cx, form);
     form.update(cx, |view, cx| {
         let state = (
             view.finished,
@@ -1425,6 +1449,7 @@ fn fail_after_place(cx: &mut gpui::VisualTestContext, form: &Entity<Form>, serve
         &[
             ("GET", "/api/agents"),
             ("POST", "/api/agents/start"),
+            ("GET", "/api/agents"),
             ("GET", "/api/agents"),
             (
                 "GET",
@@ -1592,6 +1617,62 @@ fn guide_sandbox_fallback_keeps_recovery_across_edits_and_resumes_saved_setup(
 }
 
 #[gpui::test]
+fn reopened_form_resumes_saved_fallback_instead_of_sending_new_setup(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, guide_profile, connection, client) =
+        sandbox_guide_fixture("choices-reopen-first", &root);
+    standard_fallback_routes(&server, GUIDE_REGISTRATION);
+    server.enqueue(
+        "PUT",
+        "/api/agents/orchestrator/place",
+        FakeReply::refused(500, "internal", "temporarily failed"),
+    );
+    successful_place_route(&server);
+    let fixture = (guide_profile, connection, client);
+    let (form, cx) = open_sandbox_form(cx, &root, "reopen-first", fixture);
+    submit_form(cx, &form);
+    expect_sandbox_refused(cx, &form);
+    fail_after_place(cx, &form, &server);
+    drop(form);
+
+    let (server2, profile2, connection2, client2) =
+        sandbox_guide_fixture("choices-reopen-second", &root);
+    let profile_id = profile2.item().profile_id.clone();
+    registered_agents_route(&server2, GUIDE_REGISTRATION);
+    unsandboxed_preflight_route(&server2);
+    unsandboxed_mode_route(&server2);
+    successful_place_route(&server2);
+    orchestrated_start_route(&server2);
+    let fixture2 = (profile2, connection2, client2);
+    let (form2, cx) = open_sandbox_form(cx, &root, "reopen-first", fixture2);
+    let watch = watch_opened(cx, &form2);
+    let cursor = server2.request_cursor();
+    form2.update_in(cx, |view, _, cx| {
+        assert!(view.fallback_open());
+        assert!(view.sandbox_refused(cx));
+        assert!(!view.can_start(cx));
+        view.unsandboxed = true;
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *watch.seen.borrow(),
+        Some((profile_id, "orchestrator".into()))
+    );
+    assert!(
+        server2.requests()[cursor..]
+            .iter()
+            .all(|request| !(request.method == "POST" && request.path == "/api/agents/start"))
+    );
+}
+
+#[gpui::test]
 fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1607,6 +1688,7 @@ fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui
         FakeReply::refused(500, "internal", "temporarily failed"),
     );
     successful_place_route(&server);
+    orchestrated_start_route(&server);
     let fixture = (guide_profile, connection, client);
     let (form, cx) = open_sandbox_form(cx, &root, "placement", fixture);
     let watch = watch_opened(cx, &form);
@@ -1623,7 +1705,7 @@ fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui
                 .as_ref()
                 .and_then(|record| record.owned.as_ref())
                 .map(|owned| &owned.phase),
-            Some(OwnedPhase::SandboxedPlacement { .. })
+            Some(OwnedPhase::SandboxedPlacement)
         ));
     });
     assert_eq!(*watch.seen.borrow(), None);
@@ -1650,6 +1732,7 @@ fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui
         &[
             ("GET", "/api/agents"),
             ("PUT", "/api/agents/orchestrator/place"),
+            ("POST", "/api/agents/orchestrator/start"),
         ],
     );
     assert!(
@@ -1704,7 +1787,7 @@ fn guide_sandbox_fallback_replays_unresolved_first_start_with_same_request(
 
     let cursor = server.request_cursor();
     submit_form(cx, &form);
-    assert!(watch.seen.borrow().is_some());
+    form.update(cx, |view, cx| assert!(view.fallback_needs_confirm(cx)));
     let retry = &server.requests()[cursor..];
     assert_eq!(
         (retry[0].method.as_str(), retry[0].path.as_str()),
@@ -1714,6 +1797,9 @@ fn guide_sandbox_fallback_replays_unresolved_first_start_with_same_request(
         retry[0].header("X-Agent-Interface-Request-ID"),
         Some(first_id.as_str())
     );
+    assert_eq!(*watch.seen.borrow(), None);
+    confirm_fallback(cx, &form);
+    assert!(watch.seen.borrow().is_some());
 }
 
 fn pending_controller(root: &std::path::Path, client: &Client) -> Controller {

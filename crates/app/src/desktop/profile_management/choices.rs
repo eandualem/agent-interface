@@ -38,6 +38,8 @@ use std::{
 };
 
 mod fallback;
+mod guard;
+use self::guard::Toggle;
 mod render;
 mod sandbox;
 use self::fallback::{FallbackRecord, load_fallback_record};
@@ -641,7 +643,7 @@ impl Form {
     fn visible_fields(&self, cx: &gpui::App) -> Vec<FocusHandle> {
         let mut fields = vec![self.name.read(cx).focus.clone()];
         if self.guide {
-            if self.custom_brief {
+            if self.more && self.custom_brief {
                 fields.push(self.brief.read(cx).focus.clone());
             }
         } else {
@@ -683,37 +685,6 @@ impl Form {
         true
     }
 
-    fn toggle_more(&mut self, cx: &mut Context<Self>) {
-        if !self.locked(cx) {
-            self.more = !self.more;
-            cx.notify();
-        }
-    }
-
-    fn set_custom_brief(&mut self, own: bool, cx: &mut Context<Self>) {
-        if !self.locked(cx) {
-            self.custom_brief = own;
-            self.changed_choices();
-            cx.notify();
-        }
-    }
-
-    fn toggle_greeting(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if self.ticket_live(expected, cx) {
-            self.greeting = !self.greeting;
-            self.changed_choices();
-            cx.notify();
-        }
-    }
-
-    fn toggle_orchestrator(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if self.ticket_live(expected, cx) {
-            self.orchestrator = !self.orchestrator;
-            self.changed_choices();
-            cx.notify();
-        }
-    }
-
     /// The guide's name field, for focus on arrival.
     pub fn name_focus(&self, cx: &gpui::App) -> FocusHandle {
         self.name.read(cx).focus.clone()
@@ -738,6 +709,9 @@ impl Form {
     /// Whether the current start was refused because this machine cannot
     /// sandbox the chosen tool and the choices still match that start.
     fn sandbox_refused(&self, cx: &Context<Self>) -> bool {
+        if self.fallback_open() {
+            return !self.fallback_blocked(cx);
+        }
         !self.changed && self.sandbox_failure(cx)
     }
 
@@ -830,15 +804,15 @@ impl Form {
         if self.busy(cx) {
             return;
         }
+        if self.try_saved_fallback(cx) {
+            return;
+        }
         self.sandbox_help = false;
         self.copied_sandbox = None;
         // A refused sandbox closes the setup request: with consent, start the
         // agent unsandboxed through the service rather than another setup
         // request that would fail the same way.
-        if self.sandbox_refused(cx) {
-            if self.unsandboxed {
-                self.start_unsandboxed(cx);
-            }
+        if self.try_refused_sandbox(cx) {
             return;
         }
         // While the request a start saved is open, Try again sends that
@@ -1013,6 +987,9 @@ impl Form {
 
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
+        if self.fallback_open() {
+            return self.sandbox_refused(cx) && self.fallback_ready(cx);
+        }
         let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
         if self.sandbox_refused(cx) {
             return !held && self.fallback_ready(cx);
