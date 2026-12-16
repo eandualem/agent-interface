@@ -48,6 +48,8 @@ pub(super) struct FallbackRecord {
     pub(super) attempted: bool,
     #[serde(default)]
     pub(super) confirmed: bool,
+    #[serde(default)]
+    pub(super) handoff: bool,
     pub(super) display: FallbackDisplay,
 }
 
@@ -144,7 +146,27 @@ impl Form {
         if self.fallback_record.is_none() {
             return;
         }
-        match save_fallback_record(&self.library, &self.profile.item().profile_id, None) {
+        let profile_id = self.profile.item().profile_id.clone();
+        let Some(controller) = self.controller() else {
+            self.fallback_error = Some(
+                "The saved unsandboxed attempt could not be removed because setup storage is unavailable."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let _reservation = match controller.reserve_fallback(&profile_id, &|| true) {
+            Ok(reservation) => reservation,
+            Err(_) => {
+                self.fallback_error = Some(
+                    "Another setup or fallback is using this profile. Wait for it to finish, then abandon the saved attempt."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        match save_fallback_record(&self.library, &profile_id, None) {
             Ok(()) => {
                 self.fallback_record = None;
                 self.fallback_error = Some(
@@ -242,37 +264,7 @@ impl Form {
     /// attempt's choices differ from the displayed ones.
     pub(super) fn fallback_recovery(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let name = self
-            .fallback_record
-            .as_ref()
-            .map(|record| record.start.name().to_owned())
-            .unwrap_or_default();
-        let invalidated = self.fallback_invalidated();
-        let needs_confirm = self.fallback_needs_confirm(cx);
-        let registration = self
-            .fallback_record
-            .as_ref()
-            .and_then(|record| record.owned.as_ref())
-            .map(|agent| agent.registration_id.clone())
-            .unwrap_or_default();
-        let message = if invalidated {
-            format!(
-                "The registration from the earlier unsandboxed attempt for {name} is no longer valid."
-            )
-        } else if needs_confirm {
-            format!(
-                "Core refused the sandbox and registered {name} (registration {registration}) for this attempt."
-            )
-        } else {
-            format!("An earlier unsandboxed attempt registered {name} with different choices.")
-        };
-        let detail = if invalidated {
-            "Abandon the saved attempt before starting again."
-        } else if needs_confirm {
-            "Confirm changing this exact registration to unsandboxed and starting it, or abandon the saved attempt."
-        } else {
-            "Resume the saved setup to use its choices again, or abandon it before starting with the new choices."
-        };
+        let (invalidated, needs_confirm, message, detail) = self.recovery_copy(cx);
         div()
             .flex()
             .flex_col()
@@ -285,6 +277,51 @@ impl Form {
             .child(ui::text(div().text_color(c.text), &t.text.body).child(message))
             .child(ui::text(div().text_color(c.muted), &t.text.meta).child(detail))
             .child(self.fallback_recovery_buttons(cx, invalidated, needs_confirm))
+    }
+
+    fn recovery_copy(&self, cx: &Context<Self>) -> (bool, bool, String, String) {
+        let invalidated = self.fallback_invalidated();
+        let needs_confirm = self.fallback_needs_confirm(cx);
+        let placing = matches!(
+            self.fallback_record
+                .as_ref()
+                .and_then(|record| record.owned.as_ref())
+                .map(|agent| &agent.phase),
+            Some(OwnedPhase::SandboxedPlacement)
+        );
+        let message = self.recovery_message(invalidated, needs_confirm, placing);
+        let detail = recovery_detail(invalidated, needs_confirm, placing).to_owned();
+        (invalidated, needs_confirm, message, detail)
+    }
+
+    fn recovery_message(&self, invalidated: bool, needs_confirm: bool, placing: bool) -> String {
+        let name = self
+            .fallback_record
+            .as_ref()
+            .map(|record| record.start.name().to_owned())
+            .unwrap_or_default();
+        let registration = self
+            .fallback_record
+            .as_ref()
+            .and_then(|record| record.owned.as_ref())
+            .map(|agent| agent.registration_id.clone())
+            .unwrap_or_default();
+        if invalidated {
+            return format!(
+                "The registration from the earlier unsandboxed attempt for {name} is no longer valid."
+            );
+        }
+        if needs_confirm {
+            if placing {
+                return format!(
+                    "Core started {name} sandboxed (registration {registration}) with Orchestrator selected."
+                );
+            }
+            return format!(
+                "Core refused the sandbox and registered {name} (registration {registration}) for this attempt."
+            );
+        }
+        format!("An earlier unsandboxed attempt registered {name} with different choices.")
     }
 
     fn fallback_recovery_buttons(
@@ -353,6 +390,7 @@ impl Form {
                     sent: false,
                     attempted: false,
                     confirmed: false,
+                    handoff: false,
                     display,
                 });
                 (request_id, None, false, false, false, self.orchestrator)
@@ -390,7 +428,7 @@ impl Form {
             !record.confirmed
                 && matches!(
                     record.owned.as_ref().map(|agent| &agent.phase),
-                    Some(OwnedPhase::Unsandboxed)
+                    Some(OwnedPhase::Unsandboxed | OwnedPhase::SandboxedPlacement)
                 )
         });
         self.fallback_record = record;
@@ -439,9 +477,11 @@ impl Form {
     }
     /// Whether a saved fallback attempt still owns recovery state.
     pub(super) fn fallback_open(&self) -> bool {
-        self.fallback_record
-            .as_ref()
-            .is_some_and(FallbackRecord::has_core_state)
+        self.guide
+            && self
+                .fallback_record
+                .as_ref()
+                .is_some_and(FallbackRecord::has_core_state)
     }
 
     fn fallback_invalidated(&self) -> bool {
@@ -473,7 +513,7 @@ impl Form {
         }
         if !matches!(
             record.owned.as_ref().map(|agent| &agent.phase),
-            Some(OwnedPhase::Unsandboxed)
+            Some(OwnedPhase::Unsandboxed | OwnedPhase::SandboxedPlacement)
         ) {
             return false;
         }
@@ -538,20 +578,74 @@ pub(super) fn save_fallback_record(
     )
 }
 
+fn recovery_detail(invalidated: bool, needs_confirm: bool, placing: bool) -> &'static str {
+    if invalidated {
+        return "Abandon the saved attempt before starting again.";
+    }
+    if needs_confirm {
+        if placing {
+            return "Confirm placing this exact registration as orchestrator and completing onboarding, or abandon the saved attempt.";
+        }
+        return "Confirm changing this exact registration to unsandboxed and starting it, or abandon the saved attempt.";
+    }
+    "Resume the saved setup to use its choices again, or abandon it before starting with the new choices."
+}
+
 fn write_recovery(path: &std::path::Path, record: Option<&FallbackRecord>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     match record {
         Some(record) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("recovery path has no directory"))?;
+            std::fs::create_dir_all(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
             let bytes = serde_json::to_vec(record)
                 .map_err(|_| std::io::Error::other("recovery record could not be encoded"))?;
-            std::fs::write(path, bytes)
+            let temporary = path.with_extension("json.tmp");
+            let _ = std::fs::remove_file(&temporary);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, path)?;
+            sync_directory(parent);
+            Ok(())
         }
-        None => match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        },
+        None => {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            if let Some(parent) = path.parent() {
+                sync_directory(parent);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn sync_directory(path: &std::path::Path) {
+    if let Ok(directory) = std::fs::File::open(path) {
+        let _ = directory.sync_all();
+    }
+}
+
+pub(in crate::desktop) fn clear_handoff_record(library: &std::path::Path, profile_id: &str) {
+    let path = recovery_path(library, profile_id);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    if serde_json::from_slice::<FallbackRecord>(&bytes).is_ok_and(|record| record.handoff) {
+        let _ = std::fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            sync_directory(parent);
+        }
     }
 }
 
@@ -563,6 +657,16 @@ fn run(mut job: Job) -> Outcome {
     let mut owned = job.owned.take();
     let mut sent = job.sent;
     let mut record = job.record.clone();
+    let reservation = match reserve_slot(&job) {
+        Ok(reservation) => reservation,
+        Err(error) => {
+            let kept = job.record.clone();
+            return Outcome {
+                result: Err(error),
+                record: kept.has_core_state().then_some(kept),
+            };
+        }
+    };
     let mut result = if cancelled(&job.cancel) {
         Err(AddError::Refused(
             "Starting the agent was cancelled.".into(),
@@ -573,24 +677,34 @@ fn run(mut job: Job) -> Outcome {
     record.owned = owned;
     record.sent = sent;
     record.attempted = false;
-    let record = if matches!(result, Ok(ref started) if started.ok) && !cancelled(&job.cancel) {
-        None
+    let success = matches!(result, Ok(ref started) if started.ok) && !cancelled(&job.cancel);
+    let (to_save, outcome_record) = if success {
+        let mut handoff = record;
+        handoff.owned = None;
+        handoff.attempted = false;
+        handoff.handoff = true;
+        (Some(handoff), None)
     } else if record.has_core_state() {
-        Some(record)
+        (Some(record.clone()), Some(record))
     } else {
-        None
+        (None, None)
     };
-    if write_recovery(&job.recovery_path, record.as_ref()).is_err() {
+    let saved = write_recovery(&job.recovery_path, to_save.as_ref());
+    drop(reservation);
+    if saved.is_err() {
         result = Err(AddError::Refused(
             "The start result could not be saved safely. Check the agent in Agent Interface Core before trying again."
                 .into(),
         ));
         return Outcome {
             result,
-            record: None,
+            record: to_save,
         };
     }
-    Outcome { result, record }
+    Outcome {
+        result,
+        record: outcome_record,
+    }
 }
 
 fn reserve_slot(job: &Job) -> Result<crate::profiles::journal::Reservation, AddError> {
@@ -643,7 +757,6 @@ fn attempt(
     sent: &mut bool,
     record: &mut FallbackRecord,
 ) -> Result<Started, AddError> {
-    let _reservation = reserve_slot(job)?;
     check_cancel(job)?;
     let connection = match &job.connection {
         Some(connection) => connection.clone(),

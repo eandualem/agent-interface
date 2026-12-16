@@ -1155,6 +1155,7 @@ fn saved_record(view: &Form, cx: &Context<Form>, owned: Option<OwnedAgent>) -> F
         sent,
         attempted: false,
         confirmed: true,
+        handoff: false,
         display: FallbackDisplay::capture(view, cx),
     }
 }
@@ -1697,6 +1698,8 @@ fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui
 
     let cursor = server.request_cursor();
     submit_unsandboxed(cx, &form);
+    assert_eq!(*watch.seen.borrow(), None);
+    confirm_fallback(cx, &form);
     form.update(cx, |view, cx| {
         assert!(view.fallback_error.is_some());
         assert!(view.can_start(cx));
@@ -1708,13 +1711,13 @@ fn guide_sandbox_fallback_resumes_sandboxed_placement_without_mode(cx: &mut gpui
             Some(OwnedPhase::SandboxedPlacement)
         ));
     });
-    assert_eq!(*watch.seen.borrow(), None);
     assert_requests(
         &server,
         cursor,
         &[
             ("GET", "/api/agents"),
             ("POST", "/api/agents/start"),
+            ("GET", "/api/agents"),
             ("GET", "/api/agents"),
             ("PUT", "/api/agents/orchestrator/place"),
         ],

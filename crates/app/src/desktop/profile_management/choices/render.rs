@@ -734,16 +734,18 @@ impl Form {
                         .flex_wrap()
                         .items_center()
                         .gap(px(t.space.s8))
-                        .child(
-                            ui::button(
-                                "setup-retry-sandboxed",
-                                "Try the sandbox again",
-                                ui::Button::Secondary,
+                        .when(!self.fallback_open(), |row| {
+                            row.child(
+                                ui::button(
+                                    "setup-retry-sandboxed",
+                                    "Try the sandbox again",
+                                    ui::Button::Secondary,
+                                )
+                                .on_click(cx.listener(|form, _, _, cx| {
+                                    form.retry_sandboxed(cx);
+                                })),
                             )
-                            .on_click(cx.listener(|form, _, _, cx| {
-                                form.retry_sandboxed(cx);
-                            })),
-                        )
+                        })
                         .child(
                             ui::button(
                                 "setup-sandbox-help",
@@ -805,14 +807,12 @@ impl Form {
                         .into(),
                     false,
                 ));
-            if let Some(error) = &self.fallback_error {
-                warning = warning.child(attention(error.clone().into()));
-            }
             body = body.child(warning);
         }
         if self.fallback_needs_recovery(cx) {
             body = body.child(self.fallback_recovery(cx));
         }
+        body = show_fallback_error(body, self.fallback_error.as_deref());
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
@@ -1227,6 +1227,13 @@ impl Form {
                 .into_any_element(),
         ));
         group
+    }
+}
+
+fn show_fallback_error(body: gpui::Div, error: Option<&str>) -> gpui::Div {
+    match error {
+        Some(error) => body.child(attention(error.to_owned().into())),
+        None => body,
     }
 }
 

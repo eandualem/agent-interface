@@ -433,7 +433,21 @@ impl Onboarding {
     pub fn opened(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => {
+                let profile_id = self.opening.as_ref().map(|(open, _)| match open {
+                    Open::Agent { profile_id, .. }
+                    | Open::SignIn { profile_id, .. }
+                    | Open::Shell { profile_id, .. } => profile_id.clone(),
+                });
                 self.opening = None;
+                if let Some(profile_id) = profile_id
+                    && let Ok(library) =
+                        crate::library::library_directory(self.directory.as_deref())
+                {
+                    crate::desktop::profile_management::choices::clear_handoff_record(
+                        &library,
+                        &profile_id,
+                    );
+                }
                 self.leave(cx);
             }
             Err(reason) => {

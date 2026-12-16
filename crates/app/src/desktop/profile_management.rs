@@ -23,13 +23,14 @@ use std::{
 };
 
 mod accounts;
-mod choices;
+pub(in crate::desktop) mod choices;
 pub(super) mod flow;
 pub(in crate::desktop) mod github;
 mod machines;
 pub(super) mod secrets;
 mod setup;
 mod sign_in;
+
 mod terminals;
 
 const PAGE_SIZE: usize = 16;

@@ -201,7 +201,7 @@ impl Controller {
             if existing.profile_id == setup.profile_id() && !existing.closed() {
                 return Err(Error::Pending);
             }
-            if self.journal.fallback_held()? {
+            if self.journal.fallback_held(setup.profile_id())? {
                 return Err(Error::Pending);
             }
             Ok(())
@@ -267,7 +267,7 @@ impl Controller {
         live: &dyn Fn() -> bool,
     ) -> Result<journal::Reservation, Error> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        self.journal.reserve_fallback_checked(|record| {
+        self.journal.reserve_fallback_checked(profile_id, |record| {
             if !live() {
                 return Err(Error::Client(super::Error::Cancelled));
             }

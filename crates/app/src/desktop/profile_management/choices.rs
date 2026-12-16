@@ -39,6 +39,7 @@ use std::{
 
 mod fallback;
 mod guard;
+pub(in crate::desktop) use self::fallback::clear_handoff_record;
 use self::guard::Toggle;
 mod render;
 mod sandbox;

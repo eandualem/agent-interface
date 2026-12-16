@@ -236,11 +236,12 @@ impl Journal {
     }
 
     /// Whether a direct fallback currently holds the profile setup slot.
-    pub(super) fn fallback_held(&self) -> Result<bool, Error> {
+    pub(super) fn fallback_held(&self, profile_id: &str) -> Result<bool, Error> {
+        let slot = fallback_slot(profile_id)?;
         private(&self.directory, true)?;
         let fd = match sys::openat(
             &self.directory,
-            ".fallback",
+            slot.as_str(),
             OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
@@ -263,11 +264,13 @@ impl Journal {
     /// Check every record and claim the setup slot under the journal lock.
     pub(super) fn reserve_fallback_checked<E: From<Error>>(
         &self,
+        profile_id: &str,
         mut check: impl FnMut(Record) -> Result<(), E>,
     ) -> Result<Reservation, E> {
+        let slot = fallback_slot(profile_id)?;
         let _lock = self.lock()?;
         self.directory.sync_all().map_err(|_| Error::Unavailable)?;
-        if self.fallback_held()? {
+        if self.fallback_held(profile_id)? {
             return Err(Error::Busy.into());
         }
         for key in self.ids_locked()? {
@@ -276,7 +279,7 @@ impl Journal {
         }
         let fd = sys::openat(
             &self.directory,
-            ".fallback",
+            slot.as_str(),
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )
@@ -406,6 +409,22 @@ impl Journal {
         }
         decode(id, &bytes).map(Some)
     }
+}
+
+fn fallback_slot(profile_id: &str) -> Result<String, Error> {
+    if profile_id.is_empty() {
+        return Err(Error::Invalid);
+    }
+    if profile_id.len() > 64 {
+        return Err(Error::Invalid);
+    }
+    if !profile_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(format!(".fallback-{profile_id}"))
 }
 
 fn valid_id(id: &str) -> bool {

@@ -470,6 +470,12 @@ impl Connection {
         if let Some(agent) = owned.clone() {
             self.verify_owned(owned, &request)?;
             if matches!(agent.phase, OwnedPhase::SandboxedPlacement) {
+                if !request.confirm_adoption {
+                    return Err(AddError::Refused(
+                        "Confirm placing the registration started by the earlier attempt as orchestrator."
+                            .into(),
+                    ));
+                }
                 request.ensure_running()?;
                 self.place(name, Role::Orchestrator, None)
                     .map_err(access_failure)?;
@@ -529,6 +535,11 @@ impl Connection {
             registration_id,
             phase: OwnedPhase::SandboxedPlacement,
         });
+        if !request.confirm_adoption {
+            return Err(AddError::Refused(
+                "Confirm placing the registration started by this attempt as orchestrator.".into(),
+            ));
+        }
         request.ensure_running()?;
         self.place(name, Role::Orchestrator, None)
             .map_err(access_failure)?;
@@ -1432,6 +1443,44 @@ mod tests {
                 .all(|request| !request.starts_with("PUT /api/agents/")
                     && !request.starts_with("POST /api/agents/guide/"))
         );
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_requires_confirmation_before_placement() {
+        let start = guide_start();
+        let reply = json!({
+            "ok": true,
+            "session": "guide",
+            "name": "guide",
+            "already_existed": false,
+            "ready": "ready",
+            "reason": null,
+            "evidence": []
+        });
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (200, reply),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+        ]);
+        let mut owned = None;
+        let mut request = want(&start, REQ_ID, true);
+        request.confirm_adoption = false;
+        let result = connection.start_first_agent_unsandboxed(request, &mut owned);
+        assert!(matches!(result, Err(AddError::Refused(reason)) if reason.contains("Confirm")));
+        assert!(matches!(
+            owned.as_ref().map(|agent| &agent.phase),
+            Some(OwnedPhase::SandboxedPlacement)
+        ));
+        let requests = server.join().unwrap();
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+            ],
+        );
+        assert!(requests.iter().all(|request| !request.starts_with("PUT ")));
     }
 
     #[test]
