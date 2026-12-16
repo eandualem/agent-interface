@@ -3,7 +3,10 @@
 //! library opens, no session is restored and no agent starts. The website
 //! publishes the full text; the app links to it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use gpui::{App, Context, Window, div, prelude::*, px, size};
 
@@ -45,6 +48,15 @@ pub fn pending() -> bool {
     PENDING.load(Ordering::Relaxed)
 }
 
+/// The compact single-card window the Terms page opens in, matching first-run
+/// onboarding.
+fn window_sizes(t: &super::design::Size) -> (gpui::Size<gpui::Pixels>, gpui::Size<gpui::Pixels>) {
+    (
+        size(px(t.setup_window_width), px(t.setup_stage)),
+        size(px(t.setup_window_width), px(t.window_min_height)),
+    )
+}
+
 /// Show the acceptance screen in a window of its own. Accept saves the
 /// version and time, then runs `then`, which opens the app as usual; Quit
 /// quits.
@@ -55,10 +67,11 @@ pub fn show(
     cx: &mut App,
 ) -> Result<(), String> {
     let t = tokens();
+    let (initial, min) = window_sizes(&t.size);
     let options = super::window_options(
         "Agent Interface",
-        size(px(t.size.window_width), px(t.size.window_height)),
-        size(px(t.size.window_min_width), px(t.size.window_min_height)),
+        initial,
+        min,
         t.size.window_controls_y,
         cx,
     );
@@ -67,7 +80,7 @@ pub fn show(
         // The first window on a new computer: its spinner, too, holds still
         // where each frame is costly.
         super::onboarding::note_renderer(window, cx);
-        cx.new(|cx| {
+        let terms = cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             let (earlier, recovery_problem) = match earlier {
@@ -96,8 +109,11 @@ pub fn show(
                 focus,
                 saving: false,
                 problem: None,
+                twinkle: None,
             }
-        })
+        });
+        terms.update(cx, |view, cx| view.start_twinkling(window, cx));
+        terms
     })
     .map(|_| ())
     .map_err(|error| {
@@ -145,6 +161,8 @@ struct Terms {
     saving: bool,
     /// Why the last save failed.
     problem: Option<String>,
+    /// When the current twinkle began, once the opening has settled.
+    twinkle: Option<Instant>,
 }
 
 impl Terms {
@@ -250,11 +268,53 @@ impl Terms {
             .as_ref()
             .is_some_and(|clock| clock.ms() < tokens().motion.scene_ms)
     }
+    fn opening_scene(&self) -> Option<scene::Scene> {
+        self.clock
+            .as_ref()
+            .filter(|_| self.playing())
+            .map(|clock| scene::Scene::at(clock.ms()))
+    }
+    fn twinkle_start(&self) -> Option<Instant> {
+        self.twinkle
+            .filter(|start| start.elapsed().as_secs_f32() * 1000.0 < scene::TWINKLE_MS)
+    }
     fn skip(&self, cx: &mut Context<Self>) {
         if let Some(clock) = &self.clock {
             clock.set(scene::skipped(clock.ms()));
             cx.notify();
         }
+    }
+    fn start_twinkling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clock.is_none() {
+            return;
+        }
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let alive = view.update_in(cx, |view, window, cx| {
+                    if window.is_visible() {
+                        view.twinkle(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    fn twinkle(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.playing() {
+            return;
+        }
+        if self.clock.is_none() {
+            return;
+        }
+        self.twinkle = Some(Instant::now());
+        cx.notify();
     }
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
@@ -439,18 +499,15 @@ impl Terms {
         } else {
             card.child(ui::setup_actions().justify_end().child(quit))
         };
-        let scene = self
-            .clock
-            .as_ref()
-            .filter(|_| self.playing())
-            .map(|clock| scene::Scene::at(clock.ms()));
+        let opening = self.opening_scene();
+        let twinkle = self.twinkle_start();
         let stage = onboarding::opening_content(
             "terms",
             height,
-            scene,
+            opening.or(twinkle.map(settled_twinkle_scene)),
             Some((title.into(), line.into(), card.into_any_element())),
             false,
-            false,
+            true,
         );
         let content = div()
             .relative()
@@ -470,7 +527,7 @@ impl Terms {
             .text_color(c.text)
             .font_family(t.font.ui.clone())
             .child(stage)
-            .when_some(scene, |root, s| {
+            .when_some(opening, |root, s| {
                 // The press that skips the scene must never activate a control beneath it.
                 root.child(scene::ticker(self.clock.clone().unwrap()))
                     .child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -482,25 +539,51 @@ impl Terms {
                             .on_click(cx.listener(|view, _, _, cx| view.skip(cx))),
                     )
             })
-            .when(
-                self.clock.is_some() && scene.is_none() && !self.saving,
-                |root| {
-                    root.child(
-                        onboarding::corner(true)
-                            .id("replay-opening")
-                            .cursor_pointer()
-                            .child(ui::icon("refresh-cw", t.size.icon, c.muted))
-                            .child("Replay the opening")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.clock = Some(scene::Clock::default());
-                                cx.notify();
-                            })),
-                    )
-                },
-            );
-        super::window_controls::frame(content, "Agent Interface", window, cx, true)
+            .when_some(twinkle, |root, _| root.child(twinkle_ticker()))
+            .child(close_control());
+        super::window_controls::frame(content, "Agent Interface", window, cx, false)
             .bg(ui::window_fill())
     }
+}
+
+/// The settled mark's face during a twinkle, with every other part at rest.
+fn settled_twinkle_scene(start: Instant) -> scene::Scene {
+    scene::Scene {
+        tile: 1.0,
+        face: scene::Face::twinkle(start.elapsed().as_secs_f32() * 1000.0),
+        name: 0.0,
+        line: 0.0,
+        controls: 0.0,
+        settle: 1.0,
+        into: 1.0,
+        form: 1.0,
+    }
+}
+
+/// Drives frames while the settled mark's face twinkles. It always asks for
+/// the next frame so a slow paint never leaves a mid-twinkle face on screen;
+/// the ticker leaves the tree once the twinkle ends, which stops the loop.
+fn twinkle_ticker() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |_, (), window, _| window.request_animation_frame(),
+    )
+    .absolute()
+    .size_0()
+}
+
+fn close_control() -> impl IntoElement {
+    let t = tokens();
+    div()
+        .absolute()
+        .top(px(t.space.s8))
+        .right(px(t.space.s8))
+        .child(
+            ui::icon_button("terms-close", "x")
+                .role(gpui::accesskit::Role::Button)
+                .aria_label("Close Agent Interface")
+                .on_click(|_, _, cx| cx.quit()),
+        )
 }
 
 #[cfg(test)]
@@ -524,4 +607,38 @@ pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::Visual
         .unwrap();
     clock.set(tokens().motion.scene_ms);
     cx.refresh().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settled_twinkle_scene_never_resizes_or_moves_the_mark() {
+        let rest = scene::Scene::at(tokens().motion.scene_ms);
+        let twinkle = settled_twinkle_scene(Instant::now());
+        assert_eq!(twinkle.tile, rest.tile);
+        assert_eq!(twinkle.name, rest.name);
+        assert_eq!(twinkle.line, rest.line);
+        assert_eq!(twinkle.controls, rest.controls);
+        assert_eq!(twinkle.settle, rest.settle);
+        assert_eq!(twinkle.into, rest.into);
+        assert_eq!(twinkle.form, rest.form);
+        assert_eq!(twinkle.mark_size(), tokens().size.setup_mark);
+        assert_eq!(twinkle.top(80.0, 24.0), 24.0);
+    }
+
+    #[test]
+    fn terms_window_opens_compact_for_single_card() {
+        let t = tokens();
+        let (initial, min) = window_sizes(&t.size);
+        assert_eq!(
+            initial,
+            size(px(t.size.setup_window_width), px(t.size.setup_stage))
+        );
+        assert_eq!(
+            min,
+            size(px(t.size.setup_window_width), px(t.size.window_min_height))
+        );
+    }
 }

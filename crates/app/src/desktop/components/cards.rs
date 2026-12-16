@@ -799,6 +799,23 @@ pub fn setup_top(height: f32) -> f32 {
     ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12)
 }
 
+fn setup_card_surface(fit_window: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(t.radius.card))
+        .bg(c.surface)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .when(fit_window, |el| {
+            el.min_h(px(t.size.window_min_height - t.size.hairline * 2.0))
+        })
+        .when(!fit_window, |el| el.shadow(super::popover_shadow()))
+}
+
 /// A first-run screen: the app's mark, a title and a line, centred in one
 /// column that starts `top` from the stage's top, and the screen's body under
 /// them. Every first-run and New profile screen is this shape, so the mark,
@@ -814,16 +831,7 @@ pub fn setup_stage(
 ) -> Stateful<Div> {
     let t = tokens();
     let c = colors();
-    let card = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(px(t.radius.card))
-        .bg(c.surface)
-        .border(px(t.size.hairline))
-        .border_color(c.line)
-        .when(!fit_window, |el| el.shadow(super::popover_shadow()))
+    let card = setup_card_surface(fit_window)
         .child(
             div()
                 .w_full()
