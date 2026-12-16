@@ -349,6 +349,90 @@ fn escaping_the_label_or_code_field_returns_focus_to_usage(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn a_lapsed_code_field_releases_only_its_own_focus(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    let mut waiting = sign_in("s7", "waiting", "paste_into_app", None);
+    for elsewhere in [true, false] {
+        harness.update(|_, window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+                dialog.type_code(window, cx);
+            })
+        });
+        harness.draw();
+        harness.events.borrow_mut().clear();
+        let other = harness.update(|_, window, cx| {
+            let other = cx.focus_handle();
+            if elsewhere {
+                window.focus(&other, cx);
+            }
+            dialog.update(cx, |dialog, cx| {
+                if elsewhere {
+                    let expired = sign_in("s7", "expired", "none", None);
+                    dialog.take(serde_json::from_value(expired).unwrap(), cx);
+                } else {
+                    // Force a redraw after the deadline without advancing the poll.
+                    waiting["expires_at"] = "2000-01-01T00:00:00Z".into();
+                    dialog.stage =
+                        super::Stage::Running(serde_json::from_value(waiting.clone()).unwrap());
+                    cx.notify();
+                }
+            });
+            other
+        });
+        harness.draw();
+        assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none()));
+        assert_eq!(
+            harness.update(|_, window, _| other.is_focused(window)),
+            elsewhere
+        );
+        let returned = harness
+            .events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, super::super::super::ViewEvent::Focus));
+        assert_ne!(returned, elsewhere);
+    }
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let mut waiting = sign_in("s8", "waiting", "paste_into_app", None);
+            waiting["expires_at"] = "2000-01-01T00:00:00Z".into();
+            dialog.finished = true;
+            dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+        })
+    });
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let mut selection = dialog.selection.borrow_mut();
+            selection.select_all();
+            selection.copy(cx);
+        })
+    });
+    let text = harness
+        .visual
+        .read_from_clipboard()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(
+        text.contains("Signing in") && !text.contains("expired"),
+        "{text}"
+    );
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_hidden_challenge_recovers_after_uncertain_send_and_cancel(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
     let mut waiting = sign_in(

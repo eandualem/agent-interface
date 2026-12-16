@@ -652,7 +652,7 @@ impl Pane {
         let dialog = cx.new(|cx| {
             sign_in::Dialog::add(connection, machine, visible, snapshot, runtime, window, cx)
         });
-        self.open_sign_in(dialog, cx);
+        self.open_sign_in(dialog, window, cx);
     }
 
     /// Sign in to `account` again.
@@ -675,10 +675,15 @@ impl Pane {
         let visible = self.visible.clone();
         let dialog =
             cx.new(|cx| sign_in::Dialog::renew(connection, machine, visible, account, window, cx));
-        self.open_sign_in(dialog, cx);
+        self.open_sign_in(dialog, window, cx);
     }
 
-    fn open_sign_in(&mut self, dialog: gpui::Entity<sign_in::Dialog>, cx: &mut Context<Self>) {
+    fn open_sign_in(
+        &mut self,
+        dialog: gpui::Entity<sign_in::Dialog>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         self.removing = None;
         let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
@@ -689,9 +694,16 @@ impl Pane {
             }
             cx.notify();
         });
-        let keys = cx.subscribe(&dialog, |_, _, _: &super::KeysBack, cx| {
-            cx.emit(super::KeysBack)
-        });
+        let keys = cx.subscribe_in(
+            &dialog,
+            window,
+            |_, _, field: &sign_in::FieldClosed, window, cx| {
+                // Core can finish while the owner is typing somewhere else.
+                if field.0.is_focused(window) {
+                    cx.emit(super::KeysBack);
+                }
+            },
+        );
         self.sign_in = Some((dialog, [ended, keys]));
         cx.notify();
     }

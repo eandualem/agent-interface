@@ -46,8 +46,10 @@ pub(super) enum Ended {
     Closed,
 }
 
+pub(super) struct FieldClosed(pub gpui::FocusHandle);
+
 impl EventEmitter<Ended> for Dialog {}
-impl EventEmitter<super::super::KeysBack> for Dialog {}
+impl EventEmitter<FieldClosed> for Dialog {}
 
 /// A CLI the dialog offers, as the snapshot shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -366,7 +368,7 @@ impl Dialog {
         self.unsure = false;
         if self.stage == Stage::Choose {
             // The name field goes, but would keep the keys out of sight.
-            cx.emit(super::super::KeysBack);
+            cx.emit(FieldClosed(self.label.read(cx).focus.clone()));
         }
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
@@ -402,21 +404,23 @@ impl Dialog {
 
     /// Show the sign-in as Core holds it now.
     fn take(&mut self, action: SignIn, cx: &mut Context<Self>) {
-        if action.state != SignInState::Waiting || action.next_action != NextAction::PasteIntoApp {
-            self.picked = None;
-            self.stop_typing(cx);
-        }
-        if action.state == SignInState::SignedIn {
-            cx.emit(Ended::SignedIn(action.account_id.clone()));
-        } else if action.state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
-            cx.emit(Ended::Closed);
-        }
+        let state = action.state;
+        let account = action.account_id.clone();
         let ended = action.state.ended();
         if self.unanswered || (ended && self.unconfirmed) {
             self.note = None;
         }
         self.unanswered = false;
         self.stage = Stage::Running(action);
+        if !self.wants_code() {
+            self.picked = None;
+            self.stop_typing(cx);
+        }
+        if state == SignInState::SignedIn {
+            cx.emit(Ended::SignedIn(account));
+        } else if state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
+            cx.emit(Ended::Closed);
+        }
         if ended {
             self._poll = None;
         } else {
@@ -518,10 +522,7 @@ impl Dialog {
     /// One beat while the sign-in is under way: look for a code on the
     /// clipboard, and read the sign-in again. Returns whether to go on.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.typing.is_some() && self.lapsed() {
-            self.stop_typing(cx);
-            cx.notify();
-        }
+        self.clear_inactive_field(cx);
         let Some(action) = self.poll_action() else {
             self._poll = None;
             return false;
@@ -659,14 +660,28 @@ impl Dialog {
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
-        if self.typing.take().is_some() && self.visible.get() {
-            cx.emit(super::super::KeysBack);
+        if let Some((field, _)) = self.typing.take()
+            && self.visible.get()
+        {
+            cx.emit(FieldClosed(field.read(cx).focus.clone()));
+        }
+    }
+
+    fn clear_inactive_field(&mut self, cx: &mut Context<Self>) {
+        if self.typing.is_some() && !self.wants_code() {
+            self.stop_typing(cx);
+            cx.notify();
         }
     }
 
     /// Send the code the owner confirmed.
     fn send_code(&mut self, code: String, cx: &mut Context<Self>) {
-        if self.busy || code.is_empty() || !self.wants_code() {
+        if !self.wants_code() {
+            self.stop_typing(cx);
+            cx.notify();
+            return;
+        }
+        if self.busy || code.is_empty() {
             return;
         }
         let Some(action) = self.action().cloned() else {
@@ -734,7 +749,7 @@ impl Dialog {
         let Some(id) = under_way else {
             if !(self.busy && self.stage == Stage::Starting) {
                 if self.stage == Stage::Choose {
-                    cx.emit(super::super::KeysBack);
+                    cx.emit(FieldClosed(self.label.read(cx).focus.clone()));
                 }
                 self.stop_typing(cx);
                 cx.emit(Ended::Closed);
@@ -884,6 +899,8 @@ fn suggestion(choices: &[Choice], runtime: &str) -> String {
 
 impl Render for Dialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A redraw can cross the deadline before the next poll.
+        self.clear_inactive_field(cx);
         selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
     }
 }
@@ -1090,7 +1107,7 @@ impl Dialog {
         let over;
         // Being cancelled, its challenge is not offered either, though
         // until Core confirms it, it is not said to be cancelled.
-        let expired = self.lapsed();
+        let expired = !self.finished && self.lapsed();
         let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended() && !expired;
         let action = if (self.gone || expired || self.finished || self.unanswered || cancelling)
             && !action.state.ended()
@@ -1112,7 +1129,7 @@ impl Dialog {
         } else {
             action
         };
-        let ended = action.state.ended() || self.gone;
+        let ended = action.state.ended() || self.gone || self.finished;
         let status_color = match action.state {
             SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
             SignInState::Failed | SignInState::Expired => c.attention_text,
