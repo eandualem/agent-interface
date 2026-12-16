@@ -20,7 +20,7 @@ use agent_interface_roster::{
         runtime_catalog::{Authentication, Catalog, Runtime},
         setup::{
             Agent, Brief, Prepared,
-            start::{Start, Tools, place, repository},
+            start::{OwnedAgent, Start, Tools, place, repository},
         },
     },
 };
@@ -34,7 +34,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod fallback;
 mod render;
+mod sandbox;
 
 pub(super) enum Event {
     Back,
@@ -140,8 +142,14 @@ pub(super) struct Form {
     fallback_running: bool,
     /// Why the unsandboxed fallback did not start.
     fallback_error: Option<String>,
+    /// The durable registration an earlier fallback attempt created, resumed on retry.
+    fallback_owned: Option<OwnedAgent>,
+    /// The request ID of the first fallback attempt, reused after an unknown outcome.
+    fallback_request_id: Option<String>,
     /// Counts fallback starts so a late answer after leaving is ignored.
     fallback_ticket: Ticket,
+    /// The captured Core executable quoted for a repair command.
+    core_command: String,
     /// The sandbox warning's inline repair help is open.
     sandbox_help: bool,
     /// The inline sandbox command just copied, for Copy/Copied feedback.
@@ -167,31 +175,9 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| NameField::filter(window, cx));
-        let brief = cx.new(|cx| NameField::feedback(window, cx));
-        let repository = cx.new(|cx| NameField::bare("", window, cx));
-        let place = cx.new(|cx| NameField::bare("", window, cx));
-        let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
-            if let NameEvent::Changed(_) = event {
-                form.changed_choices();
-                let typed = form.place.read(cx).value().to_owned();
-                form.name_from(place_name(&typed), named_from(&typed), cx);
-                cx.notify()
-            }
-        });
-        let fields = [&name, &brief, &repository]
-            .into_iter()
-            .map(|field| {
-                // Only an edit changes the request; a click or caret move doesn't.
-                cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
-                    if let NameEvent::Changed(_) = event {
-                        form.changed_choices();
-                        cx.notify()
-                    }
-                })
-            })
-            .chain([typed])
-            .collect();
+        let (name, brief, repository, place) = Self::name_fields(window, cx);
+        let fields = Self::field_subscriptions([&name, &brief, &repository, &place], cx);
+        let core_command = core_command(client.executable());
         let mut form = Self {
             client,
             library,
@@ -231,7 +217,10 @@ impl Form {
             unsandboxed: false,
             fallback_running: false,
             fallback_error: None,
+            fallback_owned: None,
+            fallback_request_id: None,
             fallback_ticket: Ticket::default(),
+            core_command,
             sandbox_help: false,
             copied_sandbox: None,
             refreshed: None,
@@ -243,12 +232,61 @@ impl Form {
         form.read_machines(cx);
         form
     }
+    /// The form's text fields, empty.
+    fn name_fields(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<NameField>,
+        Entity<NameField>,
+        Entity<NameField>,
+        Entity<NameField>,
+    ) {
+        (
+            cx.new(|cx| NameField::filter(window, cx)),
+            cx.new(|cx| NameField::feedback(window, cx)),
+            cx.new(|cx| NameField::bare("", window, cx)),
+            cx.new(|cx| NameField::bare("", window, cx)),
+        )
+    }
+
+    /// React to edits in the form's fields, so stale choices are cleared.
+    fn field_subscriptions(
+        fields: [&Entity<NameField>; 4],
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let [name, brief, repository, place] = fields;
+        let typed = cx.subscribe(place, |form: &mut Self, _, event: &NameEvent, cx| {
+            if let NameEvent::Changed(_) = event {
+                form.changed_choices();
+                let typed = form.place.read(cx).value().to_owned();
+                form.name_from(place_name(&typed), named_from(&typed), cx);
+                cx.notify()
+            }
+        });
+        [name, brief, repository]
+            .into_iter()
+            .map(|field| {
+                // Only an edit changes the request; a click or caret move doesn't.
+                cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
+                    if let NameEvent::Changed(_) = event {
+                        form.changed_choices();
+                        cx.notify()
+                    }
+                })
+            })
+            .chain([typed])
+            .collect()
+    }
+
     /// A choice the start read changed: the next start sends new choices, and
     /// any unsandboxed consent or fallback error belonged to the old ones.
     fn changed_choices(&mut self) {
         self.changed = true;
         self.unsandboxed = false;
         self.fallback_error = None;
+        self.fallback_owned = None;
+        self.fallback_request_id = None;
         self.sandbox_help = false;
         self.copied_sandbox = None;
     }
@@ -263,20 +301,6 @@ impl Form {
         cx.notify();
     }
 
-    /// Copy one inline sandbox command and remember it for Copy/Copied feedback.
-    fn copy_sandbox_command(
-        &mut self,
-        id: &'static str,
-        command: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.finished {
-            return;
-        }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()));
-        self.copied_sandbox = Some(id);
-        cx.notify();
-    }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
     /// was before machines could be chosen.
@@ -773,82 +797,6 @@ impl Form {
         cx.notify();
     }
 
-    /// Start the guide unsandboxed after the machine refused to sandbox its
-    /// tool. The refused setup request is closed, so this sends no new setup
-    /// request: it registers and starts the agent through the service's own
-    /// start and access routes.
-    fn start_unsandboxed(&mut self, cx: &mut Context<Self>) {
-        if self.finished || self.fallback_running || !self.unsandboxed {
-            return;
-        }
-        let Some((start, create)) = self.served_start(cx) else {
-            return;
-        };
-        let request_id = uuid::Uuid::now_v7().simple().to_string();
-        let orchestrator = self.orchestrator;
-        let profile = self.profile.clone();
-        let connection = self.connection.clone();
-        let ticket = self.fallback_ticket.begin();
-        self.fallback_running = true;
-        self.fallback_error = None;
-        let work = cx.background_executor().spawn(async move {
-            let connection = match connection {
-                Some(connection) => connection,
-                None => profile.connect().map_err(AddError::from)?,
-            };
-            if let Some(folder) = &create
-                && std::fs::create_dir_all(folder).is_err()
-            {
-                return Err(AddError::Refused(
-                    "The agent's folder could not be made. Choose another folder.".into(),
-                ));
-            }
-            connection.start_first_agent_unsandboxed(&start, &request_id, orchestrator)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |form, cx| {
-                if form.finished || !form.fallback_ticket.accepts(&ticket) {
-                    return;
-                }
-                form.fallback_running = false;
-                match result {
-                    Ok(started) => {
-                        form.fallback_error = None;
-                        form.finish(
-                            Event::Opened(Open::Agent {
-                                profile_id: form.profile.item().profile_id.clone(),
-                                name: started.name,
-                            }),
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        form.fallback_error = Some(fallback_failure(error));
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Forget the refused start and retry it with the sandbox after the
-    /// sandbox is fixed.
-    fn retry_sandboxed(&mut self, cx: &mut Context<Self>) {
-        if self.finished || self.busy(cx) {
-            return;
-        }
-        self.start = None;
-        self.refreshed = None;
-        self.unsandboxed = false;
-        self.fallback_error = None;
-        self.sandbox_help = false;
-        self.copied_sandbox = None;
-        self.start_guide(cx);
-    }
-
     /// Where the agent works, and whether setup makes that folder: the one
     /// chosen, or for a guide, a folder of its own under ~/Agents.
     fn folder(&self, cx: &gpui::App) -> Option<(PathBuf, bool)> {
@@ -974,14 +922,17 @@ impl Form {
 
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
+        let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
         if self.sandbox_refused(cx) {
-            return self.unsandboxed && !self.fallback_running && self.served_start(cx).is_some();
+            return !held
+                && self.unsandboxed
+                && !self.fallback_running
+                && self.served_start(cx).is_some();
         }
         let saved_open = self
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -1101,23 +1052,32 @@ fn wsl_environment() -> bool {
         && std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
 }
 
-/// Why the unsandboxed fallback could not start, in words for the person.
-fn fallback_failure(error: AddError) -> String {
-    match error {
-        AddError::Refused(reason) => reason,
-        AddError::NeedsPro(feature) => feature.needs_pro().into(),
-        AddError::Connection(ProfileError::Refused(status)) => {
-            format!("The profile refused the start ({status}).")
-        }
-        AddError::Connection(ProfileError::BindingRequired | ProfileError::BindingMismatch) => {
-            "This profile's service changed. Go back and open the profile again.".into()
-        }
-        AddError::Connection(ProfileError::Invalid) => {
-            "The profile could not accept the start request.".into()
-        }
-        AddError::Connection(_) => "The profile could not be reached. Try again.".into(),
-    }
+/// Quote the captured Core executable for a POSIX shell command. Prefer the
+/// readable `"$HOME/..."` form when the executable lies under `$HOME`; else
+/// single-quote the absolute path.
+fn core_command(executable: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    core_command_for(executable, home.as_deref())
 }
+
+fn core_command_for(executable: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    if let Some(suffix) = home.and_then(|home| executable.strip_prefix(home).ok()) {
+        let suffix = suffix.to_string_lossy();
+        if suffix.is_empty() {
+            return "\"$HOME\"".to_owned();
+        }
+        let escaped = suffix
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        return format!("\"$HOME/{escaped}\"");
+    }
+    format!("'{}'", executable.to_string_lossy().replace('\'', "'\\''"))
+}
+
 fn load_choices(
     client: Client,
     directory: PathBuf,

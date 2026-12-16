@@ -182,7 +182,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     None => cx.defer(|cx| {
                         let source =
                             crate::sessions::source_socket(None).map_err(|e| e.to_string());
-                        let _ = open_browser(None, source, cx);
+                        let _ = open_browser(None, source, false, cx);
                     }),
                 }
             });
@@ -212,7 +212,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 let first = directory.is_none() && onboarding::first_run(&preferences);
                 let core_upgrade =
                     directory.is_none() && onboarding::needs_core_setup(&preferences);
-                let result = open_browser(directory, source, cx);
+                let result = open_browser(directory, source, first, cx);
                 if result.is_ok()
                     && let Some(handle) = browser_window(cx)
                 {
@@ -357,7 +357,7 @@ pub(super) fn new_profile(cx: &mut App) {
         cx.update(|cx| {
             if browser_window(cx).is_none() {
                 let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
-                if let Err(error) = open_browser(None, source, cx) {
+                if let Err(error) = open_browser(None, source, false, cx) {
                     tracing::error!(event = "new_profile_window_failed", %error, "Cannot open a window");
                     return;
                 }
@@ -387,11 +387,13 @@ pub(super) fn new_profile(cx: &mut App) {
 pub(super) fn open_browser(
     directory: Option<PathBuf>,
     source: Result<PathBuf, String>,
+    onboarding: bool,
     cx: &mut App,
 ) -> Result<(), String> {
     open_browser_with_status(
         directory,
         source,
+        onboarding,
         workspace_profiles::Registry::default(),
         None,
         cx,
@@ -635,16 +637,15 @@ fn initial_window_state(
 pub(super) fn open_browser_with_status(
     directory: Option<PathBuf>,
     source: Result<PathBuf, String>,
+    onboarding: bool,
     workspace_profiles: workspace_profiles::Registry,
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     cx: &mut App,
 ) -> Result<(), String> {
     let t = design::tokens();
-    let onboarding_start =
-        directory.is_none() && onboarding::first_run(&settings::Settings::current());
-    let min = window_min_size(onboarding_start, &t.size);
+    let min = window_min_size(onboarding, &t.size);
     let (initial, maximize) = initial_window_state(
-        onboarding_start,
+        onboarding,
         settings::window_size(),
         settings::window_maximized(),
         zoom::interface(),
@@ -743,6 +744,8 @@ mod tests {
 
     #[test]
     fn onboarding_window_starts_compact_and_normal_windows_keep_saved_geometry() {
+        // Normal and secondary windows pass onboarding false and keep saved or
+        // default workspace geometry even while first-run onboarding is pending.
         let t = design::tokens();
         let compact = size(px(t.size.setup_window_width), px(t.size.setup_stage));
 

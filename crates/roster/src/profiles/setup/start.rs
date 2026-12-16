@@ -1,15 +1,12 @@
 //! A profile's first agent under the Rust service: `POST /api/agents/start`
 //! on the profile's socket, the request `agent-interface start` sends.
 
-use crate::{
-    lifecycle::Outcome,
-    profiles::{
-        AddError, Connection, Error,
-        access::{Failure, Mode, Role},
-        added,
-        runtime_catalog::Catalog,
-        successful, valid_id,
-    },
+use crate::profiles::{
+    AddError, Connection, Error,
+    access::{Failure, Mode, Role},
+    added,
+    runtime_catalog::Catalog,
+    successful, valid_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -224,18 +221,164 @@ pub struct Started {
     pub evidence: Vec<String>,
 }
 
+/// The durable registration of `name` as `GET /api/agents` reports it.
+enum Registration {
+    /// No configured agent of that name is registered.
+    Missing,
+    /// Registered with this valid durable registration ID.
+    Owned(String),
+    /// Registered, but without a valid durable registration ID.
+    Unverified,
+}
+
+/// An agent this request registered during an unsandboxed fallback. It stays
+/// with the caller across a partial failure so a retry resumes the same agent
+/// instead of refusing it as an existing one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedAgent {
+    /// The agent name registered by the earlier attempt.
+    pub name: String,
+    /// Its durable registration ID in the profile.
+    pub registration_id: String,
+}
+
+/// One unsandboxed fallback start request: what to start, its request ID, and
+/// whether the agent becomes the orchestrator.
+#[derive(Clone, Copy, Debug)]
+pub struct UnsandboxedStart<'a> {
+    /// The setup start request, sent once with wait so a sandboxed start is
+    /// confirmed and a refusal can register the agent.
+    pub start: &'a Start,
+    /// 32 lowercase hexadecimal digits, reused across retries.
+    pub request_id: &'a str,
+    /// Place the agent as the profile's orchestrator when its start succeeds.
+    pub orchestrator: bool,
+}
+
+/// Whether `request_id` is 32 lowercase hexadecimal digits.
+fn valid_request_id(request_id: &[u8]) -> Result<(), Error> {
+    let spelled = request_id.len() == 32
+        && request_id
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if spelled { Ok(()) } else { Err(Error::Invalid) }
+}
+
+/// The service's answer to a wait-true registered-agent start.
+#[derive(Deserialize)]
+struct StartReply {
+    ok: bool,
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    already_existed: bool,
+    #[serde(default)]
+    ready: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    evidence: Vec<String>,
+}
+
+impl StartReply {
+    /// Whether the report names the agent `start` asks for and no other.
+    fn matches(&self, start: &Start) -> bool {
+        let name = start.name();
+        (self.session.is_some() || self.name.is_some())
+            && self
+                .session
+                .as_deref()
+                .is_none_or(|session| session == name)
+            && self.name.as_deref().is_none_or(|reported| reported == name)
+    }
+
+    /// Why Core refused to start, in words for the person.
+    fn refusal_reason(&self) -> String {
+        crate::lifecycle::start_reason(self.reason.as_deref()).unwrap_or_else(|| {
+            "The agent could not start. Check its saved configuration in Agent Interface Core."
+                .to_owned()
+        })
+    }
+
+    /// The readiness state this report names.
+    fn readiness(&self) -> Readiness {
+        match self.ready.as_deref() {
+            Some("ready") => Readiness::Ready,
+            Some("waiting_for_human") => Readiness::WaitingForHuman,
+            Some("timeout") => Readiness::Timeout,
+            Some("exited") => Readiness::Exited,
+            Some("not_waited") => Readiness::NotWaited,
+            Some("inbox_only") => Readiness::InboxOnly,
+            _ => Readiness::Unknown,
+        }
+    }
+
+    /// Why the CLI exited before reaching a prompt.
+    fn exited_refusal(&self) -> String {
+        let detail = crate::lifecycle::start_reason(self.reason.as_deref())
+            .or_else(|| self.evidence_detail());
+        match detail {
+            Some(detail) => format!("The agent exited before reaching a prompt: {detail}"),
+            None => "The agent exited before reaching a prompt.".to_owned(),
+        }
+    }
+
+    fn evidence_detail(&self) -> Option<String> {
+        let lines: Vec<String> = self
+            .evidence
+            .iter()
+            .map(|line| super::one_line(line))
+            .filter(|line| !line.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("; "))
+    }
+
+    /// A started report with the confirmed readiness.
+    fn started(self, ready: Readiness) -> Started {
+        Started {
+            ok: true,
+            name: self.name.or(self.session).unwrap_or_default(),
+            ready,
+            reason: None,
+            evidence: self.evidence,
+        }
+    }
+}
+
 impl Connection {
+    /// The durable registration of `name`, read from `GET /api/agents`.
+    fn agent_registration(&self, name: &str) -> Result<Registration, Error> {
+        let response = self.response("/api/agents", None, crate::RESPONSE_LIMIT)?;
+        successful(&response)?;
+        let mut snapshot = crate::Snapshot::default();
+        snapshot.update(&response.body);
+        if snapshot.error.is_some() {
+            return Err(Error::Invalid);
+        }
+        if !snapshot.states.contains_key(name) {
+            return Ok(Registration::Missing);
+        }
+        match snapshot
+            .details
+            .get(name)
+            .and_then(|details| details.registration_id.as_deref())
+        {
+            Some(registration)
+                if crate::profiles::runtime_context::valid_registration(registration) =>
+            {
+                Ok(Registration::Owned(registration.to_owned()))
+            }
+            _ => Ok(Registration::Unverified),
+        }
+    }
+
     /// Start `start` under `request_id`, 32 lowercase hexadecimal digits: a
     /// repeat with the same ID after a lost reply gets the first result. A
     /// refusal keeps the service's message. Runs on an I/O worker.
     pub fn start_first_agent(&self, start: &Start, request_id: &str) -> Result<Started, AddError> {
-        let spelled = request_id.len() == 32
-            && request_id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !spelled {
-            return Err(Error::Invalid.into());
-        }
+        valid_request_id(request_id.as_bytes())?;
         let body = serde_json::to_vec(start).map_err(|_| Error::Invalid)?;
         let response = self.write_within(
             "POST",
@@ -261,47 +404,122 @@ impl Connection {
         Ok(started)
     }
 
-    /// Start `start` when the machine refused to sandbox it: let the setup
+    /// Start `request` when the machine refused to sandbox it: let the setup
     /// start register the agent, verify it is registered, switch it to the
-    /// unsandboxed mode (and place it as the orchestrator when `orchestrator`),
-    /// then start the registered agent.
+    /// unsandboxed mode (and place it as the orchestrator when asked), then
+    /// start the registered agent and wait for Core to confirm it runs.
     ///
-    /// A start that already ran sandboxed is returned as it is. A refusal of
-    /// the first start is tolerated only when the agent is registered
-    /// afterwards; otherwise the refusal reason is returned and no access
-    /// change is sent. An unsandboxed agent has no OS sandbox and runs as the
-    /// user under its CLI's own permission prompts.
+    /// `owned` carries the durable registration of an agent this fallback
+    /// registered on an earlier attempt. While it is `Some`, a retry verifies
+    /// that registration instead of refusing the agent as already existing,
+    /// and resumes at the mode and start phases. A successful start clears it.
+    ///
+    /// A start that already ran sandboxed is returned as it is, placed as the
+    /// orchestrator when asked, with its sandboxed mode kept. A refusal of the
+    /// first start is tolerated only when the agent is registered afterwards;
+    /// otherwise the refusal reason is returned and no access change is sent.
+    /// An unsandboxed agent has no OS sandbox and runs as the user under its
+    /// CLI's own permission prompts.
     pub fn start_first_agent_unsandboxed(
         &self,
-        start: &Start,
-        request_id: &str,
-        orchestrator: bool,
+        request: UnsandboxedStart<'_>,
+        owned: &mut Option<OwnedAgent>,
     ) -> Result<Started, AddError> {
-        let spelled = request_id.len() == 32
-            && request_id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !spelled {
-            return Err(Error::Invalid.into());
+        valid_request_id(request.request_id.as_bytes())?;
+        let name = request.start.name();
+        if owned.is_some() {
+            self.verify_owned(owned, &request)?;
+        } else {
+            self.guard_no_existing(request.start)?;
+            match self.first_start(&request)? {
+                FirstStart::Started(started) => {
+                    if request.orchestrator {
+                        self.place(name, Role::Orchestrator, None)
+                            .map_err(access_failure)?;
+                    }
+                    return Ok(started);
+                }
+                FirstStart::Refused(reason) => match self.agent_registration(name)? {
+                    Registration::Owned(registration_id) => {
+                        *owned = Some(OwnedAgent {
+                            name: name.into(),
+                            registration_id,
+                        });
+                    }
+                    Registration::Missing | Registration::Unverified => {
+                        return Err(AddError::Refused(reason));
+                    }
+                },
+            }
         }
-        let body = serde_json::to_vec(start).map_err(|_| Error::Invalid)?;
-        let name = start.name();
-        // An agent that already exists is not this request's to retarget into
-        // the unsandboxed mode: only a start this request registers is ours.
-        if self
-            .agent_names()?
-            .iter()
-            .any(|registered| registered == name)
-        {
+        self.activate_unsandboxed(&request, owned)
+    }
+
+    /// Check an owned registration is still the agent this fallback registered.
+    fn verify_owned(
+        &self,
+        owned: &mut Option<OwnedAgent>,
+        request: &UnsandboxedStart<'_>,
+    ) -> Result<(), AddError> {
+        let name = request.start.name();
+        let Some(agent) = owned.as_ref() else {
+            return Ok(());
+        };
+        if agent.name != name {
             return Err(AddError::Refused(format!(
-                "An agent named {name} already exists in this profile."
+                "An earlier attempt registered the agent {}. Start or remove {} before starting {name}.",
+                agent.name, agent.name
             )));
         }
+        let expected = agent.registration_id.clone();
+        match self.agent_registration(name)? {
+            Registration::Owned(registration_id) if registration_id == expected => Ok(()),
+            Registration::Owned(_) => {
+                *owned = None;
+                Err(AddError::Refused(
+                    "The agent registered by the earlier attempt has a different registration now. Start the agent again.".into(),
+                ))
+            }
+            Registration::Missing => {
+                *owned = None;
+                Err(AddError::Refused(
+                    "The agent registered by the earlier attempt is no longer there. Start the agent again.".into(),
+                ))
+            }
+            Registration::Unverified => {
+                *owned = None;
+                Err(AddError::Refused(
+                    "The agent registered by the earlier attempt could not be verified. Start the agent again.".into(),
+                ))
+            }
+        }
+    }
+
+    /// Refuse before starting if an agent already exists: only a start this
+    /// request registers is ours to retarget into the unsandboxed mode.
+    fn guard_no_existing(&self, start: &Start) -> Result<(), AddError> {
+        let name = start.name();
+        if let Registration::Missing = self.agent_registration(name)? {
+            return Ok(());
+        }
+        Err(AddError::Refused(format!(
+            "An agent named {name} already exists in this profile."
+        )))
+    }
+
+    /// Send the setup start once with `wait: true`, reading a sandboxed
+    /// success or a refusal reason.
+    fn first_start(&self, request: &UnsandboxedStart<'_>) -> Result<FirstStart, AddError> {
+        let mut body = serde_json::to_value(request.start).map_err(|_| Error::Invalid)?;
+        body.as_object_mut()
+            .ok_or(Error::Invalid)?
+            .insert("wait".into(), serde_json::Value::Bool(true));
+        let body = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
         let response = self.write_within(
             "POST",
             "/api/agents/start",
             Some(body),
-            Some(request_id),
+            Some(request.request_id),
             STARTING,
         )?;
         // The service sent the start on but doesn't know what came of it. As
@@ -309,62 +527,187 @@ impl Connection {
         if outcome_unknown(&response) {
             return Err(Error::Unavailable.into());
         }
-        let refusal = if (200..300).contains(&response.status) {
-            let started: Started =
-                serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-            if !crate::valid_agent(&started.name) {
-                return Err(Error::Invalid.into());
-            }
-            if started.ok {
-                return Ok(started);
-            }
-            crate::lifecycle::start_reason(started.reason.as_deref())
-        } else {
-            refused_start(&response).or_else(|| crate::lifecycle::service_reason(&response.body))
-        };
-        let reason =
-            refusal.unwrap_or_else(|| "Agent Interface Core refused the start.".to_owned());
-        if !self
-            .agent_names()?
-            .iter()
-            .any(|registered| registered == name)
-        {
-            return Err(AddError::Refused(reason));
+        if (200..300).contains(&response.status) {
+            return Self::first_start_reply(&response.body);
         }
-        let preflight = self
-            .mode_preflight(name, Mode::Unsandboxed)
-            .map_err(access_failure)?;
-        if !preflight.compatible {
-            let reasons: Vec<&str> = preflight
-                .reasons
-                .iter()
-                .map(String::as_str)
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            return Err(AddError::Refused(if reasons.is_empty() {
-                "This agent cannot run unsandboxed on this machine.".to_owned()
-            } else {
-                reasons.join(" ")
-            }));
+        let refusal = refused_start(&response)
+            .or_else(|| crate::lifecycle::service_reason(&response.body))
+            .unwrap_or_else(|| "Agent Interface Core refused the start.".to_owned());
+        Ok(FirstStart::Refused(refusal))
+    }
+
+    fn first_start_reply(body: &[u8]) -> Result<FirstStart, AddError> {
+        let started: Started = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
+        if !crate::valid_agent(&started.name) {
+            return Err(Error::Invalid.into());
         }
+        if started.ok {
+            return Ok(FirstStart::Started(started));
+        }
+        let reason = crate::lifecycle::start_reason(started.reason.as_deref())
+            .unwrap_or_else(|| "Agent Interface Core refused the start.".to_owned());
+        Ok(FirstStart::Refused(reason))
+    }
+
+    /// Switch the owned agent to unsandboxed, place it when asked, and start it.
+    fn activate_unsandboxed(
+        &self,
+        request: &UnsandboxedStart<'_>,
+        owned: &mut Option<OwnedAgent>,
+    ) -> Result<Started, AddError> {
+        let name = request.start.name();
+        self.require_preflight(request.start)?;
+        self.verify_before_mode(request, owned)?;
         self.set_mode(name, Mode::Unsandboxed)
             .map_err(access_failure)?;
-        if orchestrator {
+        if request.orchestrator {
             self.place(name, Role::Orchestrator, None)
                 .map_err(access_failure)?;
         }
-        match self.start_agent(name, false) {
-            Outcome::Accepted(_) | Outcome::AlreadyRunning => Ok(Started {
-                ok: true,
-                name: name.into(),
-                ready: Readiness::NotWaited,
-                reason: None,
-                evidence: Vec::new(),
-            }),
-            Outcome::Refused(reason) => Err(AddError::Refused(reason)),
-            Outcome::Unknown => Err(AddError::Connection(Error::Unavailable)),
+        let started = self.start_registered_agent(request.start)?;
+        *owned = None;
+        Ok(started)
+    }
+
+    /// Refuse an unsandboxed mode change the machine reports incompatible.
+    fn require_preflight(&self, start: &Start) -> Result<(), AddError> {
+        let preflight = self
+            .mode_preflight(start.name(), Mode::Unsandboxed)
+            .map_err(access_failure)?;
+        if preflight.compatible {
+            return Ok(());
+        }
+        let reasons: Vec<&str> = preflight
+            .reasons
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        Err(AddError::Refused(if reasons.is_empty() {
+            "This agent cannot run unsandboxed on this machine.".to_owned()
+        } else {
+            reasons.join(" ")
+        }))
+    }
+
+    /// Confirm the owned registration is unchanged before the mode change.
+    fn verify_before_mode(
+        &self,
+        request: &UnsandboxedStart<'_>,
+        owned: &mut Option<OwnedAgent>,
+    ) -> Result<(), AddError> {
+        let name = request.start.name();
+        let registration_id = owned
+            .as_ref()
+            .ok_or(Error::Invalid)?
+            .registration_id
+            .clone();
+        match self.agent_registration(name)? {
+            Registration::Owned(current) if current == registration_id => Ok(()),
+            Registration::Owned(_) => {
+                *owned = None;
+                Err(AddError::Refused(
+                    "The agent's registration changed before it could be switched to the unsandboxed mode. Try again.".into(),
+                ))
+            }
+            Registration::Missing | Registration::Unverified => {
+                *owned = None;
+                Err(AddError::Refused(
+                    "The agent's registration could not be verified before switching to the unsandboxed mode. Try again.".into(),
+                ))
+            }
         }
     }
+
+    /// Start the registered agent and wait for Core to confirm that its CLI is
+    /// ready, waiting for a person, or already running.
+    fn start_registered_agent(&self, start: &Start) -> Result<Started, AddError> {
+        if !crate::valid_agent(start.name()) {
+            return Err(Error::Invalid.into());
+        }
+        let response = self.post_registered_start(start)?;
+        if outcome_unknown(&response) {
+            return Err(AddError::Connection(Error::Unavailable));
+        }
+        if let Some(reason) = refused_start(&response) {
+            return Err(AddError::Refused(reason));
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(start_status_refusal(start, &response));
+        }
+        let reply: StartReply =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        self.confirm_start(start, reply)
+    }
+
+    /// Send the wait-true start to the registered agent.
+    fn post_registered_start(
+        &self,
+        start: &Start,
+    ) -> Result<crate::transport::local::Response, AddError> {
+        let body = serde_json::to_vec(&serde_json::json!({"resume": false, "wait": true}))
+            .map_err(|_| Error::Invalid)?;
+        let path = format!("/api/agents/{}/start", start.name());
+        match self.write_within("POST", &path, Some(body), None, STARTING) {
+            Ok(response) => Ok(response),
+            Err(Error::BindingRequired | Error::BindingMismatch) => Err(AddError::Refused(
+                "The original profile binding was refused. Reconnect to that profile.".into(),
+            )),
+            Err(error) => Err(AddError::Connection(error)),
+        }
+    }
+
+    /// Check the start report names the agent and confirm its readiness.
+    fn confirm_start(&self, start: &Start, reply: StartReply) -> Result<Started, AddError> {
+        if !reply.matches(start) {
+            return Err(Error::Invalid.into());
+        }
+        if !reply.ok {
+            return Err(AddError::Refused(reply.refusal_reason()));
+        }
+        if reply.already_existed {
+            return Ok(reply.started(Readiness::Ready));
+        }
+        let ready = reply.readiness();
+        self.confirm_readiness(ready, reply)
+    }
+
+    fn confirm_readiness(&self, ready: Readiness, reply: StartReply) -> Result<Started, AddError> {
+        match ready {
+            Readiness::Ready | Readiness::WaitingForHuman => Ok(reply.started(ready)),
+            Readiness::Timeout => Err(AddError::Refused(
+                "The agent started but its CLI did not reach a prompt in time. Check its status and try again.".into(),
+            )),
+            Readiness::Exited => Err(AddError::Refused(reply.exited_refusal())),
+            Readiness::NotWaited => Err(AddError::Refused(
+                "The agent start did not confirm that its CLI is running. Check its status and try again.".into(),
+            )),
+            Readiness::InboxOnly => Err(AddError::Refused(
+                crate::lifecycle::start_reason(reply.reason.as_deref())
+                    .unwrap_or_else(|| "This agent has no terminal to open.".to_owned()),
+            )),
+            Readiness::Unknown => Err(AddError::Refused(
+                "The agent start returned a state this app does not know. Check its status and try again.".into(),
+            )),
+        }
+    }
+}
+
+/// What a wait-true first start answered: started sandboxed or refused.
+enum FirstStart {
+    Started(Started),
+    Refused(String),
+}
+
+fn start_status_refusal(start: &Start, response: &crate::transport::local::Response) -> AddError {
+    let reason = crate::lifecycle::service_reason(&response.body).unwrap_or_else(|| {
+        format!(
+            "Agent Interface Core refused to start {} ({}).",
+            start.name(),
+            response.status
+        )
+    });
+    AddError::Refused(reason)
 }
 
 /// An access change refused during a start: Core's sentence stays, a stale
@@ -489,6 +832,14 @@ mod tests {
     use super::*;
     use crate::profiles::secrets::tests::served;
     use serde_json::json;
+
+    fn want<'a>(start: &'a Start, request_id: &'a str, orchestrator: bool) -> UnsandboxedStart<'a> {
+        UnsandboxedStart {
+            start,
+            request_id,
+            orchestrator,
+        }
+    }
 
     #[test]
     fn start_validation_place_and_repository_reject_unsafe_inputs() {
@@ -719,15 +1070,28 @@ mod tests {
         })
     }
 
-    #[test]
-    fn start_first_agent_unsandboxed_switches_mode_places_and_starts_registered_agent() {
-        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
-        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
-        let refusal = json!({"detail": {
+    const REQ_ID: &str = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+
+    fn sandbox_refusal() -> serde_json::Value {
+        json!({"detail": {
             "code": "start_refused",
             "message": "the agent's machine cannot sandbox codex: /proc/self/setgroups: EACCES"
-        }});
-        let preflight = json!({
+        }})
+    }
+
+    const GUIDE_REGISTRATION: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER_REGISTRATION: &str = "fedcba9876543210fedcba9876543210";
+
+    fn registered_guide(registration_id: &str) -> serde_json::Value {
+        json!({"items": [{
+            "name": "guide",
+            "state": "idle",
+            "registration_id": registration_id
+        }]})
+    }
+
+    fn preflight_reply() -> serde_json::Value {
+        json!({
             "compatible": true,
             "reasons": [],
             "native_session_resets": false,
@@ -735,85 +1099,160 @@ mod tests {
             "running": false,
             "unsandboxed_skip_prompts_cleared": false,
             "warning": null
-        });
-        let changed = json!({
+        })
+    }
+
+    fn changed_mode() -> serde_json::Value {
+        json!({
             "access": access_record("unsandboxed"),
             "native_session_resets": false,
             "session_reset_notice": null
-        });
-        let placed = json!({"name": "guide", "role": "orchestrator", "superior": null});
-        let started_reply = json!({
+        })
+    }
+
+    fn placed_orchestrator() -> serde_json::Value {
+        json!({"name": "guide", "role": "orchestrator", "superior": null})
+    }
+
+    fn guide_start() -> Start {
+        Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap()
+    }
+
+    fn owned_guide() -> OwnedAgent {
+        OwnedAgent {
+            name: "guide".into(),
+            registration_id: GUIDE_REGISTRATION.into(),
+        }
+    }
+
+    fn request_line(request: &str) -> &str {
+        request.split("\r\n").next().unwrap_or("")
+    }
+
+    fn request_body(request: &str) -> serde_json::Value {
+        let body = request
+            .split_once("\r\n\r\n")
+            .map_or("{}", |(_, body)| body);
+        serde_json::from_str(body).unwrap()
+    }
+
+    fn assert_request_lines(requests: &[String], expected: &[&str]) {
+        let lines: Vec<&str> = requests[1..].iter().map(|r| request_line(r)).collect();
+        assert_eq!(lines, expected);
+    }
+
+    fn one_registered_start(reply: serde_json::Value) -> (Result<Started, AddError>, Vec<String>) {
+        let (connection, server) = served(vec![(200, reply)]);
+        let result = connection.start_registered_agent(&guide_start());
+        (result, server.join().unwrap())
+    }
+
+    fn start_reply(ready: &str) -> serde_json::Value {
+        json!({
             "ok": true,
             "session": "guide",
             "already_existed": false,
-            "ready": "not_waited",
-            "reason": null
+            "ready": ready,
+            "reason": null,
+            "evidence": []
+        })
+    }
+
+    fn exited_reply() -> serde_json::Value {
+        json!({
+            "ok": true,
+            "session": "guide",
+            "already_existed": false,
+            "ready": "exited",
+            "reason": "the CLI exited with status 1",
+            "evidence": ["exit status 1"]
+        })
+    }
+
+    fn assert_no_mutation(requests: &[String]) {
+        assert!(
+            requests[1..]
+                .iter()
+                .all(|request| request.starts_with("GET ")),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_switches_mode_places_and_starts_registered_agent() {
+        let start = guide_start();
+        let started_reply = json!({
+            "ok": true,
+            "session": "guide",
+            "name": "guide",
+            "already_existed": false,
+            "ready": "ready",
+            "reason": null,
+            "evidence": []
         });
         let (connection, server) = served(vec![
             (200, json!({"items": []})),
-            (422, refusal),
-            (200, json!({"items": [{"name": "guide", "state": "idle"}]})),
-            (200, preflight),
-            (200, changed),
-            (200, placed),
-            (200, started_reply),
+            (422, sandbox_refusal()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, preflight_reply()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, changed_mode()),
+            (200, placed_orchestrator()),
+            (200, started_reply.clone()),
         ]);
+        let mut owned = None;
+        let too_short =
+            connection.start_first_agent_unsandboxed(want(&start, "too-short", true), &mut owned);
+        assert_eq!(too_short, Err(AddError::Connection(Error::Invalid)));
 
-        assert_eq!(
-            connection.start_first_agent_unsandboxed(&start, "too-short", true),
-            Err(AddError::Connection(Error::Invalid))
-        );
         let started = connection
-            .start_first_agent_unsandboxed(&start, req_id, true)
+            .start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned)
             .unwrap();
-        assert_eq!(
-            started,
-            Started {
-                ok: true,
-                name: "guide".into(),
-                ready: Readiness::NotWaited,
-                reason: None,
-                evidence: Vec::new(),
-            }
-        );
+        let expected: Started = serde_json::from_value(started_reply).unwrap();
+        assert_eq!((started, owned), (expected, None));
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 8);
-        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
-        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
-        assert!(
-            requests[2]
-                .to_ascii_lowercase()
-                .contains(&format!("x-agent-interface-request-id: {req_id}\r\n"))
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/mode HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+                "POST /api/agents/guide/start HTTP/1.1",
+            ],
         );
-        let start_body: serde_json::Value =
-            serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(start_body["name"], "guide");
-        assert_eq!(start_body["dir"], "/tmp/work");
-        assert_eq!(start_body["runtime"], "codex");
-        assert!(requests[3].starts_with("GET /api/agents HTTP/1.1\r\n"));
-        assert!(
-            requests[4]
-                .starts_with("GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1\r\n")
-        );
-        assert!(requests[5].starts_with("PUT /api/agents/guide/mode HTTP/1.1\r\n"));
-        let mode_body: serde_json::Value =
-            serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(mode_body, json!({"mode": "unsandboxed"}));
-        assert!(requests[6].starts_with("PUT /api/agents/guide/place HTTP/1.1\r\n"));
-        let place_body: serde_json::Value =
-            serde_json::from_str(requests[6].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let request_id = format!("x-agent-interface-request-id: {REQ_ID}\r\n");
+        let names_body = request_body(&requests[2]);
+        let mode_body = request_body(&requests[6]);
+        let place_body = request_body(&requests[7]);
+        let start_body = request_body(&requests[8]);
+        assert!(requests[2].to_ascii_lowercase().contains(&request_id));
         assert_eq!(
-            place_body,
-            json!({"role": "orchestrator", "superior": null})
+            (
+                names_body["name"].as_str(),
+                names_body["dir"].as_str(),
+                names_body["runtime"].as_str(),
+                names_body["wait"].as_bool(),
+            ),
+            (Some("guide"), Some("/tmp/work"), Some("codex"), Some(true),)
         );
-        assert!(requests[7].starts_with("POST /api/agents/guide/start HTTP/1.1\r\n"));
+        assert_eq!(
+            (mode_body, place_body, start_body),
+            (
+                json!({"mode": "unsandboxed"}),
+                json!({"role": "orchestrator", "superior": null}),
+                json!({"resume": false, "wait": true}),
+            )
+        );
     }
 
     #[test]
     fn start_first_agent_unsandboxed_refuses_when_refused_start_did_not_register_agent() {
-        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
-        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+        let start = guide_start();
         let message = "the agent's machine cannot sandbox codex: /proc/self/setgroups: EACCES";
         let (connection, server) = served(vec![
             (200, json!({"items": []})),
@@ -823,15 +1262,21 @@ mod tests {
             ),
             (200, json!({"items": []})),
         ]);
-        assert_eq!(
-            connection.start_first_agent_unsandboxed(&start, req_id, true),
-            Err(AddError::Refused(message.into()))
-        );
+        let mut owned = None;
+        let result =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+        assert_eq!(result, Err(AddError::Refused(message.into())));
+        assert_eq!(owned, None);
+
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 4);
-        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
-        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
-        assert!(requests[3].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+            ],
+        );
         assert!(
             requests
                 .iter()
@@ -841,51 +1286,296 @@ mod tests {
 
     #[test]
     fn start_first_agent_unsandboxed_refuses_an_already_registered_agent_before_starting() {
-        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
-        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
-        let (connection, server) = served(vec![(
-            200,
-            json!({"items": [{"name": "guide", "state": "idle"}]}),
-        )]);
-        assert!(matches!(
-            connection.start_first_agent_unsandboxed(&start, req_id, true),
-            Err(AddError::Refused(reason)) if reason.contains("guide") && reason.contains("already exists")
-        ));
-        let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
+        let start = guide_start();
+        let (connection, server) = served(vec![(200, registered_guide(OTHER_REGISTRATION))]);
+        let mut owned = None;
+        let result =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
         assert!(
-            requests
-                .iter()
-                .all(|request| !request.starts_with("POST /api/agents"))
+            matches!(result, Err(AddError::Refused(reason)) if reason.contains("guide") && reason.contains("already exists"))
+        );
+        assert_eq!(owned, None);
+
+        let requests = server.join().unwrap();
+        assert_request_lines(&requests, &["GET /api/agents HTTP/1.1"]);
+        assert_no_mutation(&requests);
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_refuses_stale_owned_registrations_without_writing() {
+        let start = guide_start();
+        let cases = [
+            (json!({"items": []}), "no longer there"),
+            (
+                registered_guide(OTHER_REGISTRATION),
+                "different registration",
+            ),
+        ];
+        for (reply, expected) in cases {
+            let (connection, server) = served(vec![(200, reply)]);
+            let mut owned = Some(owned_guide());
+            let result =
+                connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+            assert!(matches!(result, Err(AddError::Refused(reason)) if reason.contains(expected)));
+            assert_eq!(owned, None);
+            let requests = server.join().unwrap();
+            assert_request_lines(&requests, &["GET /api/agents HTTP/1.1"]);
+            assert_no_mutation(&requests);
+        }
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_keeps_owned_token_for_another_name() {
+        let start = guide_start();
+        let (connection, server) = served(vec![]);
+        let owned_value = OwnedAgent {
+            name: "other".into(),
+            registration_id: OTHER_REGISTRATION.into(),
+        };
+        let mut owned = Some(owned_value.clone());
+        let result =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+        assert!(matches!(result, Err(AddError::Refused(reason))
+                if reason.contains("earlier attempt") && reason.contains("other")));
+        assert_eq!(owned, Some(owned_value));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_preserves_ownership_and_resumes_after_partial_failure() {
+        let start = guide_start();
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (422, sandbox_refusal()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, preflight_reply()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, changed_mode()),
+            (
+                500,
+                json!({"detail": {"code": "internal", "message": "temporarily failed"}}),
+            ),
+        ]);
+        let mut owned = None;
+        let failed =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+        assert!(failed.is_err());
+        assert_eq!(owned, Some(owned_guide()));
+
+        let first_requests = server.join().unwrap();
+        assert_request_lines(
+            &first_requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/mode HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+            ],
+        );
+
+        // Retry with the same owned token resumes without the initial start.
+        let (connection, server) = served(vec![
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, preflight_reply()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, changed_mode()),
+            (200, placed_orchestrator()),
+            (200, start_reply("ready")),
+        ]);
+        let started = connection
+            .start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned)
+            .unwrap();
+        assert_eq!(
+            (started.name.as_str(), started.ready, owned),
+            ("guide", Readiness::Ready, None)
+        );
+        let retry_requests = server.join().unwrap();
+        assert_request_lines(
+            &retry_requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/mode HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+                "POST /api/agents/guide/start HTTP/1.1",
+            ],
         );
     }
 
     #[test]
-    fn start_first_agent_unsandboxed_returns_an_agent_already_started_sandboxed() {
-        let start = Start::new("guide", Path::new("/tmp/work"), "codex", None, None).unwrap();
-        let req_id = "019a8f3f1a2b7c3d8e4f5a6b7c8d9e0f";
+    fn start_first_agent_unsandboxed_places_a_sandboxed_start_without_changing_mode() {
+        let start = guide_start();
+        let reply = json!({
+            "ok": true,
+            "name": "guide",
+            "ready": "ready",
+            "reason": null,
+            "evidence": []
+        });
         let (connection, server) = served(vec![
             (200, json!({"items": []})),
-            (
-                200,
-                json!({
-                    "ok": true,
-                    "name": "guide",
-                    "ready": "ready",
-                    "reason": null,
-                    "evidence": []
-                }),
-            ),
+            (200, reply.clone()),
+            (200, placed_orchestrator()),
         ]);
+        let mut owned = None;
         let started = connection
-            .start_first_agent_unsandboxed(&start, req_id, true)
+            .start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned)
+            .unwrap();
+        assert_eq!((started.ready, owned), (Readiness::Ready, None));
+        let requests = server.join().unwrap();
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+            ],
+        );
+        assert_eq!(request_body(&requests[2])["wait"], true);
+        assert_eq!(
+            request_body(&requests[3]),
+            json!({"role": "orchestrator", "superior": null})
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.starts_with("PUT /api/agents/guide/mode"))
+        );
+
+        // Without orchestrator, the sandboxed start is not placed.
+        let (connection, server) = served(vec![(200, json!({"items": []})), (200, reply)]);
+        let mut owned = None;
+        let started = connection
+            .start_first_agent_unsandboxed(want(&start, REQ_ID, false), &mut owned)
             .unwrap();
         assert!(started.ok);
-        assert_eq!(started.ready, Readiness::Ready);
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(requests[1].starts_with("GET /api/agents HTTP/1.1\r\n"));
-        assert!(requests[2].starts_with("POST /api/agents/start HTTP/1.1\r\n"));
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+            ],
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.starts_with("PUT /api/agents/guide/place"))
+        );
+    }
+
+    #[test]
+    fn start_registered_agent_waits_for_confirmation_and_maps_readiness() {
+        let (ready, requests) = one_registered_start(start_reply("ready"));
+        assert_eq!(
+            ready,
+            Ok(Started {
+                ok: true,
+                name: "guide".into(),
+                ready: Readiness::Ready,
+                reason: None,
+                evidence: Vec::new(),
+            })
+        );
+        assert_request_lines(&requests, &["POST /api/agents/guide/start HTTP/1.1"]);
+        assert_eq!(
+            request_body(&requests[1]),
+            json!({"resume": false, "wait": true})
+        );
+
+        let (human, _) = one_registered_start(start_reply("waiting_for_human"));
+        assert!(matches!(
+            human,
+            Ok(Started {
+                ready: Readiness::WaitingForHuman,
+                ..
+            })
+        ));
+
+        let existing = json!({
+            "ok": true,
+            "session": "guide",
+            "already_existed": true,
+            "ready": "not_waited",
+            "reason": null,
+            "evidence": []
+        });
+        let (already_existed, _) = one_registered_start(existing);
+        assert_eq!(
+            already_existed,
+            Ok(Started {
+                ok: true,
+                name: "guide".into(),
+                ready: Readiness::Ready,
+                reason: None,
+                evidence: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn start_registered_agent_refuses_timeout_and_exited_readiness() {
+        let (timeout, _) = one_registered_start(start_reply("timeout"));
+        assert!(matches!(
+            timeout,
+            Err(AddError::Refused(reason)) if reason.contains("did not reach a prompt in time")
+        ));
+
+        let (exited, _) = one_registered_start(exited_reply());
+        assert!(matches!(
+            exited,
+            Err(AddError::Refused(reason))
+                if reason.contains("exited") && reason.contains("status 1")
+        ));
+    }
+
+    #[test]
+    fn start_registered_agent_refuses_unconfirmed_or_unknown_readiness() {
+        let (not_waited, _) = one_registered_start(start_reply("not_waited"));
+        assert!(matches!(
+            not_waited,
+            Err(AddError::Refused(reason)) if reason.contains("did not confirm")
+        ));
+
+        let (inbox, _) = one_registered_start(start_reply("inbox_only"));
+        assert!(matches!(
+            inbox,
+            Err(AddError::Refused(reason)) if reason.contains("no terminal")
+        ));
+
+        let (unknown, _) = one_registered_start(start_reply("new_state"));
+        assert!(matches!(
+            unknown,
+            Err(AddError::Refused(reason)) if reason.contains("does not know")
+        ));
+    }
+
+    #[test]
+    fn start_registered_agent_rejects_another_agent_and_bad_names() {
+        let other = json!({
+            "ok": true,
+            "session": "other",
+            "already_existed": false,
+            "ready": "ready",
+            "reason": null,
+            "evidence": []
+        });
+        let (mismatched, _) = one_registered_start(other);
+        assert_eq!(mismatched, Err(AddError::Connection(Error::Invalid)));
+
+        let (connection, _server) = served(vec![]);
+        let bad_name = Start {
+            name: "wrong name!".into(),
+            ..guide_start()
+        };
+        assert_eq!(
+            connection.start_registered_agent(&bad_name),
+            Err(Error::Invalid.into())
+        );
     }
 }

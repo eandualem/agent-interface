@@ -3,12 +3,6 @@
 
 use super::*;
 
-/// Commands shown in the sandbox warning's inline help: each works from any
-/// folder and copies exactly as written.
-const SANDBOX_CHECK: &str = "sysctl kernel.apparmor_restrict_unprivileged_userns";
-const SANDBOX_DOCTOR: &str = "\"$HOME/.local/bin/agent-interface\" doctor";
-const SANDBOX_RESTART: &str = "\"$HOME/.local/bin/agent-interface\" service restart";
-
 /// A row of the form: `label` in the label column, then `control`.
 fn line(label: &'static str, control: gpui::AnyElement) -> gpui::Div {
     let (t, c) = (tokens(), colors());
@@ -826,7 +820,7 @@ impl Form {
                         ),
                 )
                 .child(note(
-                    "No OS sandbox: the agent runs as you, under its CLI's own permission prompts. Only use this for folders you trust."
+                    "No OS sandbox: the agent runs as you, under its CLI's own permission prompts. Only use this for folders you trust. Starting unsandboxed uses Core's direct start, so the instructions and greeting option above do not apply."
                         .into(),
                     false,
                 ));
@@ -1071,110 +1065,6 @@ impl Form {
                 )
             })
             .child(card)
-    }
-
-    /// One copyable command block inside the sandbox warning's inline help.
-    fn sandbox_command_row(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        command: &'static str,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
-        let copied = self.copied_sandbox == Some(id);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s4))
-            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(label))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .p(px(t.space.s8))
-                    .rounded(px(t.radius.row))
-                    .bg(c.field)
-                    .border(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .child(
-                        ui::text(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .font_family(t.font.mono.clone())
-                                .text_color(c.text),
-                            &t.text.row,
-                        )
-                        .child(command),
-                    )
-                    .child(
-                        ui::button(
-                            id,
-                            if copied { "Copied" } else { "Copy" },
-                            ui::Button::Secondary,
-                        )
-                        .flex_shrink_0()
-                        .on_click(cx.listener(move |form, _, _, cx| {
-                            form.copy_sandbox_command(id, command, cx);
-                        })),
-                    ),
-            )
-    }
-
-    /// Inline, OS-specific sandbox repair guidance and copyable commands.
-    fn sandbox_help_details(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
-        let guidance = if cfg!(target_os = "linux") {
-            if linux_userns_restricted() {
-                let mut text = String::from(
-                    "This Linux machine restricts unprivileged user namespaces with AppArmor, which Core's sandbox needs. An administrator must allow them for the system, then restart Core and choose Try the sandbox again.",
-                );
-                if wsl_environment() {
-                    text.push_str(" Inside WSL, apply these Linux steps inside your distribution.");
-                }
-                text
-            } else {
-                "Linux needs unprivileged user namespaces, kernel 6.12 or newer, and pasta for Core's sandbox. Run the doctor command to see what is missing.".to_owned()
-            }
-        } else if cfg!(target_os = "macos") {
-            "macOS uses Seatbelt for Core's sandbox, which needs no setup. If it still refuses, run the doctor command to see what Core reports.".to_owned()
-        } else {
-            "Run the doctor command to see what Core's sandbox needs on this system.".to_owned()
-        };
-        let mut help = div()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s6))
-            .child(ui::text(div().text_color(c.muted), &t.text.body).child(guidance));
-        if cfg!(target_os = "linux") {
-            help = help.child(self.sandbox_command_row(
-                "sandbox-copy-check",
-                "Check AppArmor restriction",
-                SANDBOX_CHECK,
-                cx,
-            ));
-        }
-        help = help
-            .child(self.sandbox_command_row(
-                "sandbox-copy-doctor",
-                "Check what Core needs",
-                SANDBOX_DOCTOR,
-                cx,
-            ))
-            .child(self.sandbox_command_row(
-                "sandbox-copy-restart",
-                "Restart Core after the change",
-                SANDBOX_RESTART,
-                cx,
-            ))
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.body)
-                    .child("Commands work from any folder; no cd is needed. The app never changes these settings."),
-            );
-        help
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup

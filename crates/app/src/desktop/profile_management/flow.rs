@@ -31,6 +31,7 @@ use std::{
     time::Duration,
 };
 
+mod focus;
 mod pro_gate;
 
 /// A window under this height leaves New profile's content area under 460.
@@ -157,6 +158,8 @@ pub(in crate::desktop) struct Flow {
     setup: Option<(Entity<setup::Pane>, Subscription)>,
     ticket: Ticket,
     pub focus: FocusHandle,
+    /// The onboarding window's close button, reached by Tab from the name screen.
+    close_focus: Option<FocusHandle>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
     /// First run's setup, which makes or keeps the first profile.
@@ -227,37 +230,6 @@ impl Flow {
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
-        if computer.is_none() {
-            let work = cx
-                .background_executor()
-                .spawn(async { computer_identity() });
-            cx.spawn(async move |this, cx| {
-                let computer = work.await;
-                let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
-            })
-            .detach();
-        }
-        // Read once the flow is set up, which first run does after this:
-        // only a Free person's flow past first run waits for Pro on it.
-        cx.spawn(async move |this, cx| {
-            let Ok(Some(listing)) = this.update(cx, |flow, cx| {
-                let pro = pro::read(cx).is_some_and(pro::Session::is_pro);
-                (!flow.first && !pro).then(|| flow.client.clone())
-            }) else {
-                return;
-            };
-            let some = cx
-                .background_executor()
-                .spawn(async move { listing.list(&|| true).is_ok_and(|items| !items.is_empty()) })
-                .await;
-            if some {
-                let _ = this.update(cx, |flow, cx| {
-                    flow.has_profiles = true;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
         window.focus(&name.read(cx).focus.clone(), cx);
         let pro = pro_gate::Gate::new(window, cx);
         let flow = Self {
@@ -286,6 +258,7 @@ impl Flow {
             setup: None,
             ticket: Ticket::default(),
             focus: cx.focus_handle(),
+            close_focus: None,
             first: false,
             first_run_setup: None,
             adopted: None,
@@ -295,12 +268,8 @@ impl Flow {
             pro,
             has_profiles: false,
         };
-        if let Some(computer) = computer {
-            cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |flow, cx| flow.found_identity(computer, cx));
-            })
-            .detach();
-        }
+        flow.check_profiles(cx);
+        Self::start_identity(computer, cx);
         flow
     }
 
@@ -308,8 +277,14 @@ impl Flow {
     /// ready to type over, and has nothing to go back to.
     /// First run: `setup` sets this computer up with the profile named, or
     /// keeps the one it has, rather than the service making another.
-    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
+    pub fn for_first_run(
+        &mut self,
+        setup: Option<FirstRunSetup>,
+        close_focus: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
         self.first = true;
+        self.close_focus = close_focus;
         self.first_run_setup = setup;
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
@@ -1232,10 +1207,9 @@ impl Flow {
         if self.screen != Screen::Name {
             return false;
         }
-        let mut fields = vec![self.name.read(cx).focus.clone()];
-        if self.git.open && self.sent().is_none() {
-            fields.push(self.git.name.read(cx).focus.clone());
-            fields.push(self.git.email.read(cx).focus.clone());
+        let mut fields = self.name_fields(cx);
+        if let Some(close) = &self.close_focus {
+            fields.push(close.clone());
         }
         let at = fields
             .iter()
@@ -2087,7 +2061,7 @@ exit 2
         )
     }
 
-    fn noop_cli(root: &std::path::Path) -> Client {
+    pub(super) fn noop_cli(root: &std::path::Path) -> Client {
         let executable =
             crate::desktop::tests::write_test_script(root, "core", "#!/bin/sh\nexit 1\n");
         Client::for_test(
@@ -2501,7 +2475,7 @@ exit 2
                 window,
                 cx,
             );
-            flow.for_first_run(None, cx);
+            flow.for_first_run(None, None, cx);
             flow
         });
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));

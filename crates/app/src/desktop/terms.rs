@@ -82,6 +82,7 @@ pub fn show(
         super::onboarding::note_renderer(window, cx);
         let terms = cx.new(|cx| {
             let focus = cx.focus_handle();
+            let close_focus = cx.focus_handle().tab_stop(true);
             window.focus(&focus, cx);
             let (earlier, recovery_problem) = match earlier {
                 Ok(offer) => (offer, None),
@@ -107,6 +108,7 @@ pub fn show(
                 move_problem,
                 then: Some(Box::new(then)),
                 focus,
+                close_focus,
                 saving: false,
                 problem: None,
                 twinkle: None,
@@ -157,6 +159,8 @@ struct Terms {
     then: Option<Launch>,
     /// Enter accepts, so the screen works from the keyboard.
     focus: gpui::FocusHandle,
+    /// Tab reaches Close, and Enter or Space activates it.
+    close_focus: gpui::FocusHandle,
     /// The acceptance is being saved.
     saving: bool,
     /// Why the last save failed.
@@ -315,6 +319,56 @@ impl Terms {
         }
         self.twinkle = Some(Instant::now());
         cx.notify();
+    }
+    /// Keys on the acceptance card: Tab moves between Accept and Close.
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke.modifiers;
+        if keys.platform {
+            return;
+        }
+        if keys.control {
+            return;
+        }
+        if keys.alt {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if key == "tab" {
+            self.toggle_focus(window, cx);
+        } else if self.close_focus.is_focused(window) {
+            self.close_key(key, cx);
+        } else {
+            self.card_key(event, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn toggle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.close_focus.is_focused(window) {
+            &self.focus
+        } else {
+            &self.close_focus
+        };
+        window.focus(next, cx);
+    }
+
+    fn close_key(&self, key: &str, cx: &mut Context<Self>) {
+        if key == "enter" || key == "space" {
+            cx.quit();
+        }
+    }
+
+    fn card_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playing() {
+            self.skip(cx);
+        } else if event.keystroke.key.as_str() == "enter" && !event.is_held {
+            self.accept(window, cx);
+        }
     }
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
@@ -514,15 +568,7 @@ impl Terms {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                let keys = &event.keystroke.modifiers;
-                if !(keys.platform || keys.control || keys.alt) {
-                    if view.playing() {
-                        view.skip(cx);
-                    } else if event.keystroke.key == "enter" && !event.is_held {
-                        view.accept(window, cx);
-                    }
-                    cx.stop_propagation();
-                }
+                view.key(event, window, cx)
             }))
             .text_color(c.text)
             .font_family(t.font.ui.clone())
@@ -540,7 +586,7 @@ impl Terms {
                     )
             })
             .when_some(twinkle, |root, _| root.child(twinkle_ticker()))
-            .child(close_control());
+            .child(close_control(&self.close_focus));
         super::window_controls::frame(content, "Agent Interface", window, cx, false)
             .bg(ui::window_fill())
     }
@@ -572,8 +618,8 @@ fn twinkle_ticker() -> impl IntoElement {
     .size_0()
 }
 
-fn close_control() -> impl IntoElement {
-    let t = tokens();
+fn close_control(close_focus: &gpui::FocusHandle) -> impl IntoElement {
+    let (t, c) = (tokens(), colors());
     div()
         .absolute()
         .top(px(t.space.s8))
@@ -582,6 +628,9 @@ fn close_control() -> impl IntoElement {
             ui::icon_button("terms-close", "x")
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Close Agent Interface")
+                .track_focus(close_focus)
+                .tab_stop(true)
+                .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
                 .on_click(|_, _, cx| cx.quit()),
         )
 }

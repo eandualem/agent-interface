@@ -111,6 +111,11 @@ impl Client {
         }
     }
 
+    /// The Agent Interface Core executable this client invokes.
+    pub fn executable(&self) -> &std::path::Path {
+        &self.executable
+    }
+
     /// Override (or disable with `None`) the test-only fallback machine identity
     /// used when no real `service.sock` is listening in unit tests.
     #[cfg(test)]

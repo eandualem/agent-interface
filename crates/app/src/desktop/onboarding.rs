@@ -5,9 +5,15 @@
 //! Git, when missing, is one Install button. When the guide's pane opens the
 //! layer fades and the workspace is there.
 
+pub(super) mod focus;
 pub(super) mod install;
 pub(super) mod probe;
+mod renderer;
 pub(super) mod scene;
+mod setup;
+
+use self::setup::{Resume, forget_profile, missing, ready, resume_profile, set_up};
+pub(in crate::desktop) use renderer::{note_renderer, reduce_motion, under_wsl};
 
 use std::{
     path::PathBuf,
@@ -84,99 +90,6 @@ pub(super) fn mark_core_ready() {
     remember(|settings| {
         settings.setup_core = true;
     });
-}
-
-/// The window is drawn by a software renderer, such as lavapipe on WSL.
-static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Note whether `window` is drawn in software. Each frame then costs the
-/// processor, which typing and clicks wait on, so motion stops app-wide:
-/// no scene or fades, and spinners hold still.
-pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
-    let name = window.gpu_specs().map(|specs| {
-        (
-            specs.is_software_emulated,
-            format!("{} {}", specs.device_name, specs.driver_name),
-        )
-    });
-    let software = name
-        .as_ref()
-        .is_some_and(|(emulated, name)| *emulated || software_named(name));
-    let wsl = under_wsl() || name.is_some_and(|(_, name)| wsl_named(&name));
-    if software || wsl {
-        if software {
-            tracing::info!(
-                event = "software_renderer",
-                "Drawn in software: motion is off"
-            );
-        } else {
-            tracing::info!(event = "wsl_renderer", "Drawn on WSL: motion is off");
-        }
-        SOFTWARE.store(true, std::sync::atomic::Ordering::Relaxed);
-        cx.set_reduce_motion(true);
-    }
-}
-
-/// A renderer named as one that draws on the processor, which Vulkan and
-/// OpenGL may not report as such.
-fn software_named(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
-        "llvmpipe",
-        "lavapipe",
-        "softpipe",
-        "swiftshader",
-        "basic render",
-    ]
-    .iter()
-    .any(|software| name.contains(software))
-}
-
-/// A renderer on Linux that draws through Windows' Direct3D 12, as on WSL.
-fn wsl_named(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    cfg!(target_os = "linux")
-        && ["d3d12", "direct3d12", "dozen"]
-            .iter()
-            .any(|bridge| name.contains(bridge))
-}
-
-/// Windows' Linux, whose windows reach the screen through a remote
-/// display, so each frame costs far more than on a computer's own screen.
-pub(in crate::desktop) fn under_wsl() -> bool {
-    cfg!(target_os = "linux")
-        && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
-            || std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
-}
-
-/// The system asks for less motion, or the window is drawn in software: no
-/// scene, and screens change at once. The system's choice is read once,
-/// the first time it is asked.
-pub(in crate::desktop) fn reduce_motion() -> bool {
-    reduce_motion_with(
-        SOFTWARE.load(std::sync::atomic::Ordering::Relaxed),
-        system_reduce_motion,
-    )
-}
-
-fn reduce_motion_with(software_or_wsl: bool, system: impl FnOnce() -> bool) -> bool {
-    software_or_wsl || system()
-}
-
-fn system_reduce_motion() -> bool {
-    static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCE.get_or_init(query_system_reduce_motion)
-}
-
-#[cfg(target_os = "macos")]
-fn query_system_reduce_motion() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn query_system_reduce_motion() -> bool {
-    false
 }
 
 /// Apply a settings change everywhere and save it.
@@ -298,6 +211,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The opening scene's clock; Skip moves it to the handoff.
     clock: scene::Clock,
     focus: FocusHandle,
+    /// Tab reaches Close, and Enter or Space activates it; made on first use.
+    close_focus: Option<FocusHandle>,
     /// The flow's client, waiting for a window to make the flow in.
     pending_flow: Option<Client>,
     flow: Option<(Entity<Flow>, Subscription)>,
@@ -343,6 +258,7 @@ impl Onboarding {
             watching: false,
             clock: Default::default(),
             focus,
+            close_focus: None,
             pending_flow: None,
             flow: None,
             details: false,
@@ -721,30 +637,11 @@ impl Onboarding {
     /// Make the first profile's flow, or carry on with the one made before.
     fn make_flow(&mut self, client: Client, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
-        let setup = self.probe.clone().map(|probe| {
-            let saved = self.resume.clone();
-            // This run's request and the name it was for, while setup says the
-            // same request may follow: Try again sends it again. Kept in memory.
-            let request = std::sync::Mutex::new((None::<String>, String::new()));
-            let (asked, waited) = ((probe.clone(), saved.clone()), (probe, saved));
-            flow::FirstRunSetup {
-                set_up: std::sync::Arc::new(move |name: &str| {
-                    let mut request = request
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if request.1 != name {
-                        *request = (None, name.to_owned());
-                    }
-                    set_up(&asked.0, &mut request.0, asked.1.as_deref(), name)
-                }),
-                ready: std::sync::Arc::new(move |id: &str| {
-                    ready(&waited.0, waited.1.as_deref(), id)
-                }),
-            }
-        });
+        let setup = self.first_run_setup();
+        let close_focus = self.ensure_close_focus(cx);
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(setup, cx);
+            flow.for_first_run(setup, Some(close_focus), cx);
             flow
         });
         // During the scene, keys skip it; the name field takes them after.
@@ -1135,6 +1032,7 @@ impl Render for Onboarding {
 
 impl Onboarding {
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.ensure_close_focus(cx);
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
@@ -1146,35 +1044,7 @@ impl Onboarding {
                 window.request_animation_frame();
             }
         }
-        let handoff = t.motion.scene_handoff_ms;
-        let next = self.next();
-        // What follows the scene must be known at its handoff, so the face
-        // waits there, at rest on the icon, until it is.
-        let waiting =
-            self.stage == Stage::Scene && next.is_none() && self.clock.ms() >= handoff - 1.0;
-        if waiting {
-            self.clock.set(handoff - 1.0);
-        }
-        if self.stage == Stage::Scene
-            && self.clock.ms() >= t.motion.scene_ms
-            && let Some(next) = next
-        {
-            self.stage = next;
-            if self.directory.is_none() {
-                remember(|settings| settings.intro_seen = true);
-            }
-            if let Some((flow, _)) = &self.flow {
-                window.focus(&flow.read(cx).focus_handle(cx), cx);
-            }
-        } else if self.stage != Stage::Scene
-            && let Some(next) = next
-            && next != self.stage
-        {
-            self.stage = next;
-            if let Some((flow, _)) = self.flow.as_ref().filter(|_| next == Stage::Profile) {
-                window.focus(&flow.read(cx).focus_handle(cx), cx);
-            }
-        }
+        let (next, waiting) = self.advance(window, cx);
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
         let setup_top = ui::setup_top(height);
@@ -1212,7 +1082,10 @@ impl Onboarding {
             .opacity(1.0 - self.reveal().unwrap_or(0.0))
             .when(self.stage == Stage::Scene, |root| {
                 root.track_focus(&self.focus)
-                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        if view.close_focused(window) {
+                            return;
+                        }
                         let keys = &event.keystroke.modifiers;
                         if !(keys.platform || keys.control || keys.alt) {
                             view.skip(cx);
@@ -1221,6 +1094,11 @@ impl Onboarding {
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.close_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(content)
             .when(scene.is_some(), |root| {
                 root.child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -1229,23 +1107,7 @@ impl Onboarding {
                 ))
             })
             .children(skip)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(t.space.s8))
-                    .right(px(t.space.s8))
-                    .child(
-                        ui::icon_button("onboarding-close", "x")
-                            .role(gpui::accesskit::Role::Button)
-                            .aria_label("Close Agent Interface")
-                            .focusable()
-                            .tab_stop(true)
-                            .focus_visible(|el| {
-                                el.border(px(t.size.focus_ring)).border_color(c.focus)
-                            })
-                            .on_click(|_, _, cx| cx.quit()),
-                    ),
-            )
+            .child(self.close_control())
     }
 }
 
@@ -1375,136 +1237,9 @@ pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
         .child(ui::keycap("esc"))
 }
 
-/// Set this computer up with a first profile named `name`, or keep the one
-/// it has, and return that profile, not yet waited for ([`ready`]). Setup
-/// decides what this computer is: it keeps a profile it has, or makes the
-/// first one and starts this installation's service. `request` is this
-/// run's setup request, kept for Try again while setup says it may follow.
-/// On failure, the service's own failure of `saved`, the first profile made
-/// before, is shown, or with nothing saved the first failed profile's.
-/// Blocks; runs off the UI thread.
-fn set_up(
-    probe: &Probe,
-    request: &mut Option<String>,
-    saved: Option<&str>,
-    name: &str,
-) -> Result<install::FirstProfile, String> {
-    let Some(core) = probe.path("agent-interface") else {
-        return Err("Agent Interface Core isn't installed on this computer.".into());
-    };
-    // A failed profile's own reason goes before setup's or the wait's.
-    let failure =
-        |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_core(core, &probe.path_env, request, name)
-        .map_err(failure)?
-        .ok_or_else(|| {
-            "Agent Interface Core's setup didn't say which profile it set up.".to_owned()
-        })
-}
-
-/// Forget the saved identity only if it belongs to the removed profile.
-fn forget_profile(settings: &mut Settings, id: &str) {
-    if settings.setup_profile.as_deref() == Some(id) {
-        settings.setup_profile = None;
-        settings.setup_identity = None;
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Resume {
-    Ready,
-    Gone,
-}
-
-/// Resume this ID, even when another profile answers first. Discovery starts
-/// the login service without creating a profile. Its LAN list is never used.
-fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
-    let client = probe
-        .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
-    let mut state = probe::answers(Some(client.clone()), Some(id));
-    if state == Core::ListUnavailable {
-        let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
-        let result = client
-            .discover_result(key, &|| true)
-            .map_err(|error| super::profile_picker::message(&error).to_string())?;
-        // A loopback-only service can be running without LAN discovery.
-        if !matches!(
-            result.code.as_deref(),
-            Some("discovered" | "discovery_unavailable")
-        ) {
-            if result.retry.as_deref() != Some("same_request") {
-                *request = None;
-            }
-            let reason = result.message.or(result.code).unwrap_or_default();
-            return Err(probe::saved_failure(Some(client), Some(id))
-                .unwrap_or_else(|| format!("Agent Interface Core's setup stopped: {reason}")));
-        }
-        *request = None;
-        state = probe::answers(Some(client), Some(id));
-    }
-    match wait_for_profile(probe, id, state, true) {
-        Core::Running => Ok(Resume::Ready),
-        Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, None)),
-    }
-}
-
-/// A newly initialized profile gets the full time to appear.
-fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
-    let state = probe::answers(probe.client(), Some(id));
-    match wait_for_profile(probe, id, state, false) {
-        Core::Running => Ok(()),
-        Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, saved)),
-    }
-}
-
-/// The profile's own reason, then the saved one's when that is another.
-fn wait_failure(probe: &Probe, id: &str, saved: Option<&str>) -> String {
-    probe::saved_failure(probe.client(), Some(id))
-        .or_else(|| saved.filter(|saved| *saved != id)
-            .and_then(|saved| probe::saved_failure(probe.client(), Some(saved))))
-        .unwrap_or_else(|| format!(
-            "Agent Interface Core was set up but did not answer (waited {} s). Its log is service.log in Agent Interface Core's directory.",
-            SERVICE_WAIT.as_secs()
-        ))
-}
-
-/// Check only this ID. On resume the profile existed before; a readable
-/// listing can confirm its removal or failure as soon as it is available.
-fn wait_for_profile(probe: &Probe, id: &str, mut state: Core, resuming: bool) -> Core {
-    let deadline = Instant::now() + SERVICE_WAIT;
-    loop {
-        match state {
-            Core::Running | Core::Outdated(_) => return state,
-            Core::Gone | Core::Failed(_) if resuming => return state,
-            _ if Instant::now() >= deadline => return state,
-            _ => std::thread::sleep(SERVICE_POLL),
-        }
-        state = probe::answers(probe.client(), Some(id));
-    }
-}
-
-/// What this computer is missing for terminals and agents: tmux, Git.
-fn missing(probe: &Probe) -> Vec<&'static str> {
-    let mut names = Vec::new();
-    if probe.tmux.is_none() {
-        names.push("tmux");
-    }
-    // Apple's /usr/bin/git without the developer tools only offers them.
-    if !probe
-        .path("git")
-        .is_some_and(|git| crate::code_figures::git::is_git(git))
-    {
-        names.push("git");
-    }
-    names
-}
-
 #[cfg(test)]
 mod tests {
+    use super::setup::wait_failure;
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 

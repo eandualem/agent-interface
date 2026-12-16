@@ -412,6 +412,7 @@ impl Browser {
         if let Err(error) = open_browser_with_status(
             self.directory.clone(),
             source,
+            false,
             self.workspace_profiles.inherit(),
             self.profile_client.clone(),
             cx,

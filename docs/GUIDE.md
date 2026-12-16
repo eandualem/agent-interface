@@ -40,7 +40,8 @@ and says the profile and service are set up but the agent did not start. Fix
 the sandbox and choose **Try the sandbox again**, or turn on **Run unsandboxed** and
 choose **Start unsandboxed**. An unsandboxed agent has no OS sandbox and runs as
 you under its CLI's own permission prompts, so use it only for folders you
-trust.
+trust. Starting unsandboxed uses Agent Interface Core's direct start, so the
+instructions and greeting options chosen under **More options** do not apply.
 
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a

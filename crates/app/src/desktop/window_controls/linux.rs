@@ -8,10 +8,15 @@ use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{Atom, ConfigureWindowAux, ConnectionExt, PropMode},
+    protocol::{
+        randr::{ConnectionExt as _, MonitorInfo},
+        xproto::{Atom, ConfigureWindowAux, ConnectionExt, PropMode},
+    },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
+
+use super::{DisplayBounds, centered_position};
 
 struct Caption {
     connection: RustConnection,
@@ -103,11 +108,20 @@ pub(super) fn caption(window: &mut Window, cx: &mut App) -> bool {
     })
 }
 
-/// Center an X11 window on its screen's root after a resize. Wayland and
+/// Center an X11 window on its current monitor after a resize. Wayland and
 /// non-X11 windows are ignored with a debug record.
 pub(super) fn center(window: &Window) {
     if let Err(error) = center_x11(window) {
         tracing::debug!(event = "center_window_unavailable", %error);
+    }
+}
+
+fn monitor_bounds(monitor: &MonitorInfo) -> DisplayBounds {
+    DisplayBounds {
+        x: i32::from(monitor.x),
+        y: i32::from(monitor.y),
+        width: u32::from(monitor.width),
+        height: u32::from(monitor.height),
     }
 }
 
@@ -126,9 +140,38 @@ fn center_x11(window: &Window) -> Result<(), Box<dyn std::error::Error>> {
         .root;
     let root_geometry = connection.get_geometry(root)?.reply()?;
     let geometry = connection.get_geometry(window)?.reply()?;
-    let (x, y) = super::centered_position(
-        u32::from(root_geometry.width),
-        u32::from(root_geometry.height),
+    let origin = connection
+        .translate_coordinates(window, root, 0, 0)?
+        .reply()?;
+    let center_x = i64::from(origin.dst_x) + i64::from(geometry.width) / 2;
+    let center_y = i64::from(origin.dst_y) + i64::from(geometry.height) / 2;
+    let monitors = match connection.randr_get_monitors(root, true) {
+        Ok(cookie) => cookie
+            .reply()
+            .map(|reply| reply.monitors)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let fallback = DisplayBounds {
+        x: 0,
+        y: 0,
+        width: u32::from(root_geometry.width),
+        height: u32::from(root_geometry.height),
+    };
+    let display = monitors
+        .iter()
+        .map(monitor_bounds)
+        .find(|bounds| bounds.contains(center_x, center_y))
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|monitor| monitor.primary)
+                .map(monitor_bounds)
+        })
+        .or_else(|| monitors.first().map(monitor_bounds))
+        .unwrap_or(fallback);
+    let (x, y) = centered_position(
+        display,
         u32::from(geometry.width),
         u32::from(geometry.height),
     );

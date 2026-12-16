@@ -11,21 +11,34 @@ use super::{
 #[cfg(target_os = "linux")]
 mod linux;
 
-/// Center position on a screen of `root` by `root_height` for a window
-/// `window_width` by `window_height`.
-fn centered_position(
-    root_width: u32,
-    root_height: u32,
-    window_width: u32,
-    window_height: u32,
-) -> (i32, i32) {
-    let axis = |root: u32, extent: u32| {
-        let offset = (i64::from(root) - i64::from(extent)) / 2;
-        offset.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+/// The root coordinates and extent of one display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplayBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+impl DisplayBounds {
+    fn contains(self, x: i64, y: i64) -> bool {
+        x >= i64::from(self.x)
+            && x < i64::from(self.x) + i64::from(self.width)
+            && y >= i64::from(self.y)
+            && y < i64::from(self.y) + i64::from(self.height)
+    }
+}
+
+/// Center position on `display` for a window `window_width` by
+/// `window_height`.
+fn centered_position(display: DisplayBounds, window_width: u32, window_height: u32) -> (i32, i32) {
+    let axis = |origin: i32, extent: u32, window_extent: u32| {
+        let offset = (i64::from(extent) - i64::from(window_extent)) / 2;
+        (i64::from(origin) + offset).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
     };
     (
-        axis(root_width, window_width),
-        axis(root_height, window_height),
+        axis(display.x, display.width, window_width),
+        axis(display.y, display.height, window_height),
     )
 }
 
@@ -238,15 +251,46 @@ fn button(
 
 #[cfg(test)]
 mod tests {
-    use super::{centered_position, draws_client_chrome, tiling_in};
+    use super::{DisplayBounds, centered_position, draws_client_chrome, tiling_in};
+
+    fn display(x: i32, y: i32, width: u32, height: u32) -> DisplayBounds {
+        DisplayBounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
 
     #[test]
     fn a_window_centers_on_its_screen_for_typical_sizes() {
-        assert_eq!(centered_position(1920, 1080, 460, 600), (730, 240));
-        assert_eq!(centered_position(2560, 1440, 460, 700), (1050, 370));
-        assert_eq!(centered_position(1366, 768, 460, 420), (453, 174));
+        let screen = display(0, 0, 400, 300);
+        assert_eq!(
+            centered_position(display(0, 0, 1920, 1080), 460, 600),
+            (730, 240)
+        );
+        assert_eq!(
+            centered_position(display(0, 0, 2560, 1440), 460, 700),
+            (1050, 370)
+        );
+        assert_eq!(
+            centered_position(display(0, 0, 1366, 768), 460, 420),
+            (453, 174)
+        );
         // Larger than the screen offsets only as far as needed to center.
-        assert_eq!(centered_position(400, 300, 460, 420), (-30, -60));
+        assert_eq!(centered_position(screen, 460, 420), (-30, -60));
+    }
+
+    #[test]
+    fn a_window_centers_on_a_secondary_monitor_with_an_offset_origin() {
+        // The right monitor of a 3840x1080 dual-head desktop.
+        let right = display(1920, 0, 1920, 1080);
+        assert_eq!(centered_position(right, 460, 600), (2650, 240));
+        // A monitor left of or above the root origin has negative coordinates.
+        let left = display(-1920, -1080, 1920, 1080);
+        assert_eq!(centered_position(left, 460, 600), (-1190, -840));
+        assert!(left.contains(-1, -1));
+        assert!(!left.contains(0, 0));
     }
 
     #[test]
