@@ -138,7 +138,7 @@ fn connect_refuses_an_older_or_unreadable_core_before_its_handshake() {
         // A release before the minimum.
         (200, health("0.3.0"), Some("0.3.0")),
         // A pre-release of the minimum is older than it.
-        (200, health("0.5.1-rc.1"), Some("0.5.1-rc.1")),
+        (200, health("0.5.2-rc.1"), Some("0.5.2-rc.1")),
         (200, json!({"status": "ok"}), None),
         (200, json!({"version": 1}), None),
         (200, json!(["0.1.0"]), None),
