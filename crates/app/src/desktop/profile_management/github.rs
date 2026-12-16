@@ -365,8 +365,10 @@ pub(in crate::desktop) fn app_words(identity: &Identity) -> String {
     }
 }
 
-/// The app's words for a problem with GitHub setup, or Core's own for a
-/// code the app doesn't know.
+pub(in crate::desktop) const VERIFICATION_FAILED: &str =
+    "Verification could not finish. Try again.";
+
+/// Core can give a more specific cause for a failed verification.
 pub(in crate::desktop) fn problem_words(problem: &Problem) -> Option<String> {
     let words = match problem.code.as_str() {
         "restart_expired" => "The home restarted. Start registration again.",
@@ -380,7 +382,7 @@ pub(in crate::desktop) fn problem_words(problem: &Problem) -> Option<String> {
         "app_uninstalled" => "The App was uninstalled.",
         "access_denied" => "GitHub denied access.",
         "activation_failed" => "The home could not activate this App.",
-        "verification_failed" => "Verification could not finish. Try again.",
+        "verification_failed" if problem.message.trim().is_empty() => VERIFICATION_FAILED,
         "expired" => "The code ran out before it was entered. Nothing was saved.",
         "credential_changed" => {
             "Who agents act as changed while you signed in. Nothing was saved: start again."
