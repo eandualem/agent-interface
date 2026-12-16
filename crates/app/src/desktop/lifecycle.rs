@@ -431,7 +431,12 @@ impl Browser {
         }
     }
 
-    pub(super) fn open(&mut self, directory: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn open(
+        &mut self,
+        directory: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving || self.save_failed {
             return;
         }
@@ -447,7 +452,7 @@ impl Browser {
         // First run belongs to the default library: another library ends it,
         // unfinished, so it returns at the next launch.
         self.onboarding = None;
-        self.onboarding_first_run = false;
+        let first_run = std::mem::take(&mut self.onboarding_first_run);
         self.deferred_upgrade_onboarding = None;
         self.first_open = false;
         self.first_open_saving = false;
@@ -492,6 +497,9 @@ impl Browser {
         self.error = None;
         self.loading = true;
         self.start_reader(cx);
+        if first_run {
+            self.restore_window_after_onboarding(window, cx, true);
+        }
     }
 
     /// Focus the agent's existing pane, else open it in a new tab named after it.

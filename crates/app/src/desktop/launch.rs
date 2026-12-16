@@ -680,7 +680,7 @@ pub(super) fn open_browser_with_status(
                 unmaximized_size: settings::window_size(),
                 ..Browser::default()
             };
-            browser.open(directory, cx);
+            browser.open(directory, window, cx);
             browser.watch_agent_browsers(cx);
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;

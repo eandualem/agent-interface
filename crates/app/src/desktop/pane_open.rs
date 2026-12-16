@@ -642,7 +642,9 @@ impl Browser {
         cx.spawn(async move |this, cx| match paths.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
-                    let _ = this.update(cx, |browser, cx| browser.open(Some(path), cx));
+                    let _ = this.update_in(cx, |browser, window, cx| {
+                        browser.open(Some(path), window, cx)
+                    });
                 }
             }
             Ok(Err(error)) => {

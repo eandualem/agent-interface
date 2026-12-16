@@ -12,6 +12,7 @@ mod renderer;
 pub(super) mod scene;
 mod setup;
 
+use self::focus::needs_button;
 use self::setup::{Resume, forget_profile, missing, ready, resume_profile, set_up};
 pub(in crate::desktop) use renderer::{note_renderer, reduce_motion, under_wsl};
 
@@ -213,6 +214,8 @@ pub(in crate::desktop) struct Onboarding {
     focus: FocusHandle,
     /// Tab reaches Close, and Enter or Space activates it; made on first use.
     close_focus: Option<FocusHandle>,
+    /// Focus for a Needs screen's primary action, reached from Close by Tab.
+    needs_focus: Option<FocusHandle>,
     /// The flow's client, waiting for a window to make the flow in.
     pending_flow: Option<Client>,
     flow: Option<(Entity<Flow>, Subscription)>,
@@ -259,6 +262,7 @@ impl Onboarding {
             clock: Default::default(),
             focus,
             close_focus: None,
+            needs_focus: None,
             pending_flow: None,
             flow: None,
             details: false,
@@ -639,17 +643,14 @@ impl Onboarding {
         let directory = self.directory.clone();
         let setup = self.first_run_setup();
         let close_focus = self.ensure_close_focus(cx);
+        let keep_close = self.close_focused(window);
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(setup, Some(close_focus), cx);
+            flow.for_first_run(setup, Some(close_focus.clone()), cx);
             flow
         });
         // During the scene, keys skip it; the name field takes them after.
-        if self.stage == Stage::Scene {
-            window.focus(&self.focus, cx);
-        } else {
-            window.focus(&flow.read(cx).focus_handle(cx), cx);
-        }
+        self.focus_after_flow((keep_close, &flow), window, cx);
         let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| {
             // Once the person chose to leave (e.g. Continue with terminals),
             // ignore any late setup completion arriving during the fade-out so
@@ -804,28 +805,20 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, SharedString, AnyElement)> {
         let (t, c) = (tokens(), colors());
-        let note = |text: SharedString, attention: bool| {
-            div().pt(px(t.space.s10)).child(
-                ui::text(
-                    div().w_full().text_center().text_color(if attention {
-                        c.attention_text
-                    } else {
-                        c.muted
-                    }),
-                    &t.text.meta,
-                )
-                .child(text),
-            )
-        };
+        let needs_focus = self.ensure_needs_focus(cx);
         match self.needs_screen()? {
             NeedsScreen::OpenFailed { open, reason } => {
-                let body = ui::setup_card(div().w_full().flex().flex_col().child(
-                    ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
-                        move |view, _, _, cx| {
+                let body = ui::setup_card(
+                    div().w_full().flex().flex_col().child(
+                        needs_button(
+                            ui::setup_button("open-again", "Try again", true, false),
+                            &needs_focus,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
-                        },
-                    )),
-                ))
+                        })),
+                    ),
+                )
                 .child(ui::setup_actions().justify_end().child(
                     ui::text_action("terminals-only", "Use a terminal instead").on_click(
                         cx.listener(|view, _, _, cx| {
@@ -856,66 +849,7 @@ impl Onboarding {
                         "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
                     }
                 };
-                let busy = self.installing == Some(Installing::Running);
-                let label = if busy {
-                    format!("Installing {what}\u{2026}")
-                } else if matches!(self.installing, Some(Installing::Failed(_))) {
-                    "Try again".to_owned()
-                } else {
-                    format!("Install {what}")
-                };
-                let body = ui::setup_card(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            ui::setup_button("install-missing", label, true, busy).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::InstallMissing, cx)
-                                }),
-                            ),
-                        )
-                        .children(match &self.installing {
-                            Some(Installing::Opened) => Some(note(
-                                "Finish the installer that opened. This screen moves on by itself."
-                                    .into(),
-                                false,
-                            )),
-                            Some(Installing::Failed(reason)) => {
-                                Some(note(reason.clone().into(), true))
-                            }
-                            None => Some(note(
-                                "If you’ve already installed it, choose Check again.".into(),
-                                false,
-                            )),
-                            _ => None,
-                        }),
-                )
-                .child(
-                    ui::setup_actions()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap(px(t.space.s16))
-                        // Installed from a terminal meanwhile: found
-                        // without running the installer again.
-                        .when(!busy, |row| {
-                            row.child(ui::text_action("missing-again", "Check again").on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                                }),
-                            ))
-                        })
-                        .when(allows_terminals, |row| {
-                            row.child(
-                                ui::text_action("terminals-only", "Continue with terminals")
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                                    })),
-                            )
-                        }),
-                )
-                .into_any_element();
+                let body = self.needs_missing_body(&what, allows_terminals, cx);
                 Some((
                     format!("Install {what} to continue").into(),
                     line.into(),
@@ -925,10 +859,18 @@ impl Onboarding {
             NeedsScreen::CoreMissing => {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(
-                        ui::setup_button("terminals-only", "Continue with terminals", true, false)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                            })),
+                        needs_button(
+                            ui::setup_button(
+                                "terminals-only",
+                                "Continue with terminals",
+                                true,
+                                false,
+                            ),
+                            &needs_focus,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                        })),
                     ),
                 )
                 .child(ui::setup_actions().justify_end().child(
@@ -950,11 +892,13 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("service-again", "Try again", true, false).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::RetryService, cx)
-                                }),
-                            ),
+                            needs_button(
+                                ui::setup_button("service-again", "Try again", true, false),
+                                &needs_focus,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::RetryService, cx)
+                            })),
                         )
                         .when(self.details, |body| {
                             body.child(
@@ -1024,6 +968,7 @@ impl Onboarding {
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_close_focus(cx);
         super::design::with_lifted(|| {
             super::design::Lifted(self.screen(window, cx).into_any_element())
         })
@@ -1032,7 +977,6 @@ impl Render for Onboarding {
 
 impl Onboarding {
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        self.ensure_close_focus(cx);
         let (t, c) = (tokens(), colors());
         if let Some(client) = self.pending_flow.take() {
             self.make_flow(client, window, cx);
@@ -1083,14 +1027,7 @@ impl Onboarding {
             .when(self.stage == Stage::Scene, |root| {
                 root.track_focus(&self.focus)
                     .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                        if view.close_focused(window) {
-                            return;
-                        }
-                        let keys = &event.keystroke.modifiers;
-                        if !(keys.platform || keys.control || keys.alt) {
-                            view.skip(cx);
-                            cx.stop_propagation();
-                        }
+                        view.scene_key(event, window, cx)
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })

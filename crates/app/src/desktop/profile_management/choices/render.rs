@@ -196,20 +196,7 @@ impl Render for Form {
                         cx.stop_propagation();
                     }
                     "tab" if matches!(form.state, State::Ready { .. }) => {
-                        let focus = |field: &Entity<NameField>| field.read(cx).focus.clone();
-                        let fields = [
-                            (Field::Name, focus(&form.name)),
-                            (Field::Place, focus(&form.place)),
-                            (Field::Repository, focus(&form.repository)),
-                        ];
-                        let at = fields
-                            .iter()
-                            .find(|(_, handle)| handle.is_focused(window))
-                            .map(|(field, _)| *field);
-                        let next = next_field(at, form.machine.is_some(), form.more);
-                        if let Some((_, handle)) = fields.iter().find(|(field, _)| *field == next) {
-                            window.focus(handle, cx);
-                        }
+                        form.cycle_focus(keys.modifiers.shift, window, cx);
                         cx.stop_propagation();
                     }
                     _ => (),
@@ -320,7 +307,7 @@ impl Form {
                     let (expected, clicked) =
                         (self.ticket.0.clone(), (!this).then(|| machine.id.clone()));
                     segment.on_click(cx.listener(move |form, _, _, cx| {
-                        if form.ticket.accepts(&expected) {
+                        if form.ticket_live(&expected, cx) {
                             form.choose_machine(clicked.clone(), cx);
                         }
                     }))
@@ -482,7 +469,7 @@ impl Form {
                     None,
                 )
                 .on_click(cx.listener(move |form, _, _, cx| {
-                    if form.finished || !form.ticket.accepts(&expected) {
+                    if !form.ticket_live(&expected, cx) {
                         return;
                     }
                     let Some(catalog) = form.catalog() else {
@@ -546,10 +533,7 @@ impl Form {
                 c.muted,
             ))
             .child(ui::text(div(), &t.text.meta).child("Model and repository"))
-            .on_click(cx.listener(|form, _, _, cx| {
-                form.more = !form.more;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|form, _, _, cx| form.toggle_more(cx)))
     }
     /// The models of `runtime` to choose from, its default first.
     fn models(&self, runtime: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
@@ -567,10 +551,10 @@ impl Form {
                     selected,
                 )
                 .on_click(cx.listener(move |form, _, _, cx| {
-                    if form.finished
-                        || !form.ticket.accepts(&expected)
-                        || form.runtime.as_ref() != Some(&origin_runtime)
-                    {
+                    if !form.ticket_live(&expected, cx) {
+                        return;
+                    }
+                    if form.runtime.as_ref() != Some(&origin_runtime) {
                         return;
                     }
                     if form
@@ -685,7 +669,7 @@ impl Form {
                             action,
                         )
                         .on_click(cx.listener(move |form, _, _, cx| {
-                            if form.finished || form.busy(cx) || !form.ticket.accepts(&expected) {
+                            if !form.ticket_live(&expected, cx) {
                                 return;
                             }
                             if ready {
@@ -799,10 +783,7 @@ impl Form {
                         .child(
                             ui::switch("run-unsandboxed", self.unsandboxed).on_click(
                                 cx.listener(move |form, _, _, cx| {
-                                    if form.finished
-                                        || form.busy(cx)
-                                        || !form.ticket.accepts(&expected)
-                                    {
+                                    if !form.ticket_live(&expected, cx) {
                                         return;
                                     }
                                     form.unsandboxed = !form.unsandboxed;
@@ -828,6 +809,9 @@ impl Form {
                 warning = warning.child(attention(error.clone().into()));
             }
             body = body.child(warning);
+        }
+        if self.fallback_stale(cx) {
+            body = body.child(self.fallback_recovery(cx));
         }
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
@@ -874,7 +858,7 @@ impl Form {
             body = body.child(div().flex().justify_end().child(
                 ui::text_action("recheck-tools", "Check again").on_click(cx.listener(
                     |form, _, _, cx| {
-                        if !form.finished && !form.busy(cx) {
+                        if !form.locked(cx) {
                             form.recheck_tools(cx);
                         }
                     },
@@ -931,10 +915,7 @@ impl Form {
                         .child("folder, instructions, model, greeting"),
                 )
             })
-            .on_click(cx.listener(|form, _, _, cx| {
-                form.more = !form.more;
-                cx.notify();
-            })),
+            .on_click(cx.listener(|form, _, _, cx| form.toggle_more(cx))),
         );
         if self.more {
             body = body.child(self.more_options(cx));
@@ -1037,6 +1018,9 @@ impl Form {
                     // arrow keys never change the tool.
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
+                        "tab" => {
+                            form.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+                        }
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
                         "enter" if !brief => form.submit(&expected, cx),
                         // Up and down move between the tools that can run.
@@ -1163,20 +1147,11 @@ impl Form {
                         "Coordinating agent",
                         !self.custom_brief,
                     )
-                    .on_click(cx.listener(|form, _, _, cx| {
-                        form.custom_brief = false;
-                        form.changed_choices();
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|form, _, _, cx| form.set_custom_brief(false, cx))),
                 )
                 .child(
-                    ui::segment("brief-own", "My own", self.custom_brief).on_click(cx.listener(
-                        |form, _, _, cx| {
-                            form.custom_brief = true;
-                            form.changed_choices();
-                            cx.notify();
-                        },
-                    )),
+                    ui::segment("brief-own", "My own", self.custom_brief)
+                        .on_click(cx.listener(|form, _, _, cx| form.set_custom_brief(true, cx))),
                 )
                 .into_any_element(),
         ));
@@ -1198,10 +1173,10 @@ impl Form {
                         selected,
                     )
                     .on_click(cx.listener(move |form, _, _, cx| {
-                        if form.finished
-                            || !form.ticket.accepts(&expected)
-                            || form.runtime.as_ref() != Some(&origin_runtime)
-                        {
+                        if !form.ticket_live(&expected, cx) {
+                            return;
+                        }
+                        if form.runtime.as_ref() != Some(&origin_runtime) {
                             return;
                         }
                         if form
@@ -1226,16 +1201,9 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(ui::switch("Greeting", self.greeting).on_click(cx.listener(
-                    move |form, _, _, cx| {
-                        if form.finished || !form.ticket.accepts(&expected) {
-                            return;
-                        }
-                        form.greeting = !form.greeting;
-                        form.changed_choices();
-                        cx.notify();
-                    },
-                )))
+                .child(ui::switch("Greeting", self.greeting).on_click(
+                    cx.listener(move |form, _, _, cx| form.toggle_greeting(&expected, cx)),
+                ))
                 .child(quiet("The orchestrator says hello first"))
                 .into_any_element(),
         ));
@@ -1248,18 +1216,9 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(
-                    ui::switch("Orchestrator", self.orchestrator).on_click(cx.listener(
-                        move |form, _, _, cx| {
-                            if form.finished || !form.ticket.accepts(&expected) {
-                                return;
-                            }
-                            form.orchestrator = !form.orchestrator;
-                            form.changed_choices();
-                            cx.notify();
-                        },
-                    )),
-                )
+                .child(ui::switch("Orchestrator", self.orchestrator).on_click(
+                    cx.listener(move |form, _, _, cx| form.toggle_orchestrator(&expected, cx)),
+                ))
                 .child(quiet(
                     "It speaks for the profile and may reach beyond its own repository",
                 ))

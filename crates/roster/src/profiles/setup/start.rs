@@ -16,23 +16,23 @@ const STARTING: Duration = Duration::from_secs(135);
 
 /// What to start: name, folder, CLI, model and an optional watched repository,
 /// on this machine or another of the profile.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Start {
     name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dir: Option<String>,
     /// Another machine of the profile, by its full ID; left out on this one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     machine: Option<String>,
     /// The repository, as `owner/name`, that machine clones or already has.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     repo: Option<String>,
     /// Left out where the machine's tools aren't known: the profile's default.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     runtime: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     watch: Vec<String>,
     /// The agent's own pane shows it starting, so the request doesn't wait.
     wait: bool,
@@ -186,7 +186,7 @@ fn refused_start(response: &crate::transport::local::Response) -> Option<String>
 
 /// Whether the agent reached its prompt; a start that doesn't wait says
 /// `NotWaited`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
     /// The start did not wait, or nothing started.
@@ -207,7 +207,7 @@ pub enum Readiness {
 }
 
 /// What the service answered.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
     /// Whether the agent has a session that did not end while it started.
     pub ok: bool,
@@ -231,15 +231,30 @@ enum Registration {
     Unverified,
 }
 
+/// How far an owned fallback agent got before an attempt stopped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OwnedPhase {
+    /// Registered by the refused setup start; mode, placement and start remain.
+    Unsandboxed,
+    /// The direct start succeeded sandboxed and only orchestrator placement
+    /// remains; the successful start is returned once placement succeeds.
+    SandboxedPlacement {
+        /// The successful start to return once placement succeeds.
+        started: Started,
+    },
+}
+
 /// An agent this request registered during an unsandboxed fallback. It stays
 /// with the caller across a partial failure so a retry resumes the same agent
 /// instead of refusing it as an existing one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnedAgent {
     /// The agent name registered by the earlier attempt.
     pub name: String,
     /// Its durable registration ID in the profile.
     pub registration_id: String,
+    /// The phase this attempt completed before it stopped.
+    pub phase: OwnedPhase,
 }
 
 /// One unsandboxed fallback start request: what to start, its request ID, and
@@ -253,6 +268,27 @@ pub struct UnsandboxedStart<'a> {
     pub request_id: &'a str,
     /// Place the agent as the profile's orchestrator when its start succeeds.
     pub orchestrator: bool,
+    /// This request ID may have reached Core on an earlier attempt, so a
+    /// retry replays the first start instead of refusing an existing name.
+    pub replay: bool,
+    /// Set when the person left the form: stop before starting new mutations.
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// Set true when the first setup start is about to be sent, if provided.
+    pub first_start_sent: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl UnsandboxedStart<'_> {
+    fn ensure_running(&self) -> Result<(), AddError> {
+        if self
+            .cancel
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(AddError::Refused(
+                "Starting the agent was cancelled.".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Whether `request_id` is 32 lowercase hexadecimal digits.
@@ -426,33 +462,73 @@ impl Connection {
         owned: &mut Option<OwnedAgent>,
     ) -> Result<Started, AddError> {
         valid_request_id(request.request_id.as_bytes())?;
+        request.ensure_running()?;
         let name = request.start.name();
-        if owned.is_some() {
+        if let Some(agent) = owned.clone() {
             self.verify_owned(owned, &request)?;
-        } else {
-            self.guard_no_existing(request.start)?;
-            match self.first_start(&request)? {
-                FirstStart::Started(started) => {
-                    if request.orchestrator {
-                        self.place(name, Role::Orchestrator, None)
-                            .map_err(access_failure)?;
-                    }
-                    return Ok(started);
-                }
-                FirstStart::Refused(reason) => match self.agent_registration(name)? {
-                    Registration::Owned(registration_id) => {
-                        *owned = Some(OwnedAgent {
-                            name: name.into(),
-                            registration_id,
-                        });
-                    }
-                    Registration::Missing | Registration::Unverified => {
-                        return Err(AddError::Refused(reason));
-                    }
-                },
+            if let OwnedPhase::SandboxedPlacement { started } = agent.phase {
+                request.ensure_running()?;
+                self.place(name, Role::Orchestrator, None)
+                    .map_err(access_failure)?;
+                *owned = None;
+                return Ok(started);
             }
+            return self.activate_unsandboxed(&request, owned);
+        }
+        if !request.replay {
+            self.guard_no_existing(request.start)?;
+        }
+        match self.first_start(&request)? {
+            FirstStart::Started(started) => {
+                return self.finish_sandboxed_start(&request, started, owned);
+            }
+            FirstStart::Refused(reason) => match self.agent_registration(name)? {
+                Registration::Owned(registration_id) => {
+                    *owned = Some(OwnedAgent {
+                        name: name.into(),
+                        registration_id,
+                        phase: OwnedPhase::Unsandboxed,
+                    });
+                }
+                Registration::Missing | Registration::Unverified => {
+                    return Err(AddError::Refused(reason));
+                }
+            },
         }
         self.activate_unsandboxed(&request, owned)
+    }
+
+    /// A sandboxed start already runs; keep its placement pending across a
+    /// failed placement without ever changing its mode.
+    fn finish_sandboxed_start(
+        &self,
+        request: &UnsandboxedStart<'_>,
+        started: Started,
+        owned: &mut Option<OwnedAgent>,
+    ) -> Result<Started, AddError> {
+        if !request.orchestrator {
+            *owned = None;
+            return Ok(started);
+        }
+        let name = request.start.name();
+        let Registration::Owned(registration_id) = self.agent_registration(name)? else {
+            return Err(AddError::Refused(
+                "The agent started but its registration could not be verified for orchestrator placement."
+                    .into(),
+            ));
+        };
+        *owned = Some(OwnedAgent {
+            name: name.into(),
+            registration_id,
+            phase: OwnedPhase::SandboxedPlacement {
+                started: started.clone(),
+            },
+        });
+        request.ensure_running()?;
+        self.place(name, Role::Orchestrator, None)
+            .map_err(access_failure)?;
+        *owned = None;
+        Ok(started)
     }
 
     /// Check an owned registration is still the agent this fallback registered.
@@ -510,6 +586,10 @@ impl Connection {
     /// Send the setup start once with `wait: true`, reading a sandboxed
     /// success or a refusal reason.
     fn first_start(&self, request: &UnsandboxedStart<'_>) -> Result<FirstStart, AddError> {
+        request.ensure_running()?;
+        if let Some(flag) = request.first_start_sent {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
         let mut body = serde_json::to_value(request.start).map_err(|_| Error::Invalid)?;
         body.as_object_mut()
             .ok_or(Error::Invalid)?
@@ -556,14 +636,18 @@ impl Connection {
         owned: &mut Option<OwnedAgent>,
     ) -> Result<Started, AddError> {
         let name = request.start.name();
+        request.ensure_running()?;
         self.require_preflight(request.start)?;
         self.verify_before_mode(request, owned)?;
+        request.ensure_running()?;
         self.set_mode(name, Mode::Unsandboxed)
             .map_err(access_failure)?;
         if request.orchestrator {
+            request.ensure_running()?;
             self.place(name, Role::Orchestrator, None)
                 .map_err(access_failure)?;
         }
+        request.ensure_running()?;
         let started = self.start_registered_agent(request.start)?;
         *owned = None;
         Ok(started)
@@ -838,6 +922,9 @@ mod tests {
             start,
             request_id,
             orchestrator,
+            replay: false,
+            cancel: None,
+            first_start_sent: None,
         }
     }
 
@@ -1122,6 +1209,7 @@ mod tests {
         OwnedAgent {
             name: "guide".into(),
             registration_id: GUIDE_REGISTRATION.into(),
+            phase: OwnedPhase::Unsandboxed,
         }
     }
 
@@ -1331,6 +1419,7 @@ mod tests {
         let owned_value = OwnedAgent {
             name: "other".into(),
             registration_id: OTHER_REGISTRATION.into(),
+            phase: OwnedPhase::Unsandboxed,
         };
         let mut owned = Some(owned_value.clone());
         let result =
@@ -1420,6 +1509,7 @@ mod tests {
         let (connection, server) = served(vec![
             (200, json!({"items": []})),
             (200, reply.clone()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
             (200, placed_orchestrator()),
         ]);
         let mut owned = None;
@@ -1433,12 +1523,13 @@ mod tests {
             &[
                 "GET /api/agents HTTP/1.1",
                 "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
                 "PUT /api/agents/guide/place HTTP/1.1",
             ],
         );
         assert_eq!(request_body(&requests[2])["wait"], true);
         assert_eq!(
-            request_body(&requests[3]),
+            request_body(&requests[4]),
             json!({"role": "orchestrator", "superior": null})
         );
         assert!(
@@ -1553,6 +1644,124 @@ mod tests {
             unknown,
             Err(AddError::Refused(reason)) if reason.contains("does not know")
         ));
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_replays_an_unresolved_first_start() {
+        let start = guide_start();
+        let (connection, server) = served(vec![
+            (422, sandbox_refusal()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, preflight_reply()),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, changed_mode()),
+            (200, placed_orchestrator()),
+            (200, start_reply("ready")),
+        ]);
+        let mut owned = None;
+        let mut request = want(&start, REQ_ID, true);
+        request.replay = true;
+        let started = connection
+            .start_first_agent_unsandboxed(request, &mut owned)
+            .unwrap();
+        assert_eq!((started.ready, owned), (Readiness::Ready, None));
+
+        let requests = server.join().unwrap();
+        assert_request_lines(
+            &requests,
+            &[
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "GET /api/agents/guide/mode/preflight?mode=unsandboxed HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/mode HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+                "POST /api/agents/guide/start HTTP/1.1",
+            ],
+        );
+        let request_id = format!("x-agent-interface-request-id: {REQ_ID}\r\n");
+        assert!(requests[1].to_ascii_lowercase().contains(&request_id));
+        assert_eq!(request_body(&requests[1])["wait"], true);
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_resumes_sandboxed_placement_without_mode_change() {
+        let start = guide_start();
+        let reply = json!({
+            "ok": true,
+            "session": "guide",
+            "name": "guide",
+            "already_existed": false,
+            "ready": "ready",
+            "reason": null,
+            "evidence": []
+        });
+        let (connection, server) = served(vec![
+            (200, json!({"items": []})),
+            (200, reply),
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (
+                500,
+                json!({"detail": {"code": "internal", "message": "temporarily failed"}}),
+            ),
+        ]);
+        let mut owned = None;
+        let failed =
+            connection.start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned);
+        assert!(failed.is_err());
+        assert!(matches!(
+            owned.as_ref(),
+            Some(OwnedAgent {
+                phase: OwnedPhase::SandboxedPlacement { .. },
+                ..
+            })
+        ));
+        let requests = server.join().unwrap();
+        assert_request_lines(
+            &requests,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "POST /api/agents/start HTTP/1.1",
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+            ],
+        );
+
+        let (connection, server) = served(vec![
+            (200, registered_guide(GUIDE_REGISTRATION)),
+            (200, placed_orchestrator()),
+        ]);
+        let started = connection
+            .start_first_agent_unsandboxed(want(&start, REQ_ID, true), &mut owned)
+            .unwrap();
+        assert_eq!((started.ready, owned), (Readiness::Ready, None));
+        let retry = server.join().unwrap();
+        assert_request_lines(
+            &retry,
+            &[
+                "GET /api/agents HTTP/1.1",
+                "PUT /api/agents/guide/place HTTP/1.1",
+            ],
+        );
+    }
+
+    #[test]
+    fn start_first_agent_unsandboxed_stops_before_writing_when_cancelled() {
+        let start = guide_start();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let (connection, server) = served(vec![]);
+        let mut owned = None;
+        let mut request = want(&start, REQ_ID, true);
+        request.cancel = Some(&cancel);
+        let result = connection.start_first_agent_unsandboxed(request, &mut owned);
+        assert_eq!(
+            result,
+            Err(AddError::Refused(
+                "Starting the agent was cancelled.".into()
+            ))
+        );
+        assert_eq!(owned, None);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]

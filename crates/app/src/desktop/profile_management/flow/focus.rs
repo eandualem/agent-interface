@@ -66,6 +66,15 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some((setup, _)) = &self.setup {
+            let focus = setup.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            return true;
+        }
+        if let Some((form, _)) = &self.form {
+            let form = form.clone();
+            return form.update(cx, |form, cx| form.focus_edge(back, window, cx));
+        }
         if self.screen != Screen::Name {
             return false;
         }

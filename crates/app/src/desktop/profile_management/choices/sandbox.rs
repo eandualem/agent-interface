@@ -29,12 +29,16 @@ impl Form {
         cx.notify();
     }
     /// The copyable command that runs Core's sandbox doctor from this app's Core executable.
-    pub(super) fn sandbox_doctor(&self) -> String {
-        format!("{} doctor", self.core_command)
+    pub(super) fn sandbox_doctor(&self) -> Option<String> {
+        self.core_command
+            .as_ref()
+            .map(|core| format!("{core} doctor"))
     }
     /// The copyable command that restarts Core from this app's Core executable.
-    pub(super) fn sandbox_restart(&self) -> String {
-        format!("{} service restart", self.core_command)
+    pub(super) fn sandbox_restart(&self) -> Option<String> {
+        self.core_command
+            .as_ref()
+            .map(|core| format!("{core} service restart"))
     }
     /// One copyable command block inside the sandbox warning's inline help.
     pub(super) fn sandbox_command_row(
@@ -122,29 +126,39 @@ impl Form {
                 cx,
             ));
         }
-        let doctor = self.sandbox_doctor();
-        let restart = self.sandbox_restart();
-        help = help
-            .child(self.sandbox_command_row(
-                CommandRow {
-                    id: "sandbox-copy-doctor",
-                    label: "Check what Core needs",
-                    command: &doctor,
-                },
-                cx,
-            ))
-            .child(self.sandbox_command_row(
-                CommandRow {
-                    id: "sandbox-copy-restart",
-                    label: "Restart Core after the change",
-                    command: &restart,
-                },
-                cx,
-            ))
-            .child(
-                ui::text(div().text_color(c.muted), &t.text.body)
-                    .child("Commands work from any folder; no cd is needed. The app never changes these settings."),
-            );
+        match (self.sandbox_doctor(), self.sandbox_restart()) {
+            (Some(doctor), Some(restart)) => {
+                help = help
+                    .child(self.sandbox_command_row(
+                        CommandRow {
+                            id: "sandbox-copy-doctor",
+                            label: "Check what Core needs",
+                            command: &doctor,
+                        },
+                        cx,
+                    ))
+                    .child(self.sandbox_command_row(
+                        CommandRow {
+                            id: "sandbox-copy-restart",
+                            label: "Restart Core after the change",
+                            command: &restart,
+                        },
+                        cx,
+                    ))
+                    .child(
+                        ui::text(div().text_color(c.muted), &t.text.body).child(
+                            "Commands work from any folder; no cd is needed. The app never changes these settings.",
+                        ),
+                    );
+            }
+            _ => {
+                help = help.child(
+                    ui::text(div().text_color(c.muted), &t.text.body).child(
+                        "This Core executable's path cannot be copied into a shell command on this system. Run Core's doctor and service restart commands manually.",
+                    ),
+                );
+            }
+        }
         help
     }
 }

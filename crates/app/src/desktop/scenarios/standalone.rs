@@ -71,7 +71,7 @@ fn first_run_without_core_runs_command_in_shell(cx: &mut TestAppContext) {
                                 profile_client: Some(Err(())),
                                 ..Browser::default()
                             };
-                            browser.open(Some(open_path.clone()), cx);
+                            browser.open(Some(open_path.clone()), window, cx);
                             browser.start_onboarding_with_probe(probe, true, window, cx);
                             browser
                         })

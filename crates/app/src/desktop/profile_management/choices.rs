@@ -31,12 +31,16 @@ use gpui::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 mod fallback;
 mod render;
 mod sandbox;
+use self::fallback::{FallbackRecord, load_fallback_record};
 
 pub(super) enum Event {
     Back,
@@ -125,6 +129,8 @@ pub(super) struct Form {
     guide: bool,
     /// The guide is part of first run, which has nothing to go back to.
     first: bool,
+    /// First run's close control, for Tab order when the form is in onboarding.
+    close_focus: Option<FocusHandle>,
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
@@ -142,14 +148,15 @@ pub(super) struct Form {
     fallback_running: bool,
     /// Why the unsandboxed fallback did not start.
     fallback_error: Option<String>,
-    /// The durable registration an earlier fallback attempt created, resumed on retry.
-    fallback_owned: Option<OwnedAgent>,
-    /// The request ID of the first fallback attempt, reused after an unknown outcome.
-    fallback_request_id: Option<String>,
+    /// The recovery record of the fallback attempt that may have changed Core.
+    fallback_record: Option<FallbackRecord>,
+    /// Set when the form leaves, so the fallback worker stops before new writes.
+    fallback_cancel: Arc<AtomicBool>,
     /// Counts fallback starts so a late answer after leaving is ignored.
     fallback_ticket: Ticket,
-    /// The captured Core executable quoted for a repair command.
-    core_command: String,
+    /// The captured Core executable quoted for a repair command, when its path
+    /// can be represented safely as shell text.
+    core_command: Option<String>,
     /// The sandbox warning's inline repair help is open.
     sandbox_help: bool,
     /// The inline sandbox command just copied, for Copy/Copied feedback.
@@ -178,6 +185,7 @@ impl Form {
         let (name, brief, repository, place) = Self::name_fields(window, cx);
         let fields = Self::field_subscriptions([&name, &brief, &repository, &place], cx);
         let core_command = core_command(client.executable());
+        let fallback_record = load_fallback_record(&library, &profile.item().profile_id);
         let mut form = Self {
             client,
             library,
@@ -209,6 +217,7 @@ impl Form {
             skip,
             guide: false,
             first: false,
+            close_focus: None,
             installing: BTreeMap::new(),
             select: None,
             connection: None,
@@ -217,8 +226,8 @@ impl Form {
             unsandboxed: false,
             fallback_running: false,
             fallback_error: None,
-            fallback_owned: None,
-            fallback_request_id: None,
+            fallback_record,
+            fallback_cancel: Arc::new(AtomicBool::new(false)),
             fallback_ticket: Ticket::default(),
             core_command,
             sandbox_help: false,
@@ -285,8 +294,6 @@ impl Form {
         self.changed = true;
         self.unsandboxed = false;
         self.fallback_error = None;
-        self.fallback_owned = None;
-        self.fallback_request_id = None;
         self.sandbox_help = false;
         self.copied_sandbox = None;
     }
@@ -323,7 +330,10 @@ impl Form {
                 return;
             };
             let _ = this.update(cx, |form, cx| {
-                if form.finished || form.guide || !form.ticket.accepts(&ticket) {
+                if !form.ticket_live(&ticket, cx) {
+                    return;
+                }
+                if form.guide {
                     return;
                 }
                 // A machine no longer listed, or no longer online, is never
@@ -372,9 +382,7 @@ impl Form {
         let again = clicked.is_some()
             && clicked == self.machine
             && matches!(self.elsewhere, Some(Elsewhere::Refused(_)));
-        if self.finished
-            || !(again || switch_machine(&mut self.machine, &self.machines, clicked.as_deref()))
-        {
+        if !self.choose_machine_allowed(again, clicked.as_deref(), cx) {
             return;
         }
         self.changed_choices();
@@ -477,7 +485,7 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |form, cx| {
-                if form.finished || !form.ticket.accepts(&ticket) {
+                if !form.ticket_live(&ticket, cx) {
                     return;
                 }
                 match result {
@@ -621,6 +629,89 @@ impl Form {
             });
         })
         .detach();
+    }
+
+    /// Let first-run Tab order reach the onboarding window's close control.
+    pub fn set_close_focus(&mut self, focus: FocusHandle, cx: &mut Context<Self>) {
+        self.close_focus = Some(focus);
+        cx.notify();
+    }
+
+    /// The form's visible fields, in Tab order, without the close control.
+    fn visible_fields(&self, cx: &gpui::App) -> Vec<FocusHandle> {
+        let mut fields = vec![self.name.read(cx).focus.clone()];
+        if self.guide {
+            if self.custom_brief {
+                fields.push(self.brief.read(cx).focus.clone());
+            }
+        } else {
+            if self.machine.is_some() {
+                fields.push(self.place.read(cx).focus.clone());
+            }
+            if self.more {
+                fields.push(self.repository.read(cx).focus.clone());
+            }
+        }
+        fields
+    }
+
+    /// Tab and Shift-Tab through the visible fields and, in onboarding, Close.
+    pub fn cycle_focus(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut fields = self.visible_fields(cx);
+        if let Some(close) = &self.close_focus {
+            fields.push(close.clone());
+        }
+        let at = fields.iter().position(|handle| handle.is_focused(window));
+        let next = match (at, back) {
+            (Some(at), true) => (at + fields.len() - 1) % fields.len(),
+            (Some(at), false) => (at + 1) % fields.len(),
+            (None, true) => fields.len() - 1,
+            (None, false) => 0,
+        };
+        let target = fields[next].clone();
+        window.focus(&target, cx);
+        true
+    }
+
+    /// Focus the first or last visible field, coming back from Close.
+    pub fn focus_edge(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fields = self.visible_fields(cx);
+        let Some(target) = (if back { fields.last() } else { fields.first() }).cloned() else {
+            return false;
+        };
+        window.focus(&target, cx);
+        true
+    }
+
+    fn toggle_more(&mut self, cx: &mut Context<Self>) {
+        if !self.locked(cx) {
+            self.more = !self.more;
+            cx.notify();
+        }
+    }
+
+    fn set_custom_brief(&mut self, own: bool, cx: &mut Context<Self>) {
+        if !self.locked(cx) {
+            self.custom_brief = own;
+            self.changed_choices();
+            cx.notify();
+        }
+    }
+
+    fn toggle_greeting(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
+        if self.ticket_live(expected, cx) {
+            self.greeting = !self.greeting;
+            self.changed_choices();
+            cx.notify();
+        }
+    }
+
+    fn toggle_orchestrator(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
+        if self.ticket_live(expected, cx) {
+            self.orchestrator = !self.orchestrator;
+            self.changed_choices();
+            cx.notify();
+        }
     }
 
     /// The guide's name field, for focus on arrival.
@@ -924,10 +1015,7 @@ impl Form {
     fn can_start(&self, cx: &Context<Self>) -> bool {
         let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
         if self.sandbox_refused(cx) {
-            return !held
-                && self.unsandboxed
-                && !self.fallback_running
-                && self.served_start(cx).is_some();
+            return !held && self.fallback_ready(cx);
         }
         let saved_open = self
             .start
@@ -945,7 +1033,10 @@ impl Form {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.finished || !matches!(self.state, State::Ready { .. }) {
+        if self.locked(cx) {
+            return;
+        }
+        if !matches!(self.state, State::Ready { .. }) {
             return;
         }
         let ticket = self.ticket.0.clone();
@@ -958,16 +1049,17 @@ impl Form {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = selection.await {
                 let _ = this.update(cx, |form, cx| {
-                    if !form.finished
-                        && form.ticket.accepts(&ticket)
-                        && matches!(form.state, State::Ready { .. })
-                    {
-                        form.project = paths.into_iter().next().filter(|p| p.is_absolute());
-                        form.changed_choices();
-                        let name = form.project.as_deref().and_then(folder_name);
-                        form.name_from(name, FROM_FOLDER, cx);
-                        cx.notify();
+                    if !form.ticket_live(&ticket, cx) {
+                        return;
                     }
+                    if !matches!(form.state, State::Ready { .. }) {
+                        return;
+                    }
+                    form.project = paths.into_iter().next().filter(|p| p.is_absolute());
+                    form.changed_choices();
+                    let name = form.project.as_deref().and_then(folder_name);
+                    form.name_from(name, FROM_FOLDER, cx);
+                    cx.notify();
                 });
             }
         })
@@ -1029,6 +1121,7 @@ impl Form {
         self.finished = true;
         self.ticket.cancel();
         self.fallback_ticket.cancel();
+        self.fallback_cancel.store(true, Ordering::Release);
         cx.emit(event);
     }
 }
@@ -1055,27 +1148,31 @@ fn wsl_environment() -> bool {
 /// Quote the captured Core executable for a POSIX shell command. Prefer the
 /// readable `"$HOME/..."` form when the executable lies under `$HOME`; else
 /// single-quote the absolute path.
-fn core_command(executable: &std::path::Path) -> String {
+fn core_command(executable: &std::path::Path) -> Option<String> {
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from);
     core_command_for(executable, home.as_deref())
 }
 
-fn core_command_for(executable: &std::path::Path, home: Option<&std::path::Path>) -> String {
+fn core_command_for(
+    executable: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<String> {
     if let Some(suffix) = home.and_then(|home| executable.strip_prefix(home).ok()) {
-        let suffix = suffix.to_string_lossy();
+        let suffix = suffix.to_str()?;
         if suffix.is_empty() {
-            return "\"$HOME\"".to_owned();
+            return Some("\"$HOME\"".to_owned());
         }
         let escaped = suffix
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
             .replace('$', "\\$")
             .replace('`', "\\`");
-        return format!("\"$HOME/{escaped}\"");
+        return Some(format!("\"$HOME/{escaped}\""));
     }
-    format!("'{}'", executable.to_string_lossy().replace('\'', "'\\''"))
+    let path = executable.to_str()?;
+    Some(format!("'{}'", path.replace('\'', "'\\''")))
 }
 
 fn load_choices(
@@ -1216,6 +1313,7 @@ fn folder_name(path: &std::path::Path) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 /// A text field of the Add agent form, in Tab order.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Name,
@@ -1226,6 +1324,7 @@ enum Field {
 /// Where Tab goes from `at`: through the name, the place on another machine
 /// and the repository, each when it is shown, back to the name. From no
 /// field, or one no longer shown, the name.
+#[cfg(test)]
 fn next_field(at: Option<Field>, place: bool, repository: bool) -> Field {
     let shown: Vec<Field> = [
         Some(Field::Name),

@@ -783,9 +783,13 @@ impl Flow {
         let client = self.client.clone();
         let (first, connection) = (self.first, self.connection.clone());
         let skip = "Skip for now";
+        let close_focus = self.close_focus.clone();
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            if let Some(close) = close_focus {
+                form.set_close_focus(close, cx);
+            }
             form
         });
         window.focus(&form.read(cx).name_focus(cx), cx);
