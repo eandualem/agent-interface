@@ -392,16 +392,13 @@ impl Render for Browser {
                     |browser, terminal, _: &terminal::SignInEnded, window, cx| {
                         let target = terminal.read(cx).target.clone();
                         browser.close_ended_pane(&target, window, cx);
-                        // Settings › Profiles waits on this sign-in too.
+                        // Usage waits on the sandboxed agents' sign-in.
                         if let (Some(connection), Some(attachment)) =
                             (&target.connection, &target.leaf.attachment)
-                            && let Some(runtime) = attachment.session.strip_prefix("sign-in-")
+                            && let Some(session) = attachment.session.strip_prefix("sign-in-")
                         {
                             let profile_id = connection.identity().profile_id.clone();
-                            let runtime = runtime.to_owned();
-                            cx.defer(move |cx| {
-                                settings_window::sign_in_ended(&profile_id, &runtime, cx)
-                            });
+                            browser.usage_sign_in_ended(&profile_id, session, cx);
                         }
                     },
                 )
@@ -705,6 +702,16 @@ impl Render for Browser {
                                     browser.save_feeds(cx);
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
+                                views::ViewEvent::Shell {
+                                    profile_id,
+                                    session,
+                                } => {
+                                    let open = super::profile_management::Open::Shell {
+                                        profile_id: profile_id.clone(),
+                                        session: session.clone(),
+                                    };
+                                    browser.open_from_setup(open, None, window, cx)
+                                }
                                 // Emitted only by quick views (Team, Access, Plans).
                                 views::ViewEvent::OpenBeside(_)
                                 | views::ViewEvent::WatchBrowser(_)

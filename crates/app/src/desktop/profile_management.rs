@@ -22,7 +22,6 @@ use std::{
     },
 };
 
-mod accounts;
 mod choices;
 pub(super) mod flow;
 pub(in crate::desktop) mod github;
@@ -144,6 +143,8 @@ enum Page {
 }
 
 pub(super) struct ShowConnections(pub String, pub String);
+/// Show Usage for a profile, by ID and name.
+pub(super) struct ShowUsage(pub String, pub String);
 pub(super) struct Management {
     peer_identity: Option<PeerIdentity>,
     copied_peer_id: bool,
@@ -159,8 +160,6 @@ pub(super) struct Management {
     secrets: Option<gpui::Entity<secrets::Section>>,
     /// The profile's machines, and adding one.
     machines: Option<gpui::Entity<machines::Section>>,
-    /// The CLI sign-ins of a profile on the Rust service.
-    logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
     /// Who the profile's agents act as on GitHub.
     github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
     /// The profile's workspace root, and where its new terminals start.
@@ -176,6 +175,7 @@ pub(super) struct Management {
 }
 impl EventEmitter<Back> for Management {}
 impl EventEmitter<ShowConnections> for Management {}
+impl EventEmitter<ShowUsage> for Management {}
 impl EventEmitter<Open> for Management {}
 impl Management {
     pub fn new(
@@ -195,7 +195,6 @@ impl Management {
             sign_in: None,
             secrets: None,
             machines: None,
-            logins: None,
             github: None,
             terminals: None,
             controller: None,
@@ -232,17 +231,6 @@ impl Management {
         })
         .detach();
         pane
-    }
-
-    /// A sign-in pane for this profile closed: the Sign-in section reads that
-    /// CLI again.
-    pub fn sign_in_ended(&mut self, profile_id: &str, runtime: &str, cx: &mut Context<Self>) {
-        if self.profile_id.as_deref() != Some(profile_id) {
-            return;
-        }
-        if let Some((logins, _)) = &self.logins {
-            logins.update(cx, |section, cx| section.sign_in_ended(runtime, cx));
-        }
     }
 
     /// A profile's Sign-in and Secrets panes, which only a serving profile has.
@@ -288,9 +276,6 @@ impl Management {
             });
         })
         .detach();
-        let logins = cx.new(|cx| accounts::Section::new(profile.clone(), cx));
-        let subscription = cx.subscribe(&logins, |_, _, open: &Open, cx| cx.emit(open.clone()));
-        self.logins = Some((logins, subscription));
         let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
@@ -959,11 +944,35 @@ impl Render for Management {
                         ),
                     );
                 }
-                if self.logins.is_some() {
-                    body = body.child(ui::group_title("Sign-in", ""));
-                }
-                if let Some((section, _)) = &self.logins {
-                    body = body.child(section.clone());
+                if has_served_panes(item) {
+                    let (id, name) = (item.profile_id.clone(), item.display_name.clone());
+                    body = body.child(ui::group_title("Sign-in", "")).child(
+                        ui::group_card().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s12))
+                                .py(px(t.space.s8))
+                                .px(px(t.space.s14))
+                                .child(div().flex_1().min_w_0().child(meta(
+                                    "Sign in to Claude Code, Codex and Antigravity, and see what \
+                                     is left on each account, in Usage."
+                                        .into(),
+                                )))
+                                .child(
+                                    ui::button(
+                                        "open-profile-usage",
+                                        "Open Usage",
+                                        ui::Button::Secondary,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.emit(ShowUsage(id.clone(), name.clone()))
+                                        },
+                                    )),
+                                ),
+                        ),
+                    );
                 }
                 if let Some((section, _)) = &self.github {
                     body = body.child(ui::group_card().child(section.clone()));

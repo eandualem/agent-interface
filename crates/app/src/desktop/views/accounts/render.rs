@@ -674,6 +674,21 @@ impl Pane {
                 }));
             }
         }
+        // The sandboxed agents' login is kept on this machine only.
+        if let Some((login, _)) = self
+            .sandboxed
+            .as_ref()
+            .filter(|_| self.chosen == self.local())
+        {
+            list = list
+                .child(
+                    heading("SANDBOXED AGENTS")
+                        .h(px(t.size.row))
+                        .pt(px(t.space.s6))
+                        .pl(px(t.space.s10)),
+                )
+                .child(login.clone());
+        }
         let detail = (!self.narrow).then(|| match self.selected_account() {
             Some(account) => self.detail(account, snapshot, cx).into_any_element(),
             None => div()

@@ -21,6 +21,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 pub(in crate::desktop) mod low;
 mod render;
+mod sandboxed;
 mod sign_in;
 #[cfg(test)]
 mod tests;
@@ -257,6 +258,9 @@ pub(in crate::desktop) struct Pane {
     narrow: bool,
     /// Narrow, whether the shown account takes the place of the list.
     opened: bool,
+    /// The Claude Code login of the profile's sandboxed agents, listed with
+    /// This Mac's accounts; made when the pane is first shown.
+    sandboxed: Option<(gpui::Entity<sandboxed::Login>, gpui::Subscription)>,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
@@ -268,6 +272,14 @@ pub(in crate::desktop) struct ShowTab(pub Tab);
 impl EventEmitter<ShowTab> for Pane {}
 
 impl EventEmitter<super::KeysBack> for Pane {}
+
+/// Asks for the sandboxed agents' Claude Code sign-in session in a pane.
+pub(in crate::desktop) struct OpenShell {
+    pub profile_id: String,
+    pub session: String,
+}
+
+impl EventEmitter<OpenShell> for Pane {}
 
 /// The `account.changed` stream, followed on an I/O worker while the pane
 /// lives.
@@ -321,6 +333,7 @@ impl Pane {
             let_go: Default::default(),
             narrow: false,
             opened: false,
+            sandboxed: None,
             _poll: None,
             _stream: None,
         };
@@ -489,6 +502,17 @@ impl Pane {
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
         }
+        if self.sandboxed.is_none() {
+            let connection = self.connection.clone();
+            let login = cx.new(|cx| sandboxed::Login::new(connection, cx));
+            let opened = cx.subscribe(&login, |_, _, shell: &sandboxed::Shell, cx| {
+                cx.emit(OpenShell {
+                    profile_id: shell.profile_id.clone(),
+                    session: shell.session.clone(),
+                })
+            });
+            self.sandboxed = Some((login, opened));
+        }
         if let Some((dialog, _)) = &self.sign_in {
             dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
@@ -601,6 +625,22 @@ impl Pane {
             return true;
         }
         false
+    }
+
+    /// A sign-in pane of `profile_id` closed, by its session's name after
+    /// `sign-in-`: the sandboxed agents' one reads that login again.
+    pub(in crate::desktop) fn sign_in_ended(
+        &mut self,
+        profile_id: &str,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection.identity().profile_id != profile_id || session != sandboxed::SESSION {
+            return;
+        }
+        if let Some((login, _)) = &self.sandboxed {
+            login.update(cx, |login, cx| login.sign_in_ended(cx));
+        }
     }
 
     /// Refresh: read the shown machine again. Core reads providers on its

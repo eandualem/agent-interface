@@ -809,6 +809,61 @@ impl Browser {
         }
     }
 
+    /// Show Usage for `profile`, as Settings › Profiles asks: over the
+    /// workspace shown when it is that profile's, else its first one.
+    pub(super) fn open_profile_usage(
+        &mut self,
+        profile: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let model = layout.model();
+        let of = |space: &&agent_interface_model::Workspace| {
+            space.profile_id.as_deref() == Some(profile)
+        };
+        let Some(space) = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .map(|space| space.id.clone())
+        else {
+            self.save_notice = Some(format!(
+                "Open a workspace on {name} to see its accounts in Usage."
+            ));
+            cx.notify();
+            return;
+        };
+        layout.model_mut().choose_workspace(&space);
+        self.open_quick(Quick::Usage, window, cx);
+        if self.quick.open != Some(Quick::Usage) {
+            self.save_notice = Some(format!(
+                "{name} can't be reached yet, so Usage can't open. Try again in a moment."
+            ));
+        }
+        cx.notify();
+    }
+
+    /// A sign-in pane of `profile_id` closed, by its session's name after
+    /// `sign-in-`: every Usage view kept reads what it waits on.
+    pub(super) fn usage_sign_in_ended(
+        &mut self,
+        profile_id: &str,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self.quick.kept.values().chain(self.quick.parked.values());
+        for pane in kept
+            .map(|(pane, _)| pane)
+            .chain(self.views.values().map(|(pane, _)| pane))
+        {
+            pane.update(cx, |pane, cx| pane.sign_in_ended(profile_id, session, cx));
+        }
+    }
+
     pub(super) fn open_quick(&mut self, kind: Quick, window: &mut Window, cx: &mut Context<Self>) {
         let connection = self.quick_connection();
         let view = kind.view();
@@ -1243,6 +1298,17 @@ impl Browser {
             }
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
+            views::ViewEvent::Shell {
+                profile_id,
+                session,
+            } => {
+                self.close_quick(cx);
+                let open = super::profile_management::Open::Shell {
+                    profile_id: profile_id.clone(),
+                    session: session.clone(),
+                };
+                self.open_from_setup(open, None, window, cx);
+            }
             views::ViewEvent::Decide(decision) => {
                 self.open_quick(Quick::Decisions, window, cx);
                 if self.quick.open == Some(Quick::Decisions)

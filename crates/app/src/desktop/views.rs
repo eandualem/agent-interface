@@ -172,6 +172,9 @@ pub(super) enum ViewEvent {
     /// From a quick view: show Waiting on You as its own quick view, on
     /// this decision when one is named.
     Decide(Option<String>),
+    /// Show a sign-in session on the profile's tmux server in a pane, as
+    /// Usage's Sign in for sandboxed agents asks.
+    Shell { profile_id: String, session: String },
 }
 
 /// A browser Agent Interface Core runs, to watch through the DevTools endpoint it
@@ -1311,6 +1314,14 @@ impl ViewPane {
                 .push(cx.subscribe(&accounts, |_, _, _: &KeysBack, cx| {
                     cx.emit(ViewEvent::Focus)
                 }));
+            pane._search.push(
+                cx.subscribe(&accounts, |_, _, shell: &accounts::OpenShell, cx| {
+                    cx.emit(ViewEvent::Shell {
+                        profile_id: shell.profile_id.clone(),
+                        session: shell.session.clone(),
+                    })
+                }),
+            );
             pane.accounts = Some(accounts);
             return pane;
         }
@@ -1635,6 +1646,15 @@ impl ViewPane {
         self.show_usage_tab(accounts::Tab::Accounts, cx);
         if let Some(accounts) = &self.accounts {
             accounts.update(cx, |accounts, cx| accounts.select(id, cx));
+        }
+    }
+
+    /// A sign-in pane of `profile_id` closed: Usage reads what it waits on.
+    pub(super) fn sign_in_ended(&self, profile_id: &str, session: &str, cx: &mut Context<Self>) {
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| {
+                accounts.sign_in_ended(profile_id, session, cx)
+            });
         }
     }
 

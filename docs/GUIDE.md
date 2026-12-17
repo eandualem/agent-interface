@@ -296,14 +296,9 @@ main window opens at its last size, maximized if it was maximized when it closed
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
 application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
-rows for Claude Code, Codex and Antigravity (showing login status with **Sign
-in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
-shell** for signing in manually), a **Claude Code for sandboxed agents** row
-for the login the profile's sandboxed Claude Code agents use (with **Switch
-account…** once Agent Interface Core supports it: after you confirm, it signs
-in again in a confined session, keeps the current login unless the new one
-succeeds, and the sign-in pane says which happened; stop those agents first),
-**Terminals** (the profile's workspace
+(**Open Usage**, where the profile's Claude Code, Codex and Antigravity
+accounts are signed in to and kept, and **Open shell** for signing in
+manually), **Terminals** (the profile's workspace
 root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
@@ -459,14 +454,18 @@ Linux) opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** shows the accounts each CLI is signed in to on this machine.
-Its **Accounts** tab lists them by CLI with how much of the session and
+**Usage** shows the accounts each CLI is signed in to on the profile's
+machines. Its **Accounts** tab lists them by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see when Core checked it. **Unavailable** means
+older reading. Select the account to see when Core checked it. **Refresh**
+reads the machine's accounts again; Core checks providers on its own
+schedule. **Rename** changes the account's name. **Unavailable** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
 An agent's pane header shows the account it runs on, even on another
 machine. The Usage dot still reports only this machine's accounts.
+An agent outside managed accounts shows **Not managed**. For an unsandboxed
+agent, the Agents tab says what its next start uses when Core reports it.
 A CLI that limits what
 its accounts can do here says why under its name. Choose an account to make
 it its CLI's default, decide what its agents do when it runs low, or remove
@@ -476,8 +475,12 @@ next starts or when you restart it there. A CLI session cannot change
 accounts, so moving an agent is a restart, not a resume.
 Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
 **Sign in**, an account's **Sign in again** where Core can renew one, and
-**Add a … account…** at the foot of an agent's account menu) names the account and opens
-the provider's sign-in page in your browser. If **Finish in your browser**
+**Add a … account…** at the foot of an agent's account menu) asks which
+machine keeps the login, then which CLI, names the account and opens
+the provider's sign-in page in your browser. Only this machine can be signed
+in to from here; another machine says so. Once the account is signed in,
+**Who uses it?** keeps the default as it is, makes the new account the
+default, or gives it only to the agents you choose. If **Finish in your browser**
 shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
 When the page gives you a code
@@ -487,6 +490,12 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
+Under this machine's accounts, **Sandboxed agents** shows the Claude Code
+login the profile's sandboxed Claude Code agents use, with **Sign in**, and
+**Switch account…** where Agent Interface Core supports it: after you confirm,
+it signs in again in a confined session, keeps the current login unless the
+new one succeeds, and the sign-in pane says which happened; stop those agents
+first.
 Where Core can keep a
 login you made in an agent's terminal, the Accounts tab asks whether to keep
 it as an account, under a name you choose, or dismiss it.

@@ -981,6 +981,33 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
+/// Settings › Profiles' Open Usage shows Usage over the profile's
+/// workspace; a profile with none says so and opens nothing.
+#[gpui::test]
+fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("profile-usage");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_profile_usage("another-profile", "Other", window, cx);
+            assert_eq!(browser.quick.open(), None);
+            assert_eq!(
+                browser.save_notice.as_deref(),
+                Some("Open a workspace on Other to see its accounts in Usage.")
+            );
+            browser.open_profile_usage(&profile, "Work", window, cx);
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
+        })
+        .expect("open Usage from Profiles");
+    close_browser(window, &mut vcx);
+}
+
 /// Settings opened over a quick view leaves what had the keys before the
 /// quick view saved: closing both gives the keys back to it.
 #[gpui::test]
