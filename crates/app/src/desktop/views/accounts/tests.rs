@@ -1252,6 +1252,109 @@ fn an_offline_machine_says_when_it_was_seen_in_the_local_day() {
 }
 
 #[gpui::test]
+fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    const MACHINES: &str = "/api/profile/machines";
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                MACHINES,
+                FakeReply::refused(503, "unavailable", "Busy"),
+            );
+            let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+            ))
+            .unwrap();
+            fixture["machine"] = "machine-work".into();
+            core.route(
+                "GET",
+                "/api/runtime-accounts?machine=machine-work",
+                FakeReply::ok(fixture),
+            );
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.machines.error.is_some() && pane.snapshot().is_some()
+    });
+    harness.draw();
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(pane.connection.profile_name(), "work");
+        assert_eq!(
+            pane.machine_scope(),
+            format!("{} (laptop)", words::this_machine())
+        );
+    });
+    assert!(
+        harness
+            .visual
+            .debug_bounds("usage-switch-profile")
+            .is_some()
+    );
+    let retry = harness
+        .visual
+        .debug_bounds("accounts-retry-machines")
+        .unwrap();
+    let since = harness.core.request_cursor();
+    harness.core.route(
+        "GET",
+        MACHINES,
+        FakeReply::ok(serde_json::json!({"machines": [
+            {"id": "machine-work", "name": "studio", "home": true, "state": "online"}
+        ]})),
+    );
+    harness
+        .visual
+        .simulate_click(retry.center(), gpui::Modifiers::none());
+    harness.wait_until(|_, cx| accounts.read(cx).machines.error.is_none());
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("accounts-retry-machines")
+            .is_none()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("accounts-machine-machine-work")
+            .is_some()
+    );
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(
+            pane.machine_scope(),
+            format!("{} (studio)", words::this_machine())
+        );
+        assert!(!pane.several());
+    });
+    let requests = harness.core.requests();
+    assert_eq!(
+        requests[since..]
+            .iter()
+            .filter(|r| r.path == MACHINES)
+            .count(),
+        1
+    );
+    assert!(
+        !requests[since..]
+            .iter()
+            .any(|r| r.path.starts_with("/api/runtime-accounts?"))
+    );
+    harness.finish();
+}
+
+#[gpui::test]
 fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1415,6 +1518,22 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
             .is_some_and(|accounts| accounts.read(cx).writable(devbox))
     });
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    // A failed refresh must not look like removal or switch back to local.
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.choose_machine(devbox.into(), cx)));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::refused(404, "missing", "Missing"),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).machines.error.is_some());
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.several());
+        assert_eq!(pane.chosen, devbox);
+        assert_eq!(pane.machine_scope(), "devbox");
+    });
     harness.core.route(
         "GET",
         "/api/profile/machines",

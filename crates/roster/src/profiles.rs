@@ -299,6 +299,7 @@ impl Profile {
             socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
+            profile_name: Arc::from(self.item.display_name.as_str()),
             local_machine: served::LocalMachine::default(),
         };
         connection.local_machine = connection.handshake(Some(&binding.instance))?;
@@ -332,6 +333,7 @@ pub struct Connection {
     socket: PathBuf,
     tmux: Tmux,
     connection_key: ConnectionKey,
+    profile_name: Arc<str>,
     local_machine: served::LocalMachine,
 }
 
@@ -354,6 +356,12 @@ impl Connection {
     /// The authenticated identity retained by every operation on this connection.
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Display name from the profile entry used to establish this connection.
+    /// Only the verified identity determines where requests go.
+    pub fn profile_name(&self) -> &str {
+        &self.profile_name
     }
 
     /// Display name of the connected machine from `GET /api/profile`, when reported.

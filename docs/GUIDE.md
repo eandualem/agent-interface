@@ -456,7 +456,13 @@ background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
 **Usage** shows the accounts each CLI is signed in to on the profile's
-machines. Its **Accounts** tab lists them by CLI with how much of the session and
+machines. Check the profile and machine above the accounts before signing
+in. To see a different profile, choose **Switch profile…**, then **Open Usage**
+on that profile in **Settings → Profiles**. If the machine list fails to load,
+**Retry** asks Core for it again. Until then, Usage keeps the last list or
+shows just this machine if it has no list yet.
+
+The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
 older reading. Select the account to see when Core checked it. **Refresh**
 reads the machine's accounts again; Core checks providers on its own

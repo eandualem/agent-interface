@@ -3117,8 +3117,12 @@ the last snapshot it shows. Every change names the snapshot's
 and carries a fresh request ID so a retry is not applied twice.
 
 `desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
-for the machine its connection is bound to (the identity's
-`installation_id`). It reads the snapshot every 10 seconds while shown and
+for the bound profile. The connection carries its entry’s display name for
+the header. Switching profiles goes through Settings → Profiles → Open Usage.
+The local machine (`installation_id`) is always listed. Failed reads of
+`GET /api/profile/machines` leave the last list and selection in place with
+a retry action. Accounts follows the selected machine and Agents follows
+all online machines. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The stream's thread runs only
 while Usage is shown: a closed Usage view stays kept but stops it. A

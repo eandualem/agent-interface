@@ -220,8 +220,8 @@ impl Held {
 struct Machines {
     /// In Core's order, the machine the app runs on first.
     list: Vec<ProfileMachine>,
-    /// Whether the list has been read; until then only this machine shows.
-    read: bool,
+    /// A failed refresh keeps the last list and its selection.
+    error: Option<&'static str>,
     reading: bool,
 }
 
@@ -422,10 +422,31 @@ impl Pane {
         list
     }
 
-    /// Whether the profile spans more than one machine: the machine column
-    /// and the Agents tab's sections show only then.
     fn several(&self) -> bool {
-        self.machines.read && self.listed().len() > 1
+        self.machines
+            .list
+            .iter()
+            .any(|machine| machine.id != self.local())
+    }
+
+    /// The Accounts selection does not limit the Agents tab.
+    fn machine_scope(&self) -> String {
+        if self.tab == Tab::Agents && self.several() {
+            return "All machines".into();
+        }
+        if self.chosen != self.local() {
+            return self.machine_name(&self.chosen);
+        }
+        let here = words::this_machine();
+        let name = self
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.id == self.local())
+            .map(|machine| machine.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.connection.machine_name());
+        name.map_or_else(|| here.into(), |name| format!("{here} ({name})"))
     }
 
     /// The machine `id` as listed, when it is.
@@ -583,17 +604,21 @@ impl Pane {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.machines.reading = false;
-                // A Core that can't list them leaves this machine alone, as
-                // before; a failed read keeps the last list.
+                // Polls with the same outcome need no redraw or dialog update.
                 match read {
+                    Ok(list) if list == pane.machines.list => {
+                        if pane.machines.error.take().is_none() {
+                            return;
+                        }
+                    }
                     Ok(list) => {
+                        pane.machines.error = None;
                         let new: Vec<String> = list
                             .iter()
                             .filter(|machine| !pane.held.contains_key(&machine.id))
                             .map(|machine| machine.id.clone())
                             .collect();
                         pane.machines.list = list;
-                        pane.machines.read = true;
                         // The dialog keeps the machine picked.
                         if let Some((dialog, _)) = &pane.sign_in {
                             let spots = pane.spots();
@@ -610,8 +635,22 @@ impl Pane {
                             pane.choose_machine(local, cx);
                         }
                     }
-                    Err(Error::Unsupported | Error::Refused(404)) => pane.machines.read = true,
-                    Err(_) => {}
+                    Err(error) => {
+                        let message = match error {
+                            _ if !pane.machines.list.is_empty() => {
+                                "Couldn't refresh machines. Showing the last known list."
+                            }
+                            Error::Unsupported | Error::Refused(404) => {
+                                "Core doesn't support listing machines for this profile."
+                            }
+                            _ => {
+                                "Couldn't load this profile's machines. Showing only this machine."
+                            }
+                        };
+                        if pane.machines.error.replace(message) == Some(message) {
+                            return;
+                        }
+                    }
                 }
                 cx.notify();
             });

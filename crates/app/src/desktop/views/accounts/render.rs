@@ -104,6 +104,15 @@ impl Pane {
             .flex()
             .flex_col()
             .bg(c.surface)
+            .child(self.scope())
+            .children(self.machines.error.map(|message| {
+                let retry = div()
+                    .id("accounts-retry-machines")
+                    .debug_selector(|| "accounts-retry-machines".into())
+                    .child("Retry")
+                    .on_click(cx.listener(|pane, _, _, cx| pane.read_machines(cx)));
+                ui::column_strip(ui::notice("triangle-alert", message, Some(retry)))
+            }))
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {
@@ -329,11 +338,56 @@ fn fill_color(low: bool) -> Rgba {
 }
 
 impl Pane {
+    /// Keep both labels visible even when the narrow list gives way to detail.
+    fn scope(&self) -> Div {
+        let (t, c) = (tokens(), colors());
+        let profile = self.connection.profile_name();
+        let machine = self.machine_scope();
+        let switch_tip = "Choose Open Usage under another profile in Settings → Profiles.";
+        let label = |id: &'static str, text: String, detail: String| {
+            ui::text(
+                div().id(id).min_w_0().truncate().text_color(c.text_2),
+                &t.text.label,
+            )
+            .child(text)
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(detail.clone())).into())
+        };
+        let profile_tip = format!("{profile} · {}", self.connection.identity().profile_id);
+        let (machine_label, machine_tip) = if self.tab == Tab::Agents && self.several() {
+            (machine.clone(), machine)
+        } else {
+            (
+                format!("Machine · {machine}"),
+                format!("{machine} · {}", self.chosen),
+            )
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.view_bar))
+            .px(px(t.space.s14))
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
+            .child(label(
+                "usage-profile",
+                format!("Profile · {profile}"),
+                profile_tip,
+            ))
+            .child(label("usage-machine", machine_label, machine_tip))
+            .child(div().flex_1())
+            .child(
+                ui::link(div().id("usage-switch-profile"))
+                    .debug_selector(|| "usage-switch-profile".into())
+                    .child("Switch profile…")
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(switch_tip)).into())
+                    .on_click(|_, _, cx| crate::desktop::settings_window::show_profiles(cx)),
+            )
+    }
+
     fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = self.machine_accounts(cx);
-        if !self.several() {
-            return body;
-        }
         let t = tokens();
         // Narrow, the machines are pills over the list, and give way to the
         // account once one is opened.
@@ -343,7 +397,7 @@ impl Pane {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(!self.account_opened(), |el| {
+                .when(self.several() && !self.account_opened(), |el| {
                     el.child(self.machine_pills(cx))
                 })
                 .child(body)
