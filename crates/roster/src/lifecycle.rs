@@ -117,15 +117,15 @@ pub(crate) fn start_response(
     }
 }
 
-/// The outcome of a stop or restart reply: `done` on 2xx, the service's reason
+/// The outcome of a stop or restart reply: decode 2xx, use the service's reason
 /// or `fallback(status)` on an explicit refusal, otherwise `Unknown`.
 fn action_response(
     reply: Result<(u16, Vec<u8>), ()>,
-    done: impl FnOnce() -> String,
+    success: impl FnOnce(&[u8]) -> ActionOutcome,
     fallback: impl FnOnce(u16) -> String,
 ) -> ActionOutcome {
     match reply {
-        Ok((status, _)) if (200..300).contains(&status) => ActionOutcome::Done(done()),
+        Ok((status, body)) if (200..300).contains(&status) => success(&body),
         Ok((status, body)) if is_refusal_status(status) => {
             if let Some(reason) = service_reason(&body) {
                 return ActionOutcome::Refused(reason);
@@ -139,9 +139,29 @@ fn action_response(
 /// What a stop reply means. Preserves the service's refusal reason on explicit
 /// refusals while keeping ambiguous 5xx (`500`/`502`/`504`) as `Unknown`.
 pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
+    #[derive(Deserialize)]
+    struct Stopped {
+        session: String,
+        ok: bool,
+        #[serde(default)]
+        cleaned_up: bool,
+    }
     action_response(
         reply,
-        || format!("Stopped {name}."),
+        |body| {
+            let Ok(stopped) = serde_json::from_slice::<Stopped>(body) else {
+                return ActionOutcome::Unknown;
+            };
+            if stopped.session != name {
+                return ActionOutcome::Unknown;
+            }
+            ActionOutcome::Done(match (stopped.ok, stopped.cleaned_up) {
+                (true, false) => format!("Stopped {name}."),
+                (true, true) => format!("Cleared the previous session record for {name}."),
+                (false, false) => format!("No session was running for {name}."),
+                (false, true) => return ActionOutcome::Unknown,
+            })
+        },
         |status| match status {
             401 | 403 => "Agent Interface Core refused access to stop this agent.".into(),
             404 => format!("{name} is not registered or not running."),
@@ -157,7 +177,7 @@ pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> Ac
 pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
     action_response(
         reply,
-        || format!("Restarting {name}…"),
+        |_| ActionOutcome::Done(format!("Restarting {name}…")),
         |status| match status {
             401 | 403 => "Agent Interface Core refused access to restart this agent.".into(),
             404 => format!("{name} is not a registered agent."),
@@ -351,11 +371,31 @@ mod tests {
     }
 
     #[test]
+    fn stop_reports_only_what_core_confirmed_for_this_session() {
+        let stop = |body: &str| stop_response("coder", Ok((200, body.as_bytes().to_vec())));
+        assert_eq!(
+            stop(r#"{"ok":true,"session":"coder"}"#),
+            ActionOutcome::Done("Stopped coder.".into())
+        );
+        assert_eq!(
+            stop(r#"{"ok":false,"session":"coder"}"#),
+            ActionOutcome::Done("No session was running for coder.".into())
+        );
+        assert_eq!(
+            stop(r#"{"ok":true,"session":"coder","cleaned_up":true}"#),
+            ActionOutcome::Done("Cleared the previous session record for coder.".into())
+        );
+        for body in [
+            "{}",
+            r#"{"ok":true,"session":"other"}"#,
+            r#"{"ok":false,"session":"coder","cleaned_up":true}"#,
+        ] {
+            assert_eq!(stop(body), ActionOutcome::Unknown);
+        }
+    }
+
+    #[test]
     fn stop_and_restart_responses_distinguish_done_refusals_and_ambiguous_5xx() {
-        assert!(matches!(
-            stop_response("coder", Ok((200, b"{}".to_vec()))),
-            ActionOutcome::Done(_)
-        ));
         assert!(matches!(
             restart_response("coder", Ok((202, b"{}".to_vec()))),
             ActionOutcome::Done(_)

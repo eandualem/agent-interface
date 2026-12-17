@@ -337,7 +337,8 @@ fn connection_start_agent_posts_resume_flag_and_maps_binding_mismatch() {
 fn connection_stop_agent_includes_registration_query() {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(directory.path(), &socket);
-    let server = serve(listener, vec![(200, identity), (200, json!({}))]);
+    let stopped = json!({"ok": true, "session": "coder"});
+    let server = serve(listener, vec![(200, identity), (200, stopped)]);
 
     let connection = profile.connect().unwrap();
     let reg = "019a7b201f007a528b136c4d2e9f0a17";

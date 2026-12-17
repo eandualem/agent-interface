@@ -794,7 +794,8 @@ mod tests {
         let mut harness = open_team(
             "team-stop",
             move |core| {
-                core.route("POST", &route_path, FakeReply::ok(json!({ "ok": true })));
+                let stopped = json!({"ok": true, "session": "coord"});
+                core.route("POST", &route_path, FakeReply::ok(stopped));
             },
             cx,
         );

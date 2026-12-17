@@ -1722,13 +1722,14 @@ mod tests {
         }
 
         #[gpui::test]
-        fn agent_stop_sends_registration_query_and_surfaces_done_notice(cx: &mut TestAppContext) {
+        fn agent_stop_sends_registration_query_and_surfaces_cleanup(cx: &mut TestAppContext) {
             let reg = "019a7b201f007a528b136c4d2e9f0a17";
             let (harness, mut vcx) =
                 BrowserHarness::start(Some("lc-stop"), true, coder_snapshot("busy", Some(reg)), cx);
             let server = harness.server.as_ref().unwrap();
             let expected_path = format!("/api/agents/coder/stop?expected_registration_id={reg}");
-            server.route("POST", &expected_path, FakeReply::ok(serde_json::json!({})));
+            let cleanup = serde_json::json!({"session": "coder", "ok": true, "cleaned_up": true});
+            server.route("POST", &expected_path, FakeReply::ok(cleanup));
             let cursor = server.request_cursor();
 
             let ticket = harness
@@ -1754,7 +1755,10 @@ mod tests {
                 .window
                 .read_with(&vcx, |b, _| b.save_notice.clone())
                 .unwrap();
-            assert_eq!(notice.as_deref(), Some("Stopped coder."));
+            assert_eq!(
+                notice.as_deref(),
+                Some("Cleared the previous session record for coder.")
+            );
             harness.close(&mut vcx);
         }
 
