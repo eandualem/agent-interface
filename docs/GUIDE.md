@@ -484,11 +484,19 @@ Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
 **Sign in**, an account's **Sign in again** where Core can renew one, and
 **Add a … account…** at the foot of an agent's account menu) asks which
 machine keeps the login, then which CLI, names the account and opens
-the provider's sign-in page in your browser. Only this machine can be signed
-in to from here; another machine says so. Once the account is signed in,
+the provider's sign-in page in your browser. Check the profile and machine
+shown in the dialog. The login stays on that machine. You can add Claude
+Code, Codex or OpenCode accounts remotely when both machines support it.
+For remote Codex or OpenCode, enter the device code on the provider’s page.
+For remote Claude Code, choose **Enter code**, paste the complete code with
+the `#` in the middle and choose **Send code**. Remote sign-in never reads
+the clipboard automatically. To renew an existing account, open Usage on
+its own machine.
+
+Once the account is signed in,
 **Who uses it?** keeps the default as it is, makes the new account the
-default, or gives it only to the agents you choose. If **Finish in your browser**
-shows a device code, the app copies it to the clipboard. Paste it on the
+default, or gives it only to the agents you choose. For local sign-in,
+if **Finish in your browser** shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
 When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog

@@ -3153,10 +3153,19 @@ ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again only
-where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
+locally where `capabilities.renew` is set too. Remote enrollment also
+requires the target runtime's explicit `remote_sign_in` capability. Older
+or malformed replies leave it disabled. Each operation uses the bound
+profile connection and selected machine ID. Remote replies must confirm
+that machine, CLI, sign-in ID and deadline. Only Codex and OpenCode device
+codes and Claude's code with state are supported remotely. Clipboard
+access for these flows requires an explicit copy or paste. Core keeps
+the resulting login on the target machine.
+
+The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
 reads it every second until it ends. A hidden dialog stops polling at
-expiry and resumes when Usage is shown. What it shows comes only from the
+expiry and resumes when Usage is shown. Local prompts come only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
 CLI's name. For `enter_on_site` an active, visible dialog copies the device
 code once per new code before opening the browser. The owner can copy the

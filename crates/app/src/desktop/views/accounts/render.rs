@@ -587,11 +587,7 @@ impl Pane {
             .children(self.add_link(cx))
     }
 
-    /// "+ Add account" on the machine shown, where Core can sign in to one
-    /// of its CLIs there.
-    /// Add account over the machine's list. On another machine it opens the
-    /// dialog with that machine picked, which says why it can't be added to
-    /// from here.
+    /// Open the picker on the machine shown, including an unavailable target.
     fn add_link(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.can_sign_in() {
             return None;
@@ -1307,7 +1303,7 @@ impl Pane {
         };
         let under = under.map(|text| note(self, cx, &text));
         let callout = signed_out.then(|| {
-            // Core signs in only on the machine the app runs on.
+            // Only a local account can be renewed.
             let renewable = local && snapshot.renewable(&account.runtime);
             let (title, body) = words::signed_out(account, &place, local, renewable);
             let renew = account.clone();

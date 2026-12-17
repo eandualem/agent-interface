@@ -619,11 +619,6 @@ impl Pane {
                             .map(|machine| machine.id.clone())
                             .collect();
                         pane.machines.list = list;
-                        // The dialog keeps the machine picked.
-                        if let Some((dialog, _)) = &pane.sign_in {
-                            let spots = pane.spots();
-                            dialog.update(cx, |dialog, cx| dialog.machines(spots, cx));
-                        }
                         for machine in new {
                             if !pane.offline(&machine) {
                                 pane.read(machine, cx);
@@ -651,6 +646,11 @@ impl Pane {
                             return;
                         }
                     }
+                }
+                // Discovery can invalidate a choice even with no account event.
+                if let Some((dialog, _)) = &pane.sign_in {
+                    let spots = pane.spots();
+                    dialog.update(cx, |dialog, cx| dialog.machines(spots, cx));
                 }
                 cx.notify();
             });
@@ -933,35 +933,38 @@ impl Pane {
             || self.unseen
     }
 
-    /// Whether an account of some CLI can be signed in to: Core signs in
-    /// only on the machine the app runs on.
+    /// The picker can open even if only another machine allows sign-in.
     pub(in crate::desktop) fn can_sign_in(&self) -> bool {
-        self.held_of(self.local())
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| {
-                snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.capabilities.sign_in)
-            })
+        self.listed()
+            .iter()
+            .any(|machine| self.sign_in_pool(&machine.id, None))
     }
 
-    /// Whether an account of `runtime` can be added on `machine` from here:
-    /// Core signs in only on the machine the app runs on, and answers any
-    /// other with `local_sign_in_required`.
     fn signs_in(&self, machine: &str, runtime: &str) -> bool {
-        machine == self.local()
+        self.sign_in_pool(machine, Some(runtime))
+    }
+
+    fn sign_in_pool(&self, machine: &str, runtime: Option<&str>) -> bool {
+        let local = machine == self.local();
+        (local || (self.remote_available(machine) && self.held_of(machine).current()))
             && self
                 .held_of(machine)
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| {
-                    snapshot
-                        .runtimes
-                        .iter()
-                        .any(|pool| pool.runtime == runtime && pool.capabilities.sign_in)
+                    snapshot.runtimes.iter().any(|pool| {
+                        runtime.is_none_or(|name| name == pool.runtime) && pool.can_sign_in(local)
+                    })
                 })
+    }
+
+    fn remote_available(&self, machine: &str) -> bool {
+        self.machines.error.is_none()
+            && self
+                .machines
+                .list
+                .iter()
+                .any(|m| m.id == machine && m.state == MachineState::Online)
     }
 
     /// The machines the sign-in dialog lists.
@@ -969,7 +972,7 @@ impl Pane {
         self.listed()
             .into_iter()
             .map(|machine| sign_in::Spot {
-                offline: self.offline(&machine.id),
+                unavailable: machine.id != self.local() && !self.remote_available(&machine.id),
                 place: self.place(&machine.id),
             })
             .collect()
@@ -992,9 +995,12 @@ impl Pane {
         if dialog.read(cx).machine() != machine {
             return;
         }
-        if let Some(snapshot) = self.held_of(machine).snapshot.clone() {
+        let held = self.held_of(machine);
+        if let Some(snapshot) = &held.snapshot {
             let writable = self.writable(machine);
-            dialog.update(cx, |dialog, cx| dialog.sync(&snapshot, writable, cx));
+            dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
+        } else if held.error.is_some() {
+            dialog.update(cx, |dialog, cx| dialog.hold(cx));
         }
     }
 
@@ -1119,9 +1125,7 @@ impl Pane {
         self.add_account_on(machine, runtime, window, cx);
     }
 
-    /// Open the Add an account dialog with `machine` picked. Another
-    /// machine shows why it can't be added to from here; this one is never
-    /// put in its place.
+    /// Keep the selected destination even when sign-in there is unavailable.
     fn add_account_on(
         &mut self,
         machine: String,
@@ -1132,7 +1136,8 @@ impl Pane {
         if self.sign_in.is_some() || self.pinning.is_some() {
             return;
         }
-        let snapshot = self.held_of(&machine).snapshot.clone();
+        let local = machine == self.local();
+        let snapshot = self.held_of(&machine).snapshot.as_ref().filter(|_| local);
         let writable = self.writable(&machine);
         let (place, spots) = (self.place(&machine), self.spots());
         let connection = self.connection.clone();
@@ -1143,13 +1148,16 @@ impl Pane {
                 spots,
                 place,
                 visible,
-                snapshot.as_ref().map(|snapshot| (snapshot, writable)),
+                snapshot.map(|snapshot| (snapshot, writable)),
                 runtime,
                 window,
                 cx,
             )
         });
         self.open_sign_in(dialog, window, cx);
+        if !local && self.remote_available(&machine) {
+            self.read(machine, cx);
+        }
     }
 
     /// Sign in to `account`, on the machine shown, again.
@@ -1232,7 +1240,10 @@ impl Pane {
         // A machine picked in the dialog is read, and its accounts given back.
         let picked = cx.subscribe(&dialog, |pane, _, picked: &sign_in::Picked, cx| {
             let machine = picked.0.clone();
-            pane.sync_dialog(&machine, cx);
+            // Read fresh capabilities before enabling a newly picked remote.
+            if machine == pane.local() {
+                pane.sync_dialog(&machine, cx);
+            }
             if !pane.offline(&machine) {
                 pane.read(machine, cx);
             }

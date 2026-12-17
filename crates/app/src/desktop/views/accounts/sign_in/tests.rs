@@ -1130,9 +1130,7 @@ fn a_sign_in_names_three_steps_and_where_it_stands() {
 }
 
 #[gpui::test]
-fn another_machine_is_never_signed_in_from_here_and_this_mac_offers_its_clis(
-    cx: &mut gpui::TestAppContext,
-) {
+fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppContext) {
     let devbox = "devbox-id";
     let mut snapshot: Value = serde_json::from_str(include_str!(
         "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
@@ -1177,7 +1175,7 @@ fn another_machine_is_never_signed_in_from_here_and_this_mac_offers_its_clis(
         assert!(dialog.place.local && dialog.read && dialog.machines.len() == 2);
     });
 
-    // Picked, devbox is read but offers no CLI, and nothing is started.
+    // The legacy local sign_in flag alone cannot enable a remote CLI.
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(devbox.into(), cx)));
     harness.drive_until_request(
@@ -1185,13 +1183,19 @@ fn another_machine_is_never_signed_in_from_here_and_this_mac_offers_its_clis(
         "GET",
         &format!("/api/runtime-accounts?machine={devbox}"),
     );
-    harness.visual.run_until_parked();
+    harness.wait_until(|_, cx| dialog.read(cx).read);
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
     harness.visual.run_until_parked();
     harness.read(|_, cx| {
         let dialog = dialog.read(cx);
         assert_eq!(dialog.machine(), devbox);
-        assert!(!dialog.here() && dialog.choices.is_empty());
+        assert!(
+            !dialog.here()
+                && dialog
+                    .choices
+                    .iter()
+                    .all(|choice| choice.unavailable.is_some())
+        );
         assert_eq!(dialog.stage, super::Stage::Choose);
     });
     assert!(
@@ -1240,5 +1244,225 @@ fn another_machine_is_never_signed_in_from_here_and_this_mac_offers_its_clis(
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
     harness.drive_until_request(since, "POST", &path("/sign-ins"));
+    harness.finish();
+}
+
+const PEER: &str = "linux";
+fn remote_path(rest: &str) -> String {
+    format!("/api/runtime-accounts{rest}?machine={PEER}")
+}
+
+fn remote_dialog(
+    runtime: &str,
+    cx: &mut gpui::TestAppContext,
+) -> (BoundViewHarness, Entity<super::Dialog>) {
+    let (mut harness, accounts) = open(cx);
+    let snapshot = json!({
+        "schema_version":1, "machine":PEER, "revision":1, "config_revision":1,
+        "runtimes":[{"runtime":runtime, "items":[], "capabilities":{
+            "sign_in":true, "remote_sign_in":true
+        }}]
+    });
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::ok(snapshot));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({"machines":[
+            {"id":MACHINE, "name":"laptop", "state":"online"},
+            {"id":PEER, "name":"Linux", "state":"online"}
+        ]})),
+    );
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).signs_in(PEER, runtime));
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |d, cx| d.pick(PEER.into(), cx));
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).supported());
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-target").is_some());
+    (harness, dialog)
+}
+
+#[gpui::test]
+fn remote_claude_uses_only_confirmed_input_and_refreshes_its_own_machine(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut action = sign_in(
+        "remote",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    action["code_format"] = "code_with_state".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/remote"),
+        FakeReply::ok(&action),
+    );
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("example#clipboard".into()));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !dialog.read(cx).reading);
+    action["state"] = "code_received".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/remote/code"),
+        FakeReply::json(202, &action),
+    );
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.clipboard.is_none() && d.picked.is_none());
+            d.pick(MACHINE.into(), cx);
+            assert_eq!(d.machine(), PEER);
+            d.send_code("partial".into(), cx);
+            assert!(!d.busy);
+            d.send_code("example#state".into(), cx);
+            d.send_code("example#state".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| {
+        dialog
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::CodeReceived)
+    });
+    action["state"] = "signed_in".into();
+    action["account_id"] = "new".into();
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/remote"),
+        FakeReply::ok(action),
+    );
+    let refresh = harness.core.request_cursor();
+    beat(&mut harness);
+    harness.drive_until_request(refresh, "GET", &remote_path(""));
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
+    let requests = harness.core.requests();
+    let calls: Vec<_> = requests[since..]
+        .iter()
+        .filter(|r| r.path.contains("/sign-ins"))
+        .collect();
+    assert!(calls.iter().all(|r| r.path.ends_with("?machine=linux")));
+    assert_eq!(calls.iter().filter(|r| r.method == "POST").count(), 2);
+    assert_eq!(calls[0].json()["runtime"], "claude");
+    assert!(calls[0].json().get("account_id").is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn remote_device_code_is_manual_and_cancellation_stays_on_target(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("codex", cx);
+    let mut action = sign_in(
+        "device",
+        "waiting",
+        "enter_on_site",
+        Some("https://example.org/device"),
+    );
+    action["machine"] = PEER.into();
+    action["user_code"] = "EXAMPLE".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "DELETE",
+        &remote_path("/sign-ins/device"),
+        FakeReply::raw(204, ""),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).device_code().is_some());
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.copied.is_none() && !d.wants_code());
+            for field in ["machine", "runtime", "id", "expires_at"] {
+                let mut wrong = action.clone();
+                wrong[field] = "other".into();
+                assert!(!d.matches_target(&serde_json::from_value(wrong).unwrap()));
+            }
+            let mut unsupported = action.clone();
+            unsupported["next_action"] = "paste_into_app".into();
+            d.take(serde_json::from_value(unsupported).unwrap(), cx);
+            assert!(d.page().is_none() && d.device_code().is_none() && !d.wants_code());
+            d.machines(Vec::new(), cx);
+            d.take(serde_json::from_value(action).unwrap(), cx);
+            assert!(d.page().is_none() && d.device_code().is_none());
+            d.close(cx);
+        })
+    });
+    harness.drive_until_request(0, "DELETE", &remote_path("/sign-ins/device"));
+    harness.finish();
+}
+
+#[gpui::test]
+fn remote_refusal_does_not_display_provider_input(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::refused(422, "invalid_request", "example#echo"),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let note = dialog.read(cx).note.as_deref().unwrap();
+        assert!(!note.contains("example#echo"));
+    });
+    harness.finish();
+}
+
+#[gpui::test]
+fn uncertain_remote_start_never_replays_or_adopts_another_sign_in(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("opencode", cx);
+    let collection = remote_path("/sign-ins");
+    harness
+        .core
+        .route("POST", &collection, FakeReply::raw(502, ""));
+    harness.core.route(
+        "GET",
+        &collection,
+        FakeReply::ok(json!({"items":[
+            {"id":"other", "state":"waiting", "runtime":"opencode"}
+        ]})),
+    );
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.drive_until_request(since, "GET", &collection);
+    harness.drive_until_request(since, "GET", &remote_path(""));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.unsure && d.action().is_none());
+            d.continue_in_browser(cx);
+        })
+    });
+    beat(&mut harness);
+    let requests = harness.core.requests();
+    let methods: Vec<_> = requests[since..]
+        .iter()
+        .filter(|r| r.path.contains("/sign-ins"))
+        .map(|r| (r.method.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        methods,
+        [("POST", collection.as_str()), ("GET", collection.as_str())]
+    );
     harness.finish();
 }

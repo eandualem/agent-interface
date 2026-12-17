@@ -86,6 +86,17 @@ pub struct Pool {
     pub items: Vec<Account>,
 }
 
+impl Pool {
+    /// Older peers can advertise local sign-in without supporting an operator
+    /// on another machine. Only the supported enrollment flows may cross it.
+    pub fn can_sign_in(&self, local: bool) -> bool {
+        self.capabilities.sign_in
+            && (local
+                || (self.capabilities.remote_sign_in == Some(true)
+                    && matches!(self.runtime.as_str(), "claude" | "codex" | "opencode")))
+    }
+}
+
 /// What Core can do for a CLI's accounts; a missing one cannot be done.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -96,6 +107,9 @@ pub struct Capabilities {
     pub managed_modes: Vec<String>,
     /// An account can be signed in to from the app.
     pub sign_in: bool,
+    /// Explicit support for new operator sign-ins from another machine.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub remote_sign_in: Option<bool>,
     /// An account already kept can be signed in to again.
     pub renew: bool,
     /// An agent can be pinned to an account.
@@ -540,6 +554,9 @@ pub struct SignInError {
 /// A sign-in to an account, new or again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignIn {
+    /// Required on remote replies. Older local services can omit it.
+    #[serde(default)]
+    pub machine: Option<String>,
     /// Its ID.
     pub id: String,
     /// The CLI.

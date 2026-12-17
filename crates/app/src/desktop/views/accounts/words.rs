@@ -911,12 +911,10 @@ pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     )
 }
 
-/// Why a new account can't be added to another machine from the dialog:
-/// Core signs in only on the machine it runs on.
+/// The selected machine or CLI does not offer remote sign-in.
 pub(super) fn elsewhere(name: &str) -> String {
     format!(
-        "Adding an account to {name} from here isn't available yet. A login made here stays on {}.",
-        on_machine("", true)
+        "Remote sign-in isn't available for this selection on {name}. Sign in on {name} instead."
     )
 }
 
@@ -1070,8 +1068,8 @@ pub(super) fn pin_note(agent: &str) -> String {
 }
 
 /// What the machine column says under the machines.
-pub(super) const MACHINES_FOOT: &str = "A login stays on the machine it was made on. To add one, sign in from Agent Interface \
-     on that machine.";
+pub(super) const MACHINES_FOOT: &str =
+    "A login stays on the machine you choose. Available sign-in options depend on that machine.";
 
 /// What an offline machine's page says of it.
 pub(super) const OFFLINE_BODY: &str = "Its accounts can't be read or changed until it is back. \

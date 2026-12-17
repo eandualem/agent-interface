@@ -6,7 +6,8 @@
 //! same way.
 //!
 //! A code the provider's page shows is brought back only where Core asks
-//! for one (`paste_into_app`): typed, or picked up from a clipboard change
+//! for one (`paste_into_app`): typed or pasted explicitly for another machine.
+//! For local sign-in it can also be picked up from a clipboard change
 //! since the step showed, the clipboard read only while this dialog's
 //! window is the active one and only text shaped like the code Core hints
 //! at offered, and sent only once the owner confirms it.
@@ -146,7 +147,7 @@ pub(super) struct Place {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Spot {
     pub(super) place: Place,
-    pub(super) offline: bool,
+    pub(super) unavailable: bool,
 }
 
 /// The Add an account and Finish in your browser dialog.
@@ -373,7 +374,7 @@ impl Dialog {
     }
 
     fn choose(&mut self, runtime: String, cx: &mut Context<Self>) {
-        if self.busy || self.runtime.as_ref() == Some(&runtime) {
+        if self.stage != Stage::Choose || self.busy || self.runtime.as_ref() == Some(&runtime) {
             return;
         }
         // A name the owner typed stays; the suggestion follows the CLI.
@@ -403,6 +404,7 @@ impl Dialog {
         };
         self.place = spot.place.clone();
         self.read = false;
+        self.held = false;
         self.choices.clear();
         if !self.scoped {
             self.runtime = None;
@@ -424,17 +426,22 @@ impl Dialog {
             Some(_) => {}
             None => spots.push(Spot {
                 place: self.place.clone(),
-                offline: false,
+                unavailable: true,
             }),
         }
         if spots != self.machines {
+            let available = self.target_available();
             self.machines = spots;
+            // A reconnect needs a new capability read before it can start a login.
+            if !available && self.target_available() {
+                self.held = true;
+                cx.emit(Picked(self.machine().to_owned()));
+            }
             cx.notify();
         }
     }
 
-    /// Whether the login can be kept on the machine picked: Core signs in
-    /// only on the machine it runs on.
+    /// Local sign-ins keep their existing clipboard and renewal behavior.
     fn here(&self) -> bool {
         self.place.local
     }
@@ -448,42 +455,16 @@ impl Dialog {
         }
         self.held = !writable;
         self.users(snapshot);
-        if !self.here() {
-            cx.notify();
-            return;
+        self.choices = choices(snapshot, self.here());
+        // A scoped request stays on that CLI even if the new target lacks it.
+        if !self.read && !self.scoped {
+            self.runtime = self
+                .choices
+                .iter()
+                .find(|choice| choice.unavailable.is_none())
+                .map(|choice| choice.runtime.clone());
         }
-        if !self.read {
-            // The picked machine's CLIs, first read: the CLI asked for, else
-            // the first that can be signed in to.
-            self.read = true;
-            self.choices = choices(snapshot);
-            if !self.scoped
-                || !self
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|runtime| self.choices.iter().any(|c| c.runtime == *runtime))
-            {
-                self.runtime = self
-                    .choices
-                    .iter()
-                    .find(|choice| choice.unavailable.is_none())
-                    .map(|choice| choice.runtime.clone())
-                    .or(self.runtime.take().filter(|_| self.scoped));
-            }
-        }
-        let now = choices(snapshot);
-        for choice in &mut self.choices {
-            match now.iter().find(|fresh| fresh.runtime == choice.runtime) {
-                Some(fresh) => {
-                    choice.labels = fresh.labels.clone();
-                    choice.unavailable = fresh.unavailable.clone();
-                }
-                None => {
-                    choice.unavailable =
-                        Some("Signing in from the app isn't available for it yet.".into());
-                }
-            }
-        }
+        self.read = true;
         if self.stage == Stage::Choose
             && let Some(runtime) = &self.runtime
             && self.label.read(cx).value() == self.suggested
@@ -563,16 +544,43 @@ impl Dialog {
             .is_some_and(|at| at < chrono::Utc::now())
     }
 
-    fn can_continue(&self, cx: &Context<Self>) -> bool {
-        !self.busy
+    fn target_available(&self) -> bool {
+        self.here()
+            || self
+                .machines
+                .iter()
+                .any(|spot| spot.place.machine == self.place.machine && !spot.unavailable)
+    }
+
+    fn supported(&self) -> bool {
+        self.target_available()
             && !self.held
-            && self.here()
-            && !self.label.read(cx).value().trim().is_empty()
             && self.runtime.as_ref().is_some_and(|runtime| {
                 self.choices
                     .iter()
                     .any(|choice| choice.runtime == *runtime && choice.unavailable.is_none())
             })
+    }
+
+    fn remote_unavailable(&self) -> Option<String> {
+        if self.here() {
+            return None;
+        }
+        if !self.target_available() || self.held {
+            return Some(format!(
+                "Can't confirm sign-in support on {}. Check the machine and try again.",
+                self.place.name
+            ));
+        }
+        let offered = self.choices.iter().any(|choice| {
+            (!self.scoped || self.runtime.as_ref() == Some(&choice.runtime))
+                && choice.unavailable.is_none()
+        });
+        (self.read && !offered).then(|| words::elsewhere(&self.place.name))
+    }
+
+    fn can_continue(&self, cx: &Context<Self>) -> bool {
+        !self.busy && self.supported() && !self.label.read(cx).value().trim().is_empty()
     }
 
     fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
@@ -598,6 +606,7 @@ impl Dialog {
     fn start(&mut self, start: Start, cx: &mut Context<Self>) {
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let new = matches!(start, Start::New { .. });
+        let remote = !self.here();
         self.busy = true;
         self.note = None;
         self.unsure = false;
@@ -607,15 +616,30 @@ impl Dialog {
         }
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
-            match connection.start_account_sign_in(&machine, &start) {
+            let result = match connection.start_account_sign_in(&machine, &start) {
                 Err(failure) if maybe_started(&failure, &start) => {
                     recover(&connection, &machine, &start).ok_or(failure)
                 }
+                Err(failure) if remote && lost(&failure) => {
+                    // A summary cannot prove which new account began. Report
+                    // a pending login, but never follow its challenge by guesswork.
+                    let pending = connection.account_sign_ins(&machine).is_ok_and(|active| {
+                        active.iter().any(|entry| {
+                            matches!(&start, Start::New { runtime, .. }
+                            if entry.runtime == *runtime && !entry.state.ended())
+                        })
+                    });
+                    if pending {
+                        return (Err(failure), true);
+                    }
+                    Err(failure)
+                }
                 started => started,
-            }
+            };
+            (result, false)
         });
         cx.spawn(async move |this, cx| {
-            let started = started.await;
+            let (started, pending) = started.await;
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
@@ -624,11 +648,20 @@ impl Dialog {
                         // A new account goes back to its choices; a renewal
                         // has none, and says why it could not start, or
                         // that whether it did isn't known.
-                        if new {
+                        dialog.unsure = lost(&failure);
+                        if new && (dialog.here() || !dialog.unsure) {
                             dialog.stage = Stage::Choose;
                         }
-                        dialog.unsure = lost(&failure);
-                        dialog.note = Some(words::refusal(failure, None));
+                        if !dialog.here() && dialog.unsure {
+                            // No returned ID ties an active summary to this new login.
+                            // Recheck the target without adopting or replaying a start.
+                            cx.emit(Picked(dialog.machine().to_owned()));
+                        }
+                        dialog.note = Some(if pending {
+                            "A sign-in is already running on that machine. Check its accounts before trying again.".into()
+                        } else {
+                            dialog.refusal(failure)
+                        });
                     }
                 }
                 cx.notify();
@@ -637,11 +670,62 @@ impl Dialog {
         .detach();
     }
 
+    /// A remote refusal may echo provider input. Only show our own wording.
+    fn refusal(&self, failure: Failure) -> String {
+        if self.here() {
+            return words::refusal(failure, None);
+        }
+        let Failure::Refused(refused) = failure else {
+            return "Couldn't confirm the request on the selected machine.".into();
+        };
+        match refused.reason.as_deref().unwrap_or(&refused.code) {
+            "label_taken" => "Choose a different account name.",
+            "not_operator" | "forbidden" => "Only an operator can sign in on another machine.",
+            "sign_in_running" => "A sign-in is already running on that machine.",
+            "invalid_request" => "Check the sign-in details and try again.",
+            "rate_limited" => "Wait a moment before trying again.",
+            _ => "Couldn't confirm the request on the selected machine.",
+        }
+        .into()
+    }
+
     /// Show the sign-in as Core holds it now.
-    fn take(&mut self, action: SignIn, cx: &mut Context<Self>) {
+    fn take(&mut self, mut action: SignIn, cx: &mut Context<Self>) {
         // Signed in and asking who uses it: a late read says nothing new.
         if matches!(self.stage, Stage::Users(_)) {
             return;
+        }
+        if !self.here() {
+            if !self.matches_target(&action) {
+                self.unsure = true;
+                self.unreachable = true;
+                self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
+                self.stop_typing(cx);
+                if self.stage == Stage::Starting {
+                    cx.emit(Picked(self.machine().to_owned()));
+                }
+                cx.notify();
+                return;
+            }
+            if self.unsure {
+                self.unsure = false;
+                self.note = None;
+            }
+            if !remote_prompt(&action) {
+                action.url = None;
+                action.user_code = None;
+                action.next_action = NextAction::None;
+                self.copied = None;
+                self.opened = None;
+            }
+            if action
+                .error
+                .take()
+                .is_some_and(|error| error.code == "outcome_unknown")
+            {
+                cx.emit(Picked(self.machine().to_owned()));
+            }
+            self.unreachable = false;
         }
         let state = action.state;
         let account = action.account_id.clone();
@@ -686,11 +770,31 @@ impl Dialog {
         cx.notify();
     }
 
+    /// Never adopt another machine's response or extend a challenge by polling.
+    fn matches_target(&self, action: &SignIn) -> bool {
+        action.machine.as_deref() == Some(self.machine())
+            && Some(&action.runtime) == self.runtime.as_ref()
+            && !action.id.trim().is_empty()
+            && (action.state == SignInState::SignedIn) == action.account_id.is_some()
+            && action
+                .expires_at
+                .as_deref()
+                .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+            && self
+                .action()
+                .is_none_or(|start| start.id == action.id && start.expires_at == action.expires_at)
+    }
+
+    fn challenge_blocked(&self) -> bool {
+        !self.here() && (self.busy || self.unreachable || !self.supported())
+    }
+
     fn device_code(&self) -> Option<&str> {
         self.under_way()
             .filter(|action| {
                 action.state == SignInState::Waiting
                     && action.next_action == NextAction::EnterOnSite
+                    && !self.challenge_blocked()
                     && !self.cancelling
                     && !self.unconfirmed
             })
@@ -700,7 +804,7 @@ impl Dialog {
 
     fn copy_device_code(&mut self, again: bool, cx: &mut Context<Self>) {
         if let Some(code) = self.device_code()
-            && (again || (self.copied.as_deref() != Some(code) && self.eligible(cx)))
+            && (again || (self.here() && self.copied.as_deref() != Some(code) && self.eligible(cx)))
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_owned()));
             self.copied = Some(code.to_owned());
@@ -711,6 +815,7 @@ impl Dialog {
     fn page(&self) -> Option<&str> {
         let action = self.under_way()?;
         if action.state != SignInState::Waiting
+            || self.challenge_blocked()
             || action.next_action == NextAction::None
             || self.unanswered
             || self.cancelling
@@ -725,12 +830,12 @@ impl Dialog {
     /// and again when the owner asks.
     fn open_page(&mut self, again: bool, cx: &mut Context<Self>) {
         self.copy_device_code(false, cx);
-        if !self.visible.get() {
+        if !self.visible.get() || (!self.here() && !again && !self.eligible(cx)) {
             return;
         }
         // A click can arrive before window activation. Honor an explicit
         // open, but never sample the clipboard from an inactive window.
-        if self.wants_code() && self.clipboard.is_none() {
+        if self.here() && self.wants_code() && self.clipboard.is_none() {
             if self.eligible(cx) {
                 self.clipboard = Some(cx.read_from_clipboard().and_then(|item| item.text()));
             } else if !again {
@@ -738,6 +843,7 @@ impl Dialog {
             }
         }
         if !again
+            && self.here()
             && self
                 .device_code()
                 .is_some_and(|code| self.copied.as_deref() != Some(code))
@@ -852,6 +958,7 @@ impl Dialog {
     /// Whether the sign-in waits for a code brought back into the app.
     fn wants_code(&self) -> bool {
         !self.unanswered
+            && !self.challenge_blocked()
             && !self.cancelling
             && !self.unconfirmed
             && self.under_way().is_some_and(|action| {
@@ -864,7 +971,8 @@ impl Dialog {
     /// step is shown in the active window and nothing else is being done
     /// with a code.
     fn pick_up(&mut self, cx: &mut Context<Self>) {
-        if !self.wants_code()
+        if !self.here()
+            || !self.wants_code()
             || !self.eligible(cx)
             || self.typing.is_some()
             || self.picked.is_some()
@@ -940,6 +1048,13 @@ impl Dialog {
         if self.busy || code.is_empty() {
             return;
         }
+        if !self.here()
+            && (code.contains("://") || !CodeFormat::admits(Some(CodeFormat::CodeWithState), &code))
+        {
+            self.note = Some("Paste the complete code, including the # and both parts.".into());
+            cx.notify();
+            return;
+        }
         let Some(action) = self.action().cloned() else {
             return;
         };
@@ -991,7 +1106,7 @@ impl Dialog {
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
                                 if refusal.reason.as_deref() == Some("code_not_expected"));
-                        dialog.note = Some(words::refusal(failure, None));
+                        dialog.note = Some(dialog.refusal(failure));
                     }
                 }
                 cx.notify();
@@ -1042,7 +1157,10 @@ impl Dialog {
             Use::Only if self.pins => (false, users.chosen.clone()),
             _ => (false, Vec::new()),
         };
-        if verified && (make_default || !agents.is_empty()) {
+        if verified
+            && (self.here() || (self.target_available() && !self.held))
+            && (make_default || !agents.is_empty())
+        {
             cx.emit(Ended::Apply {
                 runtime: users.runtime.clone(),
                 account: users.account.clone(),
@@ -1107,7 +1225,7 @@ impl Dialog {
                             dialog.unconfirmed = true;
                             dialog.note = Some(format!(
                                 "{} Close again to leave it; it ends when it expires.",
-                                words::refusal(failure, None)
+                                dialog.refusal(failure)
                             ));
                         }
                     }
@@ -1179,12 +1297,15 @@ fn missing(failure: &Failure) -> bool {
 }
 
 /// The CLIs a dialog offers, as `snapshot` shows them.
-fn choices(snapshot: &Snapshot) -> Vec<Choice> {
+fn choices(snapshot: &Snapshot, local: bool) -> Vec<Choice> {
     words::ordered(snapshot)
         .map(|pool| Choice {
             runtime: pool.runtime.clone(),
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
-            unavailable: (!pool.capabilities.sign_in).then(|| {
+            unavailable: (!pool.can_sign_in(local)).then(|| {
+                if !local {
+                    return "Remote sign-in isn't available for this CLI on this machine.".into();
+                }
                 pool.capabilities
                     .reason
                     .as_deref()
@@ -1196,6 +1317,22 @@ fn choices(snapshot: &Snapshot) -> Vec<Choice> {
             }),
         })
         .collect()
+}
+
+/// Remote enrollment only supports device codes and the Claude code with state.
+fn remote_prompt(action: &SignIn) -> bool {
+    action.state == SignInState::Waiting
+        && action.url.as_deref().is_some_and(web_page)
+        && match (action.runtime.as_str(), action.next_action) {
+            ("claude", NextAction::PasteIntoApp) => {
+                action.code_format == Some(CodeFormat::CodeWithState)
+            }
+            ("codex" | "opencode", NextAction::EnterOnSite) => action
+                .user_code
+                .as_ref()
+                .is_some_and(|code| !code.trim().is_empty()),
+            _ => false,
+        }
 }
 
 /// Only a web page is opened in the browser.
@@ -1248,6 +1385,16 @@ impl Dialog {
                 spread_radius: px(0.),
                 inset: false,
             }]);
+        // The dialog can target a different machine than the list behind it.
+        card = card.child(
+            ui::text(div().text_color(c.text_2), &t.text.label)
+                .debug_selector(|| "sign-in-target".into())
+                .child(format!(
+                    "Profile · {}   Machine · {}",
+                    self.connection.profile_name(),
+                    self.place.name
+                )),
+        );
         card = match &self.stage {
             Stage::Choose => self.choose_stage(card, runtime.as_deref(), cx),
             Stage::Starting => card
@@ -1320,21 +1467,18 @@ impl Dialog {
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));
         }
-        if !self.here() {
-            // Never moved to this machine: the owner picks it.
-            return card
-                .child(warning(self, cx, words::elsewhere(&self.place.name)))
-                .child(
-                    buttons()
-                        .child(
-                            ui::button("sign-in-cancel", "Cancel", Button::Quiet)
-                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                        )
-                        .child(
-                            ui::button("sign-in-continue", "Continue in browser", Button::Primary)
-                                .opacity(c.pane_dim),
-                        ),
-                );
+        if let Some(why) = self.remote_unavailable() {
+            return card.child(warning(self, cx, why)).child(
+                buttons()
+                    .child(
+                        ui::button("sign-in-cancel", "Cancel", Button::Quiet)
+                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                    )
+                    .child(
+                        ui::button("sign-in-continue", "Continue in browser", Button::Primary)
+                            .opacity(c.pane_dim),
+                    ),
+            );
         }
         if !self.read {
             card = card.child(line(
@@ -1455,12 +1599,12 @@ impl Dialog {
             } else {
                 place.name.clone()
             };
-            let note = if spot.offline {
-                "offline"
+            let note = if spot.unavailable {
+                "unavailable"
             } else if place.local {
                 "keeps the login here"
             } else {
-                "not from here yet"
+                "keeps the login there"
             };
             let machine = place.machine.clone();
             let row = div()
@@ -1535,6 +1679,11 @@ impl Dialog {
         };
         let name = self.name.clone();
         let mut card = card.child(title(self, cx, "Who uses it?"));
+        if !self.here() && (!self.target_available() || self.held) {
+            return card.child(line(self, cx, format!("Signed in on {on}. Check its accounts in Usage before changing which agents use it.")))
+                .child(buttons().child(ui::button("sign-in-done", "Close", Button::Quiet)
+                    .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx)))));
+        }
         let Some(seen) = &users.seen else {
             // Nothing is offered until a read shows the account.
             return card
@@ -1689,7 +1838,12 @@ impl Dialog {
         // until Core confirms it, it is not said to be cancelled.
         let expired = !self.finished && self.lapsed();
         let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended() && !expired;
-        let action = if (self.gone || expired || self.finished || self.unanswered || cancelling)
+        let action = if (self.gone
+            || expired
+            || self.finished
+            || self.unanswered
+            || cancelling
+            || self.challenge_blocked())
             && !action.state.ended()
         {
             over = SignIn {
@@ -1868,8 +2022,11 @@ impl Dialog {
                 card = card.child(ui::text(div().text_color(c.muted), &t.text.meta).child(
                     selection::text(
                         self,
-                        "If the page shows you a code, copy it and come back: what you copied \
-                         since this opened is offered here, to send once you choose.",
+                        if self.here() {
+                            "If the page shows you a code, copy it and come back. You can confirm it here before sending."
+                        } else {
+                            "Enter the code here and choose Send code to finish on the selected machine."
+                        },
                         cx,
                     ),
                 ));
@@ -1889,7 +2046,11 @@ impl Dialog {
         .when(self.wants_code() && self.typing.is_none(), |el| {
             el.child(
                 ui::link(div().id("sign-in-type-code"))
-                    .child("Type the code instead")
+                    .child(if self.here() {
+                        "Type the code instead"
+                    } else {
+                        "Enter code"
+                    })
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.type_code(window, cx))),
             )
         })

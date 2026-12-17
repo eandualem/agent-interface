@@ -144,6 +144,29 @@ fn what_is_not_known_stays_unknown() {
 }
 
 #[test]
+fn remote_enrollment_requires_explicit_support_for_a_known_flow() {
+    let pool = |runtime: &str, sign_in: bool, remote: Value| {
+        let mut value = fixture("runtime-accounts")["runtimes"][0].take();
+        value["runtime"] = runtime.into();
+        value["capabilities"]["sign_in"] = sign_in.into();
+        value["capabilities"]["remote_sign_in"] = remote;
+        serde_json::from_value::<Pool>(value).unwrap()
+    };
+    for runtime in ["claude", "codex", "opencode"] {
+        assert!(pool(runtime, true, json!(true)).can_sign_in(false));
+        assert!(!pool(runtime, false, json!(true)).can_sign_in(false));
+        for flag in [json!(null), json!(false), json!("true"), json!(1)] {
+            let local_only = pool(runtime, true, flag);
+            assert!(local_only.can_sign_in(true));
+            assert!(!local_only.can_sign_in(false));
+        }
+    }
+    for runtime in ["antigravity", "future"] {
+        assert!(!pool(runtime, true, json!(true)).can_sign_in(false));
+    }
+}
+
+#[test]
 fn sign_ins_captures_moves_and_events_read() {
     let device: SignIn = read("sign-in-enter-on-site");
     assert_eq!(
