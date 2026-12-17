@@ -478,6 +478,40 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             .any(|request| request.path.contains("/check"))
     );
 
+    // Rename sends the new name against the revision shown; the same name
+    // sends nothing.
+    let rename = format!("/api/runtime-accounts/b?machine={machine}");
+    harness.core.route(
+        "PATCH",
+        &rename,
+        FakeReply::ok(serde_json::json!({ "revision": 105, "config_revision": 43 })),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            let b = pane.snapshot().unwrap().account("b").unwrap().clone();
+            pane.rename(&b, window, cx);
+            pane.finish_rename(b.label.clone(), cx);
+            pane.rename(&b, window, cx);
+            pane.finish_rename("Work".into(), cx);
+        })
+    });
+    let patched = harness.drive_until_request(since, "PATCH", &rename);
+    assert_eq!(
+        patched.json(),
+        serde_json::json!({ "label": "Work", "expected_revision": 43 })
+    );
+    assert_eq!(
+        harness.core.requests()[since..]
+            .iter()
+            .filter(|request| request.method == "PATCH")
+            .count(),
+        1
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).sending.is_none());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+
     // Restart now names the binding shown; Core refuses it once that moved,
     // in its own words, and the restart is not sent again without them.
     let restart = "/api/agents/editor/restart";

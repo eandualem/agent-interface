@@ -1004,3 +1004,117 @@ fn a_sign_in_names_three_steps_and_where_it_stands() {
         "Signed in on this Mac"
     );
 }
+
+#[gpui::test]
+fn another_machine_is_never_signed_in_from_here_and_this_mac_offers_its_clis(
+    cx: &mut gpui::TestAppContext,
+) {
+    let devbox = "devbox-id";
+    let mut snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = MACHINE.into();
+    let machines = |devbox_listed: bool| {
+        let mut list =
+            vec![json!({"id": MACHINE, "name": "macbook", "home": true, "state": "online"})];
+        if devbox_listed {
+            list.push(json!({"id": devbox, "name": "devbox", "home": false, "state": "online"}));
+        }
+        FakeReply::ok(json!({ "machines": list }))
+    };
+    let mut remote = snapshot.clone();
+    remote["machine"] = devbox.into();
+    let mut harness = BoundViewHarness::open(
+        "usage-sign-in",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", "/api/profile/machines", machines(true));
+            core.route("GET", &path(""), FakeReply::ok(&snapshot));
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::ok(&remote),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            let pane = accounts.read(cx);
+            pane.several() && pane.snapshot().is_some()
+        })
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert!(dialog.place.local && dialog.read && dialog.machines.len() == 2);
+    });
+
+    // Picked, devbox is read but offers no CLI, and nothing is started.
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(devbox.into(), cx)));
+    harness.drive_until_request(
+        since,
+        "GET",
+        &format!("/api/runtime-accounts?machine={devbox}"),
+    );
+    harness.visual.run_until_parked();
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.visual.run_until_parked();
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert_eq!(dialog.machine(), devbox);
+        assert!(!dialog.here() && dialog.choices.is_empty());
+        assert_eq!(dialog.stage, super::Stage::Choose);
+    });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "POST")
+    );
+
+    // The machines read again, devbox gone from them, keep it picked.
+    harness
+        .core
+        .route("GET", "/api/profile/machines", machines(false));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.drive_until_request(since, "GET", "/api/profile/machines");
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    assert_eq!(
+        harness.read(|_, cx| dialog.read(cx).machine().to_owned()),
+        devbox
+    );
+
+    // This Mac again: its CLIs are offered and Continue signs in on it.
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.pick(MACHINE.into(), cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).read);
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert!(dialog.here());
+        assert!(
+            dialog
+                .choices
+                .iter()
+                .any(|choice| choice.runtime == "codex")
+        );
+        assert_eq!(dialog.runtime.as_deref(), Some("codex"));
+    });
+    harness.core.route(
+        "POST",
+        &path("/sign-ins"),
+        FakeReply::ok(sign_in(
+            "s1",
+            "waiting",
+            "open_url",
+            Some("https://example.org/login"),
+        )),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.drive_until_request(since, "POST", &path("/sign-ins"));
+    harness.finish();
+}
