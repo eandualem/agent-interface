@@ -88,12 +88,9 @@ pub struct Pool {
 
 impl Pool {
     /// Older peers can advertise local sign-in without supporting an operator
-    /// on another machine. Only the supported enrollment flows may cross it.
+    /// on another machine; remote sign-in follows Core's explicit capability.
     pub fn can_sign_in(&self, local: bool) -> bool {
-        self.capabilities.sign_in
-            && (local
-                || (self.capabilities.remote_sign_in == Some(true)
-                    && matches!(self.runtime.as_str(), "claude" | "codex" | "opencode")))
+        self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
 }
 
@@ -679,6 +676,9 @@ pub struct Written {
 /// A refusal of a change to the accounts, written for the person.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Refusal {
+    /// HTTP status from the response, never from its JSON body.
+    #[serde(skip)]
+    pub status: u16,
     /// Its code, such as `conflict`.
     #[serde(default)]
     pub code: String,
@@ -1144,7 +1144,10 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
                 && body.detail.code != "outcome_unknown"
                 && (!structured_5xx || !body.detail.code.trim().is_empty()) =>
         {
-            Err(Failure::Refused(Box::new(body.detail)))
+            Err(Failure::Refused(Box::new(Refusal {
+                status: response.status,
+                ..body.detail
+            })))
         }
         _ => Err(successful(response).unwrap_err().into()),
     }

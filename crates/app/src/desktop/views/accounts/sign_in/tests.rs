@@ -1398,9 +1398,13 @@ fn remote_device_code_is_manual_and_cancellation_stays_on_target(cx: &mut gpui::
                 wrong[field] = "other".into();
                 assert!(!d.matches_target(&serde_json::from_value(wrong).unwrap()));
             }
-            let mut unsupported = action.clone();
-            unsupported["next_action"] = "paste_into_app".into();
-            d.take(serde_json::from_value(unsupported).unwrap(), cx);
+            let mut malformed = action.clone();
+            malformed["url"] = "http://insecure.example/device".into();
+            d.take(serde_json::from_value(malformed).unwrap(), cx);
+            assert!(d.page().is_none() && d.device_code().is_none() && !d.wants_code());
+            let mut blank_code = action.clone();
+            blank_code["user_code"] = "   ".into();
+            d.take(serde_json::from_value(blank_code).unwrap(), cx);
             assert!(d.page().is_none() && d.device_code().is_none() && !d.wants_code());
             d.machines(Vec::new(), cx);
             d.take(serde_json::from_value(action).unwrap(), cx);
@@ -1413,29 +1417,251 @@ fn remote_device_code_is_manual_and_cancellation_stays_on_target(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn remote_refusal_does_not_display_provider_input(cx: &mut gpui::TestAppContext) {
+fn remote_refusal_surfaces_core_message(cx: &mut gpui::TestAppContext) {
     let (mut harness, dialog) = remote_dialog("claude", cx);
     harness.core.route(
         "POST",
         &remote_path("/sign-ins"),
-        FakeReply::refused(422, "invalid_request", "example#echo"),
+        FakeReply::json(
+            503,
+            json!({"detail": {
+                "code": "unavailable",
+                "reason": "cli_missing",
+                "message": "Install this CLI on the selected machine."
+            }}),
+        ),
     );
     harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
     harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
     harness.read(|_, cx| {
-        let note = dialog.read(cx).note.as_deref().unwrap();
-        assert!(!note.contains("example#echo"));
+        assert_eq!(
+            dialog.read(cx).note.as_deref(),
+            Some("Install this CLI on the selected machine.")
+        );
     });
     harness.finish();
 }
 
 #[gpui::test]
-fn uncertain_remote_start_never_replays_or_adopts_another_sign_in(cx: &mut gpui::TestAppContext) {
-    let (mut harness, dialog) = remote_dialog("opencode", cx);
-    let collection = remote_path("/sign-ins");
+fn remote_antigravity_callback_url_and_failure_reason_are_preserved(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("antigravity", cx);
+    let mut action = sign_in(
+        "ag-remote",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/oauth"),
+    );
+    action["runtime"] = "antigravity".into();
+    action["machine"] = PEER.into();
+    action["code_format"] = "code_or_callback_url".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    let mut failed = action.clone();
+    failed["state"] = "failed".into();
+    failed["next_action"] = "none".into();
+    failed["url"] = Value::Null;
+    failed["error"] = json!({
+        "code": "callback_unavailable",
+        "message": "Callback token rejected by provider."
+    });
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/ag-remote/code"),
+        FakeReply::ok(&failed),
+    );
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    let callback = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y";
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.send_code(callback.into(), cx)));
+    let posted =
+        harness.drive_until_request(since, "POST", &remote_path("/sign-ins/ag-remote/code"));
+    assert_eq!(posted.json()["code"], callback);
+    harness.wait_until(|_, cx| {
+        dialog
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::Failed)
+    });
+    harness.read(|_, cx| {
+        let action = dialog.read(cx).action().unwrap();
+        assert_eq!(
+            action.error.as_ref().map(|e| e.message.as_str()),
+            Some("Callback token rejected by provider.")
+        );
+        assert_eq!(
+            words::sign_in_body(action, "Antigravity"),
+            "Callback token rejected by provider."
+        );
+    });
+    harness.finish();
+}
+
+#[gpui::test]
+fn remote_add_account_uses_cached_snapshot_and_survives_background_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let snapshot = json!({
+        "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
+        "runtimes": [{"runtime": "claude", "items": [], "capabilities": {
+            "sign_in": true, "remote_sign_in": true
+        }}]
+    });
     harness
         .core
-        .route("POST", &collection, FakeReply::raw(502, ""));
+        .route("GET", &remote_path(""), FakeReply::ok(&snapshot));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({"machines":[
+            {"id": MACHINE, "name": "laptop", "state": "online"},
+            {"id": PEER, "name": "Linux", "state": "online"}
+        ]})),
+    );
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).signs_in(PEER, "claude"));
+
+    // Opening Add account while viewing the remote machine uses its cached snapshot immediately.
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.choose_machine(PEER.into(), cx);
+            pane.add_account(Some("claude".into()), window, cx);
+        })
+    });
+    let dialog = dialog(&harness, &accounts);
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert!(d.read && d.supported());
+    });
+
+    // A background hold (e.g. revision lag) disables submit without hiding the form.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            d.hold(cx);
+            assert!(d.held);
+            assert!(d.remote_unavailable().is_none());
+            assert!(!d.can_continue(cx));
+        })
+    });
+    harness.finish();
+}
+
+#[gpui::test]
+fn remote_503_runtime_unsupported_returns_to_choose_and_paste_503_keeps_following(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let collection = remote_path("/sign-ins");
+    harness.core.route(
+        "POST",
+        &collection,
+        FakeReply::json(
+            503,
+            json!({"detail": {
+                "code": "unavailable",
+                "reason": "runtime_unsupported",
+                "message": "Managed sign-in is unavailable for this CLI."
+            }}),
+        ),
+    );
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.drive_until_request(since, "POST", &collection);
+    harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert_eq!(d.stage, super::Stage::Choose);
+        assert_eq!(
+            d.note.as_deref(),
+            Some("Managed sign-in is unavailable for this CLI.")
+        );
+    });
+    // Only POST + capability re-read; no GET /sign-ins guesswork.
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|r| r.method == "GET" && r.path == collection)
+    );
+
+    // On an active remote dialog, a 503 unavailable on /code keeps following it.
+    let mut action = sign_in(
+        "active",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    action["code_format"] = "code_with_state".into();
+    let code = remote_path("/sign-ins/active/code");
+    let status = remote_path("/sign-ins/active");
+    harness.core.route(
+        "POST",
+        &code,
+        FakeReply::json(
+            503,
+            json!({"detail": {
+                "code": "unavailable",
+                "reason": "runtime_unsupported",
+                "message": "Unavailable"
+            }}),
+        ),
+    );
+    harness.core.route("GET", &status, FakeReply::ok(&action));
+    harness.wait_until(|_, cx| dialog.read(cx).supported());
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            d.take(serde_json::from_value(action).unwrap(), cx);
+            d.send_code("example#state".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert!(d.unanswered && !d.wants_code());
+        assert_eq!(d.action().unwrap().id, "active");
+    });
+    beat(&mut harness);
+    harness.drive_until_request(since, "GET", &status);
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness.finish();
+}
+
+#[gpui::test]
+fn uncertain_remote_start_never_replays_or_adopts_another_sign_in(cx: &mut gpui::TestAppContext) {
+    check_uncertain_start(cx, FakeReply::raw(502, ""));
+}
+
+#[gpui::test]
+fn unavailable_without_a_definitive_reason_keeps_the_start_uncertain(
+    cx: &mut gpui::TestAppContext,
+) {
+    check_uncertain_start(cx, FakeReply::refused(503, "unavailable", "No reply"));
+}
+
+#[gpui::test]
+fn a_body_alone_cannot_prove_a_start_was_refused(cx: &mut gpui::TestAppContext) {
+    check_uncertain_start(
+        cx,
+        FakeReply::json(
+            422,
+            json!({"detail":{
+                "status": 503, "code": "unavailable", "reason": "runtime_unsupported", "message": "No reply"
+            }}),
+        ),
+    );
+}
+
+fn check_uncertain_start(cx: &mut gpui::TestAppContext, reply: FakeReply) {
+    let (mut harness, dialog) = remote_dialog("opencode", cx);
+    let collection = remote_path("/sign-ins");
+    harness.core.route("POST", &collection, reply);
     harness.core.route(
         "GET",
         &collection,

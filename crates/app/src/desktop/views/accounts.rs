@@ -739,7 +739,7 @@ impl Pane {
                         pane.unseen = true;
                     }
                 }
-                pane.sync_dialog(&machine, cx);
+                pane.sync_dialog(&machine, fresh, cx);
                 pane.pin_next(cx);
                 cx.notify();
                 let held = pane.held.entry(machine.clone()).or_default();
@@ -912,7 +912,7 @@ impl Pane {
 
     fn sign_in_pool(&self, machine: &str, runtime: Option<&str>) -> bool {
         let local = machine == self.local();
-        (local || (self.remote_available(machine) && self.held_of(machine).current()))
+        (local || self.remote_available(machine))
             && self
                 .held_of(machine)
                 .snapshot
@@ -954,7 +954,7 @@ impl Pane {
 
     /// Give the dialog `machine`'s accounts as last read, when it has that
     /// machine picked.
-    fn sync_dialog(&self, machine: &str, cx: &mut Context<Self>) {
+    fn sync_dialog(&self, machine: &str, fresh: bool, cx: &mut Context<Self>) {
         let Some((dialog, _)) = &self.sign_in else {
             return;
         };
@@ -964,7 +964,10 @@ impl Pane {
         let held = self.held_of(machine);
         if let Some(snapshot) = &held.snapshot {
             let writable = self.writable(machine);
-            dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
+            // A queued reread may have been requested after this one began.
+            dialog.update(cx, |dialog, cx| {
+                dialog.sync(snapshot, writable, fresh && !held.again, cx)
+            });
         } else if held.error.is_some() {
             dialog.update(cx, |dialog, cx| dialog.hold(cx));
         }
@@ -1103,7 +1106,7 @@ impl Pane {
             return;
         }
         let local = machine == self.local();
-        let snapshot = self.held_of(&machine).snapshot.as_ref().filter(|_| local);
+        let snapshot = self.held_of(&machine).snapshot.as_ref();
         let writable = self.writable(&machine);
         let (place, spots) = (self.place(&machine), self.spots());
         let connection = self.connection.clone();
@@ -1206,9 +1209,8 @@ impl Pane {
         // A machine picked in the dialog is read, and its accounts given back.
         let picked = cx.subscribe(&dialog, |pane, _, picked: &sign_in::Picked, cx| {
             let machine = picked.0.clone();
-            // Read fresh capabilities before enabling a newly picked remote.
             if machine == pane.local() {
-                pane.sync_dialog(&machine, cx);
+                pane.sync_dialog(&machine, true, cx);
             }
             if !pane.offline(&machine) {
                 pane.read(machine, cx);
@@ -1723,12 +1725,6 @@ impl Stream {
                                     held.behind = 0;
                                 }
                                 held.wanted = held.wanted.max(change.revision);
-                                // Nothing new starts from the dialog either.
-                                if let Some((dialog, _)) = &pane.sign_in
-                                    && dialog.read(cx).machine() == machine
-                                {
-                                    dialog.update(cx, |dialog, cx| dialog.hold(cx));
-                                }
                                 pane.read(machine, cx);
                             }
                         }

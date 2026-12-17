@@ -144,7 +144,7 @@ fn what_is_not_known_stays_unknown() {
 }
 
 #[test]
-fn remote_enrollment_requires_explicit_support_for_a_known_flow() {
+fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     let pool = |runtime: &str, sign_in: bool, remote: Value| {
         let mut value = fixture("runtime-accounts")["runtimes"][0].take();
         value["runtime"] = runtime.into();
@@ -152,7 +152,7 @@ fn remote_enrollment_requires_explicit_support_for_a_known_flow() {
         value["capabilities"]["remote_sign_in"] = remote;
         serde_json::from_value::<Pool>(value).unwrap()
     };
-    for runtime in ["claude", "codex", "opencode"] {
+    for runtime in ["claude", "codex", "opencode", "antigravity", "future"] {
         assert!(pool(runtime, true, json!(true)).can_sign_in(false));
         assert!(!pool(runtime, false, json!(true)).can_sign_in(false));
         for flag in [json!(null), json!(false), json!("true"), json!(1)] {
@@ -160,9 +160,6 @@ fn remote_enrollment_requires_explicit_support_for_a_known_flow() {
             assert!(local_only.can_sign_in(true));
             assert!(!local_only.can_sign_in(false));
         }
-    }
-    for runtime in ["antigravity", "future"] {
-        assert!(!pool(runtime, true, json!(true)).can_sign_in(false));
     }
 }
 

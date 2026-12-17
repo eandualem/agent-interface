@@ -266,7 +266,7 @@ impl Dialog {
         );
         dialog.machines = machines;
         if let Some((snapshot, writable)) = snapshot {
-            dialog.sync(snapshot, writable, cx);
+            dialog.sync(snapshot, writable, true, cx);
         }
         dialog
     }
@@ -449,8 +449,18 @@ impl Dialog {
     /// Take the accounts as the pane now reads them: a CLI that can no
     /// longer be signed in to, or a pane that can't send changes, starts
     /// nothing new, and an untouched suggestion avoids names taken since.
-    pub(super) fn sync(&mut self, snapshot: &Snapshot, writable: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync(
+        &mut self,
+        snapshot: &Snapshot,
+        writable: bool,
+        fresh: bool,
+        cx: &mut Context<Self>,
+    ) {
         if snapshot.machine != self.place.machine {
+            return;
+        }
+        // A read already in flight before a refusal cannot lift its hold.
+        if !fresh && self.held && !self.here() && self.stage == Stage::Choose {
             return;
         }
         self.held = !writable;
@@ -566,7 +576,7 @@ impl Dialog {
         if self.here() {
             return None;
         }
-        if !self.target_available() || self.held {
+        if !self.target_available() {
             return Some(format!(
                 "Can't confirm sign-in support on {}. Check the machine and try again.",
                 self.place.name
@@ -620,30 +630,41 @@ impl Dialog {
                 Err(failure) if maybe_started(&failure, &start) => {
                     recover(&connection, &machine, &start).ok_or(failure)
                 }
-                Err(failure) if remote && lost(&failure) => {
-                    // A summary cannot prove which new account began. Report
-                    // a pending login, but never follow its challenge by guesswork.
-                    let pending = connection.account_sign_ins(&machine).is_ok_and(|active| {
-                        active.iter().any(|entry| {
-                            matches!(&start, Start::New { runtime, .. }
-                            if entry.runtime == *runtime && !entry.state.ended())
-                        })
-                    });
-                    if pending {
-                        return (Err(failure), true);
-                    }
-                    Err(failure)
-                }
                 started => started,
             };
-            (result, false)
+            // Only an explicit HTTP 503 runtime_unsupported on a new remote
+            // start proves no sign-in began. The same reason on an existing ID
+            // says nothing about its outcome.
+            let unsupported = remote
+                && new
+                && matches!(&result, Err(Failure::Refused(r))
+                    if r.status == 503
+                        && r.code == "unavailable"
+                        && r.reason.as_deref() == Some("runtime_unsupported"));
+            // A summary can warn of a pending login, never identify ours.
+            let pending = remote
+                && !unsupported
+                && result.as_ref().is_err_and(lost)
+                && connection.account_sign_ins(&machine).is_ok_and(|active| {
+                    active.iter().any(|entry| {
+                        matches!(&start, Start::New { runtime, .. }
+                        if entry.runtime == *runtime && !entry.state.ended())
+                    })
+                });
+            (result, unsupported, pending)
         });
         cx.spawn(async move |this, cx| {
-            let (started, pending) = started.await;
+            let (started, unsupported, pending) = started.await;
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
                     Ok(action) => dialog.take(action, cx),
+                    Err(failure) if unsupported => {
+                        dialog.stage = Stage::Choose;
+                        dialog.held = true;
+                        dialog.note = Some(dialog.refusal(failure));
+                        cx.emit(Picked(dialog.machine().to_owned()));
+                    }
                     Err(failure) => {
                         // A new account goes back to its choices; a renewal
                         // has none, and says why it could not start, or
@@ -670,23 +691,9 @@ impl Dialog {
         .detach();
     }
 
-    /// A remote refusal may echo provider input. Only show our own wording.
+    /// Surface Core's refusal message uniformly for local and remote machines.
     fn refusal(&self, failure: Failure) -> String {
-        if self.here() {
-            return words::refusal(failure, None);
-        }
-        let Failure::Refused(refused) = failure else {
-            return "Couldn't confirm the request on the selected machine.".into();
-        };
-        match refused.reason.as_deref().unwrap_or(&refused.code) {
-            "label_taken" => "Choose a different account name.",
-            "not_operator" | "forbidden" => "Only an operator can sign in on another machine.",
-            "sign_in_running" => "A sign-in is already running on that machine.",
-            "invalid_request" => "Check the sign-in details and try again.",
-            "rate_limited" => "Wait a moment before trying again.",
-            _ => "Couldn't confirm the request on the selected machine.",
-        }
-        .into()
+        words::refusal(failure, None)
     }
 
     /// Show the sign-in as Core holds it now.
@@ -711,7 +718,7 @@ impl Dialog {
                 self.unsure = false;
                 self.note = None;
             }
-            if !remote_prompt(&action) {
+            if !valid_prompt(&action) {
                 action.url = None;
                 action.user_code = None;
                 action.next_action = NextAction::None;
@@ -720,7 +727,7 @@ impl Dialog {
             }
             if action
                 .error
-                .take()
+                .as_ref()
                 .is_some_and(|error| error.code == "outcome_unknown")
             {
                 cx.emit(Picked(self.machine().to_owned()));
@@ -1048,10 +1055,17 @@ impl Dialog {
         if self.busy || code.is_empty() {
             return;
         }
-        if !self.here()
-            && (code.contains("://") || !CodeFormat::admits(Some(CodeFormat::CodeWithState), &code))
-        {
-            self.note = Some("Paste the complete code, including the # and both parts.".into());
+        let format = self.action().and_then(|action| action.code_format);
+        if !self.here() && !CodeFormat::admits(format, &code) {
+            self.note = Some(match format {
+                Some(CodeFormat::CodeWithState) => {
+                    "Paste the complete code, including the # and both parts.".into()
+                }
+                Some(CodeFormat::CodeOrCallbackUrl) => {
+                    "Paste the code or the full callback URL from your browser.".into()
+                }
+                _ => "Paste the code shown in your browser without spaces.".into(),
+            });
             cx.notify();
             return;
         }
@@ -1319,19 +1333,18 @@ fn choices(snapshot: &Snapshot, local: bool) -> Vec<Choice> {
         .collect()
 }
 
-/// Remote enrollment only supports device codes and the Claude code with state.
-fn remote_prompt(action: &SignIn) -> bool {
+/// Generic protocol validation for a waiting sign-in prompt, independent of
+/// which CLI produced it.
+fn valid_prompt(action: &SignIn) -> bool {
     action.state == SignInState::Waiting
         && action.url.as_deref().is_some_and(web_page)
-        && match (action.runtime.as_str(), action.next_action) {
-            ("claude", NextAction::PasteIntoApp) => {
-                action.code_format == Some(CodeFormat::CodeWithState)
-            }
-            ("codex" | "opencode", NextAction::EnterOnSite) => action
+        && match action.next_action {
+            NextAction::OpenUrl | NextAction::PasteIntoApp => true,
+            NextAction::EnterOnSite => action
                 .user_code
                 .as_ref()
                 .is_some_and(|code| !code.trim().is_empty()),
-            _ => false,
+            NextAction::None => false,
         }
 }
 
@@ -1468,6 +1481,7 @@ impl Dialog {
             card = card.child(self.machine_list(cx));
         }
         if let Some(why) = self.remote_unavailable() {
+            let card = card.children(self.note.clone().map(|text| warning(self, cx, text)));
             return card.child(warning(self, cx, why)).child(
                 buttons()
                     .child(
