@@ -146,6 +146,15 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         ("Work Max", "Personal at next start")
     );
     assert_eq!(words::agent_share(editor, &snapshot), Some(100.0));
+    // Its cell names Work Max, whose allowance it draws on, and Personal
+    // only as where it moves.
+    let cell = words::agent_cell(editor, &snapshot);
+    assert_eq!(
+        (cell.primary.as_str(), cell.secondary.as_str()),
+        ("Work Max", "now")
+    );
+    assert_eq!(cell.moves.as_deref(), Some("Personal at next start"));
+    assert_eq!(words::quota_account(editor), Some("b"));
     // On the machine's own login.
     let guest: Binding = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/agent-host-binding.json"
@@ -368,6 +377,169 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         words::refusal(Failure::Refused(Box::new(refusal)), None),
         "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
     );
+}
+
+/// The sandboxed agents' login stays on this machine's page when its
+/// accounts can't be read.
+#[gpui::test]
+fn the_sandboxed_login_shows_when_this_machine_s_accounts_cant_be_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let mut harness = BoundViewHarness::open(
+        "usage-unreadable",
+        View::of(ViewKind::Usage),
+        |core| {
+            let machine = core.connection().identity().installation_id.clone();
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={machine}"),
+                FakeReply::json(
+                    503,
+                    serde_json::json!({"detail": {
+                        "reason": "runtime_unsupported",
+                        "message": "Accounts aren't supported here."
+                    }}),
+                ),
+            );
+            core.route(
+                "GET",
+                "/api/profile/accounts/status?runtime=claude&sandboxed=true",
+                FakeReply::ok(serde_json::json!({
+                    "schema_version": 1, "profile_id": core.profile_id(),
+                    "instance_id": "instance-unreadable", "runtime": "claude",
+                    "storage": "present", "sandboxed": true, "replace_available": true
+                })),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            let accounts = accounts.read(cx);
+            accounts.shown().error.is_some() && accounts.snapshot().is_none()
+        })
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("accounts-sandboxed").is_some());
+    harness.finish();
+}
+
+/// A name field opened before a rename made elsewhere sends its name against
+/// the revision it was opened on, so Core refuses rather than undoes the
+/// other; left as opened, it sends nothing.
+#[gpui::test]
+fn a_rename_is_sent_against_the_revision_it_was_opened_on(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-usage-rename";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    let read = format!("/api/runtime-accounts?machine={machine}");
+    let rename = format!("/api/runtime-accounts/b?machine={machine}");
+    let first = fixture.clone();
+    let mut harness = BoundViewHarness::open(
+        "usage-rename",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", &read, FakeReply::ok(first)),
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable_here())
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    let b = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot()
+            .unwrap()
+            .account("b")
+            .unwrap()
+            .clone()
+    });
+    let renamed_elsewhere = |revision: u64, config_revision: u64, label: &str| {
+        let mut snapshot = fixture.clone();
+        (snapshot["revision"], snapshot["config_revision"]) =
+            (revision.into(), config_revision.into());
+        snapshot["runtimes"][0]["items"][1]["label"] = label.into();
+        snapshot
+    };
+    let read_and_draw = |harness: &mut BoundViewHarness, label: &'static str| {
+        harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+        harness.wait_until(|_, cx| {
+            let pane = accounts.read(cx);
+            pane.writable_here() && pane.snapshot().unwrap().account("b").unwrap().label == label
+        });
+        harness.draw();
+    };
+    harness.core.route(
+        "PATCH",
+        &rename,
+        FakeReply::json(
+            409,
+            serde_json::json!({"detail": {
+                "reason": "stale_revision",
+                "message": "The accounts changed.",
+                "current_revision": 44
+            }}),
+        ),
+    );
+
+    // Opened at 42, renamed elsewhere at 43: left as opened, nothing is sent.
+    harness.update(|_, window, cx| accounts.update(cx, |pane, cx| pane.rename(&b, window, cx)));
+    harness.core.route(
+        "GET",
+        &read,
+        FakeReply::ok(renamed_elsewhere(105, 43, "Theirs")),
+    );
+    read_and_draw(&mut harness, "Theirs");
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.finish_rename(b.label.clone(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).renaming.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "PATCH")
+    );
+
+    // Opened at 43, renamed elsewhere at 44: the new name goes against 43.
+    let theirs = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot()
+            .unwrap()
+            .account("b")
+            .unwrap()
+            .clone()
+    });
+    harness
+        .update(|_, window, cx| accounts.update(cx, |pane, cx| pane.rename(&theirs, window, cx)));
+    harness.core.route(
+        "GET",
+        &read,
+        FakeReply::ok(renamed_elsewhere(106, 44, "Newer")),
+    );
+    read_and_draw(&mut harness, "Newer");
+    let since = harness.core.requests().len();
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.finish_rename("Mine".into(), cx)));
+    let patched = harness.drive_until_request(since, "PATCH", &rename);
+    assert_eq!(
+        patched.json(),
+        serde_json::json!({ "label": "Mine", "expected_revision": 43 })
+    );
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    harness.finish();
 }
 
 #[gpui::test]
@@ -1194,6 +1366,80 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
     harness.finish();
 }
 
+/// A machine read before it went offline keeps its accounts as last read,
+/// with nothing to change on them.
+#[gpui::test]
+fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let local = "machine-usage-gone";
+    let devbox = "devbox-gone";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    let on = |machine: &str| {
+        let mut snapshot = fixture.clone();
+        snapshot["machine"] = machine.into();
+        snapshot
+    };
+    let machines = |state: &str| {
+        serde_json::json!({"machines": [
+            {"id": local, "name": "macbook", "home": true, "state": "online"},
+            {"id": devbox, "name": "devbox", "home": false, "state": state},
+        ]})
+    };
+    let (local_read, devbox_read, online) = (on(local), on(devbox), machines("online"));
+    let mut harness = BoundViewHarness::open(
+        "usage-gone",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", "/api/profile/machines", FakeReply::ok(online));
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(local_read),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::ok(devbox_read),
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).writable(devbox))
+    });
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(machines("offline")),
+    );
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).offline(devbox));
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.held_of(devbox).snapshot.is_some(), "kept as last read");
+        assert!(!pane.writable(devbox));
+        assert!(!pane.pinnable(devbox, "r1", "codex"));
+    });
+    // A move notice's account is this machine's, whichever was shown.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.choose_machine(devbox.into(), cx);
+            pane.select_here("b".into(), cx);
+            assert_eq!(pane.chosen, local);
+            assert_eq!(pane.selected.as_deref(), Some("b"));
+        })
+    });
+    harness.finish();
+}
+
 #[test]
 fn a_row_tags_the_account_in_use_and_the_next_and_where_it_stands_first() {
     let mut snapshot = snapshot();
@@ -1247,6 +1493,13 @@ fn a_caption_names_a_session_only_when_the_subscription_has_one() {
         words::row_figure(&snapshot.account("b").unwrap().quota),
         "78% left"
     );
+    // So does a session read alone, and an account covering for another.
+    snapshot.runtimes[0].items[1].quota.week_used_pct = None;
+    assert_eq!(caption(&snapshot).text, "last known 1 h ago");
+    snapshot.runtimes[0].items[1].quota.week_used_pct = Some(22.0);
+    snapshot.runtimes[0].items[1].covering_for = vec!["a".into()];
+    assert!(caption(&snapshot).text.ends_with(" · last known 1 h ago"));
+    snapshot.runtimes[0].items[1].covering_for.clear();
     // Nothing reported: no bar, no figure that reads as 0%.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (

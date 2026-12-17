@@ -307,6 +307,12 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
         });
     }
     let week_reset = quota.week_resets_at.as_deref().and_then(parse);
+    // Any reading not fresh says when it was taken, the week's or the
+    // session's alone.
+    let last_known = || match quota.observed_at.as_deref().and_then(parse) {
+        Some(at) => format!("last known {}", ago(at, now)),
+        None => "last known".into(),
+    };
     let text = if let Some(first) = account.covering_for.first() {
         let until = snapshot
             .account(first)
@@ -314,12 +320,14 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
             .and_then(parse)
             .map(|at| format!(" until {}", at.format("%a %-d %b")))
             .unwrap_or_default();
-        format!("covering for {}{until}", label(snapshot, first))
-    } else if quota.week_left().is_some() && !quota.fresh {
-        match quota.observed_at.as_deref().and_then(parse) {
-            Some(at) => format!("last known {}", ago(at, now)),
-            None => "last known".into(),
+        let covering = format!("covering for {}{until}", label(snapshot, first));
+        if quota.fresh {
+            covering
+        } else {
+            format!("{covering} · {}", last_known())
         }
+    } else if !quota.fresh {
+        last_known()
     } else if let Some(at) = week_reset {
         if quota.state == QuotaState::Limited {
             format!("week resets {}", at.format("%a %-d %b, %H:%M UTC"))
@@ -764,6 +772,13 @@ pub(super) const RESTART_UNCHECKED: &str = "That agent couldn't be checked with 
 pub(super) const RESTART_CHANGED: &str =
     "That agent changed or already moved; check it and try again.";
 
+/// Why a new name wasn't sent yet: the accounts are being read again.
+pub(super) const RENAME_WAITS: &str = "The accounts are updating. Save the name again in a moment.";
+
+/// Why the agents chosen for an account just added weren't all pinned.
+pub(super) const PINNING_STOPPED: &str = "The accounts changed elsewhere before every agent \
+     you chose was pinned. Check the Agents tab and pin the rest there.";
+
 /// Whether the RFC 3339 time `at` has passed.
 pub(super) fn past(at: Option<&str>) -> bool {
     at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
@@ -952,6 +967,11 @@ pub(super) fn offline_agents(name: &str) -> String {
     format!("{name} is offline. Its agents keep the accounts they started on.")
 }
 
+/// What the Agents tab says over an offline machine's agents as last read.
+pub(super) fn offline_cached(name: &str) -> String {
+    format!("{name} is offline. Its agents as last read; nothing can be changed until it is back.")
+}
+
 /// What Automatic means for a CLI's agents on the machine: "Automatic:
 /// Personal Max, then Team Max".
 pub(super) fn automatic_note(pool: &Pool, snapshot: &Snapshot) -> String {
@@ -993,6 +1013,16 @@ pub(super) struct Cell {
     pub moves: Option<String>,
 }
 
+/// The account whose allowance an agent draws on: the one it runs on, else,
+/// stopped, the one it starts on next. None while that isn't known.
+pub(super) fn quota_account(binding: &Binding) -> Option<&str> {
+    match binding.binding {
+        BindingKind::Managed => binding.effective_account_id.as_deref(),
+        BindingKind::Stopped => binding.next_account_id.as_deref(),
+        _ => None,
+    }
+}
+
 /// The account control of an agent on the Agents tab.
 pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     let (name, follows) = agent_account(binding, snapshot);
@@ -1015,6 +1045,8 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
                 next.map_or_else(|| follows.words(), str::to_owned),
             )
         }
+        // Waiting to move: the account it runs on now; `moves` names the next.
+        (Follows::NextStart(_), Some(_)) => (name, "now".to_owned()),
         (_, Some(id)) => (label(snapshot, id).to_owned(), "always".to_owned()),
         (Follows::Unverified(_), None) => ("Automatic".to_owned(), follows.words()),
         (_, None)
@@ -1038,8 +1070,8 @@ pub(super) fn pin_note(agent: &str) -> String {
 }
 
 /// What the machine column says under the machines.
-pub(super) const MACHINES_FOOT: &str =
-    "A login stays on the machine it was made on. Sign in on each machine from here.";
+pub(super) const MACHINES_FOOT: &str = "A login stays on the machine it was made on. To add one, sign in from Agent Interface \
+     on that machine.";
 
 /// What an offline machine's page says of it.
 pub(super) const OFFLINE_BODY: &str = "Its accounts can't be read or changed until it is back. \

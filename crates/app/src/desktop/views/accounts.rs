@@ -102,6 +102,28 @@ enum Change {
     },
 }
 
+/// An account's name field, open.
+struct Renaming {
+    account: String,
+    field: gpui::Entity<NameField>,
+    _events: gpui::Subscription,
+    /// The name it was opened on, and the configuration revision then drawn:
+    /// the new name is sent against it, so a rename made elsewhere since is
+    /// refused rather than undone.
+    from: String,
+    at: u64,
+}
+
+/// Changes to an account just added, sent one after another.
+struct Pinning {
+    machine: String,
+    /// Those still to send, the next last.
+    changes: Vec<Change>,
+    /// The configuration revision the last one was written at: the next is
+    /// sent against it, and only while the snapshot shows no other change.
+    after: Option<u64>,
+}
+
 /// What a change Core made leaves the pane to do.
 #[derive(Default)]
 struct Sent {
@@ -237,8 +259,8 @@ pub(in crate::desktop) struct Pane {
     unseen: bool,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
-    /// The account being renamed, by ID, and its name field.
-    renaming: Option<(String, gpui::Entity<NameField>, gpui::Subscription)>,
+    /// The account being renamed, and its name field.
+    renaming: Option<Renaming>,
     /// Logins dismissed, offered no more while a read still shows them.
     let_go: std::collections::HashSet<String>,
     /// Restarts Core took, by registration and CLI, with the agent's
@@ -248,9 +270,8 @@ pub(in crate::desktop) struct Pane {
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
     /// Changes to an account just added, sent one after another once its
-    /// machine's snapshot shows the last: its machine, and those still to
-    /// send, the next last.
-    pinning: Option<(String, Vec<Change>)>,
+    /// machine's snapshot shows the last.
+    pinning: Option<Pinning>,
     /// The name field of the login offered to keep, by the capture's ID.
     /// With the name suggested, replaced while untouched.
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
@@ -941,20 +962,40 @@ impl Pane {
     /// Pin the next agent chosen for an account just added, once its
     /// machine's snapshot shows the last change.
     fn pin_next(&mut self, cx: &mut Context<Self>) {
-        let Some(machine) = self.pinning.as_ref().map(|(machine, ..)| machine.clone()) else {
+        let Some(machine) = self.pinning.as_ref().map(|p| p.machine.clone()) else {
             return;
         };
         if !self.writable(&machine) {
             return;
         }
-        let Some((_, changes)) = &mut self.pinning else {
+        let now = self
+            .held_of(&machine)
+            .snapshot
+            .as_ref()
+            .map(|s| s.config_revision);
+        let Some(pinning) = &mut self.pinning else {
             return;
         };
-        let Some(change) = changes.pop() else {
+        let expected = match pinning.after {
+            Some(after) if now != Some(after) => {
+                // Another change came between: what is left isn't sent over it.
+                self.pinning = None;
+                self.notice = Some(words::PINNING_STOPPED.into());
+                self.unseen = true;
+                cx.notify();
+                return;
+            }
+            Some(after) => after,
+            None => self.held_of(&machine).drawn,
+        };
+        let Some(pinning) = &mut self.pinning else {
+            return;
+        };
+        let Some(change) = pinning.changes.pop() else {
             self.pinning = None;
             return;
         };
-        self.send(machine, change, cx);
+        self.send_against(machine, change, expected, cx);
     }
 
     /// The first login made in an agent's terminal that can be kept, where
@@ -1139,7 +1180,11 @@ impl Pane {
                     }
                     // Popped from the end: the first chosen goes first.
                     changes.reverse();
-                    pane.pinning = Some((machine, changes));
+                    pane.pinning = Some(Pinning {
+                        machine,
+                        changes,
+                        after: None,
+                    });
                     pane.pin_next(cx);
                 }
             }
@@ -1210,11 +1255,19 @@ impl Pane {
         self.snapshot()?.account(self.selected.as_deref()?)
     }
 
-    /// Whether a change on `machine` can be sent now: its snapshot is
-    /// fresh, shows the last change Core made, and nothing else is in
-    /// flight.
+    /// Whether a change on `machine` can be sent now: it is online, its
+    /// snapshot is fresh, shows the last change Core made, and nothing else
+    /// is in flight.
     fn writable(&self, machine: &str) -> bool {
-        self.held_of(machine).current() && self.sending.is_none()
+        !self.offline(machine) && self.held_of(machine).current() && self.sending.is_none()
+    }
+
+    /// Show this machine's account `id` on the Accounts tab, whichever
+    /// machine was shown.
+    pub(in crate::desktop) fn select_here(&mut self, id: String, cx: &mut Context<Self>) {
+        let local = self.local().to_owned();
+        self.choose_machine(local, cx);
+        self.select(id, cx);
     }
 
     /// Show the account `id` on the Accounts tab; the first stands in once
@@ -1233,12 +1286,27 @@ impl Pane {
     /// Send `change` on `machine` to Core against the configuration
     /// revision drawn, then read again whatever Core answered.
     fn send(&mut self, machine: String, change: Change, cx: &mut Context<Self>) {
+        let expected = self.held_of(&machine).drawn;
+        self.send_against(machine, change, expected, cx);
+    }
+
+    /// Send `change` on `machine` against the configuration revision
+    /// `expected`, then read again whatever Core answered.
+    fn send_against(
+        &mut self,
+        machine: String,
+        change: Change,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
         if !self.writable(&machine) {
             return;
         }
-        let held = self.held_of(&machine);
-        let expected = held.drawn;
-        let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
+        let shown = self
+            .held_of(&machine)
+            .snapshot
+            .as_ref()
+            .map_or(0, |s| s.revision);
         self.sending = Some((machine.clone(), change.clone()));
         self.notice = None;
         self.failures.clear();
@@ -1352,6 +1420,11 @@ impl Pane {
                         let held = pane.held.entry(machine.clone()).or_default();
                         if let Some(Awaiting::Written(written)) = &awaiting {
                             held.wanted = held.wanted.max(written.revision);
+                            if let Some(pinning) = &mut pane.pinning
+                                && pinning.machine == machine
+                            {
+                                pinning.after = Some(written.config_revision);
+                            }
                         }
                         held.awaiting = awaiting;
                         if select.is_some() && machine == pane.chosen {
@@ -1401,22 +1474,34 @@ impl Pane {
             NameEvent::Changed(_) => cx.notify(),
         });
         self.removing = None;
-        self.renaming = Some((account.id.clone(), field, events));
+        self.renaming = Some(Renaming {
+            account: account.id.clone(),
+            field,
+            _events: events,
+            from: account.label.clone(),
+            at: self.held_of(&self.chosen).drawn,
+        });
         cx.notify();
     }
 
-    /// Send the new name; an empty or unchanged one changes nothing.
+    /// Send the new name; an empty or unchanged one changes nothing. While
+    /// a change can't be sent, the field stays open with the name typed.
     fn finish_rename(&mut self, label: String, cx: &mut Context<Self>) {
-        let Some((account, ..)) = self.renaming.take() else {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let unchanged = label.is_empty() || label == renaming.from;
+        if !unchanged && !self.writable(&self.chosen) {
+            self.notice = Some(words::RENAME_WAITS.into());
+            cx.notify();
+            return;
+        }
+        let Some(Renaming { account, at, .. }) = self.renaming.take() else {
             return;
         };
         cx.emit(super::KeysBack);
-        let now = self
-            .snapshot()
-            .and_then(|snapshot| snapshot.account(&account))
-            .map(|account| account.label.clone());
-        if !label.is_empty() && now.is_some_and(|now| now != label) {
-            self.send(self.machine(), Change::Rename { account, label }, cx);
+        if !unchanged {
+            self.send_against(self.machine(), Change::Rename { account, label }, at, cx);
         }
         cx.notify();
     }

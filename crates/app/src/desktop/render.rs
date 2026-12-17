@@ -623,6 +623,11 @@ impl Render for Browser {
                 self.peer_to_open = Some((workspace, key, opening));
             }
         }
+        if !self.saving
+            && let Some((profile, name)) = self.profile_usage.take()
+        {
+            self.open_profile_usage(&profile, &name, window, cx);
+        }
         if let Some(workspace) = self.usage_to_open.take()
             && let Some(layout) = &self.layout
         {

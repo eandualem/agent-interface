@@ -593,6 +593,9 @@ struct Browser {
     /// The workspace Open Usage made: Usage opens over it once it is shown
     /// and bound to its profile.
     usage_to_open: Option<String>,
+    /// Open Usage asked of Settings › Profiles during a save, by profile and
+    /// name: done once the save ends.
+    profile_usage: Option<(String, String)>,
     reset_focus: bool,
     painted_pane_focus: Option<String>,
     navigation: Option<gpui::FocusHandle>,

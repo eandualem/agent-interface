@@ -956,6 +956,89 @@ fn a_new_account_beside_the_default_keeps_it_unless_made_default_or_pinned(
     harness.finish();
 }
 
+/// `snapshot` at a later revision and configuration revision.
+fn at(mut snapshot: Value, revision: u64, config_revision: u64) -> Value {
+    snapshot["revision"] = revision.into();
+    snapshot["config_revision"] = config_revision.into();
+    snapshot
+}
+
+#[gpui::test]
+fn agents_chosen_for_a_new_account_are_pinned_against_the_last_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    harness.core.route(
+        "PUT",
+        &path("/bindings/r1"),
+        FakeReply::ok(json!({"revision": 105, "config_revision": 43})),
+    );
+    harness.core.route(
+        "PUT",
+        &path("/bindings/r2"),
+        FakeReply::ok(json!({"revision": 106, "config_revision": 44})),
+    );
+    // The read after the first pin shows it before anything redraws.
+    harness.core.route(
+        "GET",
+        &path(""),
+        FakeReply::ok(at(with_new_account(false), 105, 43)),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_use(super::Use::Only, cx);
+            dialog.tick_agent("r1".into(), cx);
+            dialog.tick_agent("r2".into(), cx);
+            dialog.done(cx);
+        })
+    });
+    harness.drive_until_request(since, "PUT", &path("/bindings/r1"));
+    let second = harness.drive_until_request(since, "PUT", &path("/bindings/r2"));
+    assert_eq!(second.json()["expected_revision"], 43);
+    harness.wait_until(|_, cx| accounts.read(cx).pinning.is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn pinning_a_new_account_stops_at_a_change_made_elsewhere(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    harness.core.route(
+        "PUT",
+        &path("/bindings/r1"),
+        FakeReply::ok(json!({"revision": 105, "config_revision": 43})),
+    );
+    // Another client's change lands before the read.
+    harness.core.route(
+        "GET",
+        &path(""),
+        FakeReply::ok(at(with_new_account(false), 106, 44)),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_use(super::Use::Only, cx);
+            dialog.tick_agent("r1".into(), cx);
+            dialog.tick_agent("r2".into(), cx);
+            dialog.done(cx);
+        })
+    });
+    harness.drive_until_request(since, "PUT", &path("/bindings/r1"));
+    harness.wait_until(|_, cx| accounts.read(cx).pinning.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains("/bindings/r2"))
+    );
+    assert_eq!(
+        harness.read(|_, cx| accounts.read(cx).notice.clone()),
+        Some(words::PINNING_STOPPED.to_owned())
+    );
+    harness.finish();
+}
+
 #[gpui::test]
 fn a_first_account_is_the_default_and_cant_be_kept_to_chosen_agents(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);

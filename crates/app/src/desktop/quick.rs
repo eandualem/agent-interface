@@ -826,7 +826,11 @@ impl Browser {
         {
             self.apply(update);
         }
-        if self.saving || self.save_failed {
+        if self.saving {
+            self.profile_usage = Some((profile.to_owned(), name.to_owned()));
+            return;
+        }
+        if self.save_failed {
             return;
         }
         let Some(layout) = &mut self.layout else {

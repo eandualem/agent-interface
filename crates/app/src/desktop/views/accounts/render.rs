@@ -558,6 +558,29 @@ impl Pane {
         )
     }
 
+    /// The sandboxed agents' login, kept on this machine only, under its
+    /// heading.
+    fn sandboxed_login(&self) -> Option<Div> {
+        let t = tokens();
+        let (login, _) = self
+            .sandboxed
+            .as_ref()
+            .filter(|_| self.chosen == self.local())?;
+        Some(
+            div()
+                .debug_selector(|| "accounts-sandboxed".into())
+                .flex()
+                .flex_col()
+                .child(
+                    heading("SANDBOXED AGENTS")
+                        .h(px(t.size.row))
+                        .pt(px(t.space.s6))
+                        .pl(px(t.space.s10)),
+                )
+                .child(login.clone()),
+        )
+    }
+
     /// The machine shown: its accounts and the one opened, or why they
     /// can't be shown.
     fn machine_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -567,18 +590,31 @@ impl Pane {
         }
         let shown = self.shown();
         let Some(snapshot) = self.snapshot() else {
-            if shown.unreadable {
+            let why = if shown.unreadable {
                 let name = self.machine_name(&self.chosen);
                 // Core's own words, which name what failed, under the title.
-                return trouble(
+                trouble(
                     self,
                     cx,
                     words::machine_icon(self.chosen == self.local()),
                     words::unreadable(&name),
                     shown.error.as_deref().map(|why| (why, String::new())),
-                );
-            }
-            return waiting(self, cx, shown.error.as_deref());
+                )
+            } else {
+                waiting(self, cx, shown.error.as_deref())
+            };
+            // The sandboxed agents' login doesn't need these accounts.
+            return match self.sandboxed_login() {
+                Some(login) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(why)
+                    .child(login.flex_shrink_0().pb(px(t.space.s10)))
+                    .into_any_element(),
+                None => why,
+            };
         };
         if self.account_opened()
             && let Some(account) = self.selected_account()
@@ -674,21 +710,7 @@ impl Pane {
                 }));
             }
         }
-        // The sandboxed agents' login is kept on this machine only.
-        if let Some((login, _)) = self
-            .sandboxed
-            .as_ref()
-            .filter(|_| self.chosen == self.local())
-        {
-            list = list
-                .child(
-                    heading("SANDBOXED AGENTS")
-                        .h(px(t.size.row))
-                        .pt(px(t.space.s6))
-                        .pl(px(t.space.s10)),
-                )
-                .child(login.clone());
-        }
+        list = list.children(self.sandboxed_login());
         let detail = (!self.narrow).then(|| match self.selected_account() {
             Some(account) => self.detail(account, snapshot, cx).into_any_element(),
             None => div()
@@ -998,8 +1020,8 @@ impl Pane {
         let field = self
             .renaming
             .as_ref()
-            .filter(|(id, ..)| *id == account.id)
-            .map(|(_, field, _)| field.clone());
+            .filter(|renaming| renaming.account == account.id)
+            .map(|renaming| renaming.field.clone());
         let refreshing = self.shown().reading;
         let name = match field {
             Some(field) => div()
@@ -1402,12 +1424,11 @@ impl Pane {
                         .agents
                         .iter()
                         .find(|binding| binding.registration_id == share.registration_id)
-                        .map(|binding| {
-                            if binding.pinned_account_id.is_some() {
-                                ui::tag("Always", Tone::Plain)
-                            } else {
-                                ui::tag("Automatic", Tone::Quiet)
-                            }
+                        // Pinned elsewhere, it is only passing through.
+                        .and_then(|binding| match binding.pinned_account_id.as_deref() {
+                            Some(id) if id == account.id => Some(ui::tag("Always", Tone::Plain)),
+                            Some(_) => None,
+                            None => Some(ui::tag("Automatic", Tone::Quiet)),
                         }),
                 )
                 .child(div().flex_1())
@@ -1457,6 +1478,13 @@ impl Pane {
         );
         if self.removing.as_deref() == Some(account.id.as_str()) {
             let id = account.id.clone();
+            // Named, and sent to, the machine the account is on.
+            let on = self.chosen.clone();
+            let from = if local {
+                "this machine".to_owned()
+            } else {
+                self.machine_name(&on)
+            };
             return row
                 .child(
                     div()
@@ -1466,7 +1494,7 @@ impl Pane {
                         .child(selection::text(
                             self,
                             &format!(
-                                "Remove {}? Its login is deleted from this machine.",
+                                "Remove {}? Its login is deleted from {from}.",
                                 account.label
                             ),
                             cx,
@@ -1483,7 +1511,7 @@ impl Pane {
                 .child(
                     ui::button("account-remove-confirm", "Remove", Button::Danger).on_click(
                         cx.listener(move |pane, _, _, cx| {
-                            pane.send(pane.machine(), Change::Remove(id.clone()), cx)
+                            pane.send(on.clone(), Change::Remove(id.clone()), cx)
                         }),
                     ),
                 );
@@ -1564,8 +1592,9 @@ impl Pane {
                 let count = held.snapshot.as_ref().map(|snapshot| snapshot.agents.len());
                 table = table.child(self.machine_section(&machine, count, cx));
             }
+            let offline = self.offline(&machine.id);
             let Some(snapshot) = &held.snapshot else {
-                let why = if self.offline(&machine.id) {
+                let why = if offline {
                     Some(words::offline_agents(&self.machine_name(&machine.id)))
                 } else {
                     held.error.clone()
@@ -1573,6 +1602,14 @@ impl Pane {
                 table = table.children(why.map(|why| note(self, cx, &why)));
                 continue;
             };
+            // What was read before it went offline, said to be so.
+            if offline {
+                table = table.child(note(
+                    self,
+                    cx,
+                    &words::offline_cached(&self.machine_name(&machine.id)),
+                ));
+            }
             let mut shown = false;
             for pool in words::ordered(snapshot) {
                 let agents: Vec<&Binding> = snapshot
@@ -1800,11 +1837,7 @@ impl Pane {
             });
         // What is left this week on the account it runs on, else the one
         // it starts on next.
-        let on = binding
-            .effective_account_id
-            .as_deref()
-            .or(binding.next_account_id.as_deref())
-            .and_then(|id| snapshot.account(id));
+        let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
         let left = on.map(|account| words::week_left(&account.quota));
         let left = div()
             .flex()

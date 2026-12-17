@@ -1060,6 +1060,32 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// Open Usage asked of Settings › Profiles during a save is done once the
+/// save ends, not dropped.
+#[gpui::test]
+fn open_usage_during_a_save_opens_once_it_ends(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("profile-usage-saving");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.save(cx);
+            assert!(browser.saving);
+            browser.open_profile_usage(&profile, "Work", window, cx);
+            assert_ne!(browser.quick.open(), Some(Quick::Usage));
+        })
+        .expect("open Usage during a save");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving && browser.quick.open() == Some(Quick::Usage)
+    });
+    close_browser(window, &mut vcx);
+}
+
 /// Settings opened over a quick view leaves what had the keys before the
 /// quick view saved: closing both gives the keys back to it.
 #[gpui::test]

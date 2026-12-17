@@ -1641,11 +1641,11 @@ impl ViewPane {
         }
     }
 
-    /// Show the account `id` on Usage's Accounts tab.
+    /// Show this machine's account `id` on Usage's Accounts tab.
     pub(super) fn show_account(&mut self, id: String, cx: &mut Context<Self>) {
         self.show_usage_tab(accounts::Tab::Accounts, cx);
         if let Some(accounts) = &self.accounts {
-            accounts.update(cx, |accounts, cx| accounts.select(id, cx));
+            accounts.update(cx, |accounts, cx| accounts.select_here(id, cx));
         }
     }
 
