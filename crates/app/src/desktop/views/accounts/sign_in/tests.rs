@@ -961,6 +961,7 @@ fn a_first_account_is_the_default_and_cant_be_kept_to_chosen_agents(cx: &mut gpu
     let (mut harness, accounts) = open(cx);
     let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(true));
     harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-users-only").is_some());
     assert!(harness.visual.debug_bounds("sign-in-users-keep").is_none());
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| {

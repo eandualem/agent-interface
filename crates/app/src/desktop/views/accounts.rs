@@ -99,8 +99,6 @@ enum Change {
         account: String,
         label: String,
     },
-    /// Ask the account's provider what is left on it now.
-    Check(String),
 }
 
 /// What a change Core made leaves the pane to do.
@@ -603,6 +601,12 @@ impl Pane {
             return true;
         }
         false
+    }
+
+    /// Refresh: read the shown machine again. Core reads providers on its
+    /// own schedule; it offers no check on demand.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read(self.machine(), cx);
     }
 
     /// Read `machine`'s snapshot. A read asked for while one is under way
@@ -1288,10 +1292,6 @@ impl Pane {
                 Change::Rename { account, label } => connection
                     .rename_account(&machine, &account, &label, expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                // What it reports shows in the read that follows.
-                Change::Check(account) => connection
-                    .check_account(&machine, &account)
-                    .map(|_| Sent::default()),
             }
         });
         cx.spawn(async move |this, cx| {

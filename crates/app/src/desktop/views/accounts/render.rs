@@ -985,7 +985,7 @@ impl Pane {
             .as_ref()
             .filter(|(id, ..)| *id == account.id)
             .map(|(_, field, _)| field.clone());
-        let checking = matches!(&self.sending, Some((_, Change::Check(id))) if *id == account.id);
+        let refreshing = self.shown().reading;
         let name = match field {
             Some(field) => div()
                 .flex()
@@ -1036,7 +1036,7 @@ impl Pane {
             .children(words::state_tag(&account.quota).map(|tag| ui::tag(tag, Tone::Attention)))
             .child(div().flex_1())
             .when(!renaming, |el| {
-                let (rename, check) = (account.clone(), account.id.clone());
+                let rename = account.clone();
                 el.child(
                     ui::button("account-rename", "Rename", Button::Quiet)
                         .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
@@ -1046,20 +1046,20 @@ impl Pane {
                             }))
                         }),
                 )
-                // Only where Core can read what is left on it.
+                // Only where Core holds readings: Refresh reads the
+                // machine again, as Core asks no provider on demand.
                 .when(pool.is_some_and(|pool| pool.capabilities.quota), |el| {
                     el.child(
                         ui::button(
                             "account-refresh",
-                            if checking { "Refreshing…" } else { "Refresh" },
+                            if refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            },
                             Button::Quiet,
                         )
-                        .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                        .when(writable, |el| {
-                            el.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(pane.machine(), Change::Check(check.clone()), cx)
-                            }))
-                        }),
+                        .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx))),
                     )
                 })
             })

@@ -463,6 +463,21 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable_here());
 
+    // Refresh reads the shown machine again and asks Core for no check.
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.refresh(cx)));
+    harness.drive_until_request(
+        since,
+        "GET",
+        &format!("/api/runtime-accounts?machine={machine}"),
+    );
+    harness.wait_until(|_, cx| !accounts.read(cx).shown().reading);
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains("/check"))
+    );
+
     // Restart now names the binding shown; Core refuses it once that moved,
     // in its own words, and the restart is not sent again without them.
     let restart = "/api/agents/editor/restart";

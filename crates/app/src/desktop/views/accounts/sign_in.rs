@@ -1506,6 +1506,7 @@ impl Dialog {
         let option = |id: &'static str, picked: bool, name: &str, note: String| {
             div()
                 .id(id)
+                .debug_selector(move || id.into())
                 .flex()
                 .items_start()
                 .gap(px(t.space.s8))
