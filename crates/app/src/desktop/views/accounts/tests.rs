@@ -26,7 +26,7 @@ fn rows_say_what_is_left_low_below_twenty_and_unknown_never_as_zero() {
     let unknown = words::week_left(quota);
     assert_eq!(
         (unknown.text.as_str(), unknown.fraction),
-        ("Unavailable", None)
+        ("Not reported", None)
     );
     quota.state = QuotaState::SignedOut;
     assert!(words::week_left(quota).low);
@@ -1121,4 +1121,71 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
             .any(|request| request.path.contains(buildbox))
     );
     harness.finish();
+}
+
+#[test]
+fn a_row_tags_the_account_in_use_and_the_next_and_where_it_stands_first() {
+    let mut snapshot = snapshot();
+    let tag = |snapshot: &Snapshot, id: &str| {
+        words::row_tag(
+            snapshot.account(id).unwrap(),
+            &snapshot.runtimes[0],
+            snapshot,
+        )
+    };
+    // Personal is in use and under 20% left; Work Max is its low target.
+    assert_eq!(tag(&snapshot, "a"), Some(("Low", true)));
+    assert_eq!(tag(&snapshot, "b"), Some(("Next", false)));
+    snapshot.runtimes[0].items[0].quota.week_used_pct = Some(40.0);
+    assert_eq!(tag(&snapshot, "a"), Some(("In use", false)));
+    snapshot.runtimes[0].items[0].low_policy.enabled = false;
+    assert_eq!(tag(&snapshot, "b"), None);
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
+    assert_eq!(tag(&snapshot, "b"), Some(("Waiting for reset", true)));
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
+    assert_eq!(tag(&snapshot, "b"), Some(("Signed out", true)));
+}
+
+#[test]
+fn a_caption_names_a_session_only_when_the_subscription_has_one() {
+    let mut snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let caption =
+        |snapshot: &Snapshot| words::caption(snapshot.account("b").unwrap(), snapshot, now);
+    assert_eq!(
+        caption(&snapshot),
+        words::Caption {
+            text: "week resets Mon 21 Dec".into(),
+            session: Some("session 88% left".into()),
+            session_low: false,
+        }
+    );
+    // Weekly limit only: no session anywhere, and the detail says so.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.session_used_pct, quota.session_resets_at) = (None, None);
+    assert!(words::weekly_only(quota));
+    assert_eq!(caption(&snapshot).session, None);
+    // A reading that isn't fresh says when it was taken, once.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.fresh, quota.session_used_pct) = (false, Some(9.0));
+    assert!(!words::weekly_only(quota));
+    let stale = caption(&snapshot);
+    assert_eq!(stale.text, "last known 1 h ago");
+    assert_eq!(stale.session.as_deref(), Some("session 91% left"));
+    assert_eq!(
+        words::row_figure(&snapshot.account("b").unwrap().quota),
+        "78% left"
+    );
+    // Nothing reported: no bar, no figure that reads as 0%.
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (
+        quota.week_used_pct,
+        quota.week_resets_at,
+        quota.session_used_pct,
+    ) = (None, None, None);
+    assert_eq!(words::row_figure(quota), "Not reported");
+    assert_eq!(caption(&snapshot).text, "Codex doesn't say what is left");
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;
+    assert_eq!(words::row_figure(&snapshot.runtimes[0].items[1].quota), "");
+    assert_eq!(caption(&snapshot).text, "login ended");
 }

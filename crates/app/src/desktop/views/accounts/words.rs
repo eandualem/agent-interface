@@ -76,7 +76,7 @@ fn left(quota: &Quota, left: Option<f64>) -> Left {
         // Never 0%: an unknown figure is said to be unknown. A reading
         // stands even while the account's state is not known.
         (_, None) => Left {
-            text: "Unavailable".into(),
+            text: "Not reported".into(),
             fraction: None,
             low: false,
         },
@@ -146,32 +146,251 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
-/// The short tag on an account's row.
-pub(super) fn tag(account: &Account) -> Option<&'static str> {
-    if !account.covering_for.is_empty() {
-        Some("Covering")
-    } else if account.is_default {
-        Some("Default")
-    } else {
-        None
+/// The account its CLI's agents on Automatic start on now: the default, or
+/// another while it covers for the default.
+fn in_use(pool: &Pool) -> Option<&str> {
+    pool.effective_default_account_id
+        .as_deref()
+        .or(pool.default_account_id.as_deref())
+}
+
+/// What an account is to its CLI's agents on Automatic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    /// They start on it now.
+    InUse,
+    /// They move to it when the one in use runs low.
+    Next,
+}
+
+pub(super) fn role(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<Role> {
+    let in_use = in_use(pool)?;
+    if in_use == account.id {
+        return Some(Role::InUse);
+    }
+    snapshot
+        .account(in_use)
+        .map(|account| &account.low_policy)
+        .filter(|policy| policy.enabled)
+        .and_then(|policy| policy.target_account_id.as_deref())
+        .filter(|next| *next == account.id)
+        .map(|_| Role::Next)
+}
+
+/// Where an account stands, when the person should know: "Signed out",
+/// "Waiting for reset" or "Low".
+pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
+    match quota.state {
+        QuotaState::SignedOut => Some("Signed out"),
+        QuotaState::Limited => Some("Waiting for reset"),
+        _ if week_left(quota).low => Some("Low"),
+        _ => None,
     }
 }
 
-/// The tag beside the shown account's name: "Default for Claude Code" or
-/// "Covering for Personal Max".
-pub(super) fn tag_long(account: &Account, snapshot: &Snapshot) -> Option<String> {
+/// The one tag on an account's row, and whether it is in the attention
+/// tint: where it stands first, else what it is to its CLI's agents.
+pub(super) fn row_tag(
+    account: &Account,
+    pool: &Pool,
+    snapshot: &Snapshot,
+) -> Option<(&'static str, bool)> {
+    if let Some(state) = state_tag(&account.quota) {
+        return Some((state, true));
+    }
+    role(account, pool, snapshot).map(|role| match role {
+        Role::InUse => ("In use", false),
+        Role::Next => ("Next", false),
+    })
+}
+
+/// The tag beside the shown account's name: "In use for Claude Code",
+/// "Covering for Personal Max" or "Next for Claude Code".
+pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<String> {
     if !account.covering_for.is_empty() {
         let names: Vec<&str> = account
             .covering_for
             .iter()
             .map(|id| label(snapshot, id))
             .collect();
-        Some(format!("Covering for {}", names.join(", ")))
-    } else if account.is_default {
-        Some(format!("Default for {}", runtime_label(&account.runtime)))
-    } else {
-        None
+        return Some(format!("Covering for {}", names.join(", ")));
     }
+    let cli = runtime_label(&account.runtime);
+    role(account, pool, snapshot).map(|role| match role {
+        Role::InUse => format!("In use for {cli}"),
+        Role::Next => format!("Next for {cli}"),
+    })
+}
+
+/// The session window is drawn: it has a reading or a reset.
+pub(super) fn has_session(quota: &Quota) -> bool {
+    quota.session_left().is_some() || quota.session_resets_at.is_some()
+}
+
+/// The week window is drawn: it has a reading or a reset.
+pub(super) fn has_week(quota: &Quota) -> bool {
+    quota.week_left().is_some() || quota.week_resets_at.is_some()
+}
+
+/// The subscription has a weekly limit only, as far as can be told: the
+/// week was just read and the session has neither a reading nor a reset.
+pub(super) fn weekly_only(quota: &Quota) -> bool {
+    quota.fresh && has_week(quota) && !has_session(quota)
+}
+
+/// What is left on an account whose provider reports no window, said once
+/// instead of an empty tile.
+pub(super) fn nothing_reported(account: &Account) -> String {
+    if account.quota.observed_at.is_none() {
+        "What is left on this account hasn't been read yet.".into()
+    } else {
+        format!(
+            "{} doesn't say what is left on this account. What its agents used this week \
+             is still counted below.",
+            runtime_label(&account.runtime)
+        )
+    }
+}
+
+/// The figure at the end of an account's row: the week, never a bare
+/// "Unavailable". Nothing while signed out, where the tag says it.
+pub(super) fn row_figure(quota: &Quota) -> String {
+    if quota.state == QuotaState::SignedOut {
+        return String::new();
+    }
+    if !has_week(quota) && !has_session(quota) {
+        return if quota.observed_at.is_none() {
+            "Not read yet".into()
+        } else {
+            "Not reported".into()
+        };
+    }
+    match quota.week_left() {
+        // Last known: the caption says so.
+        Some(pct) if !quota.fresh && quota.state != QuotaState::Limited => {
+            format!("{}% left", pct.round() as i64)
+        }
+        _ => week_left(quota).text,
+    }
+}
+
+/// The line under an account's bar: the week's reset, then the session
+/// only when the subscription has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Caption {
+    pub text: String,
+    /// "session 62% left", when the session has a reading.
+    pub session: Option<String>,
+    /// The session is under `LOW_LEFT`.
+    pub session_low: bool,
+}
+
+pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Caption {
+    let quota = &account.quota;
+    let plain = |text: String| Caption {
+        text,
+        session: None,
+        session_low: false,
+    };
+    if quota.state == QuotaState::SignedOut {
+        return plain("login ended".into());
+    }
+    if !has_week(quota) && !has_session(quota) {
+        return plain(if quota.observed_at.is_none() {
+            "not read yet".into()
+        } else {
+            format!(
+                "{} doesn't say what is left",
+                runtime_label(&account.runtime)
+            )
+        });
+    }
+    let week_reset = quota.week_resets_at.as_deref().and_then(parse);
+    let text = if let Some(first) = account.covering_for.first() {
+        let until = snapshot
+            .account(first)
+            .and_then(|covered| covered.quota.week_resets_at.as_deref())
+            .and_then(parse)
+            .map(|at| format!(" until {}", at.format("%a %-d %b")))
+            .unwrap_or_default();
+        format!("covering for {}{until}", label(snapshot, first))
+    } else if quota.week_left().is_some() && !quota.fresh {
+        match quota.observed_at.as_deref().and_then(parse) {
+            Some(at) => format!("last known {}", ago(at, now)),
+            None => "last known".into(),
+        }
+    } else if let Some(at) = week_reset {
+        if quota.state == QuotaState::Limited {
+            format!("week resets {}", at.format("%a %-d %b, %H:%M UTC"))
+        } else {
+            format!("week resets {}", at.format("%a %-d %b"))
+        }
+    } else if quota.week_left().is_some() {
+        "this week".into()
+    } else {
+        String::new()
+    };
+    // Last known, the week's words say so once.
+    let left = session_left(quota);
+    let (session, session_low) = match (left.fraction, quota.session_left()) {
+        (Some(_), Some(pct)) if !quota.fresh && quota.state != QuotaState::Limited => {
+            (Some(format!("session {}% left", pct.round() as i64)), false)
+        }
+        (Some(_), _) => (
+            Some(format!("session {}", left.text.to_lowercase())),
+            left.low,
+        ),
+        _ => (None, false),
+    };
+    Caption {
+        text,
+        session,
+        session_low,
+    }
+}
+
+/// How long ago a reading was taken: "14 min ago", "3 h ago", or the day.
+pub(super) fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - at).num_minutes().max(0);
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        _ => at.format("%a %-d %b").to_string(),
+    }
+}
+
+/// The callout over a signed-out account: its title and what to do.
+pub(super) fn signed_out(
+    account: &Account,
+    machine: &str,
+    local: bool,
+    renewable: bool,
+) -> (String, String) {
+    let on = on_machine(machine, local);
+    let title = format!("Its login on {on} has ended");
+    let body = match (renewable, local) {
+        (true, true) => format!("Sign in again from here; the login is saved on {on}."),
+        (true, false) => {
+            format!(
+                "Sign in again from here. Your browser opens on {}; the login is saved on {on}.",
+                on_machine("", true)
+            )
+        }
+        (false, _) => format!(
+            "Sign in to {} again on {on} to use it.",
+            runtime_label(&account.runtime)
+        ),
+    };
+    (title, body)
+}
+
+/// When a signed-out account was last read: "last known Wed 16 Dec".
+pub(super) fn last_known(quota: &Quota) -> String {
+    quota.observed_at.as_deref().and_then(parse).map_or_else(
+        || "last known".into(),
+        |at| format!("last known {}", at.format("%a %-d %b")),
+    )
 }
 
 /// An account's name by ID, or a plain word when the snapshot lacks it.

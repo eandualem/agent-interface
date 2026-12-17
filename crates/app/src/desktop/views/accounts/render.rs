@@ -244,6 +244,65 @@ fn bar(fraction: f32, color: Rgba, height: f32) -> Div {
         )
 }
 
+/// No reading: a dashed track `height` high, never an empty bar that would
+/// read as 0%.
+fn track(height: f32) -> Div {
+    let (t, c) = (tokens(), colors());
+    div().w_full().h(px(height)).flex().items_center().child(
+        div()
+            .w_full()
+            .h(px(0.0))
+            .border_t(px(t.size.hairline))
+            .border_dashed()
+            .border_color(c.faint),
+    )
+}
+
+/// An account row's caption, its session part in the attention colour
+/// when low.
+fn caption_text(caption: &words::Caption) -> gpui::StyledText {
+    let Some(session) = &caption.session else {
+        return gpui::StyledText::new(caption.text.clone());
+    };
+    let text = if caption.text.is_empty() {
+        session.clone()
+    } else {
+        format!("{} · {session}", caption.text)
+    };
+    let start = text.len() - session.len();
+    let styled = gpui::StyledText::new(text.clone());
+    if !caption.session_low {
+        return styled;
+    }
+    styled.with_highlights([(
+        start..text.len(),
+        gpui::HighlightStyle {
+            color: Some(colors().attention_text.into()),
+            ..gpui::HighlightStyle::default()
+        },
+    )])
+}
+
+/// A window nobody reports: a dashed ring with a question mark.
+fn unknown_glyph() -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex_shrink_0()
+            .size(px(t.size.icon))
+            .rounded_full()
+            .border(px(t.size.hairline + 0.5))
+            .border_dashed()
+            .border_color(c.muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(c.muted),
+        &t.text.label,
+    )
+    .child("?")
+}
+
 /// An agent's mark: its initial on a small tile.
 fn mark(name: &str) -> Div {
     let (t, c) = (tokens(), colors());
@@ -261,12 +320,6 @@ fn mark(name: &str) -> Div {
     )
     .font_weight(gpui::FontWeight::SEMIBOLD)
     .child(words::initial(name))
-}
-
-/// The colour a figure is drawn in.
-fn figure_color(low: bool) -> Rgba {
-    let c = colors();
-    if low { c.attention_text } else { c.text }
 }
 
 /// The colour a bar is filled with.
@@ -611,7 +664,7 @@ impl Pane {
                 }));
             }
             for account in &pool.items {
-                list = list.child(self.account_row(account, cx));
+                list = list.child(self.account_row(account, pool, snapshot, cx));
             }
             if !pool.items.is_empty() {
                 // Under the names, past each row's mark.
@@ -790,17 +843,24 @@ impl Pane {
         )
     }
 
-    fn account_row(&self, account: &Account, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn account_row(
+        &self,
+        account: &Account,
+        pool: &Pool,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let left = words::week_left(&account.quota);
+        let quota = &account.quota;
+        let left = words::week_left(quota);
+        let reported = words::has_week(quota) || words::has_session(quota);
         let selected = self.selected.as_deref() == Some(account.id.as_str());
         let id = account.id.clone();
-        let glyph = if words::needs_attention(&account.quota) {
+        let glyph = if words::needs_attention(quota) {
             attention_glyph().into_any_element()
-        } else if left.fraction.is_some()
-            && account.quota.fresh
-            && account.quota.state == QuotaState::Healthy
-        {
+        } else if !reported && quota.observed_at.is_some() {
+            unknown_glyph().into_any_element()
+        } else if left.fraction.is_some() && quota.fresh && quota.state == QuotaState::Healthy {
             ui::icon("circle-check", t.size.icon, c.ok).into_any_element()
         } else {
             div()
@@ -808,6 +868,41 @@ impl Pane {
                 .flex_shrink_0()
                 .into_any_element()
         };
+        let stale = !quota.fresh && quota.state != QuotaState::Limited;
+        let figure = if !reported {
+            c.muted
+        } else if left.low {
+            c.attention_text
+        } else if stale {
+            c.text_2
+        } else {
+            c.text
+        };
+        // Never an empty bar: no reading is a dashed track.
+        let meter = match left.fraction {
+            Some(fraction) if quota.state != QuotaState::SignedOut => {
+                let fill = if left.low {
+                    c.attention
+                } else if stale {
+                    c.faint
+                } else {
+                    c.accent
+                };
+                bar(fraction, fill, t.space.s4)
+            }
+            _ => track(t.space.s4),
+        };
+        let caption = words::caption(account, snapshot, chrono::Utc::now());
+        let tag = words::row_tag(account, pool, snapshot).map(|(tag, attention)| {
+            ui::tag(
+                tag,
+                if attention {
+                    Tone::Attention
+                } else {
+                    Tone::Tag
+                },
+            )
+        });
         div()
             .id(SharedString::from(format!("account-{}", account.id)))
             .flex_shrink_0()
@@ -840,26 +935,32 @@ impl Pane {
                         )
                         .child(account.label.clone()),
                     )
-                    .children(words::tag(account).map(|tag| ui::tag(tag, Tone::Tag)))
+                    .children(tag)
                     .child(div().flex_1())
                     .child(
                         ui::text(
                             div()
                                 .flex_shrink_0()
                                 .font_family(t.font.mono.clone())
-                                .text_color(if left.low { c.attention_text } else { c.muted }),
+                                .text_color(figure),
                             &t.text.meta,
                         )
-                        .child(left.text.clone()),
+                        .child(words::row_figure(quota)),
                     ),
             )
-            .children(left.fraction.map(|fraction| {
-                div().pl(px(t.size.icon + t.space.s8)).child(bar(
-                    fraction,
-                    fill_color(left.low),
-                    t.space.s4,
-                ))
-            }))
+            .child(meter)
+            .child(
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(c.muted),
+                    &t.text.meta,
+                )
+                .child(caption_text(&caption)),
+            )
     }
 
     fn detail(
@@ -871,6 +972,16 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let now = chrono::Utc::now();
         let writable = self.writable(&self.chosen);
+        let pool = snapshot
+            .runtimes
+            .iter()
+            .find(|pool| pool.runtime == account.runtime);
+        let local = snapshot.machine == self.local();
+        let place = self
+            .listed_machine(&self.chosen)
+            .map(|machine| machine.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| self.machine_name(&self.chosen));
         let title = div()
             .flex()
             .flex_wrap()
@@ -890,32 +1001,73 @@ impl Pane {
                 )
                 .child(selection::text(self, &account.label, cx)),
             )
-            .children(words::tag_long(account, snapshot).map(|tag| ui::tag(tag, Tone::Tag)))
-            .children(account.hint.clone().map(|hint| {
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(t.font.mono.clone())
-                        .text_color(c.muted),
-                    &t.text.meta,
-                )
-                .child(selection::text(self, &hint, cx))
-            }))
+            .children(
+                pool.and_then(|pool| words::role_long(account, pool, snapshot))
+                    .map(|tag| ui::tag(tag, Tone::Tag)),
+            )
+            .children(words::state_tag(&account.quota).map(|tag| ui::tag(tag, Tone::Attention)))
             .child(div().flex_1())
-            .when(!account.is_default, |el| {
-                let id = account.id.clone();
-                el.child(
-                    ui::button("account-make-default", "Make default", Button::Secondary)
-                        .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                        .when(writable, |el| {
-                            el.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(pane.machine(), Change::MakeDefault(id.clone()), cx)
-                            }))
-                        }),
-                )
-            });
+            .when(
+                !account.is_default && account.quota.state != QuotaState::SignedOut,
+                |el| {
+                    let id = account.id.clone();
+                    el.child(
+                        ui::button("account-make-default", "Make default", Button::Secondary)
+                            .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                            .when(writable, |el| {
+                                el.on_click(cx.listener(move |pane, _, _, cx| {
+                                    pane.send(pane.machine(), Change::MakeDefault(id.clone()), cx)
+                                }))
+                            }),
+                    )
+                },
+            );
+        // Who it is signed in as, and on which machine.
+        let whose = ui::text(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .pb(px(t.space.s6))
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .children(account.hint.clone().map(|hint| {
+            div()
+                .flex_shrink_0()
+                .font_family(t.font.mono.clone())
+                .child(selection::text(self, &hint, cx))
+        }))
+        .child("on")
+        .child(ui::machine_tag(&place, false));
         let quota = &account.quota;
+        let signed_out = quota.state == QuotaState::SignedOut;
         let window = |label: &'static str, left: words::Left, reset: String| {
+            let stale = signed_out || (!quota.fresh && quota.state != QuotaState::Limited);
+            let reported = left.fraction.is_some();
+            let figure = if !reported && !left.low {
+                c.muted
+            } else if left.low && !signed_out {
+                c.attention_text
+            } else if stale {
+                c.text_2
+            } else {
+                c.text
+            };
+            let text = match left.fraction {
+                Some(fraction) if signed_out || stale => {
+                    format!("{}% left", (fraction * 100.0).round() as i64)
+                }
+                _ => left.text.clone(),
+            };
+            let fill = if left.low && !signed_out {
+                c.attention
+            } else if stale {
+                c.faint
+            } else {
+                c.accent
+            };
             div()
                 .flex_1()
                 .min_w_0()
@@ -935,44 +1087,119 @@ impl Pane {
                     .child(ui::text(div(), &t.text.meta).child(selection::text(self, &reset, cx))),
                 )
                 .child(
-                    ui::text(div().text_color(figure_color(left.low)), &t.text.figure)
-                        .child(selection::text(self, &left.text, cx)),
+                    ui::text(div().text_color(figure), &t.text.figure)
+                        .child(selection::text(self, &text, cx)),
                 )
-                .children(
-                    left.fraction
-                        .map(|fraction| bar(fraction, fill_color(left.low), t.space.s8)),
-                )
+                .child(match left.fraction {
+                    Some(fraction) => bar(fraction, fill, t.space.s8),
+                    None => track(t.space.s8),
+                })
         };
-        let left = div()
+        // Only the windows the subscription has: a reading or a reset.
+        // Signed out, only the week as last known, faded.
+        let mut tiles = div()
             .flex()
             .when(self.narrow, |el| el.flex_col())
-            .gap(px(t.space.s10))
-            .child(window(
-                "This session",
-                words::session_left(quota),
-                words::session_reset(quota, now),
+            .gap(px(t.space.s10));
+        if signed_out {
+            if let Some(pct) = quota.week_left() {
+                tiles = tiles.child(window(
+                    "This week",
+                    words::Left {
+                        text: String::new(),
+                        fraction: Some((pct / 100.0) as f32),
+                        low: false,
+                    },
+                    words::last_known(quota),
+                ));
+            }
+        } else {
+            if words::has_session(quota) {
+                tiles = tiles.child(window(
+                    "This session",
+                    words::session_left(quota),
+                    words::session_reset(quota, now),
+                ));
+            }
+            if words::has_week(quota) {
+                tiles = tiles.child(window(
+                    "This week",
+                    words::week_left(quota),
+                    words::week_reset(quota),
+                ));
+            }
+        }
+        let reported = words::has_week(quota) || words::has_session(quota);
+        let left = if !signed_out && !reported {
+            ui::text(div().text_color(c.text_2), &t.text.body).child(selection::text(
+                self,
+                &words::nothing_reported(account),
+                cx,
             ))
-            .child(window(
-                "This week",
-                words::week_left(quota),
-                words::week_reset(quota),
-            ));
+        } else {
+            tiles
+        };
         let checked = quota
             .observed_at
             .as_deref()
-            .filter(|_| !quota.fresh)
+            .filter(|_| !quota.fresh && !signed_out)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| {
-                note(
-                    self,
-                    cx,
-                    &format!(
-                        "Last checked {}.",
-                        at.with_timezone(&chrono::Utc)
-                            .format("%a %-d %b, %H:%M UTC")
-                    ),
+                format!(
+                    "Last checked {}.",
+                    at.with_timezone(&chrono::Utc)
+                        .format("%a %-d %b, %H:%M UTC")
                 )
             });
+        let under = if signed_out {
+            Some("Nothing can be read while it is signed out.".to_owned())
+        } else if words::weekly_only(quota) {
+            Some("This subscription has a weekly limit only.".to_owned())
+        } else {
+            checked
+        };
+        let under = under.map(|text| note(self, cx, &text));
+        let callout = signed_out.then(|| {
+            let renewable = snapshot.renewable(&account.runtime);
+            let (title, body) = words::signed_out(account, &place, local, renewable);
+            let renew = account.clone();
+            ui::callout(
+                ui::Callout::Attention,
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s14))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s2))
+                            .child(
+                                ui::text(div().text_color(c.text), &t.text.row_selected)
+                                    .child(selection::text(self, &title, cx)),
+                            )
+                            .child(
+                                ui::text(div().text_color(c.text_2), &t.text.meta)
+                                    .child(selection::text(self, &body, cx)),
+                            ),
+                    )
+                    .when(renewable, |el| {
+                        el.child(
+                            ui::button("account-callout-sign-in", "Sign in again", Button::Primary)
+                                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                                .when(writable, |el| {
+                                    el.on_click(cx.listener(move |pane, _, window, cx| {
+                                        pane.sign_in_again(&renew, window, cx)
+                                    }))
+                                }),
+                        )
+                    }),
+            )
+            .mb(px(t.space.s10))
+        });
         let policy = words::policy(account, snapshot, now);
         let switch = policy.switch.map(|on| {
             let id = account.id.clone();
@@ -1033,18 +1260,36 @@ impl Pane {
             .flex_col()
             .overflow_y_scroll()
             .child(title)
+            .child(whose)
+            .children(callout)
             .child(heading("WHAT IS LEFT"))
             .child(left)
-            .children(checked)
-            .child(heading("USED BY, THIS WEEK").mt(px(t.space.s18)))
-            .child(self.used_by(account, cx))
+            .children(under)
+            .child(
+                heading("AGENTS ON IT")
+                    .mt(px(t.space.s18))
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::text(div().text_color(c.faint), &t.text.meta)
+                            .child("share of this week"),
+                    )
+                    .child(div().flex_1())
+                    .children((!account.usage_by_agent.is_empty()).then(|| {
+                        ui::link(div().id("account-choose-agents-head"))
+                            .child("Choose its agents")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(super::ShowTab(Tab::Agents))),
+                            )
+                    })),
+            )
+            .child(self.used_by(account, snapshot, cx))
             .child(heading("WHEN IT RUNS LOW").mt(px(t.space.s18)))
             .child(low)
             .child(div().flex_1().min_h(px(t.space.s18)))
             .child(self.footer(account, snapshot, cx))
     }
 
-    fn used_by(&self, account: &Account, cx: &mut Context<Self>) -> Div {
+    fn used_by(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         if account.usage_coverage == Coverage::Unavailable {
             return note(self, cx, "Usage by agent is unavailable.");
@@ -1080,12 +1325,18 @@ impl Pane {
                 )
                 .child(mark(&share.agent))
                 .child(ui::mono_with(selection::text(self, &share.agent, cx)).text_color(c.text))
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
-                        self,
-                        &share.mode,
-                        cx,
-                    )),
+                .children(
+                    snapshot
+                        .agents
+                        .iter()
+                        .find(|binding| binding.registration_id == share.registration_id)
+                        .map(|binding| {
+                            if binding.pinned_account_id.is_some() {
+                                ui::tag("Always", Tone::Plain)
+                            } else {
+                                ui::tag("Automatic", Tone::Quiet)
+                            }
+                        }),
                 )
                 .child(div().flex_1())
                 .children(pct.map(|pct| {
