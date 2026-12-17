@@ -1531,7 +1531,7 @@ impl Pane {
                     heading("AGENT"),
                     heading("STARTS"),
                     heading("ACCOUNT"),
-                    heading("LEFT ON IT, THIS WEEK"),
+                    heading("LEFT ON IT"),
                     heading("USED THIS WEEK"),
                 )
                 .h(px(t.size.row))
