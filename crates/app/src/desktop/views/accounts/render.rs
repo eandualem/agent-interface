@@ -68,7 +68,13 @@ impl Pane {
             )
             .reduce(|a, b| format!("{a} {b}"));
         let shown = self.shown();
-        let strip = match (&notice, &shown.error) {
+        // The machine is named: with several, the one shown may not be this.
+        let error = if shown.unreadable {
+            Some(words::unreadable(&self.machine_name(&self.chosen)))
+        } else {
+            shown.error.clone()
+        };
+        let strip = match (&notice, &error) {
             (Some(notice), Some(error)) => {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
@@ -130,6 +136,76 @@ fn waiting(pane: &Pane, cx: &Context<Pane>, failed: Option<&str>) -> AnyElement 
             selection::text(pane, &body, cx),
         ))
         .into_any_element()
+}
+
+/// A machine whose accounts can't be shown: why, and Try again.
+fn trouble(
+    pane: &Pane,
+    cx: &mut Context<Pane>,
+    icon: &str,
+    title: String,
+    more: Option<(&str, String)>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let (body, meta) = more.unzip();
+    div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(ui::empty_state(
+            ui::empty_tile(icon, c.selected, c.muted),
+            title,
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(t.space.s10))
+                .children(body.map(|body| selection::text(pane, body, cx)))
+                .children(meta.filter(|meta| !meta.is_empty()).map(|meta| {
+                    ui::text(div(), &t.text.meta).child(selection::text(pane, &meta, cx))
+                }))
+                .child(
+                    ui::button("accounts-try-again", "Try again", Button::Secondary)
+                        .debug_selector(|| "accounts-try-again".into())
+                        .on_click(cx.listener(|pane, _, _, cx| pane.try_again(cx))),
+                ),
+        ))
+        .into_any_element()
+}
+
+/// An offline machine's mark: a dash where the attention count would be.
+fn offline_mark() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex_shrink_0()
+        .size(px(t.size.icon))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(t.space.s8))
+                .h(px(t.space.s2))
+                .rounded(px(t.space.s2))
+                .bg(c.muted),
+        )
+}
+
+/// How many accounts on a machine need the person: the attention mark and
+/// the number.
+fn attention_count(n: u32) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .text_color(c.attention_text),
+        &t.text.key,
+    )
+    .child(attention_glyph())
+    .child(n.to_string())
 }
 
 /// An uppercase heading, such as WHAT IS LEFT.
@@ -198,30 +274,305 @@ fn fill_color(low: bool) -> Rgba {
 
 impl Pane {
     fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body = self.machine_accounts(cx);
+        if !self.several() {
+            return body;
+        }
+        let t = tokens();
+        // Narrow, the machines are pills over the list, and give way to the
+        // account once one is opened.
+        if self.narrow {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(!self.account_opened(), |el| {
+                    el.child(self.machine_pills(cx))
+                })
+                .child(body)
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(
+                div()
+                    .w(px(t.size.accounts_machines))
+                    .flex_shrink_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .border_r(px(t.size.hairline))
+                    .border_color(ui::rule())
+                    .child(
+                        heading("MACHINES")
+                            .h(px(t.size.view_toolbar))
+                            .px(px(t.space.s18)),
+                    )
+                    .child(
+                        div()
+                            .id("accounts-machines")
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s2))
+                            .px(px(t.space.s8))
+                            .overflow_y_scroll()
+                            .children(
+                                self.listed()
+                                    .iter()
+                                    .map(|machine| self.machine_row(machine, cx)),
+                            ),
+                    )
+                    .child(
+                        ui::text(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(t.space.s18))
+                                .py(px(t.space.s14))
+                                .text_color(colors().muted),
+                            &t.text.meta,
+                        )
+                        .child(selection::text(
+                            self,
+                            words::MACHINES_FOOT,
+                            cx,
+                        )),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// Narrow, whether the shown account takes the list's place.
+    fn account_opened(&self) -> bool {
+        self.narrow && self.opened && self.selected_account().is_some()
+    }
+
+    /// How many accounts `machine` keeps, as last read.
+    fn accounts_on(&self, machine: &str) -> Option<usize> {
+        self.held_of(machine)
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.runtimes.iter().map(|pool| pool.items.len()).sum())
+    }
+
+    /// How many of `machine`'s accounts need the person, as last read.
+    fn attention_on(&self, machine: &str) -> u32 {
+        self.held_of(machine)
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.attention_count)
+    }
+
+    /// A machine in the machine column: its name, its accounts or when it
+    /// was last seen, and how many accounts need the person.
+    fn machine_row(&self, machine: &ProfileMachine, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let Some(snapshot) = self.snapshot() else {
-            return waiting(self, cx, self.shown().error.as_deref());
+        let local = machine.id == self.local();
+        let offline = self.offline(&machine.id);
+        let held = self.held_of(&machine.id);
+        let selected = machine.id == self.chosen;
+        let sub = if offline {
+            let now = chrono::Local::now();
+            words::offline_row(words::seen(machine.last_seen.as_deref(), &now).as_deref())
+        } else if let Some(n) = self.accounts_on(&machine.id) {
+            words::accounts_count(n)
+        } else if held.unreadable {
+            "can't be read now".into()
+        } else {
+            String::new()
         };
-        // Narrow, the list sits above the account, a third of the height.
+        let attention = self.attention_on(&machine.id);
+        let state = if offline {
+            Some(offline_mark().into_any_element())
+        } else {
+            (attention > 0).then(|| attention_count(attention).into_any_element())
+        };
+        let id = machine.id.clone();
+        let selector = format!("accounts-machine-{id}");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.accounts_machine_row))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.row))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(c.selected))
+            .when(!selected, |el| el.hover(|el| el.bg(colors().hover)))
+            .on_click(cx.listener(move |pane, _, _, cx| pane.choose_machine(id.clone(), cx)))
+            .child(ui::icon(
+                words::machine_icon(local),
+                t.size.icon,
+                if offline { c.muted } else { c.text_2 },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s2))
+                    .child(
+                        ui::text(
+                            div()
+                                .truncate()
+                                .text_color(if offline { c.muted } else { c.text }),
+                            &t.text.row_selected,
+                        )
+                        .child(self.machine_name(&machine.id)),
+                    )
+                    .child(ui::text(div().truncate().text_color(c.muted), &t.text.meta).child(sub)),
+            )
+            .children(state)
+    }
+
+    /// Narrow, the machines as a row of pills, with Add account at its end.
+    fn machine_pills(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (t, c) = (tokens(), colors());
+        let pills = self.listed().into_iter().map(|machine| {
+            let offline = self.offline(&machine.id);
+            let attention = self.attention_on(&machine.id);
+            let note = if offline {
+                Some(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child("offline")
+                        .into_any_element(),
+                )
+            } else {
+                (attention > 0).then(|| attention_count(attention).into_any_element())
+            };
+            let id = machine.id.clone();
+            let selector = format!("accounts-pill-{id}");
+            ui::choice_pill(
+                SharedString::from(selector.clone()),
+                self.machine_name(&machine.id),
+                machine.id == self.chosen,
+            )
+            .debug_selector(move || selector)
+            .gap(px(t.space.s6))
+            .children(note)
+            .on_click(cx.listener(move |pane, _, _, cx| pane.choose_machine(id.clone(), cx)))
+        });
+        div()
+            .id("accounts-pills")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .h(px(t.size.view_bar))
+            .px(px(t.space.s14))
+            .border_b(px(t.size.hairline))
+            .border_color(ui::rule())
+            .overflow_x_scroll()
+            .children(pills)
+            .child(div().flex_1())
+            .children(self.add_link(cx))
+    }
+
+    /// "+ Add account" on the machine shown, where Core can sign in to one
+    /// of its CLIs there.
+    fn add_link(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let snapshot = self.snapshot()?;
+        if !snapshot
+            .runtimes
+            .iter()
+            .any(|pool| pool.capabilities.sign_in)
+        {
+            return None;
+        }
+        let writable = self.writable(&self.chosen);
+        Some(
+            ui::link(div().id("accounts-add"))
+                .debug_selector(|| "accounts-add".into())
+                .child("+ Add account")
+                .when(!writable, |el| {
+                    el.opacity(colors().pane_dim).cursor_default()
+                })
+                .when(writable, |el| {
+                    el.on_click(
+                        cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
+                    )
+                }),
+        )
+    }
+
+    /// The machine shown: its accounts and the one opened, or why they
+    /// can't be shown.
+    fn machine_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        if self.offline(&self.chosen) {
+            return self.offline_page(cx);
+        }
+        let shown = self.shown();
+        let Some(snapshot) = self.snapshot() else {
+            if shown.unreadable {
+                let name = self.machine_name(&self.chosen);
+                // Core's own words, which name what failed, under the title.
+                return trouble(
+                    self,
+                    cx,
+                    words::machine_icon(self.chosen == self.local()),
+                    words::unreadable(&name),
+                    shown.error.as_deref().map(|why| (why, String::new())),
+                );
+            }
+            return waiting(self, cx, shown.error.as_deref());
+        };
+        if self.account_opened()
+            && let Some(account) = self.selected_account()
+        {
+            let back = ui::back_button("accounts-back", self.machine_name(&self.chosen))
+                .debug_selector(|| "accounts-back".into())
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.opened = false;
+                    cx.notify();
+                }));
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .h(px(t.size.view_bar))
+                        .px(px(t.space.s14))
+                        .border_b(px(t.size.hairline))
+                        .border_color(ui::rule())
+                        .child(back),
+                )
+                .child(self.detail(account, snapshot, cx))
+                .into_any_element();
+        }
+        // Narrow, the list takes the width; the account opens in its place.
         let mut list = div()
             .id("accounts-list")
-            .flex_shrink_0()
             .p(px(t.space.s8))
             .border_color(ui::rule())
             .when(!self.narrow, |el| {
-                el.w(px(t.size.accounts_list))
+                el.flex_shrink_0()
+                    .w(px(t.size.accounts_list))
                     .h_full()
                     .border_r(px(t.size.hairline))
             })
-            .when(self.narrow, |el| {
-                el.w_full()
-                    .max_h(relative(0.34))
-                    .border_b(px(t.size.hairline))
-            })
+            .when(self.narrow, |el| el.flex_1().min_h_0().w_full())
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
             .overflow_y_scroll();
+        if self.several() && !self.narrow {
+            list = list.child(self.list_header(cx));
+        }
         for pool in words::ordered(snapshot) {
             let label = words::runtime_label(&pool.runtime);
             let add = |id: String| {
@@ -269,7 +620,7 @@ impl Pane {
                 }));
             }
         }
-        let detail = match self.selected_account() {
+        let detail = (!self.narrow).then(|| match self.selected_account() {
             Some(account) => self.detail(account, snapshot, cx).into_any_element(),
             None => div()
                 .flex_1()
@@ -279,22 +630,76 @@ impl Pane {
                     "Accounts signed in on this machine show here.",
                 ))
                 .into_any_element(),
-        };
+        });
         let columns = div()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
-            .when(self.narrow, |el| el.flex_col())
             .child(list)
-            .child(detail);
+            .children(detail);
         div()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
             .children(self.capture_card(cx))
             .child(columns)
             .into_any_element()
+    }
+
+    /// Over the list, with several machines: the machine shown, its tag and
+    /// Add account.
+    fn list_header(&self, cx: &mut Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let local = self.chosen == self.local();
+        let tag = self
+            .listed_machine(&self.chosen)
+            .map(|machine| machine.name)
+            .filter(|name| !name.trim().is_empty());
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.view_toolbar))
+            .px(px(t.space.s10))
+            .child(ui::icon(
+                words::machine_icon(local),
+                t.size.icon - 2.0,
+                c.text_2,
+            ))
+            .child(
+                ui::text(
+                    div().min_w_0().truncate().text_color(c.text),
+                    &t.text.card_title,
+                )
+                .child(self.machine_name(&self.chosen)),
+            )
+            .children(tag.map(|tag| ui::machine_tag(&tag, false)))
+            .child(div().flex_1())
+            .children(self.add_link(cx))
+    }
+
+    /// An offline machine: what can't be done until it is back, when it
+    /// was last seen, and Try again.
+    fn offline_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.machine_name(&self.chosen);
+        let seen = words::last_seen(
+            self.listed_machine(&self.chosen)
+                .and_then(|machine| machine.last_seen)
+                .as_deref(),
+            &chrono::Local::now(),
+            self.accounts_on(&self.chosen),
+        );
+        trouble(
+            self,
+            cx,
+            "server",
+            format!("{name} is offline"),
+            Some((words::OFFLINE_BODY, seen)),
+        )
     }
 
     /// The login made in an agent's terminal, offered to keep as an

@@ -986,3 +986,139 @@ fn the_notice_follows_a_move_seen_under_way_that_restarted_agents() {
     unseen.transitions.clear();
     assert_eq!(moved(&unseen, &after), None);
 }
+
+#[test]
+fn an_offline_machine_says_when_it_was_seen_in_the_local_day() {
+    let now = chrono::FixedOffset::east_opt(3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 12, 17, 9, 0, 0)
+        .unwrap();
+    // 06:52 UTC is 07:52 here, today; the day before reads as its date.
+    let today = Some("2026-12-17T06:52:00Z");
+    assert_eq!(words::seen(today, &now).as_deref(), Some("07:52"));
+    assert_eq!(
+        words::offline_row(words::seen(Some("2026-12-14T12:00:00Z"), &now).as_deref()),
+        "offline · seen Mon 14 Dec"
+    );
+    assert_eq!(
+        words::last_seen(today, &now, Some(3)),
+        "Last seen today at 07:52 · 3 accounts then"
+    );
+    assert_eq!(words::last_seen(None, &now, Some(1)), "1 account then");
+    assert_eq!(words::offline_row(None), "offline");
+}
+
+#[gpui::test]
+fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let local = "machine-usage-machines";
+    let (devbox, buildbox) = ("devbox-id", "buildbox-id");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = local.into();
+    let mut harness = BoundViewHarness::open(
+        "usage-machines",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(serde_json::json!({"machines": [
+                    {"id": devbox, "name": "devbox", "home": false, "state": "online"},
+                    {"id": local, "name": "macbook", "home": true, "state": "online"},
+                    {"id": buildbox, "name": "buildbox", "home": false, "state": "offline",
+                     "last_seen": "2026-12-17T07:52:00Z"},
+                ]})),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={local}"),
+                FakeReply::ok(&fixture),
+            );
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={devbox}"),
+                FakeReply::refused(503, "machine_unreachable", "devbox did not answer."),
+            );
+        },
+        cx,
+    );
+    let accounts = |harness: &BoundViewHarness| harness.read(|pane, _| pane.accounts.clone());
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            let pane = accounts.read(cx);
+            pane.several() && pane.snapshot().is_some() && pane.held_of(devbox).unreadable
+        })
+    });
+    let accounts = accounts(&harness).unwrap();
+    harness.draw();
+    // This machine heads the column whatever Core's order; the offline one
+    // is listed but never read.
+    let order: Vec<String> = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .listed()
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    });
+    assert_eq!(order, [local, devbox, buildbox]);
+    assert!(
+        !harness
+            .core
+            .requests()
+            .iter()
+            .any(|request| request.path.contains(buildbox))
+    );
+    for machine in [local, devbox, buildbox] {
+        assert!(
+            harness
+                .visual
+                .debug_bounds(format!("accounts-machine-{machine}").leak())
+                .is_some(),
+            "{machine} in the column"
+        );
+    }
+    assert!(harness.visual.debug_bounds("accounts-add").is_some());
+
+    // Choosing devbox shows why its accounts aren't there, with Try again.
+    let click = |harness: &mut BoundViewHarness, selector: String| {
+        let selector: &'static str = selector.leak();
+        let at = harness.visual.debug_bounds(selector).expect(selector);
+        harness
+            .visual
+            .simulate_click(at.center(), gpui::Modifiers::none());
+        harness.draw();
+    };
+    click(&mut harness, format!("accounts-machine-{devbox}"));
+    assert_eq!(
+        harness.read(|_, cx| accounts.read(cx).chosen.clone()),
+        devbox
+    );
+    assert!(harness.visual.debug_bounds("accounts-try-again").is_some());
+    assert!(harness.visual.debug_bounds("accounts-add").is_none());
+    let since = harness.core.requests().len();
+    click(&mut harness, "accounts-try-again".into());
+    harness.drive_until_request(
+        since,
+        "GET",
+        &format!("/api/runtime-accounts?machine={devbox}"),
+    );
+
+    // The offline machine says so, and is not read.
+    let since = harness.core.requests().len();
+    click(&mut harness, format!("accounts-machine-{buildbox}"));
+    assert!(harness.visual.debug_bounds("accounts-try-again").is_some());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains(buildbox))
+    );
+    harness.finish();
+}

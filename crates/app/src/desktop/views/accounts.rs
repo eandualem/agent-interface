@@ -433,6 +433,14 @@ impl Pane {
         cx.notify();
     }
 
+    /// Read the machines and the one shown again, on the person's asking:
+    /// an offline machine may be back, an unreadable one readable.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.read_machines(cx);
+        self.read(self.machine(), cx);
+        cx.notify();
+    }
+
     /// Whether one of its menus is open.
     pub(in crate::desktop) fn menu_open(&self) -> bool {
         self.menu.is_some()
@@ -487,7 +495,10 @@ impl Pane {
                         // tab one, the others' counts kept by the stream.
                         match pane.tab {
                             Tab::Agents => pane.read_all(cx),
-                            Tab::Accounts => pane.read(pane.machine(), cx),
+                            Tab::Accounts if !pane.offline(&pane.chosen) => {
+                                pane.read(pane.machine(), cx)
+                            }
+                            Tab::Accounts => {}
                         }
                         true
                     });
@@ -723,7 +734,7 @@ impl Pane {
                 behind && tries <= BEHIND_TRIES
             }
             Err(failure) => {
-                held.unreadable = matches!(&failure, Failure::Connection(Error::Refused(503)));
+                held.unreadable = words::unreadable_failure(&failure);
                 held.error = Some(words::failure(&failure));
                 if self.menu.as_ref().is_some_and(|(on, ..)| on == machine) {
                     self.menu = None;

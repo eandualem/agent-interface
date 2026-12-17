@@ -451,6 +451,17 @@ pub(super) fn failure(failure: &Failure) -> String {
     }
 }
 
+/// Whether a read failed because the machine can't report its accounts
+/// now (Core's 503), rather than because Core is unreachable or too old.
+pub(super) fn unreadable_failure(failure: &Failure) -> bool {
+    match failure {
+        Failure::Connection(error) => *error == Error::Refused(503),
+        Failure::Refused(refusal) => {
+            matches!(refusal.code.as_str(), "machine_unreachable" | "unavailable")
+        }
+    }
+}
+
 /// How many of the agents holding an account a refusal names.
 const HOLDERS_NAMED: usize = 3;
 
@@ -740,4 +751,77 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 /// The note at the foot of an agent's account menu.
 pub(super) fn pin_note(agent: &str) -> String {
     format!("A change applies from {agent}'s next start. Restart it to move now.")
+}
+
+/// What the machine column says under the machines.
+pub(super) const MACHINES_FOOT: &str =
+    "A login stays on the machine it was made on. Sign in on each machine from here.";
+
+/// What an offline machine's page says of it.
+pub(super) const OFFLINE_BODY: &str = "Its accounts can't be read or changed until it is back. \
+                                       Its agents keep the accounts they started on.";
+
+/// How many accounts a machine keeps: "1 account", "3 accounts".
+pub(super) fn accounts_count(n: usize) -> String {
+    if n == 1 {
+        "1 account".into()
+    } else {
+        format!("{n} accounts")
+    }
+}
+
+/// When a machine was last heard from, in `now`'s time zone: the time
+/// alone today, else the day. Nothing when not known.
+pub(super) fn seen<Tz: chrono::TimeZone>(at: Option<&str>, now: &DateTime<Tz>) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = DateTime::parse_from_rfc3339(at?)
+        .ok()?
+        .with_timezone(&now.timezone());
+    Some(if at.date_naive() == now.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%a %-d %b").to_string()
+    })
+}
+
+/// An offline machine's row in the machine column: "offline · seen 07:52".
+pub(super) fn offline_row(seen: Option<&str>) -> String {
+    seen.map_or_else(|| "offline".into(), |seen| format!("offline · seen {seen}"))
+}
+
+/// When an offline machine was last seen, and how many accounts it kept
+/// then: "Last seen today at 07:52 · 3 accounts then".
+pub(super) fn last_seen<Tz: chrono::TimeZone>(
+    at: Option<&str>,
+    now: &DateTime<Tz>,
+    accounts: Option<usize>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let when = at
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&now.timezone()))
+        .map(|at| {
+            let day = if at.date_naive() == now.date_naive() {
+                "today".to_owned()
+            } else {
+                at.format("%a %-d %b").to_string()
+            };
+            format!("Last seen {day} at {}", at.format("%H:%M"))
+        });
+    let then = accounts.map(|n| format!("{} then", accounts_count(n)));
+    [when, then]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Why a machine's accounts aren't shown: it answers, but can't report
+/// them now.
+pub(super) fn unreadable(name: &str) -> String {
+    format!("{name}'s accounts can't be read now.")
 }
