@@ -1160,15 +1160,15 @@ fn a_caption_names_a_session_only_when_the_subscription_has_one() {
             session_low: false,
         }
     );
-    // Weekly limit only: no session anywhere, and the detail says so.
+    // Only the week reported: no session anywhere, and the detail says so.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.session_used_pct, quota.session_resets_at) = (None, None);
-    assert!(words::weekly_only(quota));
+    assert!(words::week_only_reported(quota));
     assert_eq!(caption(&snapshot).session, None);
     // A reading that isn't fresh says when it was taken, once.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.fresh, quota.session_used_pct) = (false, Some(9.0));
-    assert!(!words::weekly_only(quota));
+    assert!(!words::week_only_reported(quota));
     let stale = caption(&snapshot);
     assert_eq!(stale.text, "last known 1 h ago");
     assert_eq!(stale.session.as_deref(), Some("session 91% left"));

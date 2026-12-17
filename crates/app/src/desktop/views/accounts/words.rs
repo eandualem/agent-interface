@@ -232,9 +232,10 @@ pub(super) fn has_week(quota: &Quota) -> bool {
     quota.week_left().is_some() || quota.week_resets_at.is_some()
 }
 
-/// The subscription has a weekly limit only, as far as can be told: the
-/// week was just read and the session has neither a reading nor a reset.
-pub(super) fn weekly_only(quota: &Quota) -> bool {
+/// Only the week is reported: it was just read and the session has neither
+/// a reading nor a reset. Not a claim about the subscription, whose session
+/// reading may have expired while the week's stays fresh.
+pub(super) fn week_only_reported(quota: &Quota) -> bool {
     quota.fresh && has_week(quota) && !has_session(quota)
 }
 

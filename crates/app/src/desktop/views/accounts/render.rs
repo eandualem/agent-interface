@@ -1153,8 +1153,8 @@ impl Pane {
             });
         let under = if signed_out {
             Some("Nothing can be read while it is signed out.".to_owned())
-        } else if words::weekly_only(quota) {
-            Some("This subscription has a weekly limit only.".to_owned())
+        } else if words::week_only_reported(quota) {
+            Some("Only weekly data is reported.".to_owned())
         } else {
             checked
         };
