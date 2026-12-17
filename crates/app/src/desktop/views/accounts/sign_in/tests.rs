@@ -979,11 +979,17 @@ fn agents_chosen_for_a_new_account_are_pinned_against_the_last_write(
         &path("/bindings/r2"),
         FakeReply::ok(json!({"revision": 106, "config_revision": 44})),
     );
-    // The read after the first pin shows it before anything redraws.
-    harness.core.route(
+    // The read after the first pin shows it before anything redraws; later
+    // reads show the second.
+    harness.core.enqueue(
         "GET",
         &path(""),
         FakeReply::ok(at(with_new_account(false), 105, 43)),
+    );
+    harness.core.route(
+        "GET",
+        &path(""),
+        FakeReply::ok(at(with_new_account(false), 106, 44)),
     );
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| {
