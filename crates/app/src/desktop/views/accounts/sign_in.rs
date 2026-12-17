@@ -71,12 +71,24 @@ enum Stage {
     Running(SignIn),
 }
 
+/// The machine a sign-in keeps its login on, for every call it makes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Place {
+    /// Its ID.
+    pub(super) machine: String,
+    /// Its name as the person knows it.
+    pub(super) name: String,
+    /// Whether it is the machine the app runs on.
+    pub(super) local: bool,
+}
+
 /// The Add an account and Finish in your browser dialog.
 pub(super) struct Dialog {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
     copied: Option<String>,
     connection: Connection,
-    machine: String,
+    /// Where the login is kept; never changes once the sign-in starts.
+    place: Place,
     /// The window it shows in: the clipboard is looked at only while that
     /// window is the active one.
     window: AnyWindowHandle,
@@ -143,7 +155,7 @@ impl Dialog {
     /// Add an account: of `runtime` alone, or of a CLI the owner picks.
     pub(super) fn add(
         connection: Connection,
-        machine: String,
+        place: Place,
         visible: Rc<Cell<bool>>,
         snapshot: &Snapshot,
         runtime: Option<String>,
@@ -169,15 +181,14 @@ impl Dialog {
             NameEvent::Changed(_) => cx.notify(),
         });
         Self::with(
-            connection, machine, visible, choices, runtime, scoped, label, suggested, events,
-            window,
+            connection, place, visible, choices, runtime, scoped, label, suggested, events, window,
         )
     }
 
     /// Sign in to `account` again, at once.
     pub(super) fn renew(
         connection: Connection,
-        machine: String,
+        place: Place,
         visible: Rc<Cell<bool>>,
         account: &Account,
         window: &mut Window,
@@ -188,7 +199,7 @@ impl Dialog {
         let events = cx.subscribe(&label, |_, _, _: &NameEvent, _| {});
         let mut dialog = Self::with(
             connection,
-            machine,
+            place,
             visible,
             Vec::new(),
             Some(account.runtime.clone()),
@@ -212,7 +223,7 @@ impl Dialog {
     #[allow(clippy::too_many_arguments)]
     fn with(
         connection: Connection,
-        machine: String,
+        place: Place,
         visible: Rc<Cell<bool>>,
         choices: Vec<Choice>,
         runtime: Option<String>,
@@ -226,7 +237,7 @@ impl Dialog {
             selection: Default::default(),
             copied: None,
             connection,
-            machine,
+            place,
             window: window.window_handle(),
             visible,
             choices,
@@ -255,6 +266,11 @@ impl Dialog {
             _label: events,
             _poll: None,
         }
+    }
+
+    /// The machine the login is kept on, by ID.
+    pub(super) fn machine(&self) -> &str {
+        &self.place.machine
     }
 
     /// The sign-in Core holds, as last read.
@@ -361,7 +377,7 @@ impl Dialog {
     /// after a lost reply, the one under way for the CLI is picked up
     /// instead of starting another.
     fn start(&mut self, start: Start, cx: &mut Context<Self>) {
-        let (connection, machine) = (self.connection.clone(), self.machine.clone());
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let new = matches!(start, Start::New { .. });
         self.busy = true;
         self.note = None;
@@ -540,7 +556,7 @@ impl Dialog {
         }
         self.reading = true;
         let generation = self.generation;
-        let (connection, machine) = (self.connection.clone(), self.machine.clone());
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let read = cx
             .background_executor()
             .spawn(async move { connection.account_sign_in(&machine, &id) });
@@ -694,7 +710,7 @@ impl Dialog {
         self.note = None;
         self.picked = None;
         self.stop_typing(cx);
-        let (connection, machine) = (self.connection.clone(), self.machine.clone());
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let sent = cx
             .background_executor()
             .spawn(async move { connection.send_sign_in_code(&machine, &id, &code) });
@@ -774,7 +790,7 @@ impl Dialog {
         self.picked = None;
         self.stop_typing(cx);
         self.note = None;
-        let (connection, machine) = (self.connection.clone(), self.machine.clone());
+        let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let cancelled = cx
             .background_executor()
             .spawn(async move { connection.cancel_account_sign_in(&machine, &id) });

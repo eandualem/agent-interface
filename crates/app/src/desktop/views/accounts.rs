@@ -5,11 +5,14 @@
 //! Core with the configuration revision it was drawn up against, and the
 //! pane shows what Core returns, a refusal and its reason included.
 use crate::desktop::name::{NameEvent, NameField};
-use agent_interface_roster::profiles::{
-    Connection, Error,
-    runtime_accounts::{
-        Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
-        Restarted, Selection, Snapshot, Written,
+use agent_interface_roster::{
+    MachineState, ProfileMachine,
+    profiles::{
+        Connection, Error,
+        runtime_accounts::{
+            Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
+            Restarted, Selection, Snapshot, Written,
+        },
     },
 };
 use futures::StreamExt as _;
@@ -138,15 +141,17 @@ impl Awaiting {
     }
 }
 
-/// The pane's Accounts and Agents tabs over one machine's accounts.
-pub(in crate::desktop) struct Pane {
-    selection: std::cell::RefCell<super::selection::Selection>,
-    connection: Connection,
-    visible: Rc<Cell<bool>>,
+/// One machine's accounts as last read, and the reads and changes under way
+/// for it.
+#[derive(Default)]
+struct Held {
     /// The snapshot last read; kept, with actions held, when a read fails.
     snapshot: Option<Snapshot>,
     /// Why the last read failed.
     error: Option<String>,
+    /// The last read failed because the machine couldn't report its
+    /// accounts, not because Core is unreachable or too old.
+    unreadable: bool,
     reading: bool,
     again: bool,
     /// The newest revision an event announced: a read behind it reads again,
@@ -157,19 +162,65 @@ pub(in crate::desktop) struct Pane {
     /// The configuration revision Core said is current when it refused a
     /// change as stale: the controls wait for a read that reaches it.
     floor: u64,
+    /// The revisions Core gave the last change it made; the controls wait
+    /// until a snapshot shows them.
+    awaiting: Option<Awaiting>,
+    /// The configuration revision of the snapshot last drawn, which every
+    /// change is sent against: a click lands on the controls drawn.
+    drawn: u64,
+}
+
+impl Held {
+    /// Whether a change can be sent: the snapshot is fresh and shows the
+    /// last change Core made.
+    fn current(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
+        }) && self.error.is_none()
+            && self.awaiting.is_none()
+    }
+
+    /// Whether it is behind a revision Core announced, its quick rereads
+    /// spent: its controls wait for a later read.
+    fn stale(&self) -> bool {
+        self.behind > BEHIND_TRIES
+    }
+}
+
+/// The profile's machines, as the machine column lists them.
+#[derive(Default)]
+struct Machines {
+    /// In Core's order, the machine the app runs on first.
+    list: Vec<ProfileMachine>,
+    /// Whether the list has been read; until then only this machine shows.
+    read: bool,
+    reading: bool,
+}
+
+/// The pane's Accounts and Agents tabs over the profile's machines'
+/// accounts.
+pub(in crate::desktop) struct Pane {
+    selection: std::cell::RefCell<super::selection::Selection>,
+    connection: Connection,
+    visible: Rc<Cell<bool>>,
+    /// The profile's machines.
+    machines: Machines,
+    /// Each machine's accounts, by machine ID.
+    held: HashMap<String, Held>,
+    /// The machine the Accounts tab shows, by ID.
+    chosen: String,
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
     /// An account just made, shown once a read has it.
     showing: Option<String>,
-    /// The agent whose account menu is open, by registration and CLI.
-    menu: Option<(String, String)>,
-    dismissed: Option<((String, String), std::time::Instant)>,
-    /// The change in flight; the controls wait while it is.
-    sending: Option<Change>,
-    /// The revisions Core gave the last change it made; the controls wait
-    /// until a snapshot shows them.
-    awaiting: Option<Awaiting>,
+    /// The agent whose account menu is open: its machine, registration and
+    /// CLI.
+    menu: Option<(String, String, String)>,
+    dismissed: Option<((String, String, String), std::time::Instant)>,
+    /// The change in flight, and the machine it is for; the controls wait
+    /// while it is.
+    sending: Option<(String, Change)>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
     /// Why restarts Core took failed, beside any refusal.
@@ -182,9 +233,10 @@ pub(in crate::desktop) struct Pane {
     removing: Option<String>,
     /// Logins dismissed, offered no more while a read still shows them.
     let_go: std::collections::HashSet<String>,
-    /// Restarts Core took, by registration and CLI, with the agent and the
-    /// restart's ID: held, with no second Restart now, until it ends.
-    restarts: HashMap<(String, String), (String, i64)>,
+    /// Restarts Core took, by registration and CLI, with the agent's
+    /// machine, the agent and the restart's ID: held, with no second
+    /// Restart now, until it ends.
+    restarts: HashMap<(String, String), (String, String, i64)>,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 2])>,
     /// The name field of the login offered to keep, by the capture's ID.
@@ -192,9 +244,8 @@ pub(in crate::desktop) struct Pane {
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
     /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
     narrow: bool,
-    /// The configuration revision of the snapshot last drawn, which every
-    /// change is sent against: a click lands on the controls drawn.
-    drawn: u64,
+    /// Narrow, whether the shown account takes the place of the list.
+    opened: bool,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
@@ -232,24 +283,19 @@ impl Pane {
         visible: Rc<Cell<bool>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let chosen = connection.identity().installation_id.clone();
         let mut pane = Self {
             selection: Default::default(),
             connection,
             visible,
-            snapshot: None,
-            error: None,
-            reading: false,
-            again: false,
-            wanted: 0,
-            behind: 0,
-            floor: 0,
-            drawn: 0,
+            machines: Machines::default(),
+            held: HashMap::new(),
+            chosen,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
             dismissed: None,
             sending: None,
-            awaiting: None,
             notice: None,
             failures: Vec::new(),
             untracked: HashMap::new(),
@@ -261,6 +307,7 @@ impl Pane {
             showing: None,
             let_go: Default::default(),
             narrow: false,
+            opened: false,
             _poll: None,
             _stream: None,
         };
@@ -274,10 +321,116 @@ impl Pane {
         pane
     }
 
-    /// The machine whose accounts are shown: the one the connection is
-    /// bound to.
+    /// The machine the app runs on, by ID.
+    fn local(&self) -> &str {
+        &self.connection.identity().installation_id
+    }
+
+    /// The machine the Accounts tab shows, by ID.
     fn machine(&self) -> String {
-        self.connection.identity().installation_id.clone()
+        self.chosen.clone()
+    }
+
+    /// What is held of the machine the Accounts tab shows.
+    fn shown(&self) -> &Held {
+        self.held_of(&self.chosen)
+    }
+
+    fn held_of(&self, machine: &str) -> &Held {
+        static NONE: std::sync::LazyLock<Held> = std::sync::LazyLock::new(Held::default);
+        self.held.get(machine).unwrap_or(&NONE)
+    }
+
+    fn snapshot(&self) -> Option<&Snapshot> {
+        self.shown().snapshot.as_ref()
+    }
+
+    /// The machines the column lists: the one the app runs on first, then
+    /// the others in Core's order. Before the list is read, or when it
+    /// lacks this machine, this machine stands alone at its head.
+    fn listed(&self) -> Vec<ProfileMachine> {
+        let local = self.local();
+        let mut list: Vec<ProfileMachine> = self
+            .machines
+            .list
+            .iter()
+            .filter(|machine| machine.id != local)
+            .cloned()
+            .collect();
+        let this = self
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.id == local)
+            .cloned()
+            .unwrap_or_else(|| ProfileMachine {
+                id: local.to_owned(),
+                name: String::new(),
+                home: false,
+                state: MachineState::Online,
+                joined_at: None,
+                last_seen: None,
+            });
+        list.insert(0, this);
+        list
+    }
+
+    /// Whether the profile spans more than one machine: the machine column
+    /// and the Agents tab's sections show only then.
+    fn several(&self) -> bool {
+        self.machines.read && self.listed().len() > 1
+    }
+
+    /// The machine `id` as listed, when it is.
+    fn listed_machine(&self, id: &str) -> Option<ProfileMachine> {
+        self.listed().into_iter().find(|machine| machine.id == id)
+    }
+
+    /// A machine's name as the person knows it: "This Mac" for the one the
+    /// app runs on.
+    fn machine_name(&self, id: &str) -> String {
+        if id == self.local() {
+            return words::this_machine().into();
+        }
+        self.listed_machine(id)
+            .map(|machine| machine.name)
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                self.held_of(id)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.machine_name.clone())
+            })
+            .unwrap_or_else(|| words::short_id(id))
+    }
+
+    /// Whether `id` is listed as offline: its accounts aren't read.
+    fn offline(&self, id: &str) -> bool {
+        id != self.local()
+            && self
+                .listed_machine(id)
+                .is_some_and(|machine| machine.state == MachineState::Offline)
+    }
+
+    /// Show `machine` on the Accounts tab, and read it.
+    pub(in crate::desktop) fn choose_machine(&mut self, machine: String, cx: &mut Context<Self>) {
+        if self.chosen == machine {
+            return;
+        }
+        self.chosen = machine;
+        self.selected = None;
+        self.showing = None;
+        self.opened = false;
+        self.menu = None;
+        self.removing = None;
+        self.notice = None;
+        self.failures.clear();
+        self.keep_selection();
+        let chosen = self.chosen.clone();
+        if !self.offline(&chosen) {
+            self.read(chosen, cx);
+        }
+        cx.notify();
     }
 
     /// Whether one of its menus is open.
@@ -297,6 +450,10 @@ impl Pane {
             self.tab = tab;
             self.menu = None;
             self.removing = None;
+            // Every machine's agents show there.
+            if tab == Tab::Agents {
+                self.read_all(cx);
+            }
             cx.notify();
         }
     }
@@ -313,7 +470,8 @@ impl Pane {
         if let Some((dialog, _)) = &self.sign_in {
             dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
-        self.read(cx);
+        self.read_machines(cx);
+        self.read_all(cx);
         if self._poll.is_none() {
             self._poll = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -324,7 +482,13 @@ impl Pane {
                             pane._stream = None;
                             return false;
                         }
-                        pane.read(cx);
+                        pane.read_machines(cx);
+                        // The Agents tab shows every machine; the Accounts
+                        // tab one, the others' counts kept by the stream.
+                        match pane.tab {
+                            Tab::Agents => pane.read_all(cx),
+                            Tab::Accounts => pane.read(pane.machine(), cx),
+                        }
                         true
                     });
                     if !matches!(keep, Ok(true)) {
@@ -332,6 +496,60 @@ impl Pane {
                     }
                 }
             }));
+        }
+    }
+
+    /// Read the profile's machines.
+    fn read_machines(&mut self, cx: &mut Context<Self>) {
+        if self.machines.reading {
+            return;
+        }
+        self.machines.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.machines() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.machines.reading = false;
+                // A Core that can't list them leaves this machine alone, as
+                // before; a failed read keeps the last list.
+                match read {
+                    Ok(list) => {
+                        let new: Vec<String> = list
+                            .iter()
+                            .filter(|machine| !pane.held.contains_key(&machine.id))
+                            .map(|machine| machine.id.clone())
+                            .collect();
+                        pane.machines.list = list;
+                        pane.machines.read = true;
+                        for machine in new {
+                            if !pane.offline(&machine) {
+                                pane.read(machine, cx);
+                            }
+                        }
+                        // A chosen machine that left the profile gives way.
+                        if pane.listed_machine(&pane.chosen).is_none() {
+                            let local = pane.local().to_owned();
+                            pane.choose_machine(local, cx);
+                        }
+                    }
+                    Err(Error::Unsupported | Error::Refused(404)) => pane.machines.read = true,
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read every machine that isn't offline.
+    fn read_all(&mut self, cx: &mut Context<Self>) {
+        for machine in self.listed() {
+            if !self.offline(&machine.id) {
+                self.read(machine.id, cx);
+            }
         }
     }
 
@@ -345,25 +563,31 @@ impl Pane {
             cx.notify();
             return true;
         }
+        if self.narrow && std::mem::take(&mut self.opened) {
+            cx.notify();
+            return true;
+        }
         false
     }
 
-    /// Read the snapshot. A read asked for while one is under way follows it.
-    fn read(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
-            self.again = true;
+    /// Read `machine`'s snapshot. A read asked for while one is under way
+    /// follows it.
+    fn read(&mut self, machine: String, cx: &mut Context<Self>) {
+        let held = self.held.entry(machine.clone()).or_default();
+        if held.reading {
+            held.again = true;
             return;
         }
-        let machine = self.machine();
-        self.reading = true;
+        held.reading = true;
         let connection = self.connection.clone();
         // Under the agent's name now: it may have been renamed since.
-        let held: Vec<_> = self
+        let restarts: Vec<_> = self
             .restarts
             .iter()
-            .map(|(key, (agent, id))| {
+            .filter(|(_, (on, ..))| *on == machine)
+            .map(|(key, (_, agent, id))| {
                 let agent = self
-                    .binding(&key.0, &key.1)
+                    .binding(&machine, &key.0, &key.1)
                     .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
                 (key.clone(), agent, *id)
             })
@@ -371,7 +595,7 @@ impl Pane {
         // Side by side, so a slow history holds the snapshot no longer
         // than one request's limit.
         let executor = cx.background_executor().clone();
-        let histories: Vec<_> = held
+        let histories: Vec<_> = restarts
             .into_iter()
             .map(|(key, agent, id)| {
                 let connection = connection.clone();
@@ -381,7 +605,8 @@ impl Pane {
                 })
             })
             .collect();
-        let snapshot = executor.spawn(async move { connection.runtime_accounts(&machine, None) });
+        let of = machine.clone();
+        let snapshot = executor.spawn(async move { connection.runtime_accounts(&of, None) });
         let read = async move {
             let restarts = futures::future::join_all(histories).await;
             (snapshot.await, restarts)
@@ -389,96 +614,120 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
-                pane.reading = false;
+                let held = pane.held.entry(machine.clone()).or_default();
+                held.reading = false;
                 // Whether this read's bindings are the ones shown: only they
                 // can say a missing restart was read under the agent's name.
                 let fresh = read.as_ref().is_ok_and(|read| {
-                    pane.snapshot
+                    held.snapshot
                         .as_ref()
                         .is_none_or(|shown| shown.revision <= read.revision)
                 });
-                let behind = pane.apply(read);
+                let behind = pane.apply(&machine, read);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
                 for (key, agent, restarted) in restarts {
-                    if let Some(failed) = pane.follow_restart(key, &agent, restarted, fresh) {
+                    if let Some(failed) =
+                        pane.follow_restart(&machine, key, &agent, restarted, fresh)
+                    {
                         pane.failures.push(failed);
                         pane.unseen = true;
                     }
                 }
-                if let (Some((dialog, _)), Some(snapshot)) = (&pane.sign_in, &pane.snapshot) {
-                    let writable = pane.writable();
-                    dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
+                if let Some((dialog, _)) = &pane.sign_in {
+                    let on = dialog.read(cx).machine().to_owned();
+                    if on == machine
+                        && let Some(snapshot) = &pane.held_of(&machine).snapshot
+                    {
+                        let writable = pane.writable(&machine);
+                        let snapshot = snapshot.clone();
+                        dialog.update(cx, |dialog, cx| dialog.sync(&snapshot, writable, cx));
+                    }
                 }
                 cx.notify();
-                if std::mem::take(&mut pane.again) {
-                    pane.read(cx);
+                let held = pane.held.entry(machine.clone()).or_default();
+                if std::mem::take(&mut held.again) {
+                    pane.read(machine.clone(), cx);
                     return false;
                 }
                 behind
             });
             if matches!(behind, Ok(true)) {
                 cx.background_executor().timer(BEHIND_EVERY).await;
-                let _ = this.update(cx, |pane, cx| pane.read(cx));
+                let _ = this.update(cx, |pane, cx| pane.read(machine, cx));
             }
         })
         .detach();
     }
 
-    /// Take a read; returns whether it is behind the newest revision an
-    /// event announced, so the pane reads again.
-    fn apply(&mut self, read: Result<Snapshot, Failure>) -> bool {
+    /// Take a read of `machine`; returns whether it is behind the newest
+    /// revision an event announced, so the pane reads again.
+    fn apply(&mut self, machine: &str, read: Result<Snapshot, Failure>) -> bool {
+        let shown = machine == self.chosen;
+        let held = self.held.entry(machine.to_owned()).or_default();
         match read {
             Ok(snapshot) => {
                 // An older snapshot than the one shown is ignored, and
                 // leaves a failed read's warning standing.
-                let older = self
+                let older = held
                     .snapshot
                     .as_ref()
                     .is_some_and(|shown| shown.revision > snapshot.revision);
                 if !older {
                     // A restart of an agent no longer there, or a dismissed
                     // login now gone, is let go.
-                    self.restarts.retain(|(registration_id, runtime), _| {
-                        snapshot.agents.iter().any(|binding| {
-                            binding.registration_id == *registration_id
-                                && binding.runtime == *runtime
-                        })
-                    });
+                    self.restarts
+                        .retain(|(registration_id, runtime), (on, ..)| {
+                            on != machine
+                                || snapshot.agents.iter().any(|binding| {
+                                    binding.registration_id == *registration_id
+                                        && binding.runtime == *runtime
+                                })
+                        });
                     self.untracked
                         .retain(|key, _| self.restarts.contains_key(key));
-                    self.let_go
-                        .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
-                    self.error = None;
-                    self.snapshot = Some(snapshot);
-                    self.keep_selection();
+                    if shown {
+                        self.let_go
+                            .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
+                    }
+                    held.error = None;
+                    held.unreadable = false;
+                    held.snapshot = Some(snapshot);
                 }
-                if let (Some(awaiting), Some(shown)) = (&self.awaiting, &self.snapshot)
+                if let (Some(awaiting), Some(shown)) = (&held.awaiting, &held.snapshot)
                     && awaiting.seen(shown)
                 {
-                    self.awaiting = None;
+                    held.awaiting = None;
                 }
-                let revision = self.snapshot.as_ref().map_or(0, |s| s.revision);
+                let revision = held.snapshot.as_ref().map_or(0, |s| s.revision);
                 // A few quick tries; after them the view stays stale, its
                 // controls held, until a later read reaches the revision.
-                let behind = revision < self.wanted;
+                let behind = revision < held.wanted;
                 if behind {
-                    self.behind = self.behind.saturating_add(1);
+                    held.behind = held.behind.saturating_add(1);
                 } else {
-                    (self.wanted, self.behind) = (0, 0);
+                    (held.wanted, held.behind) = (0, 0);
+                }
+                let tries = held.behind;
+                if shown {
+                    self.keep_selection();
                 }
                 // A menu for an agent that is gone, or can't be pinned now,
                 // closes.
-                if let Some((registration_id, runtime)) = &self.menu
-                    && !self.pinnable(registration_id, runtime)
+                if let Some((on, registration_id, runtime)) = self.menu.clone()
+                    && on == machine
+                    && !self.pinnable(&on, &registration_id, &runtime)
                 {
                     self.menu = None;
                 }
-                behind && self.behind <= BEHIND_TRIES
+                behind && tries <= BEHIND_TRIES
             }
             Err(failure) => {
-                self.error = Some(words::failure(&failure));
-                self.menu = None;
+                held.unreadable = matches!(&failure, Failure::Connection(Error::Refused(503)));
+                held.error = Some(words::failure(&failure));
+                if self.menu.as_ref().is_some_and(|(on, ..)| on == machine) {
+                    self.menu = None;
+                }
                 false
             }
         }
@@ -489,6 +738,7 @@ impl Pane {
     /// a fresh read to be the agent's under that name, is held on.
     fn follow_restart(
         &mut self,
+        machine: &str,
         key: (String, String),
         agent: &str,
         restarted: Result<Option<Restarted>, Failure>,
@@ -517,7 +767,7 @@ impl Pane {
             Ok(None)
                 if !fresh
                     || self
-                        .binding(&key.0, &key.1)
+                        .binding(machine, &key.0, &key.1)
                         .is_some_and(|binding| binding.agent != agent) =>
             {
                 None
@@ -551,20 +801,23 @@ impl Pane {
             || self.unseen
     }
 
-    /// Whether an account of some CLI can be signed in to from here.
+    /// Whether an account of some CLI can be signed in to on a machine the
+    /// pane can read.
     pub(in crate::desktop) fn can_sign_in(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot
-                .runtimes
-                .iter()
-                .any(|pool| pool.capabilities.sign_in)
+        self.held.values().any(|held| {
+            held.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .runtimes
+                    .iter()
+                    .any(|pool| pool.capabilities.sign_in)
+            })
         })
     }
 
     /// The first login made in an agent's terminal that can be kept, where
     /// Core can keep one for its CLI.
     fn offered(&self) -> Option<&Capture> {
-        let snapshot = self.snapshot.as_ref()?;
+        let snapshot = self.snapshot()?;
         snapshot.captures.iter().find(|capture| {
             !self.let_go.contains(&capture.id)
                 && !words::past(capture.expires_at.as_deref())
@@ -585,8 +838,8 @@ impl Pane {
         };
         let (id, runtime) = (capture.id.clone(), capture.runtime.clone());
         let labels: Vec<String> = self
-            .snapshot
-            .iter()
+            .snapshot()
+            .into_iter()
             .flat_map(|snapshot| &snapshot.runtimes)
             .filter(|pool| pool.runtime == runtime)
             .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
@@ -627,54 +880,76 @@ impl Pane {
         let label = field.read(cx).value().trim().to_owned();
         if !label.is_empty() {
             let capture = capture.clone();
-            self.send(Change::Keep { capture, label }, cx);
+            self.send(self.machine(), Change::Keep { capture, label }, cx);
         }
     }
 
-    /// Open the Add an account dialog: for `runtime` alone, or for a CLI
-    /// the owner picks.
+    /// Open the Add an account dialog on the machine shown: for `runtime`
+    /// alone, or for a CLI the owner picks.
     pub(in crate::desktop) fn add_account(
         &mut self,
         runtime: Option<String>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(snapshot) = &self.snapshot else {
-            return;
-        };
+        let machine = self.machine();
+        self.add_account_on(machine, runtime, window, cx);
+    }
+
+    /// Open the Add an account dialog on `machine`.
+    fn add_account_on(
+        &mut self,
+        machine: String,
+        runtime: Option<String>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         // Held, like every other change, while the accounts shown may be
         // behind or another change is under way.
-        if self.sign_in.is_some() || !self.writable() {
+        if self.sign_in.is_some() || !self.writable(&machine) {
             return;
         }
-        let (connection, machine) = (self.connection.clone(), self.machine());
+        let Some(snapshot) = self.held_of(&machine).snapshot.clone() else {
+            return;
+        };
+        let place = sign_in::Place {
+            machine: machine.clone(),
+            name: self.machine_name(&machine),
+            local: machine == self.local(),
+        };
+        let connection = self.connection.clone();
         let visible = self.visible.clone();
         let dialog = cx.new(|cx| {
-            sign_in::Dialog::add(connection, machine, visible, snapshot, runtime, window, cx)
+            sign_in::Dialog::add(connection, place, visible, &snapshot, runtime, window, cx)
         });
         self.open_sign_in(dialog, window, cx);
     }
 
-    /// Sign in to `account` again.
+    /// Sign in to `account`, on the machine shown, again.
     fn sign_in_again(
         &mut self,
         account: &Account,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        let machine = self.machine();
         if self.sign_in.is_some()
-            || !self.writable()
+            || !self.writable(&machine)
             || !self
-                .snapshot
-                .as_ref()
+                .snapshot()
                 .is_some_and(|snapshot| snapshot.renewable(&account.runtime))
         {
             return;
         }
-        let (connection, machine) = (self.connection.clone(), self.machine());
+        let place = sign_in::Place {
+            name: self.machine_name(&machine),
+            local: machine == self.local(),
+            machine,
+        };
+        let connection = self.connection.clone();
         let visible = self.visible.clone();
         let dialog =
-            cx.new(|cx| sign_in::Dialog::renew(connection, machine, visible, account, window, cx));
+            cx.new(|cx| sign_in::Dialog::renew(connection, place, visible, account, window, cx));
         self.open_sign_in(dialog, window, cx);
     }
 
@@ -686,11 +961,15 @@ impl Pane {
     ) {
         self.menu = None;
         self.removing = None;
-        let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
+        let ended = cx.subscribe(&dialog, |pane, dialog, ended: &sign_in::Ended, cx| {
+            // Its own machine, whichever is shown now.
+            let machine = dialog.read(cx).machine().to_owned();
             pane.sign_in = None;
             if let sign_in::Ended::SignedIn(account) = ended {
-                pane.showing = account.clone();
-                pane.read(cx);
+                if machine == pane.chosen {
+                    pane.showing = account.clone();
+                }
+                pane.read(machine, cx);
             }
             cx.notify();
         });
@@ -711,7 +990,11 @@ impl Pane {
     /// Show an account just made once a read has it; else keep the shown
     /// account while it exists, else show the first.
     fn keep_selection(&mut self) {
-        let Some(snapshot) = &self.snapshot else {
+        let Some(snapshot) = self
+            .held
+            .get(&self.chosen)
+            .and_then(|h| h.snapshot.as_ref())
+        else {
             return;
         };
         if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
@@ -737,41 +1020,45 @@ impl Pane {
         self.selected.as_deref()
     }
 
-    fn selected_account(&self) -> Option<&Account> {
-        self.snapshot.as_ref()?.account(self.selected.as_deref()?)
+    /// Whether a change on the machine shown can be sent now.
+    #[cfg(test)]
+    fn writable_here(&self) -> bool {
+        self.writable(&self.chosen)
     }
 
-    /// Whether a change can be sent now: the snapshot is fresh, shows the
-    /// last change Core made, and nothing else is in flight.
-    fn writable(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
-        }) && self.error.is_none()
-            && self.sending.is_none()
-            && self.awaiting.is_none()
+    fn selected_account(&self) -> Option<&Account> {
+        self.snapshot()?.account(self.selected.as_deref()?)
+    }
+
+    /// Whether a change on `machine` can be sent now: its snapshot is
+    /// fresh, shows the last change Core made, and nothing else is in
+    /// flight.
+    fn writable(&self, machine: &str) -> bool {
+        self.held_of(machine).current() && self.sending.is_none()
     }
 
     /// Show the account `id` on the Accounts tab; the first stands in once
     /// a read lacks it.
     pub(in crate::desktop) fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        self.opened = true;
         if self.selected.as_ref() != Some(&id) {
             self.showing = None;
             self.selected = Some(id);
             self.removing = None;
-            cx.notify();
         }
+        cx.notify();
     }
 
-    /// Send `change` to Core against the configuration revision shown,
-    /// then read again whatever Core answered.
-    fn send(&mut self, change: Change, cx: &mut Context<Self>) {
-        if !self.writable() {
+    /// Send `change` on `machine` to Core against the configuration
+    /// revision drawn, then read again whatever Core answered.
+    fn send(&mut self, machine: String, change: Change, cx: &mut Context<Self>) {
+        if !self.writable(&machine) {
             return;
         }
-        let machine = self.machine();
-        let expected = self.drawn;
-        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
-        self.sending = Some(change.clone());
+        let held = self.held_of(&machine);
+        let expected = held.drawn;
+        let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
+        self.sending = Some((machine.clone(), change.clone()));
         self.notice = None;
         self.failures.clear();
         self.menu = None;
@@ -779,8 +1066,10 @@ impl Pane {
         cx.notify();
         let connection = self.connection.clone();
         let request = uuid::Uuid::now_v7().simple().to_string();
+        let on = machine.clone();
         let sent = cx.background_executor().spawn(async move {
             let id = request.as_str();
+            let machine = on;
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
@@ -873,38 +1162,48 @@ impl Pane {
                         let_go,
                     }) => {
                         pane.let_go.extend(let_go);
-                        if let Some((key, held)) = restart {
-                            pane.restarts.insert(key, held);
+                        if let Some((key, (agent, id))) = restart {
+                            pane.restarts.insert(key, (machine.clone(), agent, id));
                         }
+                        let held = pane.held.entry(machine.clone()).or_default();
                         if let Some(Awaiting::Written(written)) = &awaiting {
-                            pane.wanted = pane.wanted.max(written.revision);
+                            held.wanted = held.wanted.max(written.revision);
                         }
-                        pane.awaiting = awaiting;
-                        if select.is_some() {
+                        held.awaiting = awaiting;
+                        if select.is_some() && machine == pane.chosen {
                             pane.showing = select;
                         }
                     }
                     Err(failure) => {
+                        let held = pane.held.entry(machine.clone()).or_default();
                         if let Failure::Refused(refusal) = &failure {
-                            pane.floor = pane.floor.max(refusal.current_revision.unwrap_or(0));
+                            held.floor = held.floor.max(refusal.current_revision.unwrap_or(0));
                         }
-                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()));
+                        pane.notice = Some(words::refusal(
+                            failure,
+                            pane.held_of(&machine).snapshot.as_ref(),
+                        ));
                         pane.unseen = true;
                     }
                 }
                 // After success, a refusal or an unknown outcome alike, the
                 // snapshot says what holds now.
-                pane.read(cx);
+                pane.read(machine, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn binding(&self, registration_id: &str, runtime: &str) -> Option<&Binding> {
-        self.snapshot.as_ref()?.agents.iter().find(|binding| {
-            binding.registration_id == registration_id && binding.runtime == runtime
-        })
+    fn binding(&self, machine: &str, registration_id: &str, runtime: &str) -> Option<&Binding> {
+        self.held_of(machine)
+            .snapshot
+            .as_ref()?
+            .agents
+            .iter()
+            .find(|binding| {
+                binding.registration_id == registration_id && binding.runtime == runtime
+            })
     }
 
     pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
@@ -914,23 +1213,21 @@ impl Pane {
         self.selection.borrow_mut().key(key, cx)
     }
 
-    /// Whether the view is behind a revision Core announced, its quick
-    /// rereads spent: its controls wait for a later read.
-    fn stale(&self) -> bool {
-        self.behind > BEHIND_TRIES
-    }
-
     /// Whether the agent's account can be chosen now: it is shown, its CLI
     /// can pin, and a change can be sent.
-    fn pinnable(&self, registration_id: &str, runtime: &str) -> bool {
-        self.writable()
-            && self.binding(registration_id, runtime).is_some()
-            && self.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
-            })
+    fn pinnable(&self, machine: &str, registration_id: &str, runtime: &str) -> bool {
+        self.writable(machine)
+            && self.binding(machine, registration_id, runtime).is_some()
+            && self
+                .held_of(machine)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot
+                        .runtimes
+                        .iter()
+                        .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
+                })
     }
 }
 
@@ -1049,8 +1346,8 @@ pub(in crate::desktop) fn follow_accounts(
 }
 
 impl Stream {
-    /// Follow `account.changed` while the pane lives: a change for this
-    /// machine at a newer revision than shown, or a resync, reads again.
+    /// Follow `account.changed` while the pane lives: a change for a
+    /// machine at a newer revision than held, or a resync, reads again.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let (live, mut changes) = follow_accounts(connection);
         let task = cx.spawn(async move |this, cx| {
@@ -1062,22 +1359,30 @@ impl Stream {
                     }
                     match change {
                         Some(change) => {
-                            let ours = pane.machine() == change.machine;
-                            let shown = pane.snapshot.as_ref().map_or(0, |s| s.revision);
-                            if ours && change.revision > shown {
-                                if change.revision > pane.wanted {
+                            let machine = change.machine;
+                            // A machine left out of the profile's list
+                            // isn't followed.
+                            if machine != pane.local() && pane.listed_machine(&machine).is_none() {
+                                return;
+                            }
+                            let held = pane.held.entry(machine.clone()).or_default();
+                            let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
+                            if change.revision > shown {
+                                if change.revision > held.wanted {
                                     // A newer revision earns its own tries.
-                                    pane.behind = 0;
+                                    held.behind = 0;
                                 }
-                                pane.wanted = pane.wanted.max(change.revision);
+                                held.wanted = held.wanted.max(change.revision);
                                 // Nothing new starts from the dialog either.
-                                if let Some((dialog, _)) = &pane.sign_in {
+                                if let Some((dialog, _)) = &pane.sign_in
+                                    && dialog.read(cx).machine() == machine
+                                {
                                     dialog.update(cx, |dialog, cx| dialog.hold(cx));
                                 }
-                                pane.read(cx);
+                                pane.read(machine, cx);
                             }
                         }
-                        None => pane.read(cx),
+                        None => pane.read_all(cx),
                     }
                 });
                 if kept.is_err() {

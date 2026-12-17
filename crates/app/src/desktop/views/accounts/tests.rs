@@ -195,12 +195,12 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut nowhere = editor.clone();
     nowhere.next_account_id = None;
     assert!(!super::restartable(&snapshot, &nowhere));
-    // While Work Max covers, the default is still Personal.
+    // While Work Max covers, Automatic names it and the default it covers.
     let mut covered = snapshot.clone();
     covered.runtimes[0].effective_default_account_id = Some("b".into());
     assert_eq!(
-        words::default_note(&covered.runtimes[0], &covered),
-        "default: Personal · Work Max covering"
+        words::automatic_note(&covered.runtimes[0], &covered),
+        "Automatic: Work Max, covering for Personal"
     );
 }
 
@@ -382,7 +382,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.wait_until(|pane, cx| {
         pane.accounts
             .as_ref()
-            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+            .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
     });
     harness.draw();
     // Opened on Accounts; Usage reads no tokens.
@@ -400,6 +400,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.update(|pane, _, cx| {
         pane.accounts.clone().unwrap().update(cx, |accounts, cx| {
             accounts.send(
+                accounts.machine(),
                 super::Change::Pin {
                     registration_id: "r1".into(),
                     runtime: "codex".into(),
@@ -426,9 +427,9 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     // Core moved to 105/43; a read still at 104/42 keeps the controls waiting.
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        pane.sending.is_none() && !pane.reading && pane.awaiting.is_some()
+        pane.sending.is_none() && !pane.shown().reading && pane.shown().awaiting.is_some()
     });
-    assert!(!harness.read(|_, cx| accounts.read(cx).writable()));
+    assert!(!harness.read(|_, cx| accounts.read(cx).writable_here()));
     let mut moved = fixture.clone();
     moved["machine"] = machine.into();
     (moved["revision"], moved["config_revision"]) = (105.into(), 43.into());
@@ -437,8 +438,8 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         &format!("/api/runtime-accounts?machine={machine}"),
         FakeReply::ok(&moved),
     );
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
 
     // Restart now names the binding shown; Core refuses it once that moved,
     // in its own words, and the restart is not sent again without them.
@@ -478,8 +479,11 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness
         .core
         .route("GET", &snapshot_path, FakeReply::ok(&started));
-    harness
-        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(pane.machine(), restart_editor.clone(), cx)
+        })
+    });
     harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
     assert_eq!(
         harness
@@ -495,14 +499,21 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness
         .core
         .route("GET", &snapshot_path, FakeReply::ok(&moved));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        pane.writable() && pane.binding("r2", "codex").unwrap().pending_until_restart
+        pane.writable_here()
+            && pane
+                .binding(&pane.machine(), "r2", "codex")
+                .unwrap()
+                .pending_until_restart
     });
     let since = harness.core.requests().len();
-    harness
-        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(pane.machine(), restart_editor.clone(), cx)
+        })
+    });
     let posted = harness.drive_until_request(since, "POST", restart);
     assert_eq!(
         posted.json(),
@@ -542,15 +553,25 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         history,
         FakeReply::ok(serde_json::json!({"items": [{"id": 7, "status": "pending", "result": {}}], "next_cursor": null})),
     );
-    harness.wait_until(|_, cx| accounts.read(cx).writable());
-    harness
-        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.send(restart_editor.clone(), cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).restarts.get(&key) == Some(&("editor".into(), 7)));
-    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(pane.machine(), restart_editor.clone(), cx)
+        })
+    });
+    harness.wait_until(|_, cx| {
+        accounts
+            .read(cx)
+            .restarts
+            .get(&key)
+            .map(|(_, agent, id)| (agent.as_str(), *id))
+            == Some(("editor", 7))
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).shown().reading);
     let since = harness.core.requests().len();
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.drive_until_request(since, "GET", history);
-    harness.wait_until(|_, cx| !accounts.read(cx).reading);
+    harness.wait_until(|_, cx| !accounts.read(cx).shown().reading);
     assert!(harness.read(|_, cx| accounts.read(cx).restarts.contains_key(&key)));
     harness.core.route(
         "GET",
@@ -566,7 +587,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         accounts.update(cx, |pane, cx| {
             pane.visible.set(false);
             pane.notice = Some("Refused.".into());
-            pane.read(cx)
+            pane.read(pane.machine(), cx)
         })
     });
     harness.wait_until(|_, cx| !accounts.read(cx).restarts.contains_key(&key));
@@ -675,7 +696,7 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness.wait_until(|pane, cx| {
         pane.accounts
             .as_ref()
-            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+            .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
     });
     harness.draw();
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
@@ -689,8 +710,8 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness
         .core
         .route("GET", &accounts_path(""), FakeReply::ok(&offered));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 109);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot().unwrap().revision == 109);
     assert!(harness.read(|_, cx| accounts.read(cx).offered().is_none()));
 
     offered["captures"][0]["expires_at"] = "2999-01-01T00:00:00Z".into();
@@ -698,7 +719,7 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness
         .core
         .route("GET", &accounts_path(""), FakeReply::ok(&offered));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).offered().is_some());
     harness.draw();
     let field = harness.read(|_, cx| accounts.read(cx).capture.as_ref().unwrap().1.clone());
@@ -728,7 +749,7 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     // shows it.
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        pane.awaiting.is_some() && !pane.reading
+        pane.shown().awaiting.is_some() && !pane.shown().reading
     });
     let selected =
         |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).selected.clone());
@@ -744,8 +765,8 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness
         .core
         .route("GET", &accounts_path(""), FakeReply::ok(&later));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).awaiting.is_none());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).shown().awaiting.is_none());
     assert_eq!(selected(&harness).as_deref(), Some("c"));
 
     // Dismissed against the configuration shown.
@@ -753,13 +774,13 @@ fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
     harness
         .core
         .route("DELETE", &dismiss, FakeReply::raw(204, ""));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).writable());
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
     harness.draw();
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| {
         accounts.update(cx, |pane, cx| {
-            pane.send(super::Change::Dismiss("k1".into()), cx)
+            pane.send(pane.machine(), super::Change::Dismiss("k1".into()), cx)
         })
     });
     harness.drive_until_request(since, "DELETE", &dismiss);
@@ -791,14 +812,14 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     harness.wait_until(|pane, cx| {
         pane.accounts
             .as_ref()
-            .is_some_and(|accounts| accounts.read(cx).writable())
+            .is_some_and(|accounts| accounts.read(cx).writable_here())
     });
     harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     let open_menu = |harness: &mut BoundViewHarness| {
         harness.update(|_, _, cx| {
             accounts.update(cx, |pane, cx| {
-                pane.menu = Some(("r1".into(), "codex".into()));
+                pane.menu = Some((pane.machine(), "r1".into(), "codex".into()));
                 cx.notify();
             })
         });
@@ -847,8 +868,8 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     refused["runtimes"][0]["capabilities"]["sign_in"] = false.into();
     refused["revision"] = 105.into();
     harness.core.route("GET", &path, FakeReply::ok(&refused));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).snapshot.as_ref().unwrap().revision == 105);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).snapshot().unwrap().revision == 105);
     open_menu(&mut harness);
     assert!(harness.visual.debug_bounds("pin-add-account").is_none());
     harness.finish();

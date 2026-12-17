@@ -44,7 +44,7 @@ fn open(cx: &mut gpui::TestAppContext) -> (BoundViewHarness, Entity<super::super
     harness.wait_until(|pane, cx| {
         pane.accounts
             .as_ref()
-            .is_some_and(|accounts| accounts.read(cx).snapshot.is_some())
+            .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
     });
     harness.draw();
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
@@ -687,8 +687,7 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     let personal = harness.read(|_, cx| {
         accounts
             .read(cx)
-            .snapshot
-            .as_ref()
+            .snapshot()
             .unwrap()
             .account("a")
             .unwrap()

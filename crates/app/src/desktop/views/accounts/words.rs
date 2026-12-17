@@ -408,24 +408,6 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
         .and_then(|share| share.share_pct)
 }
 
-/// The note beside a CLI's heading on the Agents tab: "default: Personal
-/// Max", and the account covering for it while one does.
-pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
-    let (default, effective) = (
-        pool.default_account_id.as_deref(),
-        pool.effective_default_account_id.as_deref(),
-    );
-    match (default, effective) {
-        (Some(default), Some(covering)) if covering != default => format!(
-            "default: {} · {} covering",
-            label(snapshot, default),
-            label(snapshot, covering)
-        ),
-        (Some(id), _) | (None, Some(id)) => format!("default: {}", label(snapshot, id)),
-        (None, None) => "no default yet".into(),
-    }
-}
-
 /// Why a CLI's accounts can't be managed here, from Core's reason code.
 pub(super) fn pool_reason(code: &str) -> &'static str {
     match code {
@@ -652,4 +634,110 @@ pub(super) fn capture_body(runtime: &str, agent: &str) -> String {
          yet. Keep it and every agent can use it, with no second sign-in.",
         runtime_label(runtime)
     )
+}
+
+/// The machine the app runs on, as the machine column names it.
+pub(super) fn this_machine() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This machine"
+    }
+}
+
+/// "this Mac" or a machine's name, inside a sentence.
+pub(super) fn on_machine(name: &str, local: bool) -> String {
+    if local {
+        this_machine().to_lowercase().replace("mac", "Mac")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// A machine with no name, by the start of its ID.
+pub(super) fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// The icon of a machine: a laptop for the one the app runs on.
+pub(super) fn machine_icon(local: bool) -> &'static str {
+    if local { "laptop" } else { "server" }
+}
+
+/// What the Agents tab says under an offline machine.
+pub(super) fn offline_agents(name: &str) -> String {
+    format!("{name} is offline. Its agents keep the accounts they started on.")
+}
+
+/// What Automatic means for a CLI's agents on the machine: "Automatic:
+/// Personal Max, then Team Max".
+pub(super) fn automatic_note(pool: &Pool, snapshot: &Snapshot) -> String {
+    let (default, effective) = (
+        pool.default_account_id.as_deref(),
+        pool.effective_default_account_id.as_deref(),
+    );
+    match (default, effective) {
+        (Some(default), Some(covering)) if covering != default => format!(
+            "Automatic: {}, covering for {}",
+            label(snapshot, covering),
+            label(snapshot, default)
+        ),
+        (Some(id), _) | (None, Some(id)) => {
+            let next = snapshot
+                .account(id)
+                .map(|account| &account.low_policy)
+                .filter(|policy| policy.enabled)
+                .and_then(|policy| policy.target_account_id.as_deref())
+                .map(|next| format!(", then {}", label(snapshot, next)))
+                .unwrap_or_default();
+            format!("Automatic: {}{next}", label(snapshot, id))
+        }
+        (None, None) if pool.items.is_empty() => "no account signed in".into(),
+        (None, None) => "no account in use yet".into(),
+    }
+}
+
+/// How an agent's account control reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Cell {
+    /// "Automatic", or the account it always uses.
+    pub primary: String,
+    /// Beside it: the account in use now, or "always".
+    pub secondary: String,
+    /// It always uses one account.
+    pub pinned: bool,
+    /// Under it: where it moves at its next start.
+    pub moves: Option<String>,
+}
+
+/// The account control of an agent on the Agents tab.
+pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
+    let (name, follows) = agent_account(binding, snapshot);
+    let pinned = binding.pinned_account_id.as_deref();
+    let moves = match &follows {
+        Follows::NextStart(_) => Some(follows.words()),
+        _ => None,
+    };
+    let (primary, secondary) = match (&follows, pinned) {
+        (Follows::Host, _) => ("Host login".to_owned(), follows.words()),
+        (_, Some(id)) => (label(snapshot, id).to_owned(), "always".to_owned()),
+        (Follows::Unverified(_), None) => ("Automatic".to_owned(), follows.words()),
+        (_, None)
+            if binding.binding == BindingKind::Stopped && binding.next_account_id.is_none() =>
+        {
+            ("Automatic".to_owned(), "no account to use".to_owned())
+        }
+        (_, None) => ("Automatic".to_owned(), format!("{name} now")),
+    };
+    Cell {
+        primary,
+        secondary,
+        pinned: pinned.is_some(),
+        moves,
+    }
+}
+
+/// The note at the foot of an agent's account menu.
+pub(super) fn pin_note(agent: &str) -> String {
+    format!("A change applies from {agent}'s next start. Restart it to move now.")
 }

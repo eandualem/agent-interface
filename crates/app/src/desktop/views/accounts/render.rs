@@ -5,6 +5,7 @@ use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
 };
+use agent_interface_roster::ProfileMachine;
 use agent_interface_roster::profiles::runtime_accounts::{
     Account, Binding, Coverage, Pool, QuotaState, Selection, Snapshot,
 };
@@ -16,7 +17,9 @@ use gpui::{
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name_capture(window, cx);
-        self.drawn = self.snapshot.as_ref().map_or(0, |s| s.config_revision);
+        for held in self.held.values_mut() {
+            held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
+        }
         if self.visible.get() {
             self.unseen = false;
         }
@@ -64,12 +67,13 @@ impl Pane {
                     .map(|agent| words::restart_untracked(agent)),
             )
             .reduce(|a, b| format!("{a} {b}"));
-        let strip = match (&notice, &self.error) {
+        let shown = self.shown();
+        let strip = match (&notice, &shown.error) {
             (Some(notice), Some(error)) => {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
             (None, Some(error)) => Some(format!("{error} Showing the last accounts read.")),
-            (notice, None) if self.stale() => {
+            (notice, None) if shown.stale() => {
                 let stale = "Agent Interface Core has newer accounts than this read. Changes \
                              wait until they arrive.";
                 Some(
@@ -80,10 +84,9 @@ impl Pane {
             }
             (notice, None) => notice.clone(),
         };
-        let body = match (&self.snapshot, self.tab) {
-            (None, _) => waiting(self, cx, self.error.as_deref()),
-            (Some(_), Tab::Accounts) => self.accounts_tab(cx),
-            (Some(_), Tab::Agents) => self.agents_tab(cx),
+        let body = match self.tab {
+            Tab::Accounts => self.accounts_tab(cx),
+            Tab::Agents => self.agents_tab(cx),
         };
         div()
             .relative()
@@ -94,7 +97,7 @@ impl Pane {
             .bg(c.surface)
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
-            .children(strip.filter(|_| self.snapshot.is_some()).map(|text| {
+            .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {
                 div()
                     .id("accounts-notice")
                     .flex_shrink_0()
@@ -196,8 +199,8 @@ fn fill_color(low: bool) -> Rgba {
 impl Pane {
     fn accounts_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let Some(snapshot) = &self.snapshot else {
-            return waiting(self, cx, None);
+        let Some(snapshot) = self.snapshot() else {
+            return waiting(self, cx, self.shown().error.as_deref());
         };
         // Narrow, the list sits above the account, a third of the height.
         let mut list = div()
@@ -300,7 +303,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let capture = self.offered()?;
         let (_, field, ..) = self.capture.as_ref()?;
-        let can = self.writable() && !field.read(cx).value().trim().is_empty();
+        let can = self.writable(&self.chosen) && !field.read(cx).value().trim().is_empty();
         let dismiss = capture.id.clone();
         // At most half the tab, scrolling, so its buttons and the accounts
         // stay in reach in a short panel.
@@ -351,10 +354,16 @@ impl Pane {
                                 .gap(px(t.space.s8))
                                 .child(
                                     ui::button("capture-dismiss", "Dismiss", Button::Quiet)
-                                        .when(!self.writable(), |el| el.opacity(c.pane_dim))
-                                        .when(self.writable(), |el| {
+                                        .when(!self.writable(&self.chosen), |el| {
+                                            el.opacity(c.pane_dim)
+                                        })
+                                        .when(self.writable(&self.chosen), |el| {
                                             el.on_click(cx.listener(move |pane, _, _, cx| {
-                                                pane.send(Change::Dismiss(dismiss.clone()), cx)
+                                                pane.send(
+                                                    pane.machine(),
+                                                    Change::Dismiss(dismiss.clone()),
+                                                    cx,
+                                                )
                                             }))
                                         }),
                                 )
@@ -456,7 +465,7 @@ impl Pane {
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let now = chrono::Utc::now();
-        let writable = self.writable();
+        let writable = self.writable(&self.chosen);
         let title = div()
             .flex()
             .flex_wrap()
@@ -495,7 +504,7 @@ impl Pane {
                         .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
                         .when(writable, |el| {
                             el.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(Change::MakeDefault(id.clone()), cx)
+                                pane.send(pane.machine(), Change::MakeDefault(id.clone()), cx)
                             }))
                         }),
                 )
@@ -568,6 +577,7 @@ impl Pane {
                 .when(writable, |el| {
                     el.on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(
+                            pane.machine(),
                             Change::LowPolicy {
                                 account: id.clone(),
                                 enabled: !on,
@@ -706,7 +716,7 @@ impl Pane {
 
     fn footer(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let local = self.machine() == snapshot.machine;
+        let local = snapshot.machine == self.local();
         let row = ui::text(
             div()
                 .flex()
@@ -745,13 +755,13 @@ impl Pane {
                 .child(
                     ui::button("account-remove-confirm", "Remove", Button::Danger).on_click(
                         cx.listener(move |pane, _, _, cx| {
-                            pane.send(Change::Remove(id.clone()), cx)
+                            pane.send(pane.machine(), Change::Remove(id.clone()), cx)
                         }),
                     ),
                 );
         }
         let id = account.id.clone();
-        let writable = self.writable();
+        let writable = self.writable(&self.chosen);
         let renewable = snapshot.renewable(&account.runtime);
         let renew = account.clone();
         row.child(
@@ -789,9 +799,7 @@ impl Pane {
 
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
-        let Some(snapshot) = &self.snapshot else {
-            return waiting(self, cx, None);
-        };
+        let several = self.several();
         let mut table = div()
             .id("accounts-agents")
             .flex_1()
@@ -802,75 +810,146 @@ impl Pane {
             .flex_col()
             .overflow_y_scroll()
             .child(ui::text(div().text_color(c.muted), &t.text.status).child(
-                "An agent uses its CLI's default account. Give one its own here. A change \
-                     applies from the agent's next start.",
+                "Automatic follows the account in use. Give an agent its own and it stays \
+                 there. A change applies from the agent's next start.",
             ))
             .child(
                 columns(
                     heading("AGENT"),
                     heading("STARTS"),
                     heading("ACCOUNT"),
+                    heading("LEFT ON IT, THIS WEEK"),
                     heading("USED THIS WEEK"),
                 )
                 .h(px(t.size.row))
                 .mt(px(t.space.s10)),
             );
+        let machines: Vec<ProfileMachine> = if several {
+            self.listed()
+        } else {
+            self.listed().into_iter().take(1).collect()
+        };
         let mut any = false;
-        for pool in words::ordered(snapshot) {
-            let agents: Vec<&Binding> = snapshot
-                .agents
-                .iter()
-                .filter(|binding| binding.runtime == pool.runtime)
-                .collect();
-            if agents.is_empty() {
-                continue;
+        for machine in machines {
+            let held = self.held_of(&machine.id);
+            if several {
+                let count = held.snapshot.as_ref().map(|snapshot| snapshot.agents.len());
+                table = table.child(self.machine_section(&machine, count, cx));
             }
-            any = true;
-            table = table.child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(t.space.s10))
-                    .h(px(t.size.row))
-                    .pt(px(t.space.s6))
-                    .border_t(px(t.size.hairline))
-                    .border_color(ui::rule())
-                    .child(heading(words::runtime_label(&pool.runtime).to_uppercase()))
-                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(
-                        selection::text(self, &words::default_note(pool, snapshot), cx),
-                    )),
-            );
-            for binding in agents {
-                table = table.child(self.agent_row(binding, pool, snapshot, cx));
+            let Some(snapshot) = &held.snapshot else {
+                let why = if self.offline(&machine.id) {
+                    Some(words::offline_agents(&self.machine_name(&machine.id)))
+                } else {
+                    held.error.clone()
+                };
+                table = table.children(why.map(|why| note(self, cx, &why)));
+                continue;
+            };
+            let mut shown = false;
+            for pool in words::ordered(snapshot) {
+                let agents: Vec<&Binding> = snapshot
+                    .agents
+                    .iter()
+                    .filter(|binding| binding.runtime == pool.runtime)
+                    .collect();
+                if agents.is_empty() {
+                    continue;
+                }
+                (any, shown) = (true, true);
+                table = table.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(t.space.s10))
+                        .h(px(t.size.row))
+                        .pt(px(t.space.s6))
+                        .border_t(px(t.size.hairline))
+                        .border_color(ui::rule())
+                        .child(heading(words::runtime_label(&pool.runtime).to_uppercase()))
+                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child(
+                            selection::text(self, &words::automatic_note(pool, snapshot), cx),
+                        )),
+                );
+                for binding in agents {
+                    table = table.child(self.agent_row(&machine.id, binding, pool, snapshot, cx));
+                }
+            }
+            if several && !shown {
+                table = table.child(note(self, cx, "No agent runs here on a CLI with accounts."));
             }
         }
-        if !any {
+        if !any && !several {
             table = table.child(note(self, cx, "No agent runs on a CLI with accounts yet."));
         }
         table.into_any_element()
     }
 
+    /// A machine's heading on the Agents tab.
+    fn machine_section(
+        &self,
+        machine: &ProfileMachine,
+        agents: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let offline = self.offline(&machine.id);
+        let name = self.machine_name(&machine.id);
+        let count = match agents {
+            Some(1) => "1 agent".to_owned(),
+            Some(n) => format!("{n} agents"),
+            None => String::new(),
+        };
+        let note = if machine.id == self.local() || count.is_empty() {
+            count
+        } else {
+            format!("{count} · an agent can only use accounts on its own machine")
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s8))
+            .h(px(t.size.view_toolbar))
+            .mt(px(t.space.s14))
+            .child(ui::icon(
+                words::machine_icon(machine.id == self.local()),
+                t.size.icon,
+                if offline { c.muted } else { c.text_2 },
+            ))
+            .child(
+                ui::text(
+                    div().text_color(if offline { c.muted } else { c.text }),
+                    &t.text.group_title,
+                )
+                .child(selection::text(self, &name, cx)),
+            )
+            .child(ui::machine_tag(&machine.name, offline))
+            .child(
+                ui::text(div().min_w_0().truncate().text_color(c.muted), &t.text.meta)
+                    .child(selection::text(self, &note, cx)),
+            )
+    }
+
     fn agent_row(
         &self,
+        machine: &str,
         binding: &Binding,
         pool: &Pool,
         snapshot: &Snapshot,
         cx: &mut Context<Self>,
     ) -> Div {
         let (t, c) = (tokens(), colors());
-        let (name, follows) = words::agent_account(binding, snapshot);
-        let key = (binding.registration_id.clone(), binding.runtime.clone());
-        let pinnable = self.pinnable(&binding.registration_id, &binding.runtime);
+        let cell = words::agent_cell(binding, snapshot);
+        let key = (
+            machine.to_owned(),
+            binding.registration_id.clone(),
+            binding.runtime.clone(),
+        );
+        let pinnable = self.pinnable(machine, &binding.registration_id, &binding.runtime);
         let open = pinnable && self.menu.as_ref() == Some(&key);
-        // A move at the next start gets its own line under the cell, so
-        // the account it moves to stays readable in a narrow panel.
-        let pending = matches!(follows, words::Follows::NextStart(_));
-        let sub_color = match follows {
-            words::Follows::Own => c.accent_text,
-            _ => c.muted,
-        };
-        let cell = div()
+        let writable = self.writable(machine);
+        let button = div()
             .id(SharedString::from(format!(
                 "agent-account-{}-{}",
                 binding.registration_id, binding.runtime
@@ -887,24 +966,27 @@ impl Pane {
             .border(px(t.size.hairline))
             .border_color(if open { c.focus } else { c.line_strong })
             .bg(c.panel)
-            .child(ui::icon("user", t.size.icon - 2.0, c.muted))
+            .child(ui::icon(
+                if cell.pinned { "pin" } else { "repeat" },
+                t.size.icon - 2.0,
+                c.muted,
+            ))
             .child(
                 ui::text(div().min_w_0().text_color(c.text), &t.text.status)
                     .truncate()
-                    .child(name),
+                    .child(cell.primary.clone()),
             )
-            .when(!pending, |el| {
-                el.child(
-                    ui::text(div().min_w_0().text_color(sub_color), &t.text.meta)
-                        .truncate()
-                        .child(follows.words()),
-                )
-            })
+            .child(
+                ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
+                    .truncate()
+                    .child(cell.secondary.clone()),
+            )
             .child(div().flex_1())
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted));
-        let cell = if pinnable {
+        let button = if pinnable {
             let key = key.clone();
-            cell.cursor_pointer()
+            button
+                .cursor_pointer()
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     let dismissed = ui::just_dismissed(&mut pane.dismissed, key.clone());
                     pane.menu = if pane.menu.as_ref() == Some(&key) || dismissed {
@@ -915,7 +997,7 @@ impl Pane {
                     cx.notify();
                 }))
         } else {
-            cell.opacity(c.pane_dim)
+            button.opacity(c.pane_dim)
         };
         let restart = binding
             .next_account_id
@@ -931,9 +1013,12 @@ impl Pane {
                     next_account_id,
                 },
             });
-        let restarting = self.restarts.contains_key(&key);
+        let restarting = self
+            .restarts
+            .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()));
         // A restart held shows until its job ends, whatever the binding
         // says meanwhile.
+        let pending = cell.moves.is_some();
         let moves = (pending || restarting).then(|| {
             ui::text(
                 div()
@@ -944,8 +1029,8 @@ impl Pane {
                     .text_color(c.attention_text),
                 &t.text.meta,
             )
-            .when(pending, |el| {
-                el.child(div().min_w_0().truncate().child(follows.words()))
+            .when_some(cell.moves.clone(), |el, moves| {
+                el.child(div().min_w_0().truncate().child(moves))
             })
             .when(self.narrow, |el| el.flex_col().items_start())
             .when(restarting, |el| {
@@ -957,8 +1042,9 @@ impl Pane {
                 )
             })
             .when_some(
-                restart.filter(|_| !restarting && self.writable()),
+                restart.filter(|_| !restarting && writable),
                 |el, restart| {
+                    let on = machine.to_owned();
                     el.child(
                         ui::link(div().id(SharedString::from(format!(
                             "agent-restart-{}",
@@ -966,9 +1052,9 @@ impl Pane {
                         ))))
                         .flex_shrink_0()
                         .child("Restart now")
-                        .on_click(
-                            cx.listener(move |pane, _, _, cx| pane.send(restart.clone(), cx)),
-                        ),
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send(on.clone(), restart.clone(), cx)
+                        })),
                     )
                 },
             )
@@ -979,11 +1065,53 @@ impl Pane {
             .flex_col()
             .min_w_0()
             .gap(px(t.space.s2))
-            .child(cell)
+            .child(button)
             .children(moves)
             .when(open, |el| {
-                el.child(self.pin_menu(binding, pool, snapshot, cx))
+                el.child(self.pin_menu(machine, binding, pool, snapshot, cx))
             });
+        // What is left this week on the account it runs on, else the one
+        // it starts on next.
+        let on = binding
+            .effective_account_id
+            .as_deref()
+            .or(binding.next_account_id.as_deref())
+            .and_then(|id| snapshot.account(id));
+        let left = on.map(|account| words::week_left(&account.quota));
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .min_w_0()
+            .children(
+                left.as_ref()
+                    .and_then(|left| left.fraction)
+                    .map(|fraction| {
+                        div().flex_1().child(bar(
+                            fraction,
+                            fill_color(left.as_ref().is_some_and(|left| left.low)),
+                            t.size.meter,
+                        ))
+                    }),
+            )
+            .child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(t.font.mono.clone())
+                        .text_color(if left.as_ref().is_some_and(|left| left.low) {
+                            c.attention_text
+                        } else {
+                            c.text_2
+                        }),
+                    &t.text.meta,
+                )
+                .child(selection::text(
+                    self,
+                    &left.map_or_else(|| "—".to_owned(), |left| left.text),
+                    cx,
+                )),
+            );
         let share = words::agent_share(binding, snapshot);
         columns(
             div()
@@ -997,6 +1125,7 @@ impl Pane {
                 .truncate()
                 .child(selection::text(self, &binding.mode, cx)),
             account,
+            left,
             div()
                 .flex()
                 .items_center()
@@ -1004,7 +1133,7 @@ impl Pane {
                 .children(share.map(|pct| {
                     div()
                         .flex_1()
-                        .child(bar((pct / 100.0) as f32, c.accent, t.size.meter))
+                        .child(bar((pct / 100.0) as f32, c.text_2, t.size.meter))
                 }))
                 .child(
                     ui::text(
@@ -1027,30 +1156,35 @@ impl Pane {
         .py(px(t.space.s4))
     }
 
-    /// The menu choosing an agent's account: follow the default, or always
-    /// one account.
+    /// The menu choosing an agent's account: Automatic, or always one
+    /// account of its own machine.
     fn pin_menu(
         &self,
+        machine: &str,
         binding: &Binding,
         pool: &Pool,
         snapshot: &Snapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
-        let key = (binding.registration_id.clone(), binding.runtime.clone());
+        let key = (
+            machine.to_owned(),
+            binding.registration_id.clone(),
+            binding.runtime.clone(),
+        );
         let pinned = binding.pinned_account_id.as_deref();
         let check = |on: bool| on.then(|| ui::icon("check", t.size.icon, c.accent));
         let pin = |account: Option<String>| {
-            let (registration_id, runtime) = key.clone();
+            let (machine, registration_id, runtime) = key.clone();
             cx.listener(move |pane: &mut Pane, _, _, cx| {
-                if !pane.pinnable(&registration_id, &runtime) {
+                if !pane.pinnable(&machine, &registration_id, &runtime) {
                     pane.menu = None;
                     cx.notify();
                     return;
                 }
                 // Choosing what it already has changes nothing.
                 let now = pane
-                    .binding(&registration_id, &runtime)
+                    .binding(&machine, &registration_id, &runtime)
                     .and_then(|binding| binding.pinned_account_id.clone());
                 if now == account {
                     pane.menu = None;
@@ -1058,6 +1192,7 @@ impl Pane {
                     return;
                 }
                 pane.send(
+                    machine.clone(),
                     Change::Pin {
                         registration_id: registration_id.clone(),
                         runtime: runtime.clone(),
@@ -1067,15 +1202,16 @@ impl Pane {
                 )
             })
         };
-        let default = words::default_note(pool, snapshot)
-            .strip_prefix("default: ")
-            .map(str::to_owned);
+        let in_use = pool
+            .effective_default_account_id
+            .as_deref()
+            .map(|id| format!("{} now", words::label(snapshot, id)));
         let mut items = vec![
             ui::menu_item(
                 "pin-follow-default",
                 check(pinned.is_none()),
-                "Follow the default",
-                default,
+                "Automatic",
+                in_use,
             )
             .on_click(pin(None)),
         ];
@@ -1097,17 +1233,22 @@ impl Pane {
         let add = pool.capabilities.sign_in.then(|| {
             let runtime = pool.runtime.clone();
             let label = words::runtime_label(&pool.runtime);
+            let on = machine.to_owned();
             ui::menu_item(
                 "pin-add-account",
                 Some(ui::icon("plus", t.size.icon, c.muted)),
-                format!("Add {} {label} account…", words::article(label)),
+                format!(
+                    "Add {} {label} account on {}…",
+                    words::article(label),
+                    words::on_machine(&self.machine_name(machine), machine == self.local())
+                ),
                 None,
             )
             .debug_selector(|| "pin-add-account".into())
             .on_click(cx.listener(move |pane: &mut Pane, _, window, cx| {
                 pane.menu = None;
                 cx.notify();
-                pane.add_account(Some(runtime.clone()), window, cx)
+                pane.add_account_on(on.clone(), Some(runtime.clone()), window, cx)
             }))
         });
         let close = key.clone();
@@ -1133,12 +1274,23 @@ impl Pane {
                                     cx.notify();
                                 }))
                                 .child(ui::menu_heading(format!(
-                                    "{} ACCOUNT",
-                                    words::runtime_label(&pool.runtime).to_uppercase()
+                                    "{} RUNS ON",
+                                    binding.agent.to_uppercase()
                                 )))
                                 .children(items)
                                 .when(add.is_some(), |el| el.child(ui::menu_rule()))
-                                .children(add),
+                                .children(add)
+                                .child(
+                                    ui::text(
+                                        div()
+                                            .px(px(t.space.s10))
+                                            .py(px(t.space.s6))
+                                            .max_w(px(t.size.accounts_cell))
+                                            .text_color(c.muted),
+                                        &t.text.meta,
+                                    )
+                                    .child(words::pin_note(&binding.agent)),
+                                ),
                         ),
                 ),
         )
@@ -1146,12 +1298,13 @@ impl Pane {
     }
 }
 
-/// The Agents tab's four columns. In a narrow panel the last three give
+/// The Agents tab's five columns. In a narrow panel the last four give
 /// way together, their text cut short, while the agent's name keeps room.
 fn columns(
     agent: impl IntoElement,
     starts: impl IntoElement,
     account: impl IntoElement,
+    left: impl IntoElement,
     share: impl IntoElement,
 ) -> Div {
     let t = tokens();
@@ -1170,6 +1323,7 @@ fn columns(
         )
         .child(column(t.size.accounts_starts).child(starts))
         .child(column(t.size.accounts_cell).child(account))
+        .child(column(t.size.accounts_left).child(left))
         .child(column(t.size.accounts_used).child(share))
 }
 
