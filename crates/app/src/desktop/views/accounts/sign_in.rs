@@ -40,16 +40,32 @@ const CODE_LIMIT: usize = 2048;
 
 /// How the dialog ended.
 pub(super) enum Ended {
-    /// Signed in to the account, when Core named it.
-    SignedIn(Option<String>),
+    /// Signed in to the account, when Core named it. The dialog stays open
+    /// when it goes on to ask who uses a new account.
+    SignedIn {
+        account: Option<String>,
+        stays: bool,
+    },
     /// Closed or cancelled, with nothing kept.
     Closed,
+    /// Closed after a new account's sign-in: pin these agents, by
+    /// registration, to it.
+    Pin {
+        runtime: String,
+        account: String,
+        agents: Vec<String>,
+    },
 }
 
 pub(super) struct FieldClosed(pub gpui::FocusHandle);
 
+/// The machine the owner picked, before the sign-in starts: the pane reads
+/// it and gives its accounts back.
+pub(super) struct Picked(pub String);
+
 impl EventEmitter<Ended> for Dialog {}
 impl EventEmitter<FieldClosed> for Dialog {}
+impl EventEmitter<Picked> for Dialog {}
 
 /// A CLI the dialog offers, as the snapshot shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,12 +79,33 @@ pub(super) struct Choice {
 
 #[derive(Debug, PartialEq)]
 enum Stage {
-    /// Choosing the CLI and the name.
+    /// Choosing the machine, the CLI and the name.
     Choose,
     /// The sign-in is being asked for, or could not be.
     Starting,
     /// A sign-in Core holds, as last read.
     Running(SignIn),
+    /// A new account is signed in: who uses it.
+    Users(Users),
+}
+
+/// Who uses a new account: agents on Automatic, or only those chosen,
+/// which are pinned to it.
+#[derive(Debug, PartialEq)]
+struct Users {
+    runtime: String,
+    account: String,
+    /// Only the agents chosen; else Automatic.
+    only: bool,
+    /// Registrations ticked.
+    chosen: Vec<String>,
+}
+
+/// An agent on the machine that can be pinned to a new account.
+#[derive(Clone, Debug, PartialEq)]
+struct Agent {
+    registration_id: String,
+    name: String,
 }
 
 /// The machine a sign-in keeps its login on, for every call it makes.
@@ -82,13 +119,30 @@ pub(super) struct Place {
     pub(super) local: bool,
 }
 
+/// A machine the dialog lists, as the pane last read the profile's.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Spot {
+    pub(super) place: Place,
+    pub(super) offline: bool,
+}
+
 /// The Add an account and Finish in your browser dialog.
 pub(super) struct Dialog {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
     copied: Option<String>,
     connection: Connection,
-    /// Where the login is kept; never changes once the sign-in starts.
+    /// Where the login is kept: picked first, never changed once the
+    /// sign-in starts.
     place: Place,
+    /// The profile's machines, the one the app runs on first.
+    machines: Vec<Spot>,
+    /// Whether the CLIs shown are the picked machine's.
+    read: bool,
+    /// The picked machine's agents of the CLI signed in to, for Who uses
+    /// it.
+    agents: Vec<Agent>,
+    /// Whether the CLI signed in to can pin an agent to an account.
+    pins: bool,
     /// The window it shows in: the clipboard is looked at only while that
     /// window is the active one.
     window: AnyWindowHandle,
@@ -100,6 +154,8 @@ pub(super) struct Dialog {
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
     pub(super) scoped: bool,
+    /// Signing in to a kept account again, not adding one.
+    renewal: bool,
     label: Entity<NameField>,
     /// The suggestion the name field was given, replaced while untouched.
     suggested: String,
@@ -152,37 +208,43 @@ impl selection::Selectable for Dialog {
 }
 
 impl Dialog {
-    /// Add an account: of `runtime` alone, or of a CLI the owner picks.
+    /// Add an account on `place`, one of `machines`: of `runtime` alone,
+    /// or of a CLI the owner picks. `snapshot` is the place's, when read.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn add(
         connection: Connection,
+        machines: Vec<Spot>,
         place: Place,
         visible: Rc<Cell<bool>>,
-        snapshot: &Snapshot,
+        snapshot: Option<(&Snapshot, bool)>,
         runtime: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let choices = choices(snapshot);
         let scoped = runtime.is_some();
-        let runtime = runtime.or_else(|| {
-            choices
-                .iter()
-                .find(|choice| choice.unavailable.is_none())
-                .map(|choice| choice.runtime.clone())
-        });
-        let suggested = runtime
-            .as_deref()
-            .map(|runtime| suggestion(&choices, runtime))
-            .unwrap_or_default();
-        let label = cx.new(|cx| NameField::new(&suggested, window, cx).without_cancel_on_blur());
+        let label = cx.new(|cx| NameField::new("", window, cx).without_cancel_on_blur());
         let events = cx.subscribe(&label, |dialog, _, event, cx| match event {
             NameEvent::Save => dialog.continue_in_browser(cx),
             NameEvent::Cancel => dialog.close(cx),
             NameEvent::Changed(_) => cx.notify(),
         });
-        Self::with(
-            connection, place, visible, choices, runtime, scoped, label, suggested, events, window,
-        )
+        let mut dialog = Self::with(
+            connection,
+            place,
+            visible,
+            Vec::new(),
+            runtime,
+            scoped,
+            label,
+            String::new(),
+            events,
+            window,
+        );
+        dialog.machines = machines;
+        if let Some((snapshot, writable)) = snapshot {
+            dialog.sync(snapshot, writable, cx);
+        }
+        dialog
     }
 
     /// Sign in to `account` again, at once.
@@ -210,6 +272,7 @@ impl Dialog {
             window,
         );
         dialog.name = account.label.clone();
+        dialog.renewal = true;
         dialog.start(
             Start::Renew {
                 runtime: account.runtime.clone(),
@@ -238,11 +301,16 @@ impl Dialog {
             copied: None,
             connection,
             place,
+            machines: Vec::new(),
+            read: false,
+            agents: Vec::new(),
+            pins: false,
             window: window.window_handle(),
             visible,
             choices,
             runtime,
             scoped,
+            renewal: false,
             label,
             suggested,
             name: String::new(),
@@ -297,10 +365,89 @@ impl Dialog {
         cx.notify();
     }
 
+    /// Pick the machine the login is kept on, before the sign-in starts.
+    /// Its CLIs show once the pane has read it.
+    fn pick(&mut self, machine: String, cx: &mut Context<Self>) {
+        if self.busy || self.stage != Stage::Choose || self.place.machine == machine {
+            return;
+        }
+        let Some(spot) = self
+            .machines
+            .iter()
+            .find(|spot| spot.place.machine == machine)
+        else {
+            return;
+        };
+        self.place = spot.place.clone();
+        self.read = false;
+        self.choices.clear();
+        if !self.scoped {
+            self.runtime = None;
+        }
+        self.note = None;
+        cx.emit(Picked(machine));
+        cx.notify();
+    }
+
+    /// The profile's machines as the pane reads them again. The machine
+    /// picked stays picked, listed or not.
+    pub(super) fn machines(&mut self, mut spots: Vec<Spot>, cx: &mut Context<Self>) {
+        match spots
+            .iter()
+            .find(|spot| spot.place.machine == self.place.machine)
+        {
+            // A sign-in under way keeps the name it started under.
+            Some(spot) if self.stage == Stage::Choose => self.place = spot.place.clone(),
+            Some(_) => {}
+            None => spots.push(Spot {
+                place: self.place.clone(),
+                offline: false,
+            }),
+        }
+        if spots != self.machines {
+            self.machines = spots;
+            cx.notify();
+        }
+    }
+
+    /// Whether the login can be kept on the machine picked: Core signs in
+    /// only on the machine it runs on.
+    fn here(&self) -> bool {
+        self.place.local
+    }
+
     /// Take the accounts as the pane now reads them: a CLI that can no
     /// longer be signed in to, or a pane that can't send changes, starts
     /// nothing new, and an untouched suggestion avoids names taken since.
     pub(super) fn sync(&mut self, snapshot: &Snapshot, writable: bool, cx: &mut Context<Self>) {
+        if snapshot.machine != self.place.machine {
+            return;
+        }
+        self.held = !writable;
+        self.users(snapshot);
+        if !self.here() {
+            cx.notify();
+            return;
+        }
+        if !self.read {
+            // The picked machine's CLIs, first read: the CLI asked for, else
+            // the first that can be signed in to.
+            self.read = true;
+            self.choices = choices(snapshot);
+            if !self.scoped
+                || !self
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| self.choices.iter().any(|c| c.runtime == *runtime))
+            {
+                self.runtime = self
+                    .choices
+                    .iter()
+                    .find(|choice| choice.unavailable.is_none())
+                    .map(|choice| choice.runtime.clone())
+                    .or(self.runtime.take().filter(|_| self.scoped));
+            }
+        }
         let now = choices(snapshot);
         for choice in &mut self.choices {
             match now.iter().find(|fresh| fresh.runtime == choice.runtime) {
@@ -325,8 +472,35 @@ impl Dialog {
                     .update(cx, |field, cx| field.set_value(&suggested, cx));
             }
         }
-        self.held = !writable;
         cx.notify();
+    }
+
+    /// The agents Who uses it offers: the picked machine's, of the CLI
+    /// signed in to, where Core can pin them.
+    fn users(&mut self, snapshot: &Snapshot) {
+        let Some(runtime) = self.runtime.as_deref() else {
+            return;
+        };
+        self.pins = snapshot
+            .runtimes
+            .iter()
+            .any(|pool| pool.runtime == runtime && pool.capabilities.pin);
+        self.agents = snapshot
+            .agents
+            .iter()
+            .filter(|binding| binding.runtime == runtime)
+            .map(|binding| Agent {
+                registration_id: binding.registration_id.clone(),
+                name: binding.agent.clone(),
+            })
+            .collect();
+        // An agent no longer there can't be chosen.
+        if let Stage::Users(users) = &mut self.stage {
+            let agents = &self.agents;
+            users
+                .chosen
+                .retain(|id| agents.iter().any(|agent| agent.registration_id == *id));
+        }
     }
 
     /// The accounts shown are behind Core: nothing new starts until the
@@ -348,6 +522,7 @@ impl Dialog {
     fn can_continue(&self, cx: &Context<Self>) -> bool {
         !self.busy
             && !self.held
+            && self.here()
             && !self.label.read(cx).value().trim().is_empty()
             && self.runtime.as_ref().is_some_and(|runtime| {
                 self.choices
@@ -420,6 +595,10 @@ impl Dialog {
 
     /// Show the sign-in as Core holds it now.
     fn take(&mut self, action: SignIn, cx: &mut Context<Self>) {
+        // Signed in and asking who uses it: a late read says nothing new.
+        if matches!(self.stage, Stage::Users(_)) {
+            return;
+        }
         let state = action.state;
         let account = action.account_id.clone();
         let ended = action.state.ended();
@@ -433,7 +612,23 @@ impl Dialog {
             self.stop_typing(cx);
         }
         if state == SignInState::SignedIn {
-            cx.emit(Ended::SignedIn(account));
+            // A new account goes on to who uses it.
+            let users = account
+                .clone()
+                .filter(|_| !self.renewal)
+                .zip(self.runtime.clone());
+            cx.emit(Ended::SignedIn {
+                account,
+                stays: users.is_some(),
+            });
+            if let Some((account, runtime)) = users {
+                self.stage = Stage::Users(Users {
+                    runtime,
+                    account,
+                    only: false,
+                    chosen: Vec::new(),
+                });
+            }
         } else if state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
             cx.emit(Ended::Closed);
         }
@@ -760,6 +955,45 @@ impl Dialog {
         .detach();
     }
 
+    /// Who uses the new account: Automatic, or only the agents chosen.
+    fn only(&mut self, only: bool, cx: &mut Context<Self>) {
+        if let Stage::Users(users) = &mut self.stage {
+            users.only = only && self.pins;
+            cx.notify();
+        }
+    }
+
+    /// Tick or untick an agent to pin to the new account.
+    fn tick_agent(&mut self, registration_id: String, cx: &mut Context<Self>) {
+        if let Stage::Users(users) = &mut self.stage {
+            users.only = true;
+            match users.chosen.iter().position(|id| *id == registration_id) {
+                Some(at) => {
+                    users.chosen.remove(at);
+                }
+                None => users.chosen.push(registration_id),
+            }
+            cx.notify();
+        }
+    }
+
+    /// Done with who uses it: the agents chosen are pinned to the account;
+    /// Automatic changes nothing.
+    fn done(&mut self, cx: &mut Context<Self>) {
+        let Stage::Users(users) = &self.stage else {
+            return;
+        };
+        if users.only && self.pins && !users.chosen.is_empty() {
+            cx.emit(Ended::Pin {
+                runtime: users.runtime.clone(),
+                account: users.account.clone(),
+                agents: users.chosen.clone(),
+            });
+        } else {
+            cx.emit(Ended::Closed);
+        }
+    }
+
     /// Close the dialog; a sign-in under way is cancelled first, and the
     /// dialog closes once Core says it was.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
@@ -987,6 +1221,7 @@ impl Dialog {
                 let runtime = words::runtime_label(&action.runtime).to_owned();
                 self.running_stage(card, action, &runtime, cx)
             }
+            Stage::Users(users) => self.users_stage(card, users, cx),
         };
         // Over the whole pane, so nothing behind the dialog takes a click.
         div()
@@ -1022,7 +1257,35 @@ impl Dialog {
             cx,
             "Sign in once. It stays signed in beside your other accounts.",
         ));
-        if !self.scoped {
+        if self.machines.len() > 1 {
+            card = card.child(self.machine_list(cx));
+        }
+        if !self.here() {
+            // Never moved to this machine: the owner picks it.
+            return card
+                .child(warning(self, cx, words::elsewhere(&self.place.name)))
+                .child(
+                    buttons()
+                        .child(
+                            ui::button("sign-in-cancel", "Cancel", Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                        )
+                        .child(
+                            ui::button("sign-in-continue", "Continue in browser", Button::Primary)
+                                .opacity(c.pane_dim),
+                        ),
+                );
+        }
+        if !self.read {
+            card = card.child(line(
+                self,
+                cx,
+                format!(
+                    "Reading the accounts on {}…",
+                    words::on_machine(&self.place.name, self.place.local)
+                ),
+            ));
+        } else if !self.scoped {
             let mut list = div()
                 .flex()
                 .flex_col()
@@ -1116,6 +1379,195 @@ impl Dialog {
         )
     }
 
+    /// "SIGN IN ON": the profile's machines, the one picked outlined.
+    fn machine_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .child(ui::text(div().text_color(c.muted), &t.text.meta).child("SIGN IN ON"));
+        for spot in &self.machines {
+            let place = &spot.place;
+            let picked = place.machine == self.place.machine;
+            let shown = if place.local {
+                words::this_machine().to_owned()
+            } else {
+                place.name.clone()
+            };
+            let note = if spot.offline {
+                "offline"
+            } else if place.local {
+                "keeps the login here"
+            } else {
+                "not from here yet"
+            };
+            let machine = place.machine.clone();
+            let row = div()
+                .id(SharedString::from(format!("sign-in-on-{}", place.machine)))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .px(px(t.space.s10))
+                .py(px(t.space.s6))
+                .rounded(px(t.radius.row))
+                .border(px(t.size.hairline))
+                .border_color(if picked { c.focus } else { c.line_strong })
+                .cursor_pointer()
+                .on_click(cx.listener(move |dialog, _, _, cx| dialog.pick(machine.clone(), cx)))
+                .child(ui::icon(
+                    words::machine_icon(place.local),
+                    t.size.icon,
+                    if place.local { c.text_2 } else { c.muted },
+                ))
+                .child(
+                    ui::text(
+                        div().flex_1().min_w_0().truncate().text_color(c.text),
+                        &t.text.row,
+                    )
+                    .child(shown),
+                )
+                .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note));
+            list = list.child(row);
+        }
+        list
+    }
+
+    /// Who uses a new account: Automatic, or only the agents chosen.
+    fn users_stage(
+        &self,
+        card: gpui::Stateful<gpui::Div>,
+        users: &Users,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let runtime = words::runtime_label(&users.runtime).to_owned();
+        let on = words::on_machine(&self.place.name, self.place.local);
+        let option = |id: &'static str, picked: bool, name: &str, note: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_start()
+                .gap(px(t.space.s8))
+                .px(px(t.space.s10))
+                .py(px(t.space.s6))
+                .rounded(px(t.radius.row))
+                .border(px(t.size.hairline))
+                .border_color(if picked { c.focus } else { c.line_strong })
+                .child(ui::icon(
+                    if picked { "circle-check" } else { "circle" },
+                    t.size.icon,
+                    if picked { c.accent } else { c.muted },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s2))
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.row).child(name.to_owned()),
+                        )
+                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
+                )
+        };
+        let automatic = option(
+            "sign-in-users-automatic",
+            !users.only,
+            "Automatic",
+            "Agents on Automatic follow the account in use. Nothing else changes.".into(),
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(|dialog, _, _, cx| dialog.only(false, cx)));
+        let why_not = if !self.pins {
+            Some(format!(
+                "{runtime}'s agents can't be given their own account here."
+            ))
+        } else if self.agents.is_empty() {
+            Some(format!("No {runtime} agent runs on {on} yet."))
+        } else {
+            None
+        };
+        let only = option(
+            "sign-in-users-only",
+            users.only,
+            "Only agents I choose",
+            why_not.clone().unwrap_or_else(|| {
+                format!("Each agent you choose always starts on {}.", self.name)
+            }),
+        );
+        let only = match why_not {
+            Some(_) => only.opacity(c.pane_dim),
+            None => only
+                .cursor_pointer()
+                .on_click(cx.listener(|dialog, _, _, cx| dialog.only(true, cx))),
+        };
+        let mut card = card
+            .child(title(self, cx, "Who uses it?"))
+            .child(line(
+                self,
+                cx,
+                format!("{} is signed in on {on}.", self.name),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s4))
+                    .child(automatic)
+                    .child(only),
+            );
+        if users.only && self.pins {
+            let mut agents = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2))
+                .pl(px(t.space.s16));
+            for agent in &self.agents {
+                let ticked = users.chosen.contains(&agent.registration_id);
+                let id = agent.registration_id.clone();
+                agents = agents.child(
+                    div()
+                        .id(SharedString::from(format!("sign-in-user-{id}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .py(px(t.space.s2))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |dialog, _, _, cx| dialog.tick_agent(id.clone(), cx)),
+                        )
+                        .child(ui::icon(
+                            if ticked { "check" } else { "square" },
+                            t.size.icon,
+                            if ticked { c.accent } else { c.muted },
+                        ))
+                        .child(
+                            ui::mono_with(selection::text(self, &agent.name, cx))
+                                .text_color(c.text),
+                        ),
+                );
+            }
+            card = card.child(agents).child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child("A change applies from each agent's next start."),
+            );
+        }
+        let pins = users.only && !users.chosen.is_empty();
+        card.children(self.note.clone().map(|text| warning(self, cx, text)))
+            .child(
+                buttons().child(
+                    ui::button(
+                        "sign-in-done",
+                        if pins { "Pin and close" } else { "Done" },
+                        Button::Primary,
+                    )
+                    .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
+                ),
+            )
+    }
+
     fn running_stage(
         &self,
         card: gpui::Stateful<gpui::Div>,
@@ -1180,6 +1632,12 @@ impl Dialog {
                     words::sign_in_body(action, runtime)
                 },
             ))
+            .children(
+                (!self.gone
+                    && !cancelling
+                    && (!action.state.ended() || action.state == SignInState::SignedIn))
+                    .then(|| self.steps(action, runtime)),
+            )
             .children(self.device_code().map(|code| {
                 div()
                     .id("sign-in-user-code")
@@ -1358,6 +1816,47 @@ impl Dialog {
                     ),
                 )
             })
+    }
+}
+
+impl Dialog {
+    /// A sign-in's three steps, each marked done, current or ahead.
+    fn steps(&self, action: &SignIn, runtime: &str) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let at = words::sign_in_step(action, self.opened.is_some());
+        let on = words::on_machine(&self.place.name, self.place.local);
+        let mut steps = div().flex().flex_col().gap(px(t.space.s4));
+        for (n, text) in words::sign_in_steps(action, runtime, &on)
+            .into_iter()
+            .enumerate()
+        {
+            let step = if n < at {
+                ui::Step::Done
+            } else if n == at {
+                ui::Step::Current
+            } else {
+                ui::Step::Ahead
+            };
+            steps = steps.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(ui::step_dot_still(step))
+                    .child(
+                        ui::text(
+                            div().text_color(if step == ui::Step::Ahead {
+                                c.muted
+                            } else {
+                                c.text
+                            }),
+                            &t.text.row,
+                        )
+                        .child(text),
+                    ),
+            );
+        }
+        steps
     }
 }
 

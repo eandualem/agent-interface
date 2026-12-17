@@ -155,7 +155,17 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
         .update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.send_code("ABC-123".into(), cx)));
     let sent = harness.drive_until_request(since, "POST", &path("/sign-ins/s1/code"));
     assert_eq!(sent.json(), json!({"code": "ABC-123"}));
+    // Signed in, it stays open to ask who uses the account: Automatic,
+    // left as it is, pins nothing.
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.done(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains("/bindings/"))
+    );
     assert_eq!(
         harness
             .read(|_, cx| accounts.read(cx).selected.clone())

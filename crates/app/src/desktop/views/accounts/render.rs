@@ -535,16 +535,14 @@ impl Pane {
 
     /// "+ Add account" on the machine shown, where Core can sign in to one
     /// of its CLIs there.
+    /// Add account over the machine's list. On another machine it opens the
+    /// dialog with that machine picked, which says why it can't be added to
+    /// from here.
     fn add_link(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let snapshot = self.snapshot()?;
-        if !snapshot
-            .runtimes
-            .iter()
-            .any(|pool| pool.capabilities.sign_in)
-        {
+        if !self.can_sign_in() {
             return None;
         }
-        let writable = self.writable(&self.chosen);
+        let writable = self.chosen != self.local() || self.writable(&self.chosen);
         Some(
             ui::link(div().id("accounts-add"))
                 .debug_selector(|| "accounts-add".into())
@@ -639,7 +637,7 @@ impl Pane {
                     },
                 ))
             };
-            let can = pool.capabilities.sign_in;
+            let can = self.signs_in(&self.chosen, &pool.runtime);
             let plus = (can && !pool.items.is_empty()).then(|| {
                 add(format!("account-add-{}", pool.runtime))
                     .pr(px(t.space.s10))
@@ -1160,7 +1158,8 @@ impl Pane {
         };
         let under = under.map(|text| note(self, cx, &text));
         let callout = signed_out.then(|| {
-            let renewable = snapshot.renewable(&account.runtime);
+            // Core signs in only on the machine the app runs on.
+            let renewable = local && snapshot.renewable(&account.runtime);
             let (title, body) = words::signed_out(account, &place, local, renewable);
             let renew = account.clone();
             ui::callout(
@@ -1418,7 +1417,7 @@ impl Pane {
         }
         let id = account.id.clone();
         let writable = self.writable(&self.chosen);
-        let renewable = snapshot.renewable(&account.runtime);
+        let renewable = local && snapshot.renewable(&account.runtime);
         let renew = account.clone();
         row.child(
             div()
@@ -1886,7 +1885,7 @@ impl Pane {
             );
         }
         // Signing in is offered only where Core can do it for this CLI.
-        let add = pool.capabilities.sign_in.then(|| {
+        let add = self.signs_in(machine, &pool.runtime).then(|| {
             let runtime = pool.runtime.clone();
             let label = words::runtime_label(&pool.runtime);
             let on = machine.to_owned();

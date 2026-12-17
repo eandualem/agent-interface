@@ -238,7 +238,10 @@ pub(in crate::desktop) struct Pane {
     /// Restart now, until it ends.
     restarts: HashMap<(String, String), (String, String, i64)>,
     /// The sign-in dialog, while open.
-    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 2])>,
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
+    /// Agents to pin, one after another, to an account just added: its
+    /// machine, CLI and account, and the registrations still to pin.
+    pinning: Option<(String, String, String, Vec<String>)>,
     /// The name field of the login offered to keep, by the capture's ID.
     /// With the name suggested, replaced while untouched.
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
@@ -303,6 +306,7 @@ impl Pane {
             removing: None,
             restarts: HashMap::new(),
             sign_in: None,
+            pinning: None,
             capture: None,
             showing: None,
             let_go: Default::default(),
@@ -535,6 +539,11 @@ impl Pane {
                             .collect();
                         pane.machines.list = list;
                         pane.machines.read = true;
+                        // The dialog keeps the machine picked.
+                        if let Some((dialog, _)) = &pane.sign_in {
+                            let spots = pane.spots();
+                            dialog.update(cx, |dialog, cx| dialog.machines(spots, cx));
+                        }
                         for machine in new {
                             if !pane.offline(&machine) {
                                 pane.read(machine, cx);
@@ -645,16 +654,8 @@ impl Pane {
                         pane.unseen = true;
                     }
                 }
-                if let Some((dialog, _)) = &pane.sign_in {
-                    let on = dialog.read(cx).machine().to_owned();
-                    if on == machine
-                        && let Some(snapshot) = &pane.held_of(&machine).snapshot
-                    {
-                        let writable = pane.writable(&machine);
-                        let snapshot = snapshot.clone();
-                        dialog.update(cx, |dialog, cx| dialog.sync(&snapshot, writable, cx));
-                    }
-                }
+                pane.sync_dialog(&machine, cx);
+                pane.pin_next(cx);
                 cx.notify();
                 let held = pane.held.entry(machine.clone()).or_default();
                 if std::mem::take(&mut held.again) {
@@ -806,23 +807,100 @@ impl Pane {
         });
         named
             || self.sign_in.is_some()
+            || self.pinning.is_some()
             || self.sending.is_some()
             || !self.restarts.is_empty()
             || self.showing.is_some()
             || self.unseen
     }
 
-    /// Whether an account of some CLI can be signed in to on a machine the
-    /// pane can read.
+    /// Whether an account of some CLI can be signed in to: Core signs in
+    /// only on the machine the app runs on.
     pub(in crate::desktop) fn can_sign_in(&self) -> bool {
-        self.held.values().any(|held| {
-            held.snapshot.as_ref().is_some_and(|snapshot| {
+        self.held_of(self.local())
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| {
                 snapshot
                     .runtimes
                     .iter()
                     .any(|pool| pool.capabilities.sign_in)
             })
-        })
+    }
+
+    /// Whether an account of `runtime` can be added on `machine` from here:
+    /// Core signs in only on the machine the app runs on, and answers any
+    /// other with `local_sign_in_required`.
+    fn signs_in(&self, machine: &str, runtime: &str) -> bool {
+        machine == self.local()
+            && self
+                .held_of(machine)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot
+                        .runtimes
+                        .iter()
+                        .any(|pool| pool.runtime == runtime && pool.capabilities.sign_in)
+                })
+    }
+
+    /// The machines the sign-in dialog lists.
+    fn spots(&self) -> Vec<sign_in::Spot> {
+        self.listed()
+            .into_iter()
+            .map(|machine| sign_in::Spot {
+                offline: self.offline(&machine.id),
+                place: self.place(&machine.id),
+            })
+            .collect()
+    }
+
+    fn place(&self, machine: &str) -> sign_in::Place {
+        sign_in::Place {
+            machine: machine.to_owned(),
+            name: self.machine_name(machine),
+            local: machine == self.local(),
+        }
+    }
+
+    /// Give the dialog `machine`'s accounts as last read, when it has that
+    /// machine picked.
+    fn sync_dialog(&self, machine: &str, cx: &mut Context<Self>) {
+        let Some((dialog, _)) = &self.sign_in else {
+            return;
+        };
+        if dialog.read(cx).machine() != machine {
+            return;
+        }
+        if let Some(snapshot) = self.held_of(machine).snapshot.clone() {
+            let writable = self.writable(machine);
+            dialog.update(cx, |dialog, cx| dialog.sync(&snapshot, writable, cx));
+        }
+    }
+
+    /// Pin the next agent chosen for an account just added, once its
+    /// machine's snapshot shows the last change.
+    fn pin_next(&mut self, cx: &mut Context<Self>) {
+        let Some(machine) = self.pinning.as_ref().map(|(machine, ..)| machine.clone()) else {
+            return;
+        };
+        if !self.writable(&machine) {
+            return;
+        }
+        let Some((_, runtime, account, agents)) = &mut self.pinning else {
+            return;
+        };
+        let Some(registration_id) = agents.pop() else {
+            self.pinning = None;
+            return;
+        };
+        let change = Change::Pin {
+            registration_id,
+            runtime: runtime.clone(),
+            account: Some(account.clone()),
+        };
+        self.send(machine, change, cx);
     }
 
     /// The first login made in an agent's terminal that can be kept, where
@@ -907,7 +985,9 @@ impl Pane {
         self.add_account_on(machine, runtime, window, cx);
     }
 
-    /// Open the Add an account dialog on `machine`.
+    /// Open the Add an account dialog with `machine` picked. Another
+    /// machine shows why it can't be added to from here; this one is never
+    /// put in its place.
     fn add_account_on(
         &mut self,
         machine: String,
@@ -915,23 +995,25 @@ impl Pane {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        // Held, like every other change, while the accounts shown may be
-        // behind or another change is under way.
-        if self.sign_in.is_some() || !self.writable(&machine) {
+        if self.sign_in.is_some() || self.pinning.is_some() {
             return;
         }
-        let Some(snapshot) = self.held_of(&machine).snapshot.clone() else {
-            return;
-        };
-        let place = sign_in::Place {
-            machine: machine.clone(),
-            name: self.machine_name(&machine),
-            local: machine == self.local(),
-        };
+        let snapshot = self.held_of(&machine).snapshot.clone();
+        let writable = self.writable(&machine);
+        let (place, spots) = (self.place(&machine), self.spots());
         let connection = self.connection.clone();
         let visible = self.visible.clone();
         let dialog = cx.new(|cx| {
-            sign_in::Dialog::add(connection, place, visible, &snapshot, runtime, window, cx)
+            sign_in::Dialog::add(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.as_ref().map(|snapshot| (snapshot, writable)),
+                runtime,
+                window,
+                cx,
+            )
         });
         self.open_sign_in(dialog, window, cx);
     }
@@ -945,6 +1027,7 @@ impl Pane {
     ) {
         let machine = self.machine();
         if self.sign_in.is_some()
+            || machine != self.local()
             || !self.writable(&machine)
             || !self
                 .snapshot()
@@ -952,11 +1035,7 @@ impl Pane {
         {
             return;
         }
-        let place = sign_in::Place {
-            name: self.machine_name(&machine),
-            local: machine == self.local(),
-            machine,
-        };
+        let place = self.place(&machine);
         let connection = self.connection.clone();
         let visible = self.visible.clone();
         let dialog =
@@ -975,14 +1054,39 @@ impl Pane {
         let ended = cx.subscribe(&dialog, |pane, dialog, ended: &sign_in::Ended, cx| {
             // Its own machine, whichever is shown now.
             let machine = dialog.read(cx).machine().to_owned();
-            pane.sign_in = None;
-            if let sign_in::Ended::SignedIn(account) = ended {
-                if machine == pane.chosen {
-                    pane.showing = account.clone();
+            match ended {
+                sign_in::Ended::SignedIn { account, stays } => {
+                    if !stays {
+                        pane.sign_in = None;
+                    }
+                    if machine == pane.chosen {
+                        pane.showing = account.clone();
+                    }
+                    pane.read(machine, cx);
                 }
-                pane.read(machine, cx);
+                sign_in::Ended::Closed => pane.sign_in = None,
+                sign_in::Ended::Pin {
+                    runtime,
+                    account,
+                    agents,
+                } => {
+                    pane.sign_in = None;
+                    let mut agents = agents.clone();
+                    // Popped from the end: the first chosen goes first.
+                    agents.reverse();
+                    pane.pinning = Some((machine, runtime.clone(), account.clone(), agents));
+                    pane.pin_next(cx);
+                }
             }
             cx.notify();
+        });
+        // A machine picked in the dialog is read, and its accounts given back.
+        let picked = cx.subscribe(&dialog, |pane, _, picked: &sign_in::Picked, cx| {
+            let machine = picked.0.clone();
+            pane.sync_dialog(&machine, cx);
+            if !pane.offline(&machine) {
+                pane.read(machine, cx);
+            }
         });
         let keys = cx.subscribe_in(
             &dialog,
@@ -994,7 +1098,7 @@ impl Pane {
                 }
             },
         );
-        self.sign_in = Some((dialog, [ended, keys]));
+        self.sign_in = Some((dialog, [ended, keys, picked]));
         cx.notify();
     }
 
@@ -1186,6 +1290,9 @@ impl Pane {
                         }
                     }
                     Err(failure) => {
+                        // Agents still to pin to a new account wait for no
+                        // refusal: what was pinned shows, and why not.
+                        pane.pinning = None;
                         let held = pane.held.entry(machine.clone()).or_default();
                         if let Failure::Refused(refusal) = &failure {
                             held.floor = held.floor.max(refusal.current_revision.unwrap_or(0));

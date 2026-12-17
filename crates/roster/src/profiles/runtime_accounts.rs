@@ -106,6 +106,9 @@ pub struct Capabilities {
     pub capture: bool,
     /// Agents can be restarted on another account when one runs low.
     pub auto_restart: bool,
+    /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
+    /// `profile` or `account_required`. Missing means not known.
+    pub unmanaged_unsandboxed: Option<String>,
     /// Why some of these can't be done, such as `runtime_unsupported`.
     pub reason: Option<String>,
 }

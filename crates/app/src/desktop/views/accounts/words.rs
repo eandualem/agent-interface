@@ -370,15 +370,10 @@ pub(super) fn signed_out(
 ) -> (String, String) {
     let on = on_machine(machine, local);
     let title = format!("Its login on {on} has ended");
-    let body = match (renewable, local) {
-        (true, true) => format!("Sign in again from here; the login is saved on {on}."),
-        (true, false) => {
-            format!(
-                "Sign in again from here. Your browser opens on {}; the login is saved on {on}.",
-                on_machine("", true)
-            )
-        }
-        (false, _) => format!(
+    // Core signs in again only on the machine the app runs on.
+    let body = match renewable && local {
+        true => format!("Sign in again from here; the login is saved on {on}."),
+        false => format!(
             "Sign in to {} again on {on} to use it.",
             runtime_label(&account.runtime)
         ),
@@ -851,6 +846,39 @@ pub(super) fn sign_in_status(action: &SignIn, runtime: &str) -> String {
         SignInState::Cancelled => "cancelled",
     };
     format!("{runtime} · {status}")
+}
+
+/// The three steps of a sign-in finished in the browser.
+pub(super) fn sign_in_steps(action: &SignIn, runtime: &str, on: &str) -> [String; 3] {
+    [
+        format!("Open {runtime}'s sign-in page"),
+        match action.next_action {
+            NextAction::EnterOnSite => "Enter the code there".into(),
+            NextAction::PasteIntoApp => "Approve it, then bring the code back here".into(),
+            _ => "Approve it in your browser".into(),
+        },
+        format!("Signed in on {on}"),
+    ]
+}
+
+/// The step a sign-in is at, from 0, or 3 once signed in; `opened` says
+/// whether its page was opened in the browser.
+pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
+    match action.state {
+        SignInState::Waiting if !opened => 0,
+        SignInState::Waiting => 1,
+        SignInState::SignedIn => 3,
+        _ => 2,
+    }
+}
+
+/// Why a new account can't be added to another machine from the dialog:
+/// Core signs in only on the machine it runs on.
+pub(super) fn elsewhere(name: &str) -> String {
+    format!(
+        "Adding an account to {name} from here isn't available yet. A login made here stays on {}.",
+        on_machine("", true)
+    )
 }
 
 /// The question over a login made in an agent's terminal.
