@@ -108,21 +108,28 @@ fn what_is_not_known_stays_unknown() {
     let pool: Pool = serde_json::from_value(json!({"runtime": "opencode", "items": []})).unwrap();
     assert_eq!(pool.capabilities, Capabilities::default());
     // An account is signed in to again only where Core says it can both
-    // sign in and renew.
-    let renewable = |sign_in: bool, renew: Option<bool>| {
+    // sign in (for local or remote) and renew.
+    let renewable = |sign_in: bool, remote: Option<bool>, renew: Option<bool>, local: bool| {
         let mut value = fixture("runtime-accounts");
         let capabilities = &mut value["runtimes"][0]["capabilities"];
         capabilities["sign_in"] = sign_in.into();
+        if let Some(remote) = remote {
+            capabilities["remote_sign_in"] = remote.into();
+        }
         match renew {
             Some(renew) => capabilities["renew"] = renew.into(),
             None => drop(capabilities.as_object_mut().unwrap().remove("renew")),
         }
         let snapshot: Snapshot = serde_json::from_value(value).unwrap();
-        snapshot.renewable("codex")
+        snapshot.renewable("codex", local)
     };
-    assert!(renewable(true, Some(true)));
-    assert!(!renewable(true, Some(false)) && !renewable(true, None));
-    assert!(!renewable(false, Some(true)));
+    assert!(renewable(true, None, Some(true), true));
+    assert!(!renewable(true, None, Some(false), true) && !renewable(true, None, None, true));
+    assert!(!renewable(false, None, Some(true), true));
+    assert!(!renewable(true, None, Some(true), false));
+    assert!(!renewable(true, Some(false), Some(true), false));
+    assert!(renewable(true, Some(true), Some(true), false));
+    assert!(!renewable(true, Some(true), Some(false), false));
     // A pool without its accounts is not read as one with none.
     assert!(serde_json::from_value::<Pool>(json!({"runtime": "opencode"})).is_err());
     let host: Binding = read("agent-host-binding");

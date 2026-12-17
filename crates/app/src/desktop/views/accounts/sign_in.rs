@@ -178,8 +178,8 @@ pub(super) struct Dialog {
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
     pub(super) scoped: bool,
-    /// Signing in to a kept account again, not adding one.
-    renewal: bool,
+    /// Signing in to a kept account again, by account ID, rather than adding one.
+    renewal_account: Option<String>,
     label: Entity<NameField>,
     /// The suggestion the name field was given, replaced while untouched.
     suggested: String,
@@ -272,10 +272,13 @@ impl Dialog {
     }
 
     /// Sign in to `account` again, at once.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn renew(
         connection: Connection,
+        machines: Vec<Spot>,
         place: Place,
         visible: Rc<Cell<bool>>,
+        snapshot: Option<(&Snapshot, bool)>,
         account: &Account,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -295,8 +298,12 @@ impl Dialog {
             events,
             window,
         );
+        dialog.machines = machines;
+        if let Some((snapshot, writable)) = snapshot {
+            dialog.sync(snapshot, writable, true, cx);
+        }
         dialog.name = account.label.clone();
-        dialog.renewal = true;
+        dialog.renewal_account = Some(account.id.clone());
         dialog.start(
             Start::Renew {
                 runtime: account.runtime.clone(),
@@ -334,7 +341,7 @@ impl Dialog {
             choices,
             runtime,
             scoped,
-            renewal: false,
+            renewal_account: None,
             label,
             suggested,
             name: String::new(),
@@ -750,7 +757,7 @@ impl Dialog {
             // A new account goes on to who uses it.
             let users = account
                 .clone()
-                .filter(|_| !self.renewal)
+                .filter(|_| self.renewal_account.is_none())
                 .zip(self.runtime.clone());
             cx.emit(Ended::SignedIn {
                 account,
@@ -779,17 +786,37 @@ impl Dialog {
 
     /// Never adopt another machine's response or extend a challenge by polling.
     fn matches_target(&self, action: &SignIn) -> bool {
+        let account_ok = match self.renewal_account.as_deref() {
+            Some(expected) if action.state == SignInState::SignedIn => {
+                action.account_id.as_deref() == Some(expected)
+            }
+            Some(expected) => {
+                action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
+            }
+            None => (action.state == SignInState::SignedIn) == action.account_id.is_some(),
+        };
+        let parsed = action
+            .expires_at
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        let expiry_ok = if action.state.ended() {
+            self.action().is_none_or(|start| start.id == action.id)
+        } else {
+            parsed.is_some()
+                && self.action().is_none_or(|start| {
+                    start.id == action.id
+                        && start
+                            .expires_at
+                            .as_deref()
+                            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                            == parsed
+                })
+        };
         action.machine.as_deref() == Some(self.machine())
             && Some(&action.runtime) == self.runtime.as_ref()
             && !action.id.trim().is_empty()
-            && (action.state == SignInState::SignedIn) == action.account_id.is_some()
-            && action
-                .expires_at
-                .as_deref()
-                .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
-            && self
-                .action()
-                .is_none_or(|start| start.id == action.id && start.expires_at == action.expires_at)
+            && account_ok
+            && expiry_ok
     }
 
     fn challenge_blocked(&self) -> bool {

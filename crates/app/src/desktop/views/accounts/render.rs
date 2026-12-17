@@ -1339,10 +1339,11 @@ impl Pane {
         };
         let under = under.map(|text| note(self, cx, &text));
         let callout = signed_out.then(|| {
-            // Only a local account can be renewed.
-            let renewable = local && snapshot.renewable(&account.runtime);
-            let (title, body) = words::signed_out(account, &place, local, renewable);
+            let renewable = snapshot.renewable(&account.runtime, local);
+            let can_add = self.signs_in(&self.chosen, &account.runtime);
+            let (title, body) = words::signed_out(account, &place, local, renewable, can_add);
             let renew = account.clone();
+            let runtime = account.runtime.clone();
             ui::callout(
                 ui::Callout::Attention,
                 None,
@@ -1369,12 +1370,29 @@ impl Pane {
                     .when(renewable, |el| {
                         el.child(
                             ui::button("account-callout-sign-in", "Sign in again", Button::Primary)
+                                .debug_selector(|| "account-callout-sign-in".into())
                                 .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
                                 .when(writable, |el| {
                                     el.on_click(cx.listener(move |pane, _, window, cx| {
                                         pane.sign_in_again(&renew, window, cx)
                                     }))
                                 }),
+                        )
+                    })
+                    .when(!renewable && can_add, |el| {
+                        el.child(
+                            ui::button(
+                                "account-callout-add-account",
+                                "+ Add account",
+                                Button::Primary,
+                            )
+                            .debug_selector(|| "account-callout-add-account".into())
+                            .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                            .when(writable, |el| {
+                                el.on_click(cx.listener(move |pane, _, window, cx| {
+                                    pane.add_account(Some(runtime.clone()), window, cx)
+                                }))
+                            }),
                         )
                     }),
             )
@@ -1578,7 +1596,7 @@ impl Pane {
         }
         let id = account.id.clone();
         let writable = self.writable(&self.chosen);
-        let renewable = local && snapshot.renewable(&account.runtime);
+        let renewable = snapshot.renewable(&account.runtime, local);
         let renew = account.clone();
         row.child(
             div()
@@ -1846,8 +1864,6 @@ impl Pane {
             .filter(|_| super::restartable(snapshot, binding))
             .map(|next_account_id| Change::Restart {
                 agent: binding.agent.clone(),
-                kind: binding.binding,
-                effective: binding.effective_account_id.clone(),
                 selection: Selection {
                     registration_id: binding.registration_id.clone(),
                     runtime: binding.runtime.clone(),

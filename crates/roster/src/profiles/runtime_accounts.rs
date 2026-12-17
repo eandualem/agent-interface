@@ -59,11 +59,11 @@ impl Snapshot {
     }
 
     /// Whether an account of `runtime` already kept can be signed in to
-    /// again from the app.
-    pub fn renewable(&self, runtime: &str) -> bool {
-        self.runtimes.iter().any(|pool| {
-            pool.runtime == runtime && pool.capabilities.sign_in && pool.capabilities.renew
-        })
+    /// again from the app on this (`local`) or a remote machine.
+    pub fn renewable(&self, runtime: &str, local: bool) -> bool {
+        self.runtimes
+            .iter()
+            .any(|pool| pool.runtime == runtime && pool.can_renew(local))
     }
 }
 
@@ -91,6 +91,11 @@ impl Pool {
     /// on another machine; remote sign-in follows Core's explicit capability.
     pub fn can_sign_in(&self, local: bool) -> bool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
+    }
+
+    /// Whether an existing account of this CLI can be renewed from the app.
+    pub fn can_renew(&self, local: bool) -> bool {
+        self.can_sign_in(local) && self.capabilities.renew
     }
 }
 

@@ -10,8 +10,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
-            Restarted, Selection, Snapshot, Written,
+            Account, Binding, BindingKind, Capture, Changed, Failure, RestartStatus, Restarted,
+            Selection, Snapshot, Written,
         },
     },
 };
@@ -84,10 +84,6 @@ enum Change {
     Restart {
         agent: String,
         selection: Selection,
-        /// Recheck the reported binding even when there is no known account ID.
-        kind: BindingKind,
-        /// The account it runs on as shown, checked by the app alone.
-        effective: Option<String>,
     },
     /// Keep a login made in an agent's terminal as an account.
     Keep {
@@ -1137,20 +1133,33 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let machine = self.machine();
+        let local = machine == self.local();
+        let writable = self.writable(&machine);
         if self.sign_in.is_some()
-            || machine != self.local()
-            || !self.writable(&machine)
+            || (!local && !self.remote_available(&machine))
+            || !writable
             || !self
                 .snapshot()
-                .is_some_and(|snapshot| snapshot.renewable(&account.runtime))
+                .is_some_and(|snapshot| snapshot.renewable(&account.runtime, local))
         {
             return;
         }
-        let place = self.place(&machine);
+        let snapshot = self.held_of(&machine).snapshot.as_ref();
+        let (place, spots) = (self.place(&machine), self.spots());
         let connection = self.connection.clone();
         let visible = self.visible.clone();
-        let dialog =
-            cx.new(|cx| sign_in::Dialog::renew(connection, place, visible, account, window, cx));
+        let dialog = cx.new(|cx| {
+            sign_in::Dialog::renew(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.map(|snapshot| (snapshot, writable)),
+                account,
+                window,
+                cx,
+            )
+        });
         self.open_sign_in(dialog, window, cx);
     }
 
@@ -1320,11 +1329,6 @@ impl Pane {
         if !self.writable(&machine) {
             return;
         }
-        let shown = self
-            .held_of(&machine)
-            .snapshot
-            .as_ref()
-            .map_or(0, |s| s.revision);
         self.sending = Some((machine.clone(), change.clone()));
         self.notice = None;
         self.failures.clear();
@@ -1365,39 +1369,7 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart {
-                    agent,
-                    kind,
-                    selection,
-                    effective,
-                } => {
-                    // Core checks the selection, not whether the agent still
-                    // waits to move: one another window restarted onto its
-                    // account would be restarted again.
-                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
-                        return Err(Failure::Refused(Box::new(Refusal {
-                            message: words::RESTART_UNCHECKED.into(),
-                            ..Refusal::default()
-                        })));
-                    };
-                    let waits = now.revision >= shown
-                        && now.agents.iter().any(|binding| {
-                            binding.registration_id == selection.registration_id
-                                && binding.agent == agent
-                                && binding.binding == kind
-                                && binding.runtime == selection.runtime
-                                && binding.mode == selection.mode
-                                && binding.effective_account_id == effective
-                                && restartable(&now, binding)
-                                && binding.next_account_id.as_deref()
-                                    == Some(selection.next_account_id.as_str())
-                        });
-                    if !waits {
-                        return Err(Failure::Refused(Box::new(Refusal {
-                            message: words::RESTART_CHANGED.into(),
-                            ..Refusal::default()
-                        })));
-                    }
+                Change::Restart { agent, selection } => {
                     connection.restart_on_account(&agent, &selection).map(|id| {
                         let key = (selection.registration_id, selection.runtime);
                         Sent {
@@ -1643,17 +1615,7 @@ pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
     let Some(next) = binding.next_account_id.as_deref() else {
         return false;
     };
-    // Core can report a running launch with no verified managed ID as
-    // Unknown, with no pending flag. Keep its identity unknown. Require
-    // a confirmed pending move for a known managed launch.
-    let can_move = match binding.binding {
-        BindingKind::Stopped => false,
-        BindingKind::Managed => {
-            binding.pending_until_restart && binding.effective_account_id.is_some()
-        }
-        BindingKind::Host | BindingKind::Unknown => binding.effective_account_id.is_none(),
-    };
-    can_move
+    binding.binding != BindingKind::Stopped
         && binding.effective_account_id.as_deref() != Some(next)
         && snapshot.runtimes.iter().any(|pool| {
             pool.runtime == binding.runtime

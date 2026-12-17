@@ -352,16 +352,22 @@ pub(super) fn signed_out(
     machine: &str,
     local: bool,
     renewable: bool,
+    can_add: bool,
 ) -> (String, String) {
     let on = on_machine(machine, local);
     let title = format!("Its login on {on} has ended");
-    // Core signs in again only on the machine the app runs on.
-    let body = match renewable && local {
-        true => format!("Sign in again from here; the login is saved on {on}."),
-        false => format!(
+    let body = if renewable {
+        format!("Sign in again from here; the login is saved on {on}.")
+    } else if can_add {
+        format!(
+            "Add a replacement {} account on {on}, then switch default or assigned agents to it.",
+            runtime_label(&account.runtime)
+        )
+    } else {
+        format!(
             "Sign in to {} again on {on} to use it.",
             runtime_label(&account.runtime)
-        ),
+        )
     };
     (title, body)
 }
@@ -665,15 +671,6 @@ pub(super) fn restart_untracked(agent: &str) -> String {
 pub(super) fn restart_lost(agent: &str) -> String {
     format!("How {agent}'s restart ended can't be read; check the agent.")
 }
-
-/// Why Restart now did nothing: whether the agent still waits to move
-/// couldn't be read.
-pub(super) const RESTART_UNCHECKED: &str = "That agent couldn't be checked with Agent Interface \
-     Core, so it wasn't restarted. Try again.";
-
-/// Why Restart now did nothing: the agent no longer waits to move as shown.
-pub(super) const RESTART_CHANGED: &str =
-    "That agent changed or already moved; check it and try again.";
 
 /// Why a new name wasn't sent yet: the accounts are being read again.
 pub(super) const RENAME_WAITS: &str = "The accounts are updating. Save the name again in a moment.";

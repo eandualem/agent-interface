@@ -1902,3 +1902,135 @@ fn switching_profiles_parks_remote_claude_and_restores_only_its_account(
     drop((a, b, restored, login));
     app.close();
 }
+
+#[gpui::test]
+fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let snapshot = json!({
+        "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
+        "runtimes": [{
+            "runtime": "claude",
+            "default_account_id": "acc-1",
+            "effective_default_account_id": "acc-1",
+            "items": [{
+                "id": "acc-1",
+                "runtime": "claude",
+                "label": "Remote Claude",
+                "is_default": true,
+                "quota": {"state": "signed_out"}
+            }],
+            "capabilities": {
+                "sign_in": true,
+                "remote_sign_in": true,
+                "renew": true
+            }
+        }]
+    });
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::ok(&snapshot));
+    harness.core.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({"machines": [
+            {"id": MACHINE, "name": "laptop", "state": "online"},
+            {"id": PEER, "name": "Linux", "state": "online"}
+        ]})),
+    );
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.choose_machine(PEER.into(), cx)));
+    harness.wait_until(|_, cx| {
+        accounts.read(cx).machine() == PEER
+            && accounts
+                .read(cx)
+                .snapshot()
+                .is_some_and(|s| s.machine == PEER)
+    });
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-callout-sign-in")
+            .is_some(),
+        "remote signed-out account with renew capability shows Sign in again"
+    );
+
+    let mut waiting = sign_in(
+        "ren-1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/renew"),
+    );
+    waiting["runtime"] = "claude".into();
+    waiting["machine"] = PEER.into();
+    waiting["account_id"] = "acc-1".into();
+    waiting["code_format"] = "code_with_state".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &waiting),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/ren-1"),
+        FakeReply::ok(&waiting),
+    );
+
+    let account = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot()
+            .unwrap()
+            .account("acc-1")
+            .unwrap()
+            .clone()
+    });
+    let since = harness.core.request_cursor();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| pane.sign_in_again(&account, window, cx))
+    });
+    let posted = harness.drive_until_request(since, "POST", &remote_path("/sign-ins"));
+    assert_eq!(
+        posted.json(),
+        json!({"runtime": "claude", "account_id": "acc-1"})
+    );
+    let login = dialog(&harness, &accounts);
+    harness.wait_until(|_, cx| login.read(cx).wants_code());
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert_eq!(d.page(), Some("https://example.org/renew"));
+        assert!(!d.unsure && !d.unreachable);
+        // Another account's renewal payload must never be accepted.
+        let mut wrong_account = waiting.clone();
+        wrong_account["account_id"] = "acc-other".into();
+        assert!(!d.matches_target(&serde_json::from_value(wrong_account).unwrap()));
+    });
+
+    // Terminal SignedIn with omitted expires_at still completes cleanly without Stage::Users.
+    let signed_in = json!({
+        "id": "ren-1",
+        "runtime": "claude",
+        "machine": PEER,
+        "account_id": "acc-1",
+        "state": "signed_in",
+        "next_action": "none",
+        "url": null,
+        "user_code": null,
+        "expires_at": null,
+        "error": null
+    });
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/ren-1/code"),
+        FakeReply::ok(&signed_in),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/ren-1"),
+        FakeReply::ok(&signed_in),
+    );
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}

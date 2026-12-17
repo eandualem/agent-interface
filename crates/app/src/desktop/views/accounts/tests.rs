@@ -697,11 +697,8 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             }}),
         ),
     );
-    let since = harness.core.requests().len();
     let restart_editor = super::Change::Restart {
         agent: "editor".into(),
-        kind: BindingKind::Managed,
-        effective: Some("b".into()),
         selection: agent_interface_roster::profiles::runtime_accounts::Selection {
             registration_id: "r2".into(),
             runtime: "codex".into(),
@@ -710,47 +707,6 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         },
     };
     let key = ("r2".to_owned(), "codex".to_owned());
-    // One another window already restarted onto its account is not
-    // restarted again: its selection still matches, so the app checks.
-    let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
-    let mut started = moved.clone();
-    for binding in started["agents"].as_array_mut().unwrap() {
-        if binding["registration_id"] == "r2" {
-            binding["pending_until_restart"] = false.into();
-        }
-    }
-    harness
-        .core
-        .route("GET", &snapshot_path, FakeReply::ok(&started));
-    harness.update(|_, _, cx| {
-        accounts.update(cx, |pane, cx| {
-            pane.send(pane.machine(), restart_editor.clone(), cx)
-        })
-    });
-    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
-    assert_eq!(
-        harness
-            .read(|_, cx| accounts.read(cx).notice.clone())
-            .as_deref(),
-        Some(super::words::RESTART_CHANGED)
-    );
-    assert!(
-        !harness.core.requests()[since..]
-            .iter()
-            .any(|request| request.path == restart)
-    );
-    harness
-        .core
-        .route("GET", &snapshot_path, FakeReply::ok(&moved));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
-    harness.wait_until(|_, cx| {
-        let pane = accounts.read(cx);
-        pane.writable_here()
-            && pane
-                .binding(&pane.machine(), "r2", "codex")
-                .unwrap()
-                .pending_until_restart
-    });
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| {
         accounts.update(cx, |pane, cx| {
@@ -758,6 +714,14 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         })
     });
     let posted = harness.drive_until_request(since, "POST", restart);
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .take_while(|request| request.path != restart)
+            .any(|request| request.method == "GET"
+                && request.path.starts_with("/api/runtime-accounts")),
+        "Restart now posts directly to Core without an extra snapshot round-trip"
+    );
     assert_eq!(
         posted.json(),
         serde_json::json!({
@@ -2018,5 +1982,71 @@ fn both_modes_can_fix_todays_default_and_reset_after_it_changes(cx: &mut gpui::T
             .iter()
             .any(|r| r.path.contains("sign-in") || r.path.contains("restart"))
     );
+    harness.finish();
+}
+
+#[gpui::test]
+fn signed_out_account_offers_add_account_recovery_when_not_renewable(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let machine = "machine-signed-out-recovery";
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    fixture["machine"] = machine.into();
+    fixture["runtimes"][0]["capabilities"]["sign_in"] = true.into();
+    fixture["runtimes"][0]["capabilities"]["renew"] = false.into();
+    fixture["runtimes"][0]["items"][0]["quota"]["state"] = "signed_out".into();
+    let mut harness = BoundViewHarness::open(
+        "signed-out-recovery",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                &format!("/api/runtime-accounts?machine={machine}"),
+                FakeReply::ok(&fixture),
+            )
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
+    });
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-callout-sign-in")
+            .is_none()
+    );
+    assert!(
+        harness
+            .visual
+            .debug_bounds("account-callout-add-account")
+            .is_some()
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.add_account(Some("codex".into()), window, cx)
+        })
+    });
+    harness.read(|_, cx| {
+        let dialog = accounts
+            .read(cx)
+            .sign_in
+            .as_ref()
+            .expect("add account dialog should open for recovery")
+            .0
+            .read(cx);
+        assert_eq!(dialog.runtime.as_deref(), Some("codex"));
+        assert!(dialog.scoped);
+    });
     harness.finish();
 }
