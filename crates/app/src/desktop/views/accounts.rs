@@ -248,9 +248,10 @@ pub(in crate::desktop) struct Pane {
     restarts: HashMap<(String, String), (String, String, i64)>,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
-    /// Agents to pin, one after another, to an account just added: its
-    /// machine, CLI and account, and the registrations still to pin.
-    pinning: Option<(String, String, String, Vec<String>)>,
+    /// Changes to an account just added, sent one after another once its
+    /// machine's snapshot shows the last: its machine, and those still to
+    /// send, the next last.
+    pinning: Option<(String, Vec<Change>)>,
     /// The name field of the login offered to keep, by the capture's ID.
     /// With the name suggested, replaced while untouched.
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
@@ -902,17 +903,12 @@ impl Pane {
         if !self.writable(&machine) {
             return;
         }
-        let Some((_, runtime, account, agents)) = &mut self.pinning else {
+        let Some((_, changes)) = &mut self.pinning else {
             return;
         };
-        let Some(registration_id) = agents.pop() else {
+        let Some(change) = changes.pop() else {
             self.pinning = None;
             return;
-        };
-        let change = Change::Pin {
-            registration_id,
-            runtime: runtime.clone(),
-            account: Some(account.clone()),
         };
         self.send(machine, change, cx);
     }
@@ -1079,16 +1075,27 @@ impl Pane {
                     pane.read(machine, cx);
                 }
                 sign_in::Ended::Closed => pane.sign_in = None,
-                sign_in::Ended::Pin {
+                sign_in::Ended::Apply {
                     runtime,
                     account,
+                    make_default,
                     agents,
                 } => {
                     pane.sign_in = None;
-                    let mut agents = agents.clone();
+                    let mut changes: Vec<Change> = agents
+                        .iter()
+                        .map(|registration_id| Change::Pin {
+                            registration_id: registration_id.clone(),
+                            runtime: runtime.clone(),
+                            account: Some(account.clone()),
+                        })
+                        .collect();
+                    if *make_default {
+                        changes.push(Change::MakeDefault(account.clone()));
+                    }
                     // Popped from the end: the first chosen goes first.
-                    agents.reverse();
-                    pane.pinning = Some((machine, runtime.clone(), account.clone(), agents));
+                    changes.reverse();
+                    pane.pinning = Some((machine, changes));
                     pane.pin_next(cx);
                 }
             }

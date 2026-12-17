@@ -888,6 +888,14 @@ pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
     }
 }
 
+/// What a new account that became its CLI's default means.
+pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
+    format!(
+        "{name} is signed in on {on} and is the {runtime} default: agents on Automatic start \
+         on it from their next start."
+    )
+}
+
 /// Why a new account can't be added to another machine from the dialog:
 /// Core signs in only on the machine it runs on.
 pub(super) fn elsewhere(name: &str) -> String {

@@ -48,11 +48,12 @@ pub(super) enum Ended {
     },
     /// Closed or cancelled, with nothing kept.
     Closed,
-    /// Closed after a new account's sign-in: pin these agents, by
-    /// registration, to it.
-    Pin {
+    /// Closed after a new account's sign-in: make it the default, or pin
+    /// these agents, by registration, to it.
+    Apply {
         runtime: String,
         account: String,
+        make_default: bool,
         agents: Vec<String>,
     },
 }
@@ -89,16 +90,38 @@ enum Stage {
     Users(Users),
 }
 
-/// Who uses a new account: agents on Automatic, or only those chosen,
-/// which are pinned to it.
+/// Who uses a new account, as a read after the sign-in shows it.
 #[derive(Debug, PartialEq)]
 struct Users {
     runtime: String,
     account: String,
-    /// Only the agents chosen; else Automatic.
-    only: bool,
+    use_: Use,
     /// Registrations ticked.
     chosen: Vec<String>,
+    /// The account as read since it signed in; until then nothing is
+    /// offered but closing.
+    seen: Option<Seen>,
+}
+
+/// What a new account is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Use {
+    /// Nothing changes: the default stays the one it was.
+    Keep,
+    /// It becomes the default: agents on Automatic move from their next
+    /// start.
+    Default,
+    /// Only the agents chosen are pinned to it.
+    Only,
+}
+
+/// A new account as the snapshot read after its sign-in shows it.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    /// It is its CLI's default, as the first account is.
+    default: bool,
+    /// The default's name, when another account is.
+    prior: Option<String>,
 }
 
 /// An agent on the machine that can be pinned to a new account.
@@ -494,12 +517,33 @@ impl Dialog {
                 name: binding.agent.clone(),
             })
             .collect();
-        // An agent no longer there can't be chosen.
+        // An agent no longer there can't be chosen, and the account is
+        // known only once a read has it.
         if let Stage::Users(users) = &mut self.stage {
             let agents = &self.agents;
             users
                 .chosen
                 .retain(|id| agents.iter().any(|agent| agent.registration_id == *id));
+            let pool = snapshot
+                .runtimes
+                .iter()
+                .find(|pool| pool.runtime == runtime);
+            if let Some(pool) = pool.filter(|pool| pool.items.iter().any(|a| a.id == users.account))
+            {
+                let default = pool.default_account_id.as_deref() == Some(users.account.as_str());
+                users.seen = Some(Seen {
+                    default,
+                    prior: pool
+                        .default_account_id
+                        .as_deref()
+                        .filter(|_| !default)
+                        .map(|id| words::label(snapshot, id).to_owned()),
+                });
+                // Being the default already, nothing else can be chosen.
+                if default {
+                    users.use_ = Use::Keep;
+                }
+            }
         }
     }
 
@@ -625,8 +669,9 @@ impl Dialog {
                 self.stage = Stage::Users(Users {
                     runtime,
                     account,
-                    only: false,
+                    use_: Use::Keep,
                     chosen: Vec::new(),
+                    seen: None,
                 });
             }
         } else if state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
@@ -955,10 +1000,15 @@ impl Dialog {
         .detach();
     }
 
-    /// Who uses the new account: Automatic, or only the agents chosen.
-    fn only(&mut self, only: bool, cx: &mut Context<Self>) {
-        if let Stage::Users(users) = &mut self.stage {
-            users.only = only && self.pins;
+    /// Who uses the new account. Offered only once a read shows it and it
+    /// isn't the default already; Only, only where agents can be pinned.
+    pub(super) fn set_use(&mut self, use_: Use, cx: &mut Context<Self>) {
+        let pins = self.pins && !self.agents.is_empty();
+        if let Stage::Users(users) = &mut self.stage
+            && users.seen.as_ref().is_some_and(|seen| !seen.default)
+            && (use_ != Use::Only || pins)
+        {
+            users.use_ = use_;
             cx.notify();
         }
     }
@@ -966,7 +1016,9 @@ impl Dialog {
     /// Tick or untick an agent to pin to the new account.
     fn tick_agent(&mut self, registration_id: String, cx: &mut Context<Self>) {
         if let Stage::Users(users) = &mut self.stage {
-            users.only = true;
+            if users.use_ != Use::Only {
+                return;
+            }
             match users.chosen.iter().position(|id| *id == registration_id) {
                 Some(at) => {
                     users.chosen.remove(at);
@@ -977,17 +1029,25 @@ impl Dialog {
         }
     }
 
-    /// Done with who uses it: the agents chosen are pinned to the account;
-    /// Automatic changes nothing.
-    fn done(&mut self, cx: &mut Context<Self>) {
+    /// Done with who uses it: the account made the default, or the agents
+    /// chosen pinned to it. Keeping the default, or an account not yet
+    /// read back, changes nothing.
+    pub(super) fn done(&mut self, cx: &mut Context<Self>) {
         let Stage::Users(users) = &self.stage else {
             return;
         };
-        if users.only && self.pins && !users.chosen.is_empty() {
-            cx.emit(Ended::Pin {
+        let verified = users.seen.as_ref().is_some_and(|seen| !seen.default);
+        let (make_default, agents) = match users.use_ {
+            Use::Default => (true, Vec::new()),
+            Use::Only if self.pins => (false, users.chosen.clone()),
+            _ => (false, Vec::new()),
+        };
+        if verified && (make_default || !agents.is_empty()) {
+            cx.emit(Ended::Apply {
                 runtime: users.runtime.clone(),
                 account: users.account.clone(),
-                agents: users.chosen.clone(),
+                make_default,
+                agents,
             });
         } else {
             cx.emit(Ended::Closed);
@@ -1472,14 +1532,64 @@ impl Dialog {
                         .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
                 )
         };
-        let automatic = option(
-            "sign-in-users-automatic",
-            !users.only,
-            "Automatic",
-            "Agents on Automatic follow the account in use. Nothing else changes.".into(),
+        let name = self.name.clone();
+        let mut card = card.child(title(self, cx, "Who uses it?"));
+        let Some(seen) = &users.seen else {
+            // Nothing is offered until a read shows the account.
+            return card
+                .child(line(
+                    self,
+                    cx,
+                    format!("{name} is signed in. Reading the accounts on {on}…"),
+                ))
+                .child(
+                    buttons().child(
+                        ui::button("sign-in-done", "Close", Button::Quiet)
+                            .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
+                    ),
+                );
+        };
+        if seen.default {
+            // The first account is the default already: Automatic agents
+            // start on it, and no choice here could keep them off it.
+            return card
+                .child(line(self, cx, words::new_default(&name, &runtime, &on)))
+                .child(
+                    option(
+                        "sign-in-users-only",
+                        false,
+                        "Only agents I choose",
+                        "It is the default, so agents on Automatic use it too.".into(),
+                    )
+                    .opacity(c.pane_dim),
+                )
+                .child(
+                    buttons().child(
+                        ui::button("sign-in-done", "Done", Button::Primary)
+                            .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
+                    ),
+                );
+        }
+        let prior = seen.prior.clone();
+        let keep = option(
+            "sign-in-users-keep",
+            users.use_ == Use::Keep,
+            &prior.as_ref().map_or_else(
+                || "Keep the default".to_owned(),
+                |prior| format!("Keep {prior} as the default"),
+            ),
+            "Agents on Automatic stay on the account they use. Nothing changes.".into(),
         )
         .cursor_pointer()
-        .on_click(cx.listener(|dialog, _, _, cx| dialog.only(false, cx)));
+        .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Keep, cx)));
+        let default = option(
+            "sign-in-users-default",
+            users.use_ == Use::Default,
+            "Make it the default",
+            format!("Agents on Automatic move to {name} from their next start."),
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Default, cx)));
         let why_not = if !self.pins {
             Some(format!(
                 "{runtime}'s agents can't be given their own account here."
@@ -1491,34 +1601,30 @@ impl Dialog {
         };
         let only = option(
             "sign-in-users-only",
-            users.only,
+            users.use_ == Use::Only,
             "Only agents I choose",
             why_not.clone().unwrap_or_else(|| {
-                format!("Each agent you choose always starts on {}.", self.name)
+                format!("Each agent you choose is set to Always {name}. The default stays.")
             }),
         );
         let only = match why_not {
             Some(_) => only.opacity(c.pane_dim),
             None => only
                 .cursor_pointer()
-                .on_click(cx.listener(|dialog, _, _, cx| dialog.only(true, cx))),
+                .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Only, cx))),
         };
-        let mut card = card
-            .child(title(self, cx, "Who uses it?"))
-            .child(line(
-                self,
-                cx,
-                format!("{} is signed in on {on}.", self.name),
-            ))
+        card = card
+            .child(line(self, cx, format!("{name} is signed in on {on}.")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s4))
-                    .child(automatic)
+                    .child(keep)
+                    .child(default)
                     .child(only),
             );
-        if users.only && self.pins {
+        if users.use_ == Use::Only && self.pins {
             let mut agents = div()
                 .flex()
                 .flex_col()
@@ -1554,16 +1660,16 @@ impl Dialog {
                     .child("A change applies from each agent's next start."),
             );
         }
-        let pins = users.only && !users.chosen.is_empty();
+        let label = match users.use_ {
+            Use::Default => "Make default and close",
+            Use::Only if !users.chosen.is_empty() => "Pin and close",
+            _ => "Done",
+        };
         card.children(self.note.clone().map(|text| warning(self, cx, text)))
             .child(
                 buttons().child(
-                    ui::button(
-                        "sign-in-done",
-                        if pins { "Pin and close" } else { "Done" },
-                        Button::Primary,
-                    )
-                    .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
+                    ui::button("sign-in-done", label, Button::Primary)
+                        .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
                 ),
             )
     }

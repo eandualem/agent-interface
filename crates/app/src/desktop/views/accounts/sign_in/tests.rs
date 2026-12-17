@@ -844,3 +844,162 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     );
     harness.finish();
 }
+
+/// The fixture with a new Codex account "c": the default, alone, or beside
+/// the default "a".
+fn with_new_account(default: bool) -> Value {
+    let mut snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = MACHINE.into();
+    let pool = &mut snapshot["runtimes"][0];
+    let mut account = pool["items"][0].clone();
+    account["id"] = "c".into();
+    account["label"] = "Codex".into();
+    account["is_default"] = default.into();
+    if default {
+        pool["items"] = json!([account]);
+        pool["default_account_id"] = "c".into();
+        pool["effective_default_account_id"] = "c".into();
+    } else {
+        pool["items"].as_array_mut().unwrap().push(account);
+    }
+    snapshot
+}
+
+/// Sign in to a new Codex account "c" and wait until Who uses it shows it
+/// as read back from `snapshot`.
+fn signed_in_to_c(
+    harness: &mut BoundViewHarness,
+    accounts: &Entity<super::super::Pane>,
+    snapshot: Value,
+) -> Entity<super::Dialog> {
+    let mut signed_in = sign_in("s9", "signed_in", "none", None);
+    signed_in["account_id"] = "c".into();
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(signed_in));
+    add(harness, accounts, None);
+    let dialog = dialog(harness, accounts);
+    // Until a read has it, nothing is offered: Done closes.
+    harness
+        .core
+        .route("GET", &path(""), FakeReply::ok(snapshot));
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| {
+        matches!(&dialog.read(cx).stage, super::Stage::Users(users) if users.seen.is_some())
+    });
+    dialog
+}
+
+#[gpui::test]
+fn a_new_account_beside_the_default_keeps_it_unless_made_default_or_pinned(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    harness.draw();
+    for id in [
+        "sign-in-users-keep",
+        "sign-in-users-default",
+        "sign-in-users-only",
+    ] {
+        assert!(harness.visual.debug_bounds(id).is_some(), "{id}");
+    }
+    // Keep is chosen to start with; only the agents ticked are pinned.
+    harness.core.route(
+        "PUT",
+        &path("/bindings/r1"),
+        FakeReply::ok(json!({"revision": 104, "config_revision": 42})),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            assert!(matches!(&dialog.stage, super::Stage::Users(users) if users.use_ == super::Use::Keep));
+            dialog.set_use(super::Use::Only, cx);
+            dialog.tick_agent("r1".into(), cx);
+            dialog.done(cx);
+        })
+    });
+    let pinned = harness.drive_until_request(since, "PUT", &path("/bindings/r1"));
+    assert_eq!(pinned.json()["pinned_account_id"], "c");
+    harness.wait_until(|_, cx| accounts.read(cx).pinning.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains("make-default")
+                || request.path.contains("/bindings/r2"))
+    );
+
+    // Made the default instead, it is, and nothing is pinned.
+    harness.core.route(
+        "POST",
+        &path("/c/make-default"),
+        FakeReply::ok(json!({"revision": 104, "config_revision": 42})),
+    );
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_use(super::Use::Default, cx);
+            dialog.done(cx);
+        })
+    });
+    harness.drive_until_request(since, "POST", &path("/c/make-default"));
+    harness.wait_until(|_, cx| accounts.read(cx).pinning.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path.contains("/bindings/"))
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_first_account_is_the_default_and_cant_be_kept_to_chosen_agents(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(true));
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-users-keep").is_none());
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_use(super::Use::Only, cx);
+            dialog.tick_agent("r1".into(), cx);
+            assert!(matches!(&dialog.stage, super::Stage::Users(users)
+                if users.use_ == super::Use::Keep && users.chosen.is_empty()));
+            dialog.done(cx);
+        })
+    });
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method != "GET")
+    );
+    harness.finish();
+}
+
+#[test]
+fn a_sign_in_names_three_steps_and_where_it_stands() {
+    use agent_interface_roster::profiles::runtime_accounts::{NextAction, SignIn};
+    let mut action: SignIn =
+        serde_json::from_value(sign_in("s", "waiting", "enter_on_site", Some("https://x")))
+            .unwrap();
+    assert_eq!(
+        words::sign_in_steps(&action, "Codex", "this Mac")[1],
+        "Enter the code there"
+    );
+    assert_eq!(words::sign_in_step(&action, false), 0);
+    assert_eq!(words::sign_in_step(&action, true), 1);
+    action.next_action = NextAction::None;
+    action.state = SignInState::SigningIn;
+    assert_eq!(words::sign_in_step(&action, true), 2);
+    action.state = SignInState::SignedIn;
+    assert_eq!(words::sign_in_step(&action, true), 3);
+    assert_eq!(
+        words::sign_in_steps(&action, "Codex", "this Mac")[2],
+        "Signed in on this Mac"
+    );
+}
