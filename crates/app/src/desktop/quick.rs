@@ -843,9 +843,11 @@ impl Browser {
             .map(|space| space.id.clone())
         else {
             // None yet: make the profile's workspace, as Open connections
-            // does, with Usage in its pane. Later opens find it.
+            // does, with no tab. Usage opens over it once it is saved and
+            // the profile is reached (see `usage_to_open`). Later opens find it.
             self.draft = None;
-            if self.create_profile_workspace(profile, name, ViewKind::Usage, cx) {
+            self.usage_to_open = self.create_profile_workspace(profile, name, None, cx);
+            if self.usage_to_open.is_some() {
                 window.activate_window();
                 self.reset_focus = true;
             }

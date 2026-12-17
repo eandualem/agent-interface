@@ -623,6 +623,16 @@ impl Render for Browser {
                 self.peer_to_open = Some((workspace, key, opening));
             }
         }
+        if let Some(workspace) = self.usage_to_open.take()
+            && let Some(layout) = &self.layout
+        {
+            let shown = layout.model().selected == workspace;
+            if shown && self.quick_connection().is_some() {
+                self.open_quick(super::quick::Quick::Usage, window, cx);
+            } else if shown || self.saving {
+                self.usage_to_open = Some(workspace);
+            }
+        }
         // A transfer may preserve the view entity and provider, but changes the
         // workspace owning fresh events. Renew the subscription even for retained
         // hidden conversations; the old generation cannot navigate after a move.

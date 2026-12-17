@@ -24,9 +24,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    close_browser, jump_chord, next_tab_chord, next_workspace_chord, open_bound_browser,
-    reload_layout, route_default_core, start_tmux_session, terminal_screen_text, wait_for_request,
-    wait_for_request_prefix, wait_for_save, wait_for_terminal_text, wait_until,
+    bind_workspace, close_browser, jump_chord, next_tab_chord, next_workspace_chord,
+    open_bound_browser, reload_layout, route_default_core, start_tmux_session,
+    terminal_screen_text, wait_for_request, wait_for_request_prefix, wait_for_save,
+    wait_for_terminal_text, wait_until,
 };
 use crate::desktop::peer_inbox::Selection as PeerSelection;
 use crate::desktop::tests::{FakeCore, FakeReply};
@@ -983,19 +984,21 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
 
 /// Settings › Profiles' Open Usage shows Usage over the profile's
 /// workspace. A profile with none gets one, as Open connections makes it,
-/// with Usage in its pane and no agent, and opening again reuses it.
+/// with no tab and no agent; Usage opens over it once the profile is
+/// reached, and opening again reuses it.
 #[gpui::test]
 fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
-    use agent_interface_model::ViewKind;
     let core = FakeCore::start("profile-usage");
     route_default_core(&core);
+    let other_core = FakeCore::start("profile-usage-other");
+    route_default_core(&other_core);
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser.quick_connection().is_some()
     });
     let profile = core.profile_id().to_owned();
-    let other = "another-profile";
+    let other = other_core.profile_id().to_owned();
     let spaces = |browser: &crate::desktop::Browser| {
         browser.layout.as_ref().unwrap().model().workspaces.len()
     };
@@ -1004,39 +1007,39 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
         .expect("read browser");
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage(other, "Other", window, cx)
+            browser.open_profile_usage(&other, "Other", window, cx)
         })
         .expect("open Usage for a profile with no workspace");
     wait_until(&mut vcx, window, |browser, _| {
         !browser.saving && browser.pending_save.is_none()
     });
-    let made = window
+    let (made, index) = window
         .read_with(&vcx, |browser, _| {
             assert_eq!(spaces(browser), before + 1);
             let model = browser.layout.as_ref().unwrap().model();
             let space = model.workspace().expect("a workspace is shown");
-            assert_eq!(space.profile_id.as_deref(), Some(other));
+            assert_eq!(space.profile_id.as_deref(), Some(other.as_str()));
             assert_eq!(space.name, "Other");
-            let [tab] = space.tabs.as_slice() else {
-                panic!("one tab: {:?}", space.tabs.len());
-            };
-            let leaves = tab.tree.leaves();
-            let [leaf] = leaves.as_slice() else {
-                panic!("one pane");
-            };
-            assert_eq!(
-                leaf.view.as_ref().map(|view| view.kind),
-                Some(ViewKind::Usage)
-            );
-            assert!(leaf.attachment.is_none(), "no agent in it");
-            space.id.clone()
+            assert!(space.tabs.is_empty(), "no tab, so no agent");
+            let index = model
+                .workspaces
+                .iter()
+                .position(|s| s.id == space.id)
+                .unwrap();
+            (space.id.clone(), index)
         })
         .expect("read browser");
+    // Usage opens once the profile is reached.
+    bind_workspace(window, &mut vcx, index, &other_core);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick.open() == Some(Quick::Usage)
+    });
     // Again: the same workspace, no other.
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage(other, "Other", window, cx);
+            browser.open_profile_usage(&other, "Other", window, cx);
             assert_eq!(spaces(browser), before + 1);
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
             let model = browser.layout.as_ref().unwrap().model();
             assert_eq!(model.selected, made);
         })

@@ -590,6 +590,9 @@ struct Browser {
         agent_interface_roster::profiles::ConnectionKey,
         peer_inbox::Opening,
     )>,
+    /// The workspace Open Usage made: Usage opens over it once it is shown
+    /// and bound to its profile.
+    usage_to_open: Option<String>,
     reset_focus: bool,
     painted_pane_focus: Option<String>,
     navigation: Option<gpui::FocusHandle>,

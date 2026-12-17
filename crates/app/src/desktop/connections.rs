@@ -299,7 +299,10 @@ impl Browser {
             self.creation_from = Some(Selection::capture(layout.model()));
             self.pending_save = Some((base, proposed));
             self.save(cx);
-        } else if !self.create_profile_workspace(profile, name, ViewKind::Connections, cx) {
+        } else if self
+            .create_profile_workspace(profile, name, Some(ViewKind::Connections), cx)
+            .is_none()
+        {
             return;
         }
         window.activate_window();
@@ -308,32 +311,29 @@ impl Browser {
     }
 
     /// Make a workspace for `profile`, named `name`, showing `kind` in its
-    /// pane, and save it. Starts no agent. Returns whether it was saved.
+    /// pane (with none, it has no tab yet), and save it. Starts no agent.
+    /// Returns its ID once the save has started.
     pub(super) fn create_profile_workspace(
         &mut self,
         profile: &str,
         name: &str,
-        kind: ViewKind,
+        kind: Option<ViewKind>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(layout) = &self.layout else {
-            return false;
-        };
-        let Some((base, mut proposed)) = super::workspace::create_profile(layout, name) else {
-            return false;
-        };
+    ) -> Option<String> {
+        let layout = self.layout.as_ref()?;
+        let (base, mut proposed) = super::workspace::create_profile(layout, name)?;
         let id = proposed.selected.clone();
-        let Some(space) = proposed.workspaces.iter_mut().find(|s| s.id == id) else {
-            return false;
-        };
+        let space = proposed.workspaces.iter_mut().find(|s| s.id == id)?;
         space.profile_id = Some(profile.to_owned());
-        if !show_in_new_pane(&mut proposed, kind) {
-            return false;
+        if let Some(kind) = kind
+            && !show_in_new_pane(&mut proposed, kind)
+        {
+            return None;
         }
         self.creation_from = Some(Selection::capture(layout.model()));
         self.pending_save = Some((base, proposed));
         self.save(cx);
-        true
+        Some(id)
     }
 
     /// Open Connections where [`place`] says; `new_tab` is Option-click.
