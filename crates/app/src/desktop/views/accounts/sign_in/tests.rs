@@ -1466,3 +1466,213 @@ fn uncertain_remote_start_never_replays_or_adopts_another_sign_in(cx: &mut gpui:
     );
     harness.finish();
 }
+
+#[gpui::test]
+fn switching_profiles_parks_remote_claude_and_restores_only_its_account(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::{
+        quick::Quick,
+        scenarios::{TwoProfileBrowser, wait_for_request, wait_until},
+        tests::FakeCore,
+    };
+
+    // Both profiles advertise the same machine ID. Only A has a challenge.
+    let mut snapshot = json!({
+        "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
+        "runtimes": [{"runtime": "claude", "default_account_id": "old",
+            "capabilities": {"sign_in": true, "remote_sign_in": true},
+            "items": [{"runtime":"claude","id":"old","label":"Prior","is_default":true}]}]
+    });
+    let setup = |core: &FakeCore| {
+        core.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines":[{"id":PEER,"name":"Linux","state":"online"}]})),
+        );
+        core.route("GET", &remote_path(""), FakeReply::ok(&snapshot));
+    };
+    let mut app = TwoProfileBrowser::start_without_tmux("usage-a", "usage-b", setup, setup, cx);
+    let window = app.window;
+    let (ws_a, ws_b) = (app.workspace_a.clone(), app.workspace_b.clone());
+    let usage = |app: &mut TwoProfileBrowser| {
+        window
+            .update(&mut app.vcx, |browser, window, cx| {
+                browser.open_quick(Quick::Usage, window, cx);
+                browser
+                    .quick
+                    .shown()
+                    .unwrap()
+                    .read(cx)
+                    .accounts
+                    .clone()
+                    .unwrap()
+            })
+            .unwrap()
+    };
+    app.select_workspace(&ws_a);
+    let a = usage(&mut app);
+    wait_until(&mut app.vcx, window, |_, cx| {
+        a.read(cx).signs_in(PEER, "claude")
+    });
+    let mut action = sign_in(
+        "a1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    action["code_format"] = "code_with_state".into();
+    app.core_a.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    app.core_a
+        .route("GET", &remote_path("/sign-ins/a1"), FakeReply::ok(&action));
+    let login = window
+        .update(&mut app.vcx, |_, window, cx| {
+            a.update(cx, |pane, cx| {
+                pane.choose_machine(PEER.into(), cx);
+                pane.add_account(Some("claude".into()), window, cx);
+                pane.sign_in.as_ref().unwrap().0.clone()
+            })
+        })
+        .unwrap();
+    wait_until(&mut app.vcx, window, |_, cx| login.read(cx).supported());
+    window
+        .update(&mut app.vcx, |_, _, cx| {
+            login.update(cx, |d, cx| d.continue_in_browser(cx))
+        })
+        .unwrap();
+    wait_until(&mut app.vcx, window, |_, cx| login.read(cx).wants_code());
+
+    // Leave a filled but unsubmitted field in A. Enter in B must not reach it.
+    window
+        .update(&mut app.vcx, |_, window, cx| {
+            login.update(cx, |d, cx| {
+                d.type_code(window, cx);
+                d.typing
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .update(cx, |field, cx| field.set_value("example#state", cx));
+            });
+        })
+        .unwrap();
+    app.vcx.refresh().unwrap();
+    app.select_workspace(&ws_b);
+    let b = usage(&mut app);
+    wait_until(&mut app.vcx, window, |_, cx| {
+        b.read(cx).signs_in(PEER, "claude")
+    });
+    window
+        .read_with(&app.vcx, |_, cx| {
+            assert!(!a.read(cx).visible.get());
+            assert!(b.read(cx).sign_in.is_none());
+            assert_eq!(
+                b.read(cx).connection.identity().profile_id,
+                app.core_b.profile_id()
+            );
+        })
+        .unwrap();
+    assert!(app.vcx.debug_bounds("sign-in-target").is_none());
+    app.vcx.simulate_keystrokes("enter");
+    app.vcx.executor().advance_clock(Duration::from_secs(1));
+    app.vcx.run_until_parked();
+    assert!(
+        !app.core_a
+            .requests()
+            .iter()
+            .any(|r| r.path.contains("/code?"))
+    );
+
+    app.select_workspace(&ws_a);
+    let restored = usage(&mut app);
+    wait_until(&mut app.vcx, window, |_, cx| {
+        let pane = restored.read(cx);
+        pane.visible.get()
+            && pane
+                .sign_in
+                .as_ref()
+                .is_some_and(|(d, _)| d.entity_id() == login.entity_id())
+            && login.read(cx).wants_code()
+            && !login.read(cx).reading
+    });
+    let code_path = remote_path("/sign-ins/a1/code");
+    action["state"] = "code_received".into();
+    app.core_a
+        .route("POST", &code_path, FakeReply::json(202, &action));
+    window
+        .update(&mut app.vcx, |_, _, cx| {
+            login.update(cx, |d, cx| {
+                let code = d.typing.as_ref().unwrap().0.read(cx).value().to_owned();
+                d.send_code(code, cx);
+            });
+        })
+        .unwrap();
+    wait_until(&mut app.vcx, window, |_, cx| {
+        login
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::CodeReceived)
+    });
+    action["state"] = "signed_in".into();
+    action["account_id"] = "new".into();
+    snapshot["revision"] = 2.into();
+    snapshot["config_revision"] = 2.into();
+    snapshot["runtimes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"runtime":"claude","id":"new","label":"Returned account"}));
+    app.core_a
+        .route("GET", &remote_path(""), FakeReply::ok(snapshot));
+    app.core_a
+        .route("GET", &remote_path("/sign-ins/a1"), FakeReply::ok(action));
+    let since = app.core_a.request_cursor();
+    app.vcx.executor().advance_clock(Duration::from_secs(1));
+    wait_for_request(&app.core_a, &mut app.vcx, since, "GET", &remote_path(""));
+    wait_until(&mut app.vcx, window, |_, cx| {
+        matches!(&login.read(cx).stage, super::Stage::Users(users)
+            if users.account == "new" && users.seen.is_some())
+    });
+    assert!(app.vcx.debug_bounds("sign-in-users-default").is_some());
+    let default_path = remote_path("/new/make-default");
+    app.core_a.route(
+        "POST",
+        &default_path,
+        FakeReply::ok(json!({"revision":2,"config_revision":2})),
+    );
+    window
+        .update(&mut app.vcx, |_, _, cx| {
+            login.update(cx, |d, cx| {
+                assert_eq!(d.machine(), PEER);
+                d.set_use(super::Use::Default, cx);
+                d.done(cx);
+            });
+        })
+        .unwrap();
+    wait_for_request(&app.core_a, &mut app.vcx, since, "POST", &default_path);
+    wait_until(&mut app.vcx, window, |_, cx| {
+        let pane = restored.read(cx);
+        pane.sign_in.is_none() && pane.pinning.is_none() && pane.selected_id() == Some("new")
+    });
+    assert!(app.vcx.debug_bounds("account-row-new").is_some());
+    assert!(
+        !app.core_b
+            .requests()
+            .iter()
+            .any(|r| r.path.contains("/sign-ins") || r.path.contains("make-default"))
+    );
+    let calls = app.core_a.requests();
+    assert_eq!(calls.iter().filter(|r| r.path == code_path).count(), 1);
+    assert!(
+        calls
+            .iter()
+            .filter(|r| r.path.contains("/sign-ins") || r.path.contains("make-default"))
+            .all(|r| r.path.ends_with("?machine=linux"))
+    );
+    drop((a, b, restored, login));
+    app.close();
+}

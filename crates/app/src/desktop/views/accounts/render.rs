@@ -988,9 +988,13 @@ impl Pane {
                 },
             )
         });
-        div()
-            .id(SharedString::from(format!("account-{}", account.id)))
-            .flex_shrink_0()
+        let row = div().id(SharedString::from(format!("account-{}", account.id)));
+        #[cfg(test)]
+        let row = {
+            let selector = format!("account-row-{}", account.id);
+            row.debug_selector(move || selector)
+        };
+        row.flex_shrink_0()
             .h(px(t.size.accounts_row))
             .flex()
             .flex_col()
