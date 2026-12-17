@@ -70,7 +70,10 @@ impl Pane {
         let shown = self.shown();
         // The machine is named: with several, the one shown may not be this.
         let error = if shown.unreadable {
-            Some(words::unreadable(&self.machine_name(&self.chosen)))
+            Some(format!(
+                "{}.",
+                words::unreadable(&self.machine_name(&self.chosen))
+            ))
         } else {
             shown.error.clone()
         };
@@ -671,11 +674,8 @@ impl Pane {
                 c.text_2,
             ))
             .child(
-                ui::text(
-                    div().min_w_0().truncate().text_color(c.text),
-                    &t.text.card_title,
-                )
-                .child(self.machine_name(&self.chosen)),
+                ui::text(div().flex_shrink_0().text_color(c.text), &t.text.card_title)
+                    .child(self.machine_name(&self.chosen)),
             )
             .children(tag.map(|tag| ui::machine_tag(&tag, false)))
             .child(div().flex_1())

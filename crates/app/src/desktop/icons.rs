@@ -70,6 +70,7 @@ icons!(
     "brain",
     "cpu",
     "server",
+    "laptop",
     "eye",
     "database",
     "cloud",

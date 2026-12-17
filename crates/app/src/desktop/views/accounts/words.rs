@@ -821,7 +821,7 @@ where
 }
 
 /// Why a machine's accounts aren't shown: it answers, but can't report
-/// them now.
+/// them now. A title; a sentence adds its full stop.
 pub(super) fn unreadable(name: &str) -> String {
-    format!("{name}'s accounts can't be read now.")
+    format!("{name}'s accounts can't be read now")
 }
