@@ -1000,7 +1000,10 @@ fn agents_chosen_for_a_new_account_are_pinned_against_the_last_write(
             dialog.done(cx);
         })
     });
-    harness.drive_until_request(since, "PUT", &path("/bindings/r1"));
+    // The first goes against the revision drawn, the second against the
+    // first's write.
+    let first = harness.drive_until_request(since, "PUT", &path("/bindings/r1"));
+    assert_eq!(first.json()["expected_revision"], 42);
     let second = harness.drive_until_request(since, "PUT", &path("/bindings/r2"));
     assert_eq!(second.json()["expected_revision"], 43);
     harness.wait_until(|_, cx| accounts.read(cx).pinning.is_none());
