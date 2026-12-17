@@ -3118,7 +3118,16 @@ and carries a fresh request ID so a retry is not applied twice.
 
 `desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
 for the bound profile. The connection carries its entry’s display name for
-the header. Switching profiles goes through Settings → Profiles → Open Usage.
+the header. Settings → Profiles opens Accounts through Open Usage or
+Agents through Assign accounts. Both preserve the requested tab while
+waiting for a workspace to save or connect. Each machine and runtime has
+one configured default. Temporary low-quota coverage changes the effective
+account without transferring the default badge. The binding write names
+a registration and runtime. A null account follows the default, while an
+explicit ID stays fixed even if it currently matches the default. Both
+execution modes share the same list. Assignment follows `capabilities.pin`
+independently of launch support. A running account comes from the verified
+binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
 `GET /api/profile/machines` leave the last list and selection in place with
 a retry action. Accounts follows the selected machine and Agents follows
@@ -3494,33 +3503,10 @@ service did not end is reported in the status bar. These shells are left out of
 session choosers. The app
 sends no environment and never starts a bound tmux server, so the app's launch
 context cannot reach the shell. A profile itself
-has no sign-in; a workspace selects it. A profile's management screen
-has a Sign-in section (`profile_management/accounts.rs`) with a row for Claude Code,
-Codex and Antigravity, and one for the Claude Code login the profile's sandboxed agents
-use, which lives in a store of its own. Every request goes through the profile's bound connection, and
-the app runs no CLI or tmux command for any of it. A row shows whether a login is
-stored (`GET /api/profile/accounts/status?runtime=`), which the service reads from
-metadata without running anything, or the service's message when it can't tell, as for
-Antigravity, whose login every profile on the machine shares. Sign in asks the service
-to start the CLI's own sign-in (`POST /api/profile/accounts/sign-in`) and opens the
-`sign-in-<runtime>` session it returns on the verified socket in a pane, whether it started now or was already
-running, so the person completes the CLI's own sign-in there; when that pane closes, the row reads its stored login again.
-The sandboxed row asks with `sandboxed=true` (status) or `"sandboxed": true` (sign-in),
-gets `sign-in-sandboxed-claude`, and requires the service to echo the store, since both
-Claude Code rows share the profile and runtime. When its status carries
-`replace_available`, the row offers Switch account…, which asks the person to confirm
-before it sends `"replace": true`; the service keeps the current login unless the new
-sign-in succeeds, and the pane says which happened. A refused sign-in's
-`detail.reason` (`replace_not_allowed`, `login_exists`, `login_missing`,
-`sign_in_running`) is worded by the app, and `login_exists` or `login_missing` makes
-the row read its store again, since another client changed it. Check, for Claude
-Code and Codex, asks the CLI itself (`POST /api/profile/accounts/check`, with no request
-ID), which may make the system ask for keychain access, so its button says so. The
-service ends a check after 30 seconds and the app waits up to 35; while one runs, the
-service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
-already running." A result and its time stay only while the section is open; nothing is
-stored. Any other refusal shows the service's message; a lost connection or an unreadable answer
-shows a fixed sentence. GitHub needs no sign-in there. Its row
+is selected by its workspace. The CLI accounts section routes to Usage
+over that profile’s workspace. It does not read, replace or delete the
+separate sandbox login store. Open shell remains a separate command.
+The GitHub row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Interface Core's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether

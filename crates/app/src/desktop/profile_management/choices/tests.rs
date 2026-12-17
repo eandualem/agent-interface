@@ -318,7 +318,7 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     );
     assert_eq!(
         guide_card(by_id("codex"), false, None),
-        ("Sign in when it starts", false, false, None)
+        ("Installed", false, false, None)
     );
 
     // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.

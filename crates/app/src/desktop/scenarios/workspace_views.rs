@@ -1007,7 +1007,13 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
         .expect("read browser");
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage(&other, "Other", window, cx)
+            browser.open_profile_usage(
+                &other,
+                "Other",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            )
         })
         .expect("open Usage for a profile with no workspace");
     wait_until(&mut vcx, window, |browser, _| {
@@ -1029,15 +1035,29 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
             (space.id.clone(), index)
         })
         .expect("read browser");
-    // Usage opens once the profile is reached.
+    // Assign accounts survives creation of the target workspace.
     bind_workspace(window, &mut vcx, index, &other_core);
-    wait_until(&mut vcx, window, |browser, _| {
+    wait_until(&mut vcx, window, |browser, cx| {
         browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab()
+                == crate::desktop::views::UsageTab::Agents
     });
-    // Again: the same workspace, no other.
+    // Open Usage reuses that workspace and supersedes any deferred tab.
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage(&other, "Other", window, cx);
+            browser.usage_to_open = Some((made.clone(), crate::desktop::views::UsageTab::Agents));
+            browser.open_profile_usage(
+                &other,
+                "Other",
+                crate::desktop::views::UsageTab::Accounts,
+                window,
+                cx,
+            );
+            assert!(browser.usage_to_open.is_none());
+            assert_eq!(
+                browser.quick.shown().unwrap().read(cx).selected_usage_tab(),
+                crate::desktop::views::UsageTab::Accounts
+            );
             assert_eq!(spaces(browser), before + 1);
             assert_eq!(browser.quick.open(), Some(Quick::Usage));
             let model = browser.layout.as_ref().unwrap().model();
@@ -1047,8 +1067,18 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
     // A profile with a workspace shows Usage over it, never another's.
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage(&profile, "Work", window, cx);
+            browser.open_profile_usage(
+                &profile,
+                "Work",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            );
             assert_eq!(browser.quick.open(), Some(Quick::Usage));
+            assert_eq!(
+                browser.quick.shown().unwrap().read(cx).selected_usage_tab(),
+                crate::desktop::views::UsageTab::Agents
+            );
             assert_eq!(spaces(browser), before + 1);
             let model = browser.layout.as_ref().unwrap().model();
             assert_eq!(
@@ -1076,12 +1106,21 @@ fn open_usage_during_a_save_opens_once_it_ends(cx: &mut TestAppContext) {
         .update(&mut vcx, |browser, window, cx| {
             browser.save(cx);
             assert!(browser.saving);
-            browser.open_profile_usage(&profile, "Work", window, cx);
+            browser.open_profile_usage(
+                &profile,
+                "Work",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            );
             assert_ne!(browser.quick.open(), Some(Quick::Usage));
         })
         .expect("open Usage during a save");
-    wait_until(&mut vcx, window, |browser, _| {
-        !browser.saving && browser.quick.open() == Some(Quick::Usage)
+    wait_until(&mut vcx, window, |browser, cx| {
+        !browser.saving
+            && browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab()
+                == crate::desktop::views::UsageTab::Agents
     });
     close_browser(window, &mut vcx);
 }

@@ -197,13 +197,6 @@ impl BoundViewHarness {
                     super::ViewEvent::Decide(decision) => {
                         super::ViewEvent::Decide(decision.clone())
                     }
-                    super::ViewEvent::Shell {
-                        profile_id,
-                        session,
-                    } => super::ViewEvent::Shell {
-                        profile_id: profile_id.clone(),
-                        session: session.clone(),
-                    },
                 });
             })
             .detach();

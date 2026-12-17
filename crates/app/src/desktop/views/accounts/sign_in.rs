@@ -109,7 +109,7 @@ struct Users {
 pub(super) enum Use {
     /// Nothing changes: the default stays the one it was.
     Keep,
-    /// It becomes the default: agents on Automatic move from their next
+    /// It becomes the default: agents following the default move from their next
     /// start.
     Default,
     /// Only the agents chosen are pinned to it.
@@ -1462,7 +1462,7 @@ impl Dialog {
         let mut card = card.child(title(self, cx, heading)).child(line(
             self,
             cx,
-            "Sign in once. It stays signed in beside your other accounts.",
+            "Your first account becomes the default for this CLI on this machine. To use an existing account, choose it in Agents.",
         ));
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));
@@ -1499,7 +1499,7 @@ impl Dialog {
                 let chosen = self.runtime.as_ref() == Some(&choice.runtime);
                 let runtime = choice.runtime.clone();
                 let count = match choice.labels.len() {
-                    0 => "No account yet".to_owned(),
+                    0 => "No managed accounts".to_owned(),
                     1 => "1 account".to_owned(),
                     n => format!("{n} accounts"),
                 };
@@ -1637,7 +1637,7 @@ impl Dialog {
         list
     }
 
-    /// Who uses a new account: Automatic, or only the agents chosen.
+    /// Who uses a new account: the default or specific agents.
     fn users_stage(
         &self,
         card: gpui::Stateful<gpui::Div>,
@@ -1700,19 +1700,10 @@ impl Dialog {
                 );
         };
         if seen.default {
-            // The first account is the default already: Automatic agents
+            // The first account is the default already: agents following the default
             // start on it, and no choice here could keep them off it.
             return card
                 .child(line(self, cx, words::new_default(&name, &runtime, &on)))
-                .child(
-                    option(
-                        "sign-in-users-only",
-                        false,
-                        "Only agents I choose",
-                        "It is the default, so agents on Automatic use it too.".into(),
-                    )
-                    .opacity(c.pane_dim),
-                )
                 .child(
                     buttons().child(
                         ui::button("sign-in-done", "Done", Button::Primary)
@@ -1728,15 +1719,15 @@ impl Dialog {
                 || "Keep the default".to_owned(),
                 |prior| format!("Keep {prior} as the default"),
             ),
-            "Agents on Automatic stay on the account they use. Nothing changes.".into(),
+            "Keep all existing assignments. You can assign this account in Agents.".into(),
         )
         .cursor_pointer()
         .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Keep, cx)));
         let default = option(
             "sign-in-users-default",
             users.use_ == Use::Default,
-            "Make it the default",
-            format!("Agents on Automatic move to {name} from their next start."),
+            "Make default",
+            format!("Agents following the default use {name} at their next start."),
         )
         .cursor_pointer()
         .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Default, cx)));
@@ -1752,7 +1743,7 @@ impl Dialog {
         let only = option(
             "sign-in-users-only",
             users.use_ == Use::Only,
-            "Only agents I choose",
+            "Assign to specific agents",
             why_not.clone().unwrap_or_else(|| {
                 format!("Each agent you choose is set to Always {name}. The default stays.")
             }),

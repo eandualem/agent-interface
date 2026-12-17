@@ -257,9 +257,9 @@ impl Profiles {
         let usage = cx.subscribe(
             &pane,
             move |_, _, open: &super::profile_management::ShowUsage, cx| {
-                let (profile, name) = (open.0.clone(), open.1.clone());
+                let (profile, name, tab) = (open.0.clone(), open.1.clone(), open.2);
                 in_browser(location.clone(), cx, move |b, window, cx| {
-                    b.open_profile_usage(&profile, &name, window, cx)
+                    b.open_profile_usage(&profile, &name, tab, window, cx)
                 });
             },
         );

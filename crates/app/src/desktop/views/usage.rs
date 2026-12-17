@@ -23,8 +23,12 @@ pub(super) fn toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div 
             .on_click(cx.listener(move |pane, _, _, cx| pane.show_usage_tab(tab, cx))),
         );
     }
-    // The line gives way first, so the tabs stay whole in a narrow panel.
+    // Give up the description first, then wrap the tabs as a unit.
     ui::quick_header("Usage")
+        .flex_wrap()
+        .h_auto()
+        .min_h(px(tokens().size.quick_header))
+        .py(px(tokens().space.s4))
         .child(
             div()
                 .flex_1()

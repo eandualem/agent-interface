@@ -21,7 +21,6 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 pub(in crate::desktop) mod low;
 mod render;
-mod sandboxed;
 mod sign_in;
 #[cfg(test)]
 mod tests;
@@ -56,8 +55,8 @@ impl Tab {
     /// What the header says the tab shows.
     pub(super) fn line(self) -> &'static str {
         match self {
-            Self::Accounts => "what is left on each account, and who is using it",
-            Self::Agents => "which account each agent runs on",
+            Self::Accounts => "defaults and usage by machine",
+            Self::Agents => "choose an account for each agent",
         }
     }
 }
@@ -85,6 +84,8 @@ enum Change {
     Restart {
         agent: String,
         selection: Selection,
+        /// Recheck the reported binding even when there is no known account ID.
+        kind: BindingKind,
         /// The account it runs on as shown, checked by the app alone.
         effective: Option<String>,
     },
@@ -275,32 +276,23 @@ pub(in crate::desktop) struct Pane {
     /// The name field of the login offered to keep, by the capture's ID.
     /// With the name suggested, replaced while untouched.
     capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
-    /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
+    /// Whether the active tab needs a stacked layout at the last measured width.
     narrow: bool,
+    #[cfg(test)]
+    geometry: Option<tests::Geometry>,
     /// Narrow, whether the shown account takes the place of the list.
     opened: bool,
-    /// The Claude Code login of the profile's sandboxed agents, listed with
-    /// This Mac's accounts; made when the pane is first shown.
-    sandboxed: Option<(gpui::Entity<sandboxed::Login>, gpui::Subscription)>,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
 
 /// Asks the Usage view to show another tab, such as Agents from an
-/// account's "Choose its agents".
+/// account's "Assign accounts".
 pub(in crate::desktop) struct ShowTab(pub Tab);
 
 impl EventEmitter<ShowTab> for Pane {}
 
 impl EventEmitter<super::KeysBack> for Pane {}
-
-/// Asks for the sandboxed agents' Claude Code sign-in session in a pane.
-pub(in crate::desktop) struct OpenShell {
-    pub profile_id: String,
-    pub session: String,
-}
-
-impl EventEmitter<OpenShell> for Pane {}
 
 /// The `account.changed` stream, followed on an I/O worker while the pane
 /// lives.
@@ -353,8 +345,9 @@ impl Pane {
             showing: None,
             let_go: Default::default(),
             narrow: false,
+            #[cfg(test)]
+            geometry: None,
             opened: false,
-            sandboxed: None,
             _poll: None,
             _stream: None,
         };
@@ -544,17 +537,6 @@ impl Pane {
         if self._stream.is_none() {
             self._stream = Some(Stream::start(self.connection.clone(), cx));
         }
-        if self.sandboxed.is_none() {
-            let connection = self.connection.clone();
-            let login = cx.new(|cx| sandboxed::Login::new(connection, cx));
-            let opened = cx.subscribe(&login, |_, _, shell: &sandboxed::Shell, cx| {
-                cx.emit(OpenShell {
-                    profile_id: shell.profile_id.clone(),
-                    session: shell.session.clone(),
-                })
-            });
-            self.sandboxed = Some((login, opened));
-        }
         if let Some((dialog, _)) = &self.sign_in {
             dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
@@ -685,22 +667,6 @@ impl Pane {
             return true;
         }
         false
-    }
-
-    /// A sign-in pane of `profile_id` closed, by its session's name after
-    /// `sign-in-`: the sandboxed agents' one reads that login again.
-    pub(in crate::desktop) fn sign_in_ended(
-        &mut self,
-        profile_id: &str,
-        session: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.connection.identity().profile_id != profile_id || session != sandboxed::SESSION {
-            return;
-        }
-        if let Some((login, _)) = &self.sandboxed {
-            login.update(cx, |login, cx| login.sign_in_ended(cx));
-        }
     }
 
     /// Refresh: read the shown machine again. Core reads providers on its
@@ -1399,6 +1365,7 @@ impl Pane {
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart {
                     agent,
+                    kind,
                     selection,
                     effective,
                 } => {
@@ -1414,10 +1381,12 @@ impl Pane {
                     let waits = now.revision >= shown
                         && now.agents.iter().any(|binding| {
                             binding.registration_id == selection.registration_id
+                                && binding.agent == agent
+                                && binding.binding == kind
                                 && binding.runtime == selection.runtime
                                 && binding.mode == selection.mode
                                 && binding.effective_account_id == effective
-                                && binding.pending_until_restart
+                                && restartable(&now, binding)
                                 && binding.next_account_id.as_deref()
                                     == Some(selection.next_account_id.as_str())
                         });
@@ -1577,17 +1546,22 @@ impl Pane {
     /// Whether the agent's account can be chosen now: it is shown, its CLI
     /// can pin, and a change can be sent.
     fn pinnable(&self, machine: &str, registration_id: &str, runtime: &str) -> bool {
+        let Some(binding) = self.binding(machine, registration_id, runtime) else {
+            return false;
+        };
         self.writable(machine)
-            && self.binding(machine, registration_id, runtime).is_some()
             && self
                 .held_of(machine)
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| {
-                    snapshot
-                        .runtimes
-                        .iter()
-                        .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
+                    snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime == runtime
+                            && pool.capabilities.pin
+                            && (binding.pinned_account_id.is_some()
+                                || !pool.items.is_empty()
+                                || self.signs_in(machine, runtime))
+                    })
                 })
     }
 }
@@ -1664,13 +1638,27 @@ pub(in crate::desktop) fn pane_account(
 /// is one of its CLI's, and the CLI runs agents on Core's accounts in the
 /// agent's mode.
 pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
-    let next = binding.next_account_id.as_deref();
-    snapshot.runtimes.iter().any(|pool| {
-        pool.runtime == binding.runtime
-            && pool.capabilities.managed
-            && pool.capabilities.managed_modes.contains(&binding.mode)
-            && next.is_some_and(|next| pool.items.iter().any(|account| account.id == next))
-    })
+    let Some(next) = binding.next_account_id.as_deref() else {
+        return false;
+    };
+    // Core can report a running launch with no verified managed ID as
+    // Unknown, with no pending flag. Keep its identity unknown. Require
+    // a confirmed pending move for a known managed launch.
+    let can_move = match binding.binding {
+        BindingKind::Stopped => false,
+        BindingKind::Managed => {
+            binding.pending_until_restart && binding.effective_account_id.is_some()
+        }
+        BindingKind::Host | BindingKind::Unknown => binding.effective_account_id.is_none(),
+    };
+    can_move
+        && binding.effective_account_id.as_deref() != Some(next)
+        && snapshot.runtimes.iter().any(|pool| {
+            pool.runtime == binding.runtime
+                && pool.capabilities.managed
+                && pool.capabilities.managed_modes.contains(&binding.mode)
+                && pool.items.iter().any(|account| account.id == next)
+        })
 }
 
 /// Follow `account.changed` on an I/O worker of its own until the returned

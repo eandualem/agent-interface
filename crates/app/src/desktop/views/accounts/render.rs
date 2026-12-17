@@ -16,6 +16,11 @@ use gpui::{
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        if self.geometry.is_some() {
+            // A new map per render. An older frame cannot populate this one.
+            self.geometry = Some(Default::default());
+        }
         self.name_capture(window, cx);
         for held in self.held.values_mut() {
             held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
@@ -28,9 +33,29 @@ impl Render for Pane {
         // notified while the window draws gets no next frame of its own.
         let tracker = gpui::canvas(
             move |bounds, window, cx| {
-                let narrow = f32::from(bounds.size.width) < tokens().size.accounts_narrow;
+                let t = tokens();
+                let width = f32::from(bounds.size.width);
                 let changed = entity
                     .update(cx, |pane, _| {
+                        let min_width = match pane.tab {
+                            Tab::Accounts => {
+                                t.size.accounts_narrow
+                                    + if pane.several() {
+                                        t.size.accounts_machines
+                                    } else {
+                                        0.0
+                                    }
+                            }
+                            Tab::Agents => {
+                                t.size.accounts_starts * 2.0
+                                    + t.size.accounts_cell
+                                    + t.size.accounts_left
+                                    + t.size.accounts_used
+                                    + 4.0 * t.space.s16
+                                    + 2.0 * t.space.s20
+                            }
+                        };
+                        let narrow = width < min_width;
                         std::mem::replace(&mut pane.narrow, narrow) != narrow
                     })
                     .unwrap_or(false);
@@ -100,6 +125,7 @@ impl Pane {
         div()
             .relative()
             .size_full()
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
@@ -394,6 +420,8 @@ impl Pane {
         if self.narrow {
             return div()
                 .flex_1()
+                .min_w_0()
+                .w_full()
                 .min_h_0()
                 .flex()
                 .flex_col()
@@ -608,29 +636,6 @@ impl Pane {
         )
     }
 
-    /// The sandboxed agents' login, kept on this machine only, under its
-    /// heading.
-    fn sandboxed_login(&self) -> Option<Div> {
-        let t = tokens();
-        let (login, _) = self
-            .sandboxed
-            .as_ref()
-            .filter(|_| self.chosen == self.local())?;
-        Some(
-            div()
-                .debug_selector(|| "accounts-sandboxed".into())
-                .flex()
-                .flex_col()
-                .child(
-                    heading("SANDBOXED AGENTS")
-                        .h(px(t.size.row))
-                        .pt(px(t.space.s6))
-                        .pl(px(t.space.s10)),
-                )
-                .child(login.clone()),
-        )
-    }
-
     /// The machine shown: its accounts and the one opened, or why they
     /// can't be shown.
     fn machine_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -640,7 +645,7 @@ impl Pane {
         }
         let shown = self.shown();
         let Some(snapshot) = self.snapshot() else {
-            let why = if shown.unreadable {
+            return if shown.unreadable {
                 let name = self.machine_name(&self.chosen);
                 // Core's own words, which name what failed, under the title.
                 trouble(
@@ -652,18 +657,6 @@ impl Pane {
                 )
             } else {
                 waiting(self, cx, shown.error.as_deref())
-            };
-            // The sandboxed agents' login doesn't need these accounts.
-            return match self.sandboxed_login() {
-                Some(login) => div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(why)
-                    .child(login.flex_shrink_0().pb(px(t.space.s10)))
-                    .into_any_element(),
-                None => why,
             };
         };
         if self.account_opened()
@@ -695,8 +688,11 @@ impl Pane {
                 .into_any_element();
         }
         // Narrow, the list takes the width; the account opens in its place.
-        let mut list = div()
-            .id("accounts-list")
+        let list = div().id("accounts-list");
+        #[cfg(test)]
+        let list = self.measure(list, format!("{}-list", snapshot.machine));
+        let mut list = list
+            .min_w_0()
             .p(px(t.space.s8))
             .border_color(ui::rule())
             .when(!self.narrow, |el| {
@@ -705,7 +701,9 @@ impl Pane {
                     .h_full()
                     .border_r(px(t.size.hairline))
             })
-            .when(self.narrow, |el| el.flex_1().min_h_0().w_full())
+            .when(self.narrow, |el| {
+                el.flex_1().min_h_0().w_full().max_w_full()
+            })
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
@@ -727,7 +725,7 @@ impl Pane {
             let plus = (can && !pool.items.is_empty()).then(|| {
                 add(format!("account-add-{}", pool.runtime))
                     .pr(px(t.space.s10))
-                    .child(format!("+ Add {} {label} account", words::article(label)))
+                    .child("+ Add account")
             });
             list = list.child(
                 heading(label.to_uppercase())
@@ -743,7 +741,7 @@ impl Pane {
                     el.child(
                         add(format!("account-sign-in-{}", pool.runtime))
                             .pl(px(t.size.icon + t.space.s8))
-                            .child("Sign in"),
+                            .child("Add account"),
                     )
                 }));
             }
@@ -760,8 +758,19 @@ impl Pane {
                 }));
             }
         }
-        list = list.children(self.sandboxed_login());
-        let detail = (!self.narrow).then(|| match self.selected_account() {
+        // A single list belongs directly in the vertical stack. A horizontal
+        // flex parent would let long, unwrapped captions set its minimum width.
+        let stack = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(self.capture_card(cx));
+        if self.narrow {
+            return stack.w_full().child(list).into_any_element();
+        }
+        let detail = match self.selected_account() {
             Some(account) => self.detail(account, snapshot, cx).into_any_element(),
             None => div()
                 .flex_1()
@@ -771,23 +780,15 @@ impl Pane {
                     "Accounts signed in on this machine show here.",
                 ))
                 .into_any_element(),
-        });
+        };
         let columns = div()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .flex()
             .child(list)
-            .children(detail);
-        div()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .children(self.capture_card(cx))
-            .child(columns)
-            .into_any_element()
+            .child(detail);
+        stack.child(columns).into_any_element()
     }
 
     /// Over the list, with several machines: the machine shown, its tag and
@@ -988,14 +989,38 @@ impl Pane {
                 },
             )
         });
-        let row = div().id(SharedString::from(format!("account-{}", account.id)));
+        let is_default = pool.default_account_id.as_deref() == Some(account.id.as_str());
+        let label = if is_default {
+            format!("{}, Default", account.label)
+        } else {
+            account.label.clone()
+        };
+        let row = div()
+            .id(SharedString::from(format!("account-{}", account.id)))
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(label.clone())
+            .tooltip(move |_, cx| {
+                cx.new(|_| ui::Tip::new(label.clone()).max_width(260.))
+                    .into()
+            });
+        let name = div().id(SharedString::from(format!("account-name-{}", account.id)));
+        let status = div().id(SharedString::from(format!("account-status-{}", account.id)));
         #[cfg(test)]
-        let row = {
+        let (row, name, status) = {
             let selector = format!("account-row-{}", account.id);
-            row.debug_selector(move || selector)
+            let key = format!("{}-{}-{}", snapshot.machine, pool.runtime, account.id);
+            (
+                self.measure(row.debug_selector(move || selector), format!("{key}-row")),
+                self.measure(name, format!("{key}-name")),
+                self.measure(status, format!("{key}-status")),
+            )
         };
         row.flex_shrink_0()
-            .h(px(t.size.accounts_row))
+            .min_w_0()
+            .w_full()
+            .max_w_full()
+            .min_h(px(t.size.accounts_row))
+            .py(px(t.space.s6))
             .flex()
             .flex_col()
             .justify_center()
@@ -1011,20 +1036,28 @@ impl Pane {
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
+                    .min_w_0()
+                    .w_full()
                     .child(glyph)
                     .child(
-                        ui::text(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(c.text),
-                            &t.text.row_selected,
-                        )
-                        .child(account.label.clone()),
-                    )
+                        name.flex_1().min_w_0().child(
+                            ui::text(div().text_color(c.text), &t.text.row_selected)
+                                .child(account.label.clone()),
+                        ),
+                    ),
+            )
+            .child(
+                status
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(t.space.s6))
                     .children(tag)
+                    .children(
+                        words::state_tag(quota)
+                            .filter(|_| is_default)
+                            .map(|state| ui::tag(state, Tone::Attention)),
+                    )
                     .child(div().flex_1())
                     .child(
                         ui::text(
@@ -1100,12 +1133,7 @@ impl Pane {
                 )
                 .into_any_element(),
             None => ui::text(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(c.text),
+                div().min_w_0().max_w_full().text_color(c.text),
                 &t.text.card_title,
             )
             .child(selection::text(self, &account.label, cx))
@@ -1155,11 +1183,14 @@ impl Pane {
                 })
             })
             .when(
-                !account.is_default && account.quota.state != QuotaState::SignedOut,
+                pool.is_some_and(|pool| {
+                    pool.default_account_id.as_deref() != Some(account.id.as_str())
+                }) && account.quota.state != QuotaState::SignedOut,
                 |el| {
                     let id = account.id.clone();
                     el.child(
                         ui::button("account-make-default", "Make default", Button::Secondary)
+                            .debug_selector(|| "account-make-default".into())
                             .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
                             .when(writable, |el| {
                                 el.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1173,6 +1204,7 @@ impl Pane {
         let whose = ui::text(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s8))
@@ -1399,6 +1431,7 @@ impl Pane {
                 .children(switch);
         div()
             .id(SharedString::from(format!("account-detail-{}", account.id)))
+            .when(self.narrow, |el| el.w_full())
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1414,50 +1447,35 @@ impl Pane {
             .child(left)
             .children(under)
             .child(
-                heading("AGENTS ON IT")
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(t.space.s10))
                     .mt(px(t.space.s18))
-                    .gap(px(t.space.s8))
+                    .child(heading("USAGE THIS WEEK"))
                     .child(
-                        ui::text(div().text_color(c.faint), &t.text.meta)
-                            .child("share of this week"),
-                    )
-                    .child(div().flex_1())
-                    .children((!account.usage_by_agent.is_empty()).then(|| {
                         ui::link(div().id("account-choose-agents-head"))
-                            .child("Choose its agents")
+                            .child("Assign accounts")
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(super::ShowTab(Tab::Agents))),
-                            )
-                    })),
+                            ),
+                    ),
             )
-            .child(self.used_by(account, snapshot, cx))
+            .child(self.used_by(account, cx))
             .child(heading("WHEN IT RUNS LOW").mt(px(t.space.s18)))
             .child(low)
             .child(div().flex_1().min_h(px(t.space.s18)))
             .child(self.footer(account, snapshot, cx))
     }
 
-    fn used_by(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
+    fn used_by(&self, account: &Account, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         if account.usage_coverage == Coverage::Unavailable {
             return note(self, cx, "Usage by agent is unavailable.");
         }
         if account.usage_by_agent.is_empty() {
-            return ui::text(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .h(px(t.size.quick_list_row))
-                    .text_color(c.muted),
-                &t.text.status,
-            )
-            .child("Nothing has run on it yet.")
-            .child(
-                ui::link(div().id("account-choose-agents"))
-                    .child("Choose its agents")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ShowTab(Tab::Agents)))),
-            );
+            return note(self, cx, "No usage reported this week.");
         }
         let mut rows = div().flex().flex_col();
         for share in &account.usage_by_agent {
@@ -1473,18 +1491,6 @@ impl Pane {
                 )
                 .child(mark(&share.agent))
                 .child(ui::mono_with(selection::text(self, &share.agent, cx)).text_color(c.text))
-                .children(
-                    snapshot
-                        .agents
-                        .iter()
-                        .find(|binding| binding.registration_id == share.registration_id)
-                        // Pinned elsewhere, it is only passing through.
-                        .and_then(|binding| match binding.pinned_account_id.as_deref() {
-                            Some(id) if id == account.id => Some(ui::tag("Always", Tone::Plain)),
-                            Some(_) => None,
-                            None => Some(ui::tag("Automatic", Tone::Quiet)),
-                        }),
-                )
                 .child(div().flex_1())
                 .children(pct.map(|pct| {
                     div().w(px(t.size.accounts_share)).child(bar(
@@ -1579,18 +1585,21 @@ impl Pane {
                 .flex_1()
                 .child(selection::text(self, &words::kept_on(snapshot, local), cx)),
         )
-        .when(renewable, |el| {
-            el.child(
-                ui::link(div().id("account-sign-in-again"))
-                    .child("Sign in again")
-                    .when(!writable, |el| el.opacity(c.pane_dim))
-                    .when(writable, |el| {
-                        el.on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.sign_in_again(&renew, window, cx)
-                        }))
-                    }),
-            )
-        })
+        .when(
+            renewable && account.quota.state != QuotaState::SignedOut,
+            |el| {
+                el.child(
+                    ui::link(div().id("account-sign-in-again"))
+                        .child("Renew login")
+                        .when(!writable, |el| el.opacity(c.pane_dim))
+                        .when(writable, |el| {
+                            el.on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.sign_in_again(&renew, window, cx)
+                            }))
+                        }),
+                )
+            },
+        )
         .child(
             div()
                 .id("account-remove")
@@ -1619,21 +1628,20 @@ impl Pane {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .child(ui::text(div().text_color(c.muted), &t.text.status).child(
-                "Automatic follows the account in use. Give an agent its own and it stays \
-                 there. A change applies from the agent's next start.",
+            .child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
+                "Both modes use the same accounts. Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start.",
             ))
-            .child(
+            .when(!self.narrow, |el| el.child(
                 columns(
                     heading("AGENT"),
-                    heading("STARTS"),
-                    heading("ACCOUNT"),
+                    heading("MODE"),
+                    heading("ACCOUNT AT NEXT START"),
                     heading("LEFT ON IT"),
                     heading("USED THIS WEEK"),
                 )
                 .h(px(t.size.row))
                 .mt(px(t.space.s10)),
-            );
+            ));
         let machines: Vec<ProfileMachine> = if several {
             self.listed()
         } else {
@@ -1681,13 +1689,14 @@ impl Pane {
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(t.space.s10))
-                        .h(px(t.size.row))
+                        .flex_wrap()
+                        .min_h(px(t.size.row))
                         .pt(px(t.space.s6))
                         .border_t(px(t.size.hairline))
                         .border_color(ui::rule())
                         .child(heading(words::runtime_label(&pool.runtime).to_uppercase()))
                         .child(ui::text(div().text_color(c.muted), &t.text.meta).child(
-                            selection::text(self, &words::automatic_note(pool, snapshot), cx),
+                            selection::text(self, &words::default_note(pool, snapshot), cx),
                         )),
                 );
                 for binding in agents {
@@ -1695,11 +1704,11 @@ impl Pane {
                 }
             }
             if several && !shown {
-                table = table.child(note(self, cx, "No agent runs here on a CLI with accounts."));
+                table = table.child(note(self, cx, "No agents for these CLIs on this machine."));
             }
         }
         if !any && !several {
-            table = table.child(note(self, cx, "No agent runs on a CLI with accounts yet."));
+            table = table.child(note(self, cx, "No agents for these CLIs yet."));
         }
         table.into_any_element()
     }
@@ -1768,17 +1777,24 @@ impl Pane {
         let pinnable = self.pinnable(machine, &binding.registration_id, &binding.runtime);
         let open = pinnable && self.menu.as_ref() == Some(&key);
         let writable = self.writable(machine);
+        let selector = format!(
+            "agent-account-{}-{}-{}",
+            machine, binding.registration_id, binding.runtime
+        );
         let button = div()
-            .id(SharedString::from(format!(
-                "agent-account-{}-{}",
-                binding.registration_id, binding.runtime
-            )))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(format!(
+                "{} · {} · {}",
+                binding.agent, cell.primary, cell.secondary
+            ))
             .flex()
             .min_w_0()
-            .overflow_hidden()
             .items_center()
             .gap(px(t.space.s8))
-            .h(px(t.size.icon_button + t.space.s2))
+            .min_h(px(t.size.icon_button + t.space.s2))
+            .py(px(t.space.s4))
             .pl(px(t.space.s10))
             .pr(px(t.space.s8))
             .rounded(px(t.radius.row))
@@ -1791,17 +1807,23 @@ impl Pane {
                 c.muted,
             ))
             .child(
-                ui::text(div().min_w_0().text_color(c.text), &t.text.status)
-                    .truncate()
-                    .child(cell.primary.clone()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        ui::text(div().text_color(c.text), &t.text.status)
+                            .child(cell.primary.clone()),
+                    )
+                    .child(
+                        ui::text(div().text_color(c.muted), &t.text.meta)
+                            .child(cell.secondary.clone()),
+                    ),
             )
-            .child(
-                ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
-                    .truncate()
-                    .child(cell.secondary.clone()),
-            )
-            .child(div().flex_1())
-            .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted));
+            .when(pinnable, |el| {
+                el.child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+            });
         let button = if pinnable {
             let key = key.clone();
             button
@@ -1824,6 +1846,7 @@ impl Pane {
             .filter(|_| super::restartable(snapshot, binding))
             .map(|next_account_id| Change::Restart {
                 agent: binding.agent.clone(),
+                kind: binding.binding,
                 effective: binding.effective_account_id.clone(),
                 selection: Selection {
                     registration_id: binding.registration_id.clone(),
@@ -1837,19 +1860,23 @@ impl Pane {
             .contains_key(&(binding.registration_id.clone(), binding.runtime.clone()));
         // A restart held shows until its job ends, whatever the binding
         // says meanwhile.
-        let pending = cell.moves.is_some();
-        let moves = (pending || restarting).then(|| {
+        let moves = (cell.moves.is_some() || restarting).then(|| {
             ui::text(
                 div()
                     .flex()
                     .min_w_0()
                     .items_center()
                     .gap(px(t.space.s8))
-                    .text_color(c.attention_text),
+                    .flex_wrap()
+                    .text_color(if binding.pending_until_restart {
+                        c.attention_text
+                    } else {
+                        c.muted
+                    }),
                 &t.text.meta,
             )
             .when_some(cell.moves.clone(), |el, moves| {
-                el.child(div().min_w_0().truncate().child(moves))
+                el.child(div().min_w_0().child(moves))
             })
             .when(self.narrow, |el| el.flex_col().items_start())
             .when(restarting, |el| {
@@ -1878,17 +1905,27 @@ impl Pane {
                 },
             )
         });
+        let trigger = div().relative().child(button).when(open, |el| {
+            el.child(self.pin_menu(machine, binding, pool, snapshot, cx))
+        });
         let account = div()
-            .relative()
             .flex()
             .flex_col()
             .min_w_0()
             .gap(px(t.space.s2))
-            .child(button)
-            .children(moves)
-            .when(open, |el| {
-                el.child(self.pin_menu(machine, binding, pool, snapshot, cx))
-            });
+            .child(trigger)
+            .when(
+                !pool.items.is_empty()
+                    && (!pool.capabilities.managed
+                        || !pool.capabilities.managed_modes.contains(&binding.mode)),
+                |el| {
+                    el.child(
+                        ui::text(div().text_color(c.muted), &t.text.meta)
+                            .child("This mode can’t start with a managed account here."),
+                    )
+                },
+            )
+            .children(moves);
         // What is left this week on the account it runs on, else the one
         // it starts on next.
         let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
@@ -1928,50 +1965,77 @@ impl Pane {
                 )),
             );
         let share = words::agent_share(binding, snapshot);
-        columns(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .min_w_0()
-                .child(mark(&binding.agent))
-                .child(ui::mono_with(selection::text(self, &binding.agent, cx)).text_color(c.text)),
-            ui::text(div().text_color(c.muted), &t.text.meta)
-                .truncate()
-                .child(selection::text(self, &binding.mode, cx)),
-            account,
-            left,
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .children(share.map(|pct| {
+        let agent = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .min_w_0()
+            .child(mark(&binding.agent))
+            .child(ui::mono_with(selection::text(self, &binding.agent, cx)).text_color(c.text));
+        let mode = ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
+            self,
+            &binding.mode,
+            cx,
+        ));
+        let used = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .children(share.map(|pct| {
+                div()
+                    .flex_1()
+                    .child(bar((pct / 100.0) as f32, c.text_2, t.size.meter))
+            }))
+            .child(
+                ui::text(
                     div()
-                        .flex_1()
-                        .child(bar((pct / 100.0) as f32, c.text_2, t.size.meter))
-                }))
+                        .w(px(t.space.s28 + t.space.s12))
+                        .flex()
+                        .justify_end()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.text_2),
+                    &t.text.meta,
+                )
+                .child(selection::text(
+                    self,
+                    &share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
+                    cx,
+                )),
+            );
+        if self.narrow {
+            let stat = |label: &'static str, value: Div| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(label))
+                    .child(value.flex_1())
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .py(px(t.space.s10))
+                .gap(px(t.space.s6))
                 .child(
-                    ui::text(
-                        div()
-                            .w(px(t.space.s28 + t.space.s12))
-                            .flex()
-                            .justify_end()
-                            .font_family(t.font.mono.clone())
-                            .text_color(c.text_2),
-                        &t.text.meta,
-                    )
-                    .child(selection::text(
-                        self,
-                        &share.map_or_else(|| "—".to_owned(), |pct| format!("{}%", pct.round())),
-                        cx,
-                    )),
-                ),
-        )
-        .min_h(px(t.size.slot_row))
-        .py(px(t.space.s4))
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s10))
+                        .child(agent)
+                        .child(mode),
+                )
+                .child(account)
+                .child(stat("Left", left))
+                .child(stat("Used this week", used));
+        }
+        columns(agent, mode, account, left, used)
+            .min_h(px(t.size.slot_row))
+            .py(px(t.space.s4))
     }
 
-    /// The menu choosing an agent's account: Automatic, or always one
+    /// The menu choosing an agent's account: the default, or always one
     /// account of its own machine.
     fn pin_menu(
         &self,
@@ -2017,30 +2081,48 @@ impl Pane {
                 )
             })
         };
-        let in_use = pool
-            .effective_default_account_id
-            .as_deref()
-            .map(|id| format!("{} now", words::label(snapshot, id)));
-        let mut items = vec![
-            ui::menu_item(
-                "pin-follow-default",
-                check(pinned.is_none()),
-                "Automatic",
-                in_use,
-            )
-            .on_click(pin(None)),
-        ];
-        for account in &pool.items {
-            let left = words::week_left(&account.quota);
-            let left = ui::key_hint(left.text).when(left.low, |el| el.text_color(c.attention_text));
-            items.push(
-                ui::menu_item(
-                    SharedString::from(format!("pin-{}", account.id)),
-                    check(pinned == Some(account.id.as_str())),
-                    format!("Always {}", account.label),
-                    None,
+        // Keep distinguishing suffixes visible, including on narrow displays.
+        let choice = |id: String, checked: bool, label: String| {
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
+                .role(gpui::accesskit::Role::MenuItem)
+                .aria_label(label.clone())
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s10))
+                .min_h(px(t.size.row))
+                .px(px(t.space.s10))
+                .py(px(t.space.s4))
+                .rounded(px(t.radius.menu_item))
+                .cursor_pointer()
+                .hover(|el| el.bg(colors().selected))
+                .child(
+                    div()
+                        .w(px(t.size.icon))
+                        .flex_shrink_0()
+                        .children(check(checked)),
                 )
-                .child(left)
+                .child(div().flex_1().min_w_0().child(label))
+        };
+        let mut items = Vec::new();
+        if !pool.items.is_empty() || pinned.is_some() {
+            let follow = pool.default_account_id.as_deref().map_or_else(
+                || "Use default (none set)".to_owned(),
+                |id| format!("Use default · {}", words::label(snapshot, id)),
+            );
+            items.push(
+                choice("pin-follow-default".into(), pinned.is_none(), follow).on_click(pin(None)),
+            );
+        }
+        for account in &pool.items {
+            items.push(
+                choice(
+                    format!("pin-{}", account.id),
+                    pinned == Some(account.id.as_str()),
+                    format!("Always {}", account.label),
+                )
                 .on_click(pin(Some(account.id.clone()))),
             );
         }
@@ -2066,12 +2148,14 @@ impl Pane {
                 pane.add_account_on(on.clone(), Some(runtime.clone()), window, cx)
             }))
         });
+        let separate_add = add.is_some() && !items.is_empty();
         let close = key.clone();
         // Kept inside the window: the last agent's row sits near its foot.
         gpui::deferred(
             div()
                 .absolute()
-                .top(px(t.size.icon_button + t.space.s6))
+                .top(relative(1.))
+                .mt(px(t.space.s4))
                 .left_0()
                 .child(
                     gpui::anchored()
@@ -2079,6 +2163,11 @@ impl Pane {
                         .child(
                             ui::menu()
                                 .id("accounts-pin-menu")
+                                .w(px(if self.narrow {
+                                    t.size.accounts_list - t.space.s20
+                                } else {
+                                    t.size.accounts_cell
+                                }))
                                 .occlude()
                                 .max_h(px(t.size.access_menu))
                                 .overflow_y_scroll()
@@ -2089,11 +2178,11 @@ impl Pane {
                                     cx.notify();
                                 }))
                                 .child(ui::menu_heading(format!(
-                                    "{} RUNS ON",
+                                    "{} · NEXT START",
                                     binding.agent.to_uppercase()
                                 )))
                                 .children(items)
-                                .when(add.is_some(), |el| el.child(ui::menu_rule()))
+                                .when(separate_add, |el| el.child(ui::menu_rule()))
                                 .children(add)
                                 .child(
                                     ui::text(
@@ -2113,8 +2202,7 @@ impl Pane {
     }
 }
 
-/// The Agents tab's five columns. In a narrow panel the last four give
-/// way together, their text cut short, while the agent's name keeps room.
+/// Wide layout only. Narrow rows stack the same values.
 fn columns(
     agent: impl IntoElement,
     starts: impl IntoElement,
@@ -2167,7 +2255,9 @@ fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
                         .border_dashed()
                         .border_color(c.muted),
                 )
-                .child(ui::text(div().text_color(c.text_2), &t.text.row).child("No account yet")),
+                .child(
+                    ui::text(div().text_color(c.text_2), &t.text.row).child("No managed accounts"),
+                ),
         )
         .children(pool_reason(pane, cx, pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }

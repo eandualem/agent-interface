@@ -809,6 +809,20 @@ impl Browser {
         }
     }
 
+    pub(super) fn open_usage_tab(
+        &mut self,
+        tab: views::UsageTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick(Quick::Usage, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| pane.show_usage_tab(tab, cx));
+        }
+    }
+
     /// Show Usage for `profile`, as Settings › Profiles asks: over the
     /// workspace shown when it is that profile's, else its first one, else
     /// in a workspace made for it.
@@ -816,6 +830,7 @@ impl Browser {
         &mut self,
         profile: &str,
         name: &str,
+        tab: views::UsageTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -826,10 +841,13 @@ impl Browser {
         {
             self.apply(update);
         }
+        // A newer Settings request supersedes a deferred tab, even for the same workspace.
+        self.usage_to_open = None;
         if self.saving {
-            self.profile_usage = Some((profile.to_owned(), name.to_owned()));
+            self.profile_usage = Some((profile.to_owned(), name.to_owned(), tab));
             return;
         }
+        self.profile_usage = None;
         if self.save_failed {
             return;
         }
@@ -850,7 +868,9 @@ impl Browser {
             // does, with no tab. Usage opens over it once it is saved and
             // the profile is reached (see `usage_to_open`). Later opens find it.
             self.draft = None;
-            self.usage_to_open = self.create_profile_workspace(profile, name, None, cx);
+            self.usage_to_open = self
+                .create_profile_workspace(profile, name, None, cx)
+                .map(|id| (id, tab));
             if self.usage_to_open.is_some() {
                 window.activate_window();
                 self.reset_focus = true;
@@ -859,30 +879,14 @@ impl Browser {
             return;
         };
         layout.model_mut().choose_workspace(&space);
-        self.open_quick(Quick::Usage, window, cx);
+        self.sync_quick(cx);
+        self.open_usage_tab(tab, window, cx);
         if self.quick.open != Some(Quick::Usage) {
             self.save_notice = Some(format!(
                 "{name} can't be reached yet, so Usage can't open. Try again in a moment."
             ));
         }
         cx.notify();
-    }
-
-    /// A sign-in pane of `profile_id` closed, by its session's name after
-    /// `sign-in-`: every Usage view kept reads what it waits on.
-    pub(super) fn usage_sign_in_ended(
-        &mut self,
-        profile_id: &str,
-        session: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let kept = self.quick.kept.values().chain(self.quick.parked.values());
-        for pane in kept
-            .map(|(pane, _)| pane)
-            .chain(self.views.values().map(|(pane, _)| pane))
-        {
-            pane.update(cx, |pane, cx| pane.sign_in_ended(profile_id, session, cx));
-        }
     }
 
     pub(super) fn open_quick(&mut self, kind: Quick, window: &mut Window, cx: &mut Context<Self>) {
@@ -1319,17 +1323,6 @@ impl Browser {
             }
             // Kept by the quick view itself, never saved.
             views::ViewEvent::Feed => {}
-            views::ViewEvent::Shell {
-                profile_id,
-                session,
-            } => {
-                self.close_quick(cx);
-                let open = super::profile_management::Open::Shell {
-                    profile_id: profile_id.clone(),
-                    session: session.clone(),
-                };
-                self.open_from_setup(open, None, window, cx);
-            }
             views::ViewEvent::Decide(decision) => {
                 self.open_quick(Quick::Decisions, window, cx);
                 if self.quick.open == Some(Quick::Decisions)

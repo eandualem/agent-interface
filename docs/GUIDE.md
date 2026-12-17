@@ -295,11 +295,8 @@ main window opens at its last size, maximized if it was maximized when it closed
 
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
 application menu) to create a profile, or open a profile to manage it. A
-profile's page shows its **Connection identity** (when supported), **Sign-in**
-(**Open Usage**, where the profile's Claude Code, Codex and Antigravity
-accounts are signed in to and kept: it opens over the profile's workspace,
-or makes one for the profile, with no agent, when it has none; and **Open
-shell** for signing in manually), **Terminals** (the profile's workspace
+profile's page shows its **Connection identity** (when supported), **CLI accounts**
+(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
 root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
@@ -316,7 +313,7 @@ Reading it sends nothing. **Try the same request again** resends it using the
 original request ID.
 
 **Who agents act as on GitHub.** A profile's page in **Settings → Profiles**
-has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
+has a **GitHub** row below **CLI accounts**. Agents reach GitHub through Agent
 Interface Core, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
@@ -466,24 +463,36 @@ The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
 older reading. Select the account to see when Core checked it. **Refresh**
 reads the machine's accounts again; Core checks providers on its own
-schedule. **Rename** changes the account's name. **Unavailable** means
+schedule. **Rename** changes the account's name. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
 An agent's pane header shows the account it runs on, even on another
 machine. The Usage dot still reports only this machine's accounts.
 An agent outside managed accounts shows **Not managed**. For an unsandboxed
 agent, the Agents tab says what its next start uses when Core reports it.
-A CLI that limits what
-its accounts can do here says why under its name. Choose an account to make
-it its CLI's default, decide what its agents do when it runs low, or remove
-it. The **Agents** tab shows which account each agent runs on: keep an agent
-on the default or give it an account of its own, which takes effect when it
-next starts or when you restart it there. A CLI session cannot change
-accounts, so moving an agent is a restart, not a resume.
-Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
-**Sign in**, an account's **Sign in again** where Core can renew one, and
-**Add a … account…** at the foot of an agent's account menu) asks which
-machine keeps the login, then which CLI, names the account and opens
+
+Each CLI has one **Default** per profile and machine. The first account you
+add becomes the default. On **Accounts**, choose another account and
+**Make default** to change it. You can also set a low-quota policy or
+remove the account. A temporary substitute leaves the default in place.
+
+To reuse a login, open **Agents** or choose **Assign accounts** in the
+profile’s settings. Find the agent under its machine and CLI. Sandboxed
+and unsandboxed agents choose from the same list.
+
+- **Use default** shows the default’s name. Choose it to clear an assignment
+  and follow future changes.
+- **Always** followed by a name keeps that account fixed, even if you choose
+  today’s default and the default changes later.
+
+Neither choice requires signing in again. Changes apply at the next start.
+When the running account differs, the row shows both accounts. If Core
+cannot verify the current account, the row says so. **Restart now**, when
+available, starts a fresh session. Leave the agent running to keep its
+current session.
+
+Only use **Add account** for a new login. Where supported, choose which
+machine keeps the login, then the CLI and account name. The app opens
 the provider's sign-in page in your browser. Check the profile and machine
 shown in the dialog. The login stays on that machine. You can add Claude
 Code, Codex or OpenCode accounts remotely when both machines support it.
@@ -491,10 +500,10 @@ For remote Codex or OpenCode, enter the device code on the provider’s page.
 For remote Claude Code, choose **Enter code**, paste the complete code with
 the `#` in the middle and choose **Send code**. Remote sign-in never reads
 the clipboard automatically. To renew an existing account, open Usage on
-its own machine.
+its own machine and choose **Renew login** or, if signed out, **Sign in again**
+where supported.
 
-Once the account is signed in,
-**Who uses it?** keeps the default as it is, makes the new account the
+For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
 default, or gives it only to the agents you choose. For local sign-in,
 if **Finish in your browser** shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
@@ -505,12 +514,6 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
-Under this machine's accounts, **Sandboxed agents** shows the Claude Code
-login the profile's sandboxed Claude Code agents use, with **Sign in**, and
-**Switch account…** where Agent Interface Core supports it: after you confirm,
-it signs in again in a confined session, keeps the current login unless the
-new one succeeds, and the sign-in pane says which happened; stop those agents
-first.
 Where Core can keep a
 login you made in an agent's terminal, the Accounts tab asks whether to keep
 it as an account, under a name you choose, or dismiss it.

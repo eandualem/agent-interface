@@ -392,14 +392,6 @@ impl Render for Browser {
                     |browser, terminal, _: &terminal::SignInEnded, window, cx| {
                         let target = terminal.read(cx).target.clone();
                         browser.close_ended_pane(&target, window, cx);
-                        // Usage waits on the sandboxed agents' sign-in.
-                        if let (Some(connection), Some(attachment)) =
-                            (&target.connection, &target.leaf.attachment)
-                            && let Some(session) = attachment.session.strip_prefix("sign-in-")
-                        {
-                            let profile_id = connection.identity().profile_id.clone();
-                            browser.usage_sign_in_ended(&profile_id, session, cx);
-                        }
                     },
                 )
                 .detach();
@@ -624,18 +616,18 @@ impl Render for Browser {
             }
         }
         if !self.saving
-            && let Some((profile, name)) = self.profile_usage.take()
+            && let Some((profile, name, tab)) = self.profile_usage.take()
         {
-            self.open_profile_usage(&profile, &name, window, cx);
+            self.open_profile_usage(&profile, &name, tab, window, cx);
         }
-        if let Some(workspace) = self.usage_to_open.take()
+        if let Some((workspace, tab)) = self.usage_to_open.take()
             && let Some(layout) = &self.layout
         {
             let shown = layout.model().selected == workspace;
             if shown && self.quick_connection().is_some() {
-                self.open_quick(super::quick::Quick::Usage, window, cx);
+                self.open_usage_tab(tab, window, cx);
             } else if shown || self.saving {
-                self.usage_to_open = Some(workspace);
+                self.usage_to_open = Some((workspace, tab));
             }
         }
         // A transfer may preserve the view entity and provider, but changes the
@@ -717,16 +709,6 @@ impl Render for Browser {
                                     browser.save_feeds(cx);
                                 }
                                 views::ViewEvent::Connect => browser.connect_from_view(window, cx),
-                                views::ViewEvent::Shell {
-                                    profile_id,
-                                    session,
-                                } => {
-                                    let open = super::profile_management::Open::Shell {
-                                        profile_id: profile_id.clone(),
-                                        session: session.clone(),
-                                    };
-                                    browser.open_from_setup(open, None, window, cx)
-                                }
                                 // Emitted only by quick views (Team, Access, Plans).
                                 views::ViewEvent::OpenBeside(_)
                                 | views::ViewEvent::WatchBrowser(_)

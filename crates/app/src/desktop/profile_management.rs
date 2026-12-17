@@ -144,7 +144,8 @@ enum Page {
 
 pub(super) struct ShowConnections(pub String, pub String);
 /// Show Usage for a profile, by ID and name.
-pub(super) struct ShowUsage(pub String, pub String);
+#[derive(Clone)]
+pub(super) struct ShowUsage(pub String, pub String, pub super::views::UsageTab);
 pub(super) struct Management {
     peer_identity: Option<PeerIdentity>,
     copied_peer_id: bool,
@@ -946,31 +947,38 @@ impl Render for Management {
                 }
                 if has_served_panes(item) {
                     let (id, name) = (item.profile_id.clone(), item.display_name.clone());
-                    body = body.child(ui::group_title("Sign-in", "")).child(
+                    let accounts =
+                        ShowUsage(id.clone(), name.clone(), super::views::UsageTab::Accounts);
+                    let agents = ShowUsage(id, name, super::views::UsageTab::Agents);
+                    let actions = div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("open-profile-usage", "Open Usage", ui::Button::Secondary)
+                                .on_click(
+                                    cx.listener(move |_, _, _, cx| cx.emit(accounts.clone())),
+                                ),
+                        )
+                        .child(
+                            ui::button(
+                                "assign-profile-accounts",
+                                "Assign accounts",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(agents.clone()))),
+                        );
+                    let help = "Set a default for each CLI on each machine. Assign an account to any agent, or choose Use default to reset it.";
+                    body = body.child(ui::group_title("CLI accounts", "")).child(
                         ui::group_card().child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(t.space.s12))
+                                .flex_col()
+                                .gap(px(t.space.s8))
                                 .py(px(t.space.s8))
                                 .px(px(t.space.s14))
-                                .child(div().flex_1().min_w_0().child(meta(
-                                    "Sign in to Claude Code, Codex and Antigravity, and see what \
-                                     is left on each account, in Usage."
-                                        .into(),
-                                )))
-                                .child(
-                                    ui::button(
-                                        "open-profile-usage",
-                                        "Open Usage",
-                                        ui::Button::Secondary,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| {
-                                            cx.emit(ShowUsage(id.clone(), name.clone()))
-                                        },
-                                    )),
-                                ),
+                                .child(meta(help.into()))
+                                .child(actions),
                         ),
                     );
                 }

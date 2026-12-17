@@ -1224,7 +1224,7 @@ fn guide_card(
             installable.then_some("Install"),
         ),
         None if signed_in => ("Signed in", false, false, None),
-        None => ("Sign in when it starts", false, false, None),
+        None => ("Installed", false, false, None),
     }
 }
 /// Whether an agent can start in `runtime`. Through setup (`setup`), as a
@@ -1242,7 +1242,7 @@ const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 fn card_state(value: Authentication) -> &'static str {
     match value {
         Authentication::Authenticated => "Signed in",
-        Authentication::NotAuthenticated => "Asks you to sign in",
+        Authentication::NotAuthenticated => "May need sign-in",
         _ => "Ready",
     }
 }

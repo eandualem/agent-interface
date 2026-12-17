@@ -146,35 +146,17 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
-/// The account its CLI's agents on Automatic start on now: the default, or
-/// another while it covers for the default.
-fn in_use(pool: &Pool) -> Option<&str> {
-    pool.effective_default_account_id
-        .as_deref()
-        .or(pool.default_account_id.as_deref())
-}
-
-/// What an account is to its CLI's agents on Automatic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Role {
-    /// They start on it now.
-    InUse,
-    /// They move to it when the one in use runs low.
-    Next,
-}
-
-pub(super) fn role(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<Role> {
-    let in_use = in_use(pool)?;
-    if in_use == account.id {
-        return Some(Role::InUse);
+/// A temporary substitute never inherits the default badge.
+fn role(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<&'static str> {
+    let default = pool.default_account_id.as_deref()?;
+    if default == account.id {
+        return Some("Default");
     }
-    snapshot
-        .account(in_use)
-        .map(|account| &account.low_policy)
-        .filter(|policy| policy.enabled)
-        .and_then(|policy| policy.target_account_id.as_deref())
-        .filter(|next| *next == account.id)
-        .map(|_| Role::Next)
+    if pool.effective_default_account_id.as_deref() == Some(&account.id) {
+        return Some("Covering");
+    }
+    let policy = &snapshot.account(default)?.low_policy;
+    (policy.enabled && policy.target_account_id.as_deref() == Some(&account.id)).then_some("Next")
 }
 
 /// Where an account stands, when the person should know: "Signed out",
@@ -188,38 +170,33 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
     }
 }
 
-/// The one tag on an account's row, and whether it is in the attention
-/// tint: where it stands first, else what it is to its CLI's agents.
+/// Keep the default visible even when its quota needs attention.
 pub(super) fn row_tag(
     account: &Account,
     pool: &Pool,
     snapshot: &Snapshot,
 ) -> Option<(&'static str, bool)> {
-    if let Some(state) = state_tag(&account.quota) {
-        return Some((state, true));
+    let role = role(account, pool, snapshot);
+    let state = state_tag(&account.quota);
+    if role == Some("Default") {
+        return Some(("Default", state.is_some()));
     }
-    role(account, pool, snapshot).map(|role| match role {
-        Role::InUse => ("In use", false),
-        Role::Next => ("Next", false),
-    })
+    state
+        .map(|state| (state, true))
+        .or_else(|| role.map(|tag| (tag, false)))
 }
 
-/// The tag beside the shown account's name: "In use for Claude Code",
-/// "Covering for Personal Max" or "Next for Claude Code".
 pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<String> {
-    if !account.covering_for.is_empty() {
-        let names: Vec<&str> = account
+    let role = role(account, pool, snapshot);
+    if role != Some("Default") && !account.covering_for.is_empty() {
+        let names: Vec<_> = account
             .covering_for
             .iter()
             .map(|id| label(snapshot, id))
             .collect();
         return Some(format!("Covering for {}", names.join(", ")));
     }
-    let cli = runtime_label(&account.runtime);
-    role(account, pool, snapshot).map(|role| match role {
-        Role::InUse => format!("In use for {cli}"),
-        Role::Next => format!("Next for {cli}"),
-    })
+    role.map(|role| format!("{role} for {}", runtime_label(&account.runtime)))
 }
 
 /// The session window is drawn: it has a reading or a reset.
@@ -254,7 +231,7 @@ pub(super) fn nothing_reported(account: &Account) -> String {
 }
 
 /// The figure at the end of an account's row: the week, never a bare
-/// "Unavailable". Nothing while signed out, where the tag says it.
+/// "Not reported". Nothing while signed out, where the tag says it.
 pub(super) fn row_figure(quota: &Quota) -> String {
     if quota.state == QuotaState::SignedOut {
         return String::new();
@@ -544,24 +521,6 @@ pub(super) fn kept_on(snapshot: &Snapshot, local: bool) -> String {
     }
 }
 
-/// How an agent's account cell reads beside the account's name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Follows {
-    /// It follows the CLI's default.
-    Default,
-    /// It follows a default another account is covering for.
-    Covering,
-    /// It always starts on its own account.
-    Own,
-    /// It moves to the account named when it next starts.
-    NextStart(String),
-    /// It runs on its machine's own login, outside Core's accounts.
-    Host,
-    /// What it runs on now is not verified; the account named is the one
-    /// it starts on next.
-    Unverified(String),
-}
-
 /// What an agent outside managed accounts is called. Which login it runs
 /// on isn't reported.
 pub(super) const UNMANAGED: &str = "Not managed";
@@ -576,62 +535,6 @@ pub(super) fn unmanaged_start(pool: Option<&Pool>) -> Option<&'static str> {
         "account_required" => Some("needs a default or its own account to start"),
         _ => None,
     }
-}
-
-impl Follows {
-    pub(super) fn words(&self) -> String {
-        match self {
-            Self::Default => "default".into(),
-            Self::Covering => "covering".into(),
-            Self::Own => "its own".into(),
-            Self::NextStart(next) => format!("{next} at next start"),
-            Self::Host => "outside managed accounts".into(),
-            Self::Unverified(next) => format!("next: {next}"),
-        }
-    }
-}
-
-/// The account an agent runs on now (or starts on, while stopped), and how
-/// it chose it or what it moves to next.
-pub(super) fn agent_account(binding: &Binding, snapshot: &Snapshot) -> (String, Follows) {
-    let named = |id: Option<&str>| {
-        id.and_then(|id| snapshot.account(id))
-            .map_or("No account", |account| account.label.as_str())
-            .to_owned()
-    };
-    let next = binding.next_account_id.as_deref();
-    let running = match binding.binding {
-        BindingKind::Managed => binding.effective_account_id.as_deref(),
-        _ => None,
-    };
-    let host = binding.binding == BindingKind::Host;
-    // Only a stopped agent is named by what it starts on next.
-    let unverified = !host && running.is_none() && binding.binding != BindingKind::Stopped;
-    let (name, moves) = match running {
-        Some(id) => (named(Some(id)), Some(id) != next),
-        None if host => (UNMANAGED.to_owned(), true),
-        None if unverified => ("Not known yet".to_owned(), true),
-        None => (named(next), false),
-    };
-    let follows = if binding.pending_until_restart && moves {
-        Follows::NextStart(named(next))
-    } else if host {
-        Follows::Host
-    } else if unverified {
-        Follows::Unverified(named(next))
-    } else if binding.pinned_account_id.is_some() {
-        Follows::Own
-    } else if snapshot
-        .runtimes
-        .iter()
-        .find(|pool| pool.runtime == binding.runtime)
-        .is_some_and(|pool| pool.effective_default_account_id != pool.default_account_id)
-    {
-        Follows::Covering
-    } else {
-        Follows::Default
-    };
-    (name, follows)
 }
 
 /// The agent's share this week of the account it is verified running on,
@@ -650,10 +553,10 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
 /// Why a CLI's accounts can't be managed here, from Core's reason code.
 pub(super) fn pool_reason(code: &str) -> &'static str {
     match code {
-        "runtime_unsupported" => "Managed accounts aren't available for this CLI here.",
+        "runtime_unsupported" => "This CLI can’t launch with a managed account here.",
         "file_store_required" => "This CLI needs file storage for managed accounts.",
         "account_switch_unavailable" => "This CLI keeps using the account it started with.",
-        _ => "Accounts can't be managed for this CLI here yet.",
+        _ => "Some account features are unavailable for this CLI.",
     }
 }
 
@@ -906,16 +809,13 @@ pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
 /// What a new account that became its CLI's default means.
 pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     format!(
-        "{name} is signed in on {on} and is the {runtime} default: agents on Automatic start \
-         on it from their next start."
+        "{name} is the {runtime} default on {on}. Agents following the default use it at their next start."
     )
 }
 
 /// The selected machine or CLI does not offer remote sign-in.
 pub(super) fn elsewhere(name: &str) -> String {
-    format!(
-        "Remote sign-in isn't available for this selection on {name}. Sign in on {name} instead."
-    )
+    format!("Remote sign-in isn't available for this selection on {name}.")
 }
 
 /// The question over a login made in an agent's terminal.
@@ -970,40 +870,39 @@ pub(super) fn offline_cached(name: &str) -> String {
     format!("{name} is offline. Its agents as last read; nothing can be changed until it is back.")
 }
 
-/// What Automatic means for a CLI's agents on the machine: "Automatic:
-/// Personal Max, then Team Max".
-pub(super) fn automatic_note(pool: &Pool, snapshot: &Snapshot) -> String {
+/// The saved default and any temporary substitute.
+pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
     let (default, effective) = (
         pool.default_account_id.as_deref(),
         pool.effective_default_account_id.as_deref(),
     );
     match (default, effective) {
         (Some(default), Some(covering)) if covering != default => format!(
-            "Automatic: {}, covering for {}",
-            label(snapshot, covering),
-            label(snapshot, default)
+            "Default · {} (covered by {})",
+            label(snapshot, default),
+            label(snapshot, covering)
         ),
-        (Some(id), _) | (None, Some(id)) => {
+        (Some(id), _) => {
             let next = snapshot
                 .account(id)
                 .map(|account| &account.low_policy)
                 .filter(|policy| policy.enabled)
                 .and_then(|policy| policy.target_account_id.as_deref())
-                .map(|next| format!(", then {}", label(snapshot, next)))
+                .map(|next| format!(" · If low, {}", label(snapshot, next)))
                 .unwrap_or_default();
-            format!("Automatic: {}{next}", label(snapshot, id))
+            format!("Default · {}{next}", label(snapshot, id))
         }
-        (None, None) if pool.items.is_empty() => "no account signed in".into(),
-        (None, None) => "no account in use yet".into(),
+        (None, _) if pool.items.is_empty() => "No managed accounts".into(),
+        (None, _) => "No default set".into(),
     }
 }
 
 /// How an agent's account control reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cell {
-    /// "Automatic", or the account it always uses.
+    /// Saved policy, independent of the current session.
     pub primary: String,
-    /// Beside it: the account in use now, or "always".
+    /// The default name or an explicit assignment marker.
     pub secondary: String,
     /// It always uses one account.
     pub pinned: bool,
@@ -1023,36 +922,40 @@ pub(super) fn quota_account(binding: &Binding) -> Option<&str> {
 
 /// The account control of an agent on the Agents tab.
 pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
-    let (name, follows) = agent_account(binding, snapshot);
+    let pool = snapshot
+        .runtimes
+        .iter()
+        .find(|pool| pool.runtime == binding.runtime);
     let pinned = binding.pinned_account_id.as_deref();
-    let moves = match &follows {
-        Follows::NextStart(_) => Some(follows.words()),
-        _ => None,
+    let next = binding.next_account_id.as_deref();
+    let default = pool.and_then(|pool| pool.default_account_id.as_deref());
+    let (primary, secondary) = if let Some(id) = pinned {
+        (label(snapshot, id).to_owned(), "Fixed".to_owned())
+    } else if let Some(id) = default {
+        ("Use default".to_owned(), label(snapshot, id).to_owned())
+    } else {
+        let hint = if binding.mode == "unsandboxed" {
+            unmanaged_start(pool)
+        } else {
+            None
+        };
+        (
+            "No default".to_owned(),
+            hint.unwrap_or("No managed account selected").to_owned(),
+        )
     };
-    let (primary, secondary) = match (&follows, pinned) {
-        (Follows::Host, _) => {
-            let pool = snapshot
-                .runtimes
-                .iter()
-                .find(|pool| pool.runtime == binding.runtime);
-            let next = (binding.mode == "unsandboxed")
-                .then(|| unmanaged_start(pool))
-                .flatten();
-            (
-                UNMANAGED.to_owned(),
-                next.map_or_else(|| follows.words(), str::to_owned),
-            )
+    let running = binding.effective_account_id.as_deref();
+    let target = next.map_or("No managed account", |id| label(snapshot, id));
+    let moves = match binding.binding {
+        BindingKind::Stopped => Some(format!("Stopped · Next start · {target}")),
+        BindingKind::Host => Some(format!("Running · {UNMANAGED} · Next start · {target}")),
+        BindingKind::Managed if running.is_some() => {
+            (running != next || next != pinned.or(default)).then(|| {
+                let now = running.map_or("Unknown", |id| label(snapshot, id));
+                format!("Running · {now} · Next start · {target}")
+            })
         }
-        // Waiting to move: the account it runs on now; `moves` names the next.
-        (Follows::NextStart(_), Some(_)) => (name, "now".to_owned()),
-        (_, Some(id)) => (label(snapshot, id).to_owned(), "always".to_owned()),
-        (Follows::Unverified(_), None) => ("Automatic".to_owned(), follows.words()),
-        (_, None)
-            if binding.binding == BindingKind::Stopped && binding.next_account_id.is_none() =>
-        {
-            ("Automatic".to_owned(), "no account to use".to_owned())
-        }
-        (_, None) => ("Automatic".to_owned(), format!("{name} now")),
+        _ => Some(format!("Current account unknown · Next start · {target}")),
     };
     Cell {
         primary,
@@ -1064,7 +967,9 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
 
 /// The note at the foot of an agent's account menu.
 pub(super) fn pin_note(agent: &str) -> String {
-    format!("A change applies from {agent}'s next start. Restart it to move now.")
+    format!(
+        "A named account stays fixed. Choose Use default to reset. Changes apply at {agent}'s next start."
+    )
 }
 
 /// What the machine column says under the machines.
