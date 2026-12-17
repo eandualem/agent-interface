@@ -980,6 +980,47 @@ impl Pane {
             .map(|machine| machine.name)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| self.machine_name(&self.chosen));
+        let field = self
+            .renaming
+            .as_ref()
+            .filter(|(id, ..)| *id == account.id)
+            .map(|(_, field, _)| field.clone());
+        let checking = matches!(&self.sending, Some((_, Change::Check(id))) if *id == account.id);
+        let name = match field {
+            Some(field) => div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ui::field_frame(true).child(field.clone())),
+                )
+                .child(
+                    ui::button("account-rename-save", "Save", Button::Primary).on_click(
+                        cx.listener(move |pane, _, _, cx| {
+                            let label = field.read(cx).value().trim().to_owned();
+                            pane.finish_rename(label, cx)
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            None => ui::text(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c.text),
+                &t.text.card_title,
+            )
+            .child(selection::text(self, &account.label, cx))
+            .into_any_element(),
+        };
+        let renaming = self.renaming.is_some();
         let title = div()
             .flex()
             .flex_wrap()
@@ -987,24 +1028,41 @@ impl Pane {
             .items_center()
             .gap(px(t.space.s10))
             .min_h(px(t.size.view_toolbar))
-            .child(
-                ui::text(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(c.text),
-                    &t.text.card_title,
-                )
-                .child(selection::text(self, &account.label, cx)),
-            )
+            .child(name)
             .children(
                 pool.and_then(|pool| words::role_long(account, pool, snapshot))
                     .map(|tag| ui::tag(tag, Tone::Tag)),
             )
             .children(words::state_tag(&account.quota).map(|tag| ui::tag(tag, Tone::Attention)))
             .child(div().flex_1())
+            .when(!renaming, |el| {
+                let (rename, check) = (account.clone(), account.id.clone());
+                el.child(
+                    ui::button("account-rename", "Rename", Button::Quiet)
+                        .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                        .when(writable, |el| {
+                            el.on_click(cx.listener(move |pane, _, window, cx| {
+                                pane.rename(&rename, window, cx)
+                            }))
+                        }),
+                )
+                // Only where Core can read what is left on it.
+                .when(pool.is_some_and(|pool| pool.capabilities.quota), |el| {
+                    el.child(
+                        ui::button(
+                            "account-refresh",
+                            if checking { "Refreshing…" } else { "Refresh" },
+                            Button::Quiet,
+                        )
+                        .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                        .when(writable, |el| {
+                            el.on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.send(pane.machine(), Change::Check(check.clone()), cx)
+                            }))
+                        }),
+                    )
+                })
+            })
             .when(
                 !account.is_default && account.quota.state != QuotaState::SignedOut,
                 |el| {

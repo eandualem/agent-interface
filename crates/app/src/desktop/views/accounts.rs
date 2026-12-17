@@ -94,6 +94,13 @@ enum Change {
     },
     /// Let a login made in an agent's terminal go.
     Dismiss(String),
+    /// Give the account a new name.
+    Rename {
+        account: String,
+        label: String,
+    },
+    /// Ask the account's provider what is left on it now.
+    Check(String),
 }
 
 /// What a change Core made leaves the pane to do.
@@ -231,6 +238,8 @@ pub(in crate::desktop) struct Pane {
     unseen: bool,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
+    /// The account being renamed, by ID, and its name field.
+    renaming: Option<(String, gpui::Entity<NameField>, gpui::Subscription)>,
     /// Logins dismissed, offered no more while a read still shows them.
     let_go: std::collections::HashSet<String>,
     /// Restarts Core took, by registration and CLI, with the agent's
@@ -304,6 +313,7 @@ impl Pane {
             untracked: HashMap::new(),
             unseen: false,
             removing: None,
+            renaming: None,
             restarts: HashMap::new(),
             sign_in: None,
             pinning: None,
@@ -427,6 +437,7 @@ impl Pane {
         self.opened = false;
         self.menu = None;
         self.removing = None;
+        self.renaming = None;
         self.notice = None;
         self.failures.clear();
         self.keep_selection();
@@ -579,7 +590,10 @@ impl Pane {
             dialog.update(cx, |dialog, cx| dialog.close(cx));
             return true;
         }
-        if self.menu.take().is_some() || self.removing.take().is_some() {
+        if self.menu.take().is_some()
+            || self.removing.take().is_some()
+            || self.renaming.take().is_some()
+        {
             cx.notify();
             return true;
         }
@@ -1160,6 +1174,7 @@ impl Pane {
             self.showing = None;
             self.selected = Some(id);
             self.removing = None;
+            self.renaming = None;
         }
         cx.notify();
     }
@@ -1263,6 +1278,13 @@ impl Pane {
                         let_go: Some(capture),
                         ..Sent::default()
                     }),
+                Change::Rename { account, label } => connection
+                    .rename_account(&machine, &account, &label, expected, id)
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
+                // What it reports shows in the read that follows.
+                Change::Check(account) => connection
+                    .check_account(&machine, &account)
+                    .map(|_| Sent::default()),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1311,6 +1333,45 @@ impl Pane {
             });
         })
         .detach();
+    }
+
+    /// Give the account shown a name field in place of its name.
+    fn rename(&mut self, account: &Account, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.writable(&self.chosen) {
+            return;
+        }
+        let field = cx.new(|cx| NameField::new(&account.label, window, cx));
+        let events = cx.subscribe(&field, |pane, field, event, cx| match event {
+            NameEvent::Save => {
+                let label = field.read(cx).value().trim().to_owned();
+                pane.finish_rename(label, cx);
+            }
+            NameEvent::Cancel => {
+                pane.renaming = None;
+                cx.emit(super::KeysBack);
+                cx.notify();
+            }
+            NameEvent::Changed(_) => cx.notify(),
+        });
+        self.removing = None;
+        self.renaming = Some((account.id.clone(), field, events));
+        cx.notify();
+    }
+
+    /// Send the new name; an empty or unchanged one changes nothing.
+    fn finish_rename(&mut self, label: String, cx: &mut Context<Self>) {
+        let Some((account, ..)) = self.renaming.take() else {
+            return;
+        };
+        cx.emit(super::KeysBack);
+        let now = self
+            .snapshot()
+            .and_then(|snapshot| snapshot.account(&account))
+            .map(|account| account.label.clone());
+        if !label.is_empty() && now.is_some_and(|now| now != label) {
+            self.send(self.machine(), Change::Rename { account, label }, cx);
+        }
+        cx.notify();
     }
 
     fn binding(&self, machine: &str, registration_id: &str, runtime: &str) -> Option<&Binding> {
@@ -1374,9 +1435,10 @@ pub(in crate::desktop) fn pane_account(
         .iter()
         .find(|binding| binding.registration_id == registration_id && binding.runtime == runtime)?;
     let Some(id) = binding.effective_account_id.as_deref() else {
+        // Which login a running unmanaged agent uses isn't reported.
         return (binding.binding == BindingKind::Host).then(|| PaneAccount {
-            label: "Host login".into(),
-            tip: "Uses the login on the machine running the agent".into(),
+            label: words::UNMANAGED.into(),
+            tip: "Runs outside managed accounts".into(),
             low: false,
         });
     };

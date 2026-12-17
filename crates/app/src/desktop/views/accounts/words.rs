@@ -554,6 +554,22 @@ pub(super) enum Follows {
     Unverified(String),
 }
 
+/// What an agent outside managed accounts is called. Which login it runs
+/// on isn't reported.
+pub(super) const UNMANAGED: &str = "Not managed";
+
+/// What an unmanaged, unsandboxed agent of `pool`'s CLI starts with next,
+/// from Core's `unmanaged_unsandboxed`; nothing when Core doesn't say. It
+/// does not prove a login is there.
+pub(super) fn unmanaged_start(pool: Option<&Pool>) -> Option<&'static str> {
+    match pool?.capabilities.unmanaged_unsandboxed.as_deref()? {
+        "machine_user" => Some("next start: the machine user's settings"),
+        "profile" => Some("next start: the profile's settings"),
+        "account_required" => Some("needs a default or its own account to start"),
+        _ => None,
+    }
+}
+
 impl Follows {
     pub(super) fn words(&self) -> String {
         match self {
@@ -561,7 +577,7 @@ impl Follows {
             Self::Covering => "covering".into(),
             Self::Own => "its own".into(),
             Self::NextStart(next) => format!("{next} at next start"),
-            Self::Host => "not managed".into(),
+            Self::Host => "outside managed accounts".into(),
             Self::Unverified(next) => format!("next: {next}"),
         }
     }
@@ -585,7 +601,7 @@ pub(super) fn agent_account(binding: &Binding, snapshot: &Snapshot) -> (String, 
     let unverified = !host && running.is_none() && binding.binding != BindingKind::Stopped;
     let (name, moves) = match running {
         Some(id) => (named(Some(id)), Some(id) != next),
-        None if host => ("Host login".to_owned(), true),
+        None if host => (UNMANAGED.to_owned(), true),
         None if unverified => ("Not known yet".to_owned(), true),
         None => (named(next), false),
     };
@@ -978,7 +994,19 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
         _ => None,
     };
     let (primary, secondary) = match (&follows, pinned) {
-        (Follows::Host, _) => ("Host login".to_owned(), follows.words()),
+        (Follows::Host, _) => {
+            let pool = snapshot
+                .runtimes
+                .iter()
+                .find(|pool| pool.runtime == binding.runtime);
+            let next = (binding.mode == "unsandboxed")
+                .then(|| unmanaged_start(pool))
+                .flatten();
+            (
+                UNMANAGED.to_owned(),
+                next.map_or_else(|| follows.words(), str::to_owned),
+            )
+        }
         (_, Some(id)) => (label(snapshot, id).to_owned(), "always".to_owned()),
         (Follows::Unverified(_), None) => ("Automatic".to_owned(), follows.words()),
         (_, None)

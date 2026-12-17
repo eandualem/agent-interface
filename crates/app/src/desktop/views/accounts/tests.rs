@@ -85,9 +85,9 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
     snapshot.agents[0].effective_account_id = None;
     assert_eq!(account(&snapshot, "r1"), None);
-    // On the machine's own login.
+    // Outside managed accounts: which login isn't claimed.
     snapshot.agents[0].binding = BindingKind::Host;
-    assert_eq!(account(&snapshot, "r1").unwrap().label, "Host login");
+    assert_eq!(account(&snapshot, "r1").unwrap().label, "Not managed");
 }
 
 #[test]
@@ -153,8 +153,30 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     .unwrap();
     assert_eq!(
         words::agent_account(&guest, &snapshot),
-        ("Host login".into(), words::Follows::Host)
+        ("Not managed".into(), words::Follows::Host)
     );
+    // What it starts with next only as Core reports it for unsandboxed
+    // agents; unreported is unknown.
+    let mut guest = guest.clone();
+    guest.mode = "unsandboxed".into();
+    let mut reported = snapshot.clone();
+    reported.runtimes[0].runtime = guest.runtime.clone();
+    assert_eq!(
+        words::agent_cell(&guest, &reported).secondary,
+        "outside managed accounts"
+    );
+    for (value, said) in [
+        ("machine_user", "next start: the machine user's settings"),
+        ("profile", "next start: the profile's settings"),
+        (
+            "account_required",
+            "needs a default or its own account to start",
+        ),
+        ("later_value", "outside managed accounts"),
+    ] {
+        reported.runtimes[0].capabilities.unmanaged_unsandboxed = Some(value.into());
+        assert_eq!(words::agent_cell(&guest, &reported).secondary, said);
+    }
     // A share is the running account's, in the mode it runs in: none while
     // stopped, whatever it starts on next.
     let mut stopped = writer.clone();
