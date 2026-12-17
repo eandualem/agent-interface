@@ -976,6 +976,10 @@ impl Pane {
         let Some(pinning) = &mut self.pinning else {
             return;
         };
+        if pinning.changes.is_empty() {
+            self.pinning = None;
+            return;
+        }
         let expected = match pinning.after {
             Some(after) if now != Some(after) => {
                 // Another change came between: what is left isn't sent over it.
@@ -988,11 +992,7 @@ impl Pane {
             Some(after) => after,
             None => self.held_of(&machine).drawn,
         };
-        let Some(pinning) = &mut self.pinning else {
-            return;
-        };
-        let Some(change) = pinning.changes.pop() else {
-            self.pinning = None;
+        let Some(change) = self.pinning.as_mut().and_then(|p| p.changes.pop()) else {
             return;
         };
         self.send_against(machine, change, expected, cx);

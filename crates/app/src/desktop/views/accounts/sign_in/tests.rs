@@ -1010,6 +1010,38 @@ fn agents_chosen_for_a_new_account_are_pinned_against_the_last_write(
     harness.finish();
 }
 
+/// A change made elsewhere after the last write is no reason to say the
+/// rest wasn't pinned: there is no rest.
+#[gpui::test]
+fn a_change_elsewhere_after_the_last_write_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    harness.core.route(
+        "POST",
+        &path("/c/make-default"),
+        FakeReply::ok(json!({"revision": 105, "config_revision": 43})),
+    );
+    harness.core.route(
+        "GET",
+        &path(""),
+        FakeReply::ok(at(with_new_account(false), 106, 44)),
+    );
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_use(super::Use::Default, cx);
+            dialog.done(cx);
+        })
+    });
+    harness.drive_until_request(since, "POST", &path("/c/make-default"));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.pinning.is_none() && pane.writable_here()
+    });
+    assert_eq!(harness.read(|_, cx| accounts.read(cx).notice.clone()), None);
+    harness.finish();
+}
+
 #[gpui::test]
 fn pinning_a_new_account_stops_at_a_change_made_elsewhere(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
