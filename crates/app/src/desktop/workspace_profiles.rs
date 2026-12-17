@@ -1351,8 +1351,9 @@ impl Browser {
                     }
                 }
                 Event::Done => {
+                    let first_run = std::mem::take(&mut browser.onboarding_first_run);
                     browser.onboarding = None;
-                    browser.onboarding_first_run = false;
+                    browser.restore_window_after_onboarding(window, cx, first_run);
                     let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
                     // Drop stale terminal focus requests for panes no longer selected.
                     if let Some(id) = browser.terminal_to_focus.as_deref()

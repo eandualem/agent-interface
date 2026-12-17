@@ -161,6 +161,44 @@ The app checks sandbox startup before opening Documents and reports an unavailab
 sandbox without disabling native terminals. Do not set
 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`; Documents refuse that override.
 
+### Linux agent sandbox
+
+Agent Interface Core's Linux agent sandbox requires unprivileged user namespaces.
+Check whether AppArmor restricts them on your system:
+
+```sh
+sysctl kernel.apparmor_restrict_unprivileged_userns
+```
+
+When it reports `= 1`, Agent Interface Core cannot sandbox the agent's tool and
+refuses the start with `/proc/self/setgroups: EACCES`. The app never changes
+system settings or runs these commands for you. They work from any directory:
+
+```sh
+"$HOME/.local/bin/agent-interface" doctor
+"$HOME/.local/bin/agent-interface" service restart
+```
+
+You can either allow unprivileged user namespaces through an OS or AppArmor
+change for your system, or run the agent without the OS sandbox:
+
+- To allow them on Ubuntu, an administrator can temporarily allow unprivileged
+  user namespaces with
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. This weakens
+  system-wide hardening; revert it when you no longer need it, or use a
+  persistent `/etc/sysctl.d/...` setting appropriate for the system. Then
+  restart Agent Interface Core's service with
+  `"$HOME/.local/bin/agent-interface" service restart` and verify the result
+  with `"$HOME/.local/bin/agent-interface" doctor`. On Ubuntu 24.04 LTS,
+  `"$HOME/.local/bin/agent-interface" docs getting-started` also covers the
+  kernel and `pasta` requirements for the sandbox.
+- To run the agent unsandboxed, choose **Run unsandboxed** and **Start
+  unsandboxed** on the onboarding Orchestrator step after the sandbox refusal,
+  or change an existing agent with `agent-interface access mode NAME unsandboxed`.
+
+An unsandboxed agent has no OS sandbox and runs as your user under its CLI's own
+permission prompts. Use it only for folders you trust.
+
 ## Windows 11 with WSL
 
 Use the Linux package inside Ubuntu 24.04 or newer on **WSL 2 with WSLg**.
@@ -280,7 +318,12 @@ email if you want to add them, and sets Agent Interface Core up with that profil
 On a computer that already has a profile, onboarding goes on with that one,
 whatever name you type. Then it starts your orchestrator in Claude Code, Codex
 or Antigravity CLI, offering to install Claude Code or Codex when it is
-missing; each agent tool signs in inside its own terminal. Without
+missing; each agent tool signs in inside its own terminal. If Agent Interface
+Core cannot sandbox the chosen tool on this computer, the Orchestrator step
+explains why, says the profile and service are set up but the agent did not
+start, and offers **Run unsandboxed** with **Start unsandboxed** after a warning that
+the agent would run as you under its CLI's permission prompts; **Skip for now**
+stays available. Without
 Agent Interface Core, Agent Interface works as a native workspace for tmux: first run
 says **Agent Interface Core isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
@@ -297,7 +340,9 @@ Ubuntu 24.04 LTS needs three changes first: a 6.12 or later kernel, an
 AppArmor change that allows unprivileged user namespaces, and a newer passt
 than Ubuntu's own. Run `agent-interface docs getting-started` for Agent Interface Core's
 steps, then restart Agent Interface Core's service (`agent-interface service restart`
-when it runs as a login service).
+when it runs as a login service). If this computer restricts unprivileged user
+namespaces, the Orchestrator step offers the unsandboxed choice instead; see
+[Linux agent sandbox](#linux-agent-sandbox).
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command
 and connects to each over the private Unix socket the service reports. The

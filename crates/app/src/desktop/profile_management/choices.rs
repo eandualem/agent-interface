@@ -16,11 +16,11 @@ use crate::{
 use agent_interface_roster::{
     MachineState, ProfileMachine,
     profiles::{
-        AddError, Connection, Profile,
+        AddError, Connection, Error as ProfileError, Profile,
         runtime_catalog::{Authentication, Catalog, Runtime},
         setup::{
             Agent, Brief, Prepared,
-            start::{Start, Tools, place, repository},
+            start::{OwnedAgent, Start, Tools, place, repository},
         },
     },
 };
@@ -31,10 +31,19 @@ use gpui::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
+mod fallback;
+mod guard;
+pub(in crate::desktop) use self::fallback::clear_handoff_record;
+use self::guard::Toggle;
 mod render;
+mod sandbox;
+use self::fallback::{FallbackRecord, load_fallback_record};
 
 pub(super) enum Event {
     Back,
@@ -123,6 +132,8 @@ pub(super) struct Form {
     guide: bool,
     /// The guide is part of first run, which has nothing to go back to.
     first: bool,
+    /// First run's close control, for Tab order when the form is in onboarding.
+    close_focus: Option<FocusHandle>,
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
@@ -134,6 +145,25 @@ pub(super) struct Form {
     accounts: BTreeMap<String, Authentication>,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
+    /// The person consented to starting unsandboxed after a sandbox refusal.
+    unsandboxed: bool,
+    /// The unsandboxed fallback start is running.
+    fallback_running: bool,
+    /// Why the unsandboxed fallback did not start.
+    fallback_error: Option<String>,
+    /// The recovery record of the fallback attempt that may have changed Core.
+    fallback_record: Option<FallbackRecord>,
+    /// Set when the form leaves, so the fallback worker stops before new writes.
+    fallback_cancel: Arc<AtomicBool>,
+    /// Counts fallback starts so a late answer after leaving is ignored.
+    fallback_ticket: Ticket,
+    /// The captured Core executable quoted for a repair command, when its path
+    /// can be represented safely as shell text.
+    core_command: Option<String>,
+    /// The sandbox warning's inline repair help is open.
+    sandbox_help: bool,
+    /// The inline sandbox command just copied, for Copy/Copied feedback.
+    copied_sandbox: Option<&'static str>,
     /// The revision of the start's saved request after which the tools and
     /// open setups were last read again.
     refreshed: Option<u64>,
@@ -155,31 +185,10 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| NameField::filter(window, cx));
-        let brief = cx.new(|cx| NameField::feedback(window, cx));
-        let repository = cx.new(|cx| NameField::bare("", window, cx));
-        let place = cx.new(|cx| NameField::bare("", window, cx));
-        let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
-            if let NameEvent::Changed(_) = event {
-                form.changed = true;
-                let typed = form.place.read(cx).value().to_owned();
-                form.name_from(place_name(&typed), named_from(&typed), cx);
-                cx.notify()
-            }
-        });
-        let fields = [&name, &brief, &repository]
-            .into_iter()
-            .map(|field| {
-                // Only an edit changes the request; a click or caret move doesn't.
-                cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
-                    if let NameEvent::Changed(_) = event {
-                        form.changed = true;
-                        cx.notify()
-                    }
-                })
-            })
-            .chain([typed])
-            .collect();
+        let (name, brief, repository, place) = Self::name_fields(window, cx);
+        let fields = Self::field_subscriptions([&name, &brief, &repository, &place], cx);
+        let core_command = core_command(client.executable());
+        let fallback_record = load_fallback_record(&library, &profile.item().profile_id);
         let mut form = Self {
             client,
             library,
@@ -211,11 +220,21 @@ impl Form {
             skip,
             guide: false,
             first: false,
+            close_focus: None,
             installing: BTreeMap::new(),
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
             start: None,
+            unsandboxed: false,
+            fallback_running: false,
+            fallback_error: None,
+            fallback_record,
+            fallback_cancel: Arc::new(AtomicBool::new(false)),
+            fallback_ticket: Ticket::default(),
+            core_command,
+            sandbox_help: false,
+            copied_sandbox: None,
             refreshed: None,
             changed: false,
             picked: false,
@@ -225,6 +244,73 @@ impl Form {
         form.read_machines(cx);
         form
     }
+    /// The form's text fields, empty.
+    fn name_fields(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<NameField>,
+        Entity<NameField>,
+        Entity<NameField>,
+        Entity<NameField>,
+    ) {
+        (
+            cx.new(|cx| NameField::filter(window, cx)),
+            cx.new(|cx| NameField::feedback(window, cx)),
+            cx.new(|cx| NameField::bare("", window, cx)),
+            cx.new(|cx| NameField::bare("", window, cx)),
+        )
+    }
+
+    /// React to edits in the form's fields, so stale choices are cleared.
+    fn field_subscriptions(
+        fields: [&Entity<NameField>; 4],
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let [name, brief, repository, place] = fields;
+        let typed = cx.subscribe(place, |form: &mut Self, _, event: &NameEvent, cx| {
+            if let NameEvent::Changed(_) = event {
+                form.changed_choices();
+                let typed = form.place.read(cx).value().to_owned();
+                form.name_from(place_name(&typed), named_from(&typed), cx);
+                cx.notify()
+            }
+        });
+        [name, brief, repository]
+            .into_iter()
+            .map(|field| {
+                // Only an edit changes the request; a click or caret move doesn't.
+                cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
+                    if let NameEvent::Changed(_) = event {
+                        form.changed_choices();
+                        cx.notify()
+                    }
+                })
+            })
+            .chain([typed])
+            .collect()
+    }
+
+    /// A choice the start read changed: the next start sends new choices, and
+    /// any unsandboxed consent or fallback error belonged to the old ones.
+    fn changed_choices(&mut self) {
+        self.changed = true;
+        self.unsandboxed = false;
+        self.fallback_error = None;
+        self.sandbox_help = false;
+        self.copied_sandbox = None;
+    }
+
+    /// Show or hide the sandbox warning's inline repair help.
+    fn toggle_sandbox_help(&mut self, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
+        self.sandbox_help = !self.sandbox_help;
+        self.copied_sandbox = None;
+        cx.notify();
+    }
+
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
     /// was before machines could be chosen.
@@ -247,7 +333,10 @@ impl Form {
                 return;
             };
             let _ = this.update(cx, |form, cx| {
-                if form.finished || form.guide || !form.ticket.accepts(&ticket) {
+                if !form.ticket_live(&ticket, cx) {
+                    return;
+                }
+                if form.guide {
                     return;
                 }
                 // A machine no longer listed, or no longer online, is never
@@ -259,7 +348,7 @@ impl Form {
                     form.runtime = form
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
-                    form.changed = true;
+                    form.changed_choices();
                 }
                 form.machines = machines;
                 form.agents = agents;
@@ -296,12 +385,10 @@ impl Form {
         let again = clicked.is_some()
             && clicked == self.machine
             && matches!(self.elsewhere, Some(Elsewhere::Refused(_)));
-        if self.finished
-            || !(again || switch_machine(&mut self.machine, &self.machines, clicked.as_deref()))
-        {
+        if !self.choose_machine_allowed(again, clicked.as_deref(), cx) {
             return;
         }
-        self.changed = true;
+        self.changed_choices();
         self.runtime = None;
         self.model = None;
         self.elsewhere = None;
@@ -401,7 +488,7 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |form, cx| {
-                if form.finished || !form.ticket.accepts(&ticket) {
+                if !form.ticket_live(&ticket, cx) {
                     return;
                 }
                 match result {
@@ -428,7 +515,7 @@ impl Form {
                             // After a start, another tool is another request:
                             // Try again sends what the screen now shows.
                             if form.start.is_some() && form.runtime != before {
-                                form.changed = true;
+                                form.changed_choices();
                             }
                             if form.model.as_ref().is_some_and(|model| {
                                 !catalog.items().iter().any(|r| {
@@ -493,7 +580,7 @@ impl Form {
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
                 if let NameEvent::Changed(_) = event {
-                    form.changed = true;
+                    form.changed_choices();
                     cx.notify()
                 }
             }),
@@ -547,6 +634,58 @@ impl Form {
         .detach();
     }
 
+    /// Let first-run Tab order reach the onboarding window's close control.
+    pub fn set_close_focus(&mut self, focus: FocusHandle, cx: &mut Context<Self>) {
+        self.close_focus = Some(focus);
+        cx.notify();
+    }
+
+    /// The form's visible fields, in Tab order, without the close control.
+    fn visible_fields(&self, cx: &gpui::App) -> Vec<FocusHandle> {
+        let mut fields = vec![self.name.read(cx).focus.clone()];
+        if self.guide {
+            if self.more && self.custom_brief {
+                fields.push(self.brief.read(cx).focus.clone());
+            }
+        } else {
+            if self.machine.is_some() {
+                fields.push(self.place.read(cx).focus.clone());
+            }
+            if self.more {
+                fields.push(self.repository.read(cx).focus.clone());
+            }
+        }
+        fields
+    }
+
+    /// Tab and Shift-Tab through the visible fields and, in onboarding, Close.
+    pub fn cycle_focus(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut fields = self.visible_fields(cx);
+        if let Some(close) = &self.close_focus {
+            fields.push(close.clone());
+        }
+        let at = fields.iter().position(|handle| handle.is_focused(window));
+        let next = match (at, back) {
+            (Some(at), true) => (at + fields.len() - 1) % fields.len(),
+            (Some(at), false) => (at + 1) % fields.len(),
+            (None, true) => fields.len() - 1,
+            (None, false) => 0,
+        };
+        let target = fields[next].clone();
+        window.focus(&target, cx);
+        true
+    }
+
+    /// Focus the first or last visible field, coming back from Close.
+    pub fn focus_edge(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fields = self.visible_fields(cx);
+        let Some(target) = (if back { fields.last() } else { fields.first() }).cloned() else {
+            return false;
+        };
+        window.focus(&target, cx);
+        true
+    }
+
     /// The guide's name field, for focus on arrival.
     pub fn name_focus(&self, cx: &gpui::App) -> FocusHandle {
         self.name.read(cx).focus.clone()
@@ -554,9 +693,27 @@ impl Form {
 
     /// The guide is starting: its choices wait.
     pub fn busy(&self, cx: &gpui::App) -> bool {
+        self.fallback_running
+            || self
+                .start
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.read(cx).starting())
+    }
+
+    /// Whether the current start pane recorded a sandbox refusal.
+    fn sandbox_failure(&self, cx: &Context<Self>) -> bool {
         self.start
             .as_ref()
-            .is_some_and(|(pane, _)| pane.read(cx).starting())
+            .is_some_and(|(pane, _)| pane.read(cx).failure_code() == Some("sandbox_unavailable"))
+    }
+
+    /// Whether the current start was refused because this machine cannot
+    /// sandbox the chosen tool and the choices still match that start.
+    fn sandbox_refused(&self, cx: &Context<Self>) -> bool {
+        if self.fallback_open() {
+            return !self.fallback_blocked(cx);
+        }
+        !self.changed && self.sandbox_failure(cx)
     }
 
     /// Choose the previous or next tool that can run.
@@ -582,7 +739,7 @@ impl Form {
             None => 0,
         };
         if choose_tool(&mut self.runtime, &mut self.model, &ready[next]) {
-            self.changed = true;
+            self.changed_choices();
         }
         self.picked = true;
         cx.notify();
@@ -630,7 +787,7 @@ impl Form {
                     install::Outcome::Done | install::Outcome::Opened => {
                         form.installing.remove(&runtime);
                         form.select = Some(runtime);
-                        form.changed = true;
+                        form.changed_choices();
                         form.picked = true;
                         form.load(true, cx);
                     }
@@ -646,6 +803,17 @@ impl Form {
     /// nothing changed and the provider allows it, else the new choices.
     fn start_guide(&mut self, cx: &mut Context<Self>) {
         if self.busy(cx) {
+            return;
+        }
+        if self.try_saved_fallback(cx) {
+            return;
+        }
+        self.sandbox_help = false;
+        self.copied_sandbox = None;
+        // A refused sandbox closes the setup request: with consent, start the
+        // agent unsandboxed through the service rather than another setup
+        // request that would fail the same way.
+        if self.try_refused_sandbox(cx) {
             return;
         }
         // While the request a start saved is open, Try again sends that
@@ -689,6 +857,8 @@ impl Form {
         self.refreshed = None;
         self.start = Some((pane, subscriptions));
         self.changed = false;
+        self.unsandboxed = false;
+        self.fallback_error = None;
         self.error = None;
         cx.notify();
     }
@@ -818,11 +988,17 @@ impl Form {
 
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
+        if self.fallback_open() {
+            return self.sandbox_refused(cx) && self.fallback_ready(cx);
+        }
+        let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
+        if self.sandbox_refused(cx) {
+            return !held && self.fallback_ready(cx);
+        }
         let saved_open = self
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -835,7 +1011,10 @@ impl Form {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        if self.finished || !matches!(self.state, State::Ready { .. }) {
+        if self.locked(cx) {
+            return;
+        }
+        if !matches!(self.state, State::Ready { .. }) {
             return;
         }
         let ticket = self.ticket.0.clone();
@@ -848,16 +1027,17 @@ impl Form {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = selection.await {
                 let _ = this.update(cx, |form, cx| {
-                    if !form.finished
-                        && form.ticket.accepts(&ticket)
-                        && matches!(form.state, State::Ready { .. })
-                    {
-                        form.project = paths.into_iter().next().filter(|p| p.is_absolute());
-                        form.changed = true;
-                        let name = form.project.as_deref().and_then(folder_name);
-                        form.name_from(name, FROM_FOLDER, cx);
-                        cx.notify();
+                    if !form.ticket_live(&ticket, cx) {
+                        return;
                     }
+                    if !matches!(form.state, State::Ready { .. }) {
+                        return;
+                    }
+                    form.project = paths.into_iter().next().filter(|p| p.is_absolute());
+                    form.changed_choices();
+                    let name = form.project.as_deref().and_then(folder_name);
+                    form.name_from(name, FROM_FOLDER, cx);
+                    cx.notify();
                 });
             }
         })
@@ -918,9 +1098,61 @@ impl Form {
         }
         self.finished = true;
         self.ticket.cancel();
+        self.fallback_ticket.cancel();
+        self.fallback_cancel.store(true, Ordering::Release);
         cx.emit(event);
     }
 }
+/// Whether Linux AppArmor restricts unprivileged user namespaces, which
+/// Agent Interface Core's sandbox needs.
+fn linux_userns_restricted() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .is_ok_and(|value| value.trim() == "1")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Whether this runs inside a WSL Linux distribution.
+fn wsl_environment() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
+}
+
+/// Quote the captured Core executable for a POSIX shell command. Prefer the
+/// readable `"$HOME/..."` form when the executable lies under `$HOME`; else
+/// single-quote the absolute path.
+fn core_command(executable: &std::path::Path) -> Option<String> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    core_command_for(executable, home.as_deref())
+}
+
+fn core_command_for(
+    executable: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<String> {
+    if let Some(suffix) = home.and_then(|home| executable.strip_prefix(home).ok()) {
+        let suffix = suffix.to_str()?;
+        if suffix.is_empty() {
+            return Some("\"$HOME\"".to_owned());
+        }
+        let escaped = suffix
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`");
+        return Some(format!("\"$HOME/{escaped}\""));
+    }
+    let path = executable.to_str()?;
+    Some(format!("'{}'", path.replace('\'', "'\\''")))
+}
+
 fn load_choices(
     client: Client,
     directory: PathBuf,
@@ -1059,6 +1291,7 @@ fn folder_name(path: &std::path::Path) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 /// A text field of the Add agent form, in Tab order.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Name,
@@ -1069,6 +1302,7 @@ enum Field {
 /// Where Tab goes from `at`: through the name, the place on another machine
 /// and the repository, each when it is shown, back to the name. From no
 /// field, or one no longer shown, the name.
+#[cfg(test)]
 fn next_field(at: Option<Field>, place: bool, repository: bool) -> Field {
     let shown: Vec<Field> = [
         Some(Field::Name),

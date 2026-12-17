@@ -1563,7 +1563,14 @@ impl Render for Browser {
             );
         // The window, caption included, so a pane's corners find its colour
         // where they stand.
-        window_controls::frame(body, "Agent Interface", window, cx).bg(components::window_fill())
+        window_controls::frame(
+            body,
+            "Agent Interface",
+            window,
+            cx,
+            self.onboarding.is_none(),
+        )
+        .bg(components::window_fill())
     }
 }
 

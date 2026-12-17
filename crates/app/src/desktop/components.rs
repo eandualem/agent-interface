@@ -202,6 +202,35 @@ pub fn icon_label_button(
         .child(label.into())
 }
 
+/// An inert button for a first-run screen: same geometry and typography as
+/// [`button`], muted with no hover response.
+pub(super) fn disabled_setup_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .id(id.into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(t.size.setup_control))
+            .px(px(t.space.s14))
+            .rounded(px(t.radius.row))
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .text_color(c.muted)
+            .cursor_default()
+            .font_weight(t.text.setup_title.weight()),
+        &t.text.row,
+    )
+    .child(label.into())
+}
+
 pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let base = text(

@@ -79,6 +79,9 @@ const GRIN: [f32; 6] = [624.0, 682.0, 521.0, 768.0, 418.0, 682.0];
 const LIFT: [f32; 6] = [622.0, 706.0, 536.0, 758.0, 420.0, 666.0];
 const SMILE: [f32; 6] = [622.0, 700.0, 532.0, 752.0, 420.0, 676.0];
 
+/// How long the settled mark's face takes to look right, left and wink.
+pub(in crate::desktop) const TWINKLE_MS: f32 = 900.0;
+
 /// The website's keyframes: laugh with both eyes open (0–24 %), settle into a
 /// grin, look right (28–44 %) and left (44–60 %), centre, then wink (64–72 %)
 /// while the mouth lifts, overshoots and settles on the icon (72–78 %).
@@ -117,6 +120,33 @@ const BOB: [(f32, [f32; 1]); 10] = [
     (21.0, [-14.0]),
     (24.0, [0.0]),
     (100.0, [0.0]),
+];
+
+/// The settled mark's short loop: open the eye into a grin, look right then
+/// left, and wink back to rest, all in place.
+const TWINKLE_LEFT: [(f32, [f32; 8]); 5] = [
+    (0.0, CLOSED),
+    (14.0, OPEN),
+    (80.0, OPEN),
+    (92.0, CLOSED),
+    (100.0, CLOSED),
+];
+const TWINKLE_LOOK: [(f32, [f32; 1]); 8] = [
+    (0.0, [0.0]),
+    (14.0, [0.0]),
+    (28.0, [30.0]),
+    (44.0, [30.0]),
+    (58.0, [-30.0]),
+    (76.0, [-30.0]),
+    (90.0, [0.0]),
+    (100.0, [0.0]),
+];
+const TWINKLE_MOUTH: [(f32, [f32; 6]); 5] = [
+    (0.0, SMILE),
+    (14.0, GRIN),
+    (72.0, GRIN),
+    (88.0, SMILE),
+    (100.0, SMILE),
 ];
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at progress `x`, so the face eases the
@@ -216,6 +246,26 @@ impl Face {
     /// The face at rest: the app icon.
     pub fn icon() -> Self {
         Self::at(FACE_MS)
+    }
+
+    /// The settled mark's face `ms` milliseconds into its in-place twinkle,
+    /// starting and ending at the icon.
+    pub(in crate::desktop) fn twinkle(ms: f32) -> Self {
+        let percent = (ms / TWINKLE_MS).clamp(0.0, 1.0) * 100.0;
+        let left = track(&TWINKLE_LEFT, percent, face_ease);
+        let mouth = track(&TWINKLE_MOUTH, percent, face_ease);
+        Self {
+            left: [(left[0], left[1]), (left[2], left[3]), (left[4], left[5])],
+            left_width: left[6],
+            wink: left[7],
+            look: track(&TWINKLE_LOOK, percent, face_ease)[0],
+            bob: 0.0,
+            mouth: [
+                (mouth[0], mouth[1]),
+                (mouth[2], mouth[3]),
+                (mouth[4], mouth[5]),
+            ],
+        }
     }
 }
 
@@ -459,4 +509,24 @@ pub(in crate::desktop) fn ticker(clock: Clock) -> impl IntoElement {
     )
     .absolute()
     .size_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn twinkle_rests_on_the_icon_and_looks_both_ways_in_place() {
+        let icon = Face::icon();
+        assert_eq!(Face::twinkle(0.0), icon);
+        assert_eq!(Face::twinkle(TWINKLE_MS), icon);
+        let right = Face::twinkle(TWINKLE_MS * 0.36);
+        let left = Face::twinkle(TWINKLE_MS * 0.60);
+        assert_ne!(right, icon);
+        assert_ne!(left, icon);
+        assert!(right.look > 0.0);
+        assert!(left.look < 0.0);
+        assert_eq!(right.bob, 0.0);
+        assert_eq!(left.bob, 0.0);
+    }
 }

@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, icon, tag, text};
+use super::{Button, Tone, button, button_frame, disabled_setup_button, icon, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -668,18 +668,14 @@ pub fn link(element: Stateful<Div>) -> Stateful<Div> {
     )
 }
 
-/// A first-run card. The footer stays separate from the form on every step.
+/// A first-run screen's body wrapper inside [`setup_stage`]'s single card. The
+/// footer appended by callers stays inside that same outer card.
 pub fn setup_card(body: impl IntoElement) -> Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     div()
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(t.radius.card))
-        .bg(c.surface)
-        .border(px(t.size.hairline))
-        .border_color(c.line)
-        .shadow(super::popover_shadow())
         .child(div().w_full().p(px(t.space.s20)).child(body))
 }
 
@@ -762,11 +758,66 @@ pub fn setup_footer(first: bool, current: SetupStep, action: impl IntoElement) -
     setup_actions().child(steps).child(action)
 }
 
+/// Height a full-bleed setup card of `content_height` needs with a `border`
+/// allowance, clamped to `[min, max]`; `None` within a pixel of `current`.
+fn fitted_setup_height(
+    content_height: f32,
+    border: f32,
+    min: f32,
+    max: f32,
+    current: f32,
+) -> Option<f32> {
+    let max = max.max(min);
+    let desired = (content_height + border).clamp(min, max);
+    ((desired - current).abs() > 1.0).then_some(desired)
+}
+
+/// Resize a compact onboarding window's height to fit its full-bleed card and
+/// recenter it after the resize. Leaves maximized/fullscreen windows alone.
+pub fn fit_setup_window(content_height: f32, window: &mut Window, cx: &mut gpui::App) {
+    let t = tokens();
+    if window.is_maximized() || window.is_fullscreen() {
+        return;
+    }
+    let current = f32::from(window.viewport_size().height);
+    let max = window.display(cx).map_or(f32::INFINITY, |display| {
+        f32::from(display.visible_bounds().size.height) - t.space.s24 * 2.0
+    });
+    if let Some(desired) = fitted_setup_height(
+        content_height,
+        t.size.hairline * 2.0,
+        t.size.window_min_height,
+        max,
+        current,
+    ) {
+        let width = window.viewport_size().width;
+        window.resize(size(width, px(desired)));
+        super::super::window_controls::center_window(window);
+    }
+}
+
 /// Where a first-run screen's column starts in a window `height` tall: centred
 /// on the tallest screen, but never under the title bar.
 pub fn setup_top(height: f32) -> f32 {
     let t = tokens();
     ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12)
+}
+
+fn setup_card_surface(fit_window: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(t.radius.card))
+        .bg(c.surface)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .when(fit_window, |el| {
+            el.min_h(px(t.size.window_min_height - t.size.hairline * 2.0))
+        })
+        .when(!fit_window, |el| el.shadow(super::popover_shadow()))
 }
 
 /// A first-run screen: the app's mark, a title and a line, centred in one
@@ -780,30 +831,19 @@ pub fn setup_stage(
     title: impl IntoElement,
     line: impl IntoElement,
     body: impl IntoElement,
+    fit_window: bool,
 ) -> Stateful<Div> {
     let t = tokens();
-    div()
-        .id(id.into())
-        .size_full()
-        .overflow_y_scroll()
-        // A stage narrower than the column keeps a margin at each side.
-        .px(px(t.space.s16))
-        .flex()
-        .flex_col()
-        .items_center()
+    let c = colors();
+    let card = setup_card_surface(fit_window)
         .child(
             div()
-                // As wide as the column, or the stage when it is narrower.
                 .w_full()
-                .max_w(px(t.size.setup_column))
-                // Padding, not margin: GPUI scrolls over its children's own
-                // bounds, so a margin above the column could never be
-                // scrolled past and the column's foot would stay hidden.
-                .pt(px(top))
-                .pb(px(t.size.titlebar))
                 .flex()
                 .flex_col()
                 .items_center()
+                .px(px(t.space.s20))
+                .pt(px(t.space.s20))
                 .child(mark)
                 .child(div().w_full().mt(px(t.space.s16)).child(title))
                 .child(
@@ -813,9 +853,65 @@ pub fn setup_stage(
                         .mt(px(t.space.s6))
                         .min_h(px(t.space.s14 * 3.))
                         .child(line),
-                )
-                .child(div().w_full().mt(px(t.space.s16)).child(body)),
+                ),
         )
+        .child(div().w_full().flex().flex_col().child(body));
+    if fit_window {
+        div()
+            .id(id.into())
+            .size_full()
+            .overflow_y_scroll()
+            .bg(c.surface)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(t.size.setup_column))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(card)
+                    .child(
+                        gpui::canvas(
+                            |bounds, window, cx| {
+                                fit_setup_window(f32::from(bounds.size.height), window, cx);
+                            },
+                            |_, (), _, _| (),
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    ),
+            )
+    } else {
+        div()
+            .id(id.into())
+            .size_full()
+            .overflow_y_scroll()
+            // A stage narrower than the column keeps a margin at each side.
+            .px(px(t.space.s16))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    // As wide as the column, or the stage when it is narrower.
+                    .w_full()
+                    .max_w(px(t.size.setup_column))
+                    // Padding, not margin: GPUI scrolls over its children's own
+                    // bounds, so a margin above the column could never be
+                    // scrolled past and the column's foot would stay hidden.
+                    .pt(px(top))
+                    .pb(px(t.size.titlebar))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(card),
+            )
+    }
 }
 
 /// A first-run screen's title, centred.
@@ -848,24 +944,25 @@ pub fn setup_button(
     enabled: bool,
     busy: bool,
 ) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let id = id.into();
-    let frame = if busy {
+    if busy {
         busy_button(id, label)
+            .w_full()
+            .h(px(t.size.setup_control))
+            .justify_center()
+            .rounded(px(t.radius.row))
+            .font_weight(t.text.setup_title.weight())
     } else if enabled {
         button(id, label, Button::Primary)
+            .w_full()
+            .h(px(t.size.setup_control))
+            .justify_center()
+            .rounded(px(t.radius.row))
+            .font_weight(t.text.setup_title.weight())
     } else {
-        button(id, label, Button::Secondary)
-            .bg(c.field)
-            .text_color(c.muted)
-            .cursor_default()
-    };
-    frame
-        .w_full()
-        .h(px(t.size.setup_control))
-        .justify_center()
-        .rounded(px(t.radius.row))
-        .font_weight(t.text.setup_title.weight())
+        disabled_setup_button(id, label)
+    }
 }
 
 /// A text field's frame on a first-run screen: `setup_control` tall, in the
@@ -933,4 +1030,40 @@ pub fn spinner(id: impl Into<gpui::ElementId>, color: Rgba) -> Div {
             Animation::new(std::time::Duration::from_millis(t.motion.spinner_ms as u64)).repeat(),
             |arc, delta| arc.with_transformation(Transformation::rotate(percentage(delta))),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fitted_setup_height;
+
+    #[test]
+    fn setup_window_fit_clamps_and_ignores_subpixel_changes() {
+        // Uses card height plus border allowance inside the range.
+        assert_eq!(
+            fitted_setup_height(500.0, 2.0, 420.0, 900.0, 400.0),
+            Some(502.0)
+        );
+        // Below the minimum clamps to the minimum.
+        assert_eq!(
+            fitted_setup_height(300.0, 2.0, 420.0, 900.0, 560.0),
+            Some(420.0)
+        );
+        // Above the maximum clamps to the maximum.
+        assert_eq!(
+            fitted_setup_height(1000.0, 2.0, 420.0, 900.0, 560.0),
+            Some(900.0)
+        );
+        // Differences of one pixel or less do not resize.
+        assert_eq!(fitted_setup_height(500.0, 2.0, 420.0, 900.0, 503.0), None);
+        assert_eq!(fitted_setup_height(500.0, 2.0, 420.0, 900.0, 501.5), None);
+        assert_eq!(
+            fitted_setup_height(500.0, 2.0, 420.0, 900.0, 503.5),
+            Some(502.0)
+        );
+        // A display shorter than the minimum cannot invert the clamp.
+        assert_eq!(
+            fitted_setup_height(1000.0, 2.0, 420.0, 300.0, 560.0),
+            Some(420.0)
+        );
+    }
 }

@@ -210,6 +210,26 @@ exec "$@"
         self.assertFalse(self.sandbox_profile.exists())
         self.assertTrue(self.destination.exists())
 
+    def test_native_linux_agent_sandbox_warning_is_advisory(self):
+        archive = self.sandbox_fixture()
+        result = self.install(archive)
+        self.assertIn("Linux agent sandbox requires unprivileged user namespaces", result.stderr)
+        self.assertIn("Sandboxed agents will be refused", result.stderr)
+        self.assertIn("run agents unsandboxed", result.stderr)
+        self.assertIn("agent-interface doctor", result.stderr)
+        self.assertTrue(self.destination.exists())
+        self.assertNotIn("sysctl", Path(self.env["TEST_SYSTEM_ACTIONS"]).read_text())
+        # No warning when AppArmor does not restrict unprivileged user namespaces.
+        restriction = self.root / "restrict-userns"
+        restriction.write_text("0\n")
+        result = self.install(self.package("0.0.1"))
+        self.assertNotIn("Linux agent sandbox requires", result.stderr)
+        # No warning when AppArmor is absent.
+        restriction.write_text("1\n")
+        (self.root / "apparmor").rename(self.root / "apparmor-absent")
+        result = self.install(self.package("0.0.2"))
+        self.assertNotIn("Linux agent sandbox requires", result.stderr)
+
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()
         result = self.install(self.package())

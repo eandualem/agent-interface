@@ -196,20 +196,7 @@ impl Render for Form {
                         cx.stop_propagation();
                     }
                     "tab" if matches!(form.state, State::Ready { .. }) => {
-                        let focus = |field: &Entity<NameField>| field.read(cx).focus.clone();
-                        let fields = [
-                            (Field::Name, focus(&form.name)),
-                            (Field::Place, focus(&form.place)),
-                            (Field::Repository, focus(&form.repository)),
-                        ];
-                        let at = fields
-                            .iter()
-                            .find(|(_, handle)| handle.is_focused(window))
-                            .map(|(field, _)| *field);
-                        let next = next_field(at, form.machine.is_some(), form.more);
-                        if let Some((_, handle)) = fields.iter().find(|(field, _)| *field == next) {
-                            window.focus(handle, cx);
-                        }
+                        form.cycle_focus(keys.modifiers.shift, window, cx);
                         cx.stop_propagation();
                     }
                     _ => (),
@@ -320,7 +307,7 @@ impl Form {
                     let (expected, clicked) =
                         (self.ticket.0.clone(), (!this).then(|| machine.id.clone()));
                     segment.on_click(cx.listener(move |form, _, _, cx| {
-                        if form.ticket.accepts(&expected) {
+                        if form.ticket_live(&expected, cx) {
                             form.choose_machine(clicked.clone(), cx);
                         }
                     }))
@@ -482,7 +469,7 @@ impl Form {
                     None,
                 )
                 .on_click(cx.listener(move |form, _, _, cx| {
-                    if form.finished || !form.ticket.accepts(&expected) {
+                    if !form.ticket_live(&expected, cx) {
                         return;
                     }
                     let Some(catalog) = form.catalog() else {
@@ -546,10 +533,7 @@ impl Form {
                 c.muted,
             ))
             .child(ui::text(div(), &t.text.meta).child("Model and repository"))
-            .on_click(cx.listener(|form, _, _, cx| {
-                form.more = !form.more;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|form, _, _, cx| form.toggle_more(cx)))
     }
     /// The models of `runtime` to choose from, its default first.
     fn models(&self, runtime: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
@@ -567,10 +551,10 @@ impl Form {
                     selected,
                 )
                 .on_click(cx.listener(move |form, _, _, cx| {
-                    if form.finished
-                        || !form.ticket.accepts(&expected)
-                        || form.runtime.as_ref() != Some(&origin_runtime)
-                    {
+                    if !form.ticket_live(&expected, cx) {
+                        return;
+                    }
+                    if form.runtime.as_ref() != Some(&origin_runtime) {
                         return;
                     }
                     if form
@@ -604,10 +588,15 @@ impl Form {
             .child(text)
         };
         let busy = self.busy(cx);
-        let failure = self
-            .start
-            .as_ref()
-            .and_then(|(pane, _)| pane.read(cx).failure());
+        let sandbox_failure = self.sandbox_failure(cx);
+        let sandbox_refused = self.sandbox_refused(cx);
+        let failure = if sandbox_failure {
+            None
+        } else {
+            self.start
+                .as_ref()
+                .and_then(|(pane, _)| pane.read(cx).failure())
+        };
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
@@ -680,12 +669,12 @@ impl Form {
                             action,
                         )
                         .on_click(cx.listener(move |form, _, _, cx| {
-                            if form.finished || form.busy(cx) || !form.ticket.accepts(&expected) {
+                            if !form.ticket_live(&expected, cx) {
                                 return;
                             }
                             if ready {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
-                                    form.changed = true;
+                                    form.changed_choices();
                                 }
                                 form.picked = true;
                                 cx.notify();
@@ -707,6 +696,123 @@ impl Form {
             }
         };
         body = body.child(div().flex().flex_col().child(label("Runs in")).child(cards));
+        if sandbox_refused {
+            let tool = self
+                .runtime()
+                .map(|runtime| runtime.display_name.clone())
+                .unwrap_or_else(|| "the chosen tool".to_owned());
+            let expected = ticket.clone();
+            let mut warning = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s8))
+                .p(px(t.space.s12))
+                .rounded(px(t.radius.slot))
+                .border(px(t.size.hairline))
+                .border_color(c.line)
+                .bg(c.panel)
+                .child(
+                    ui::text(div().text_color(c.attention_text), &t.text.body).child(format!(
+                        "Agent Interface Core can't sandbox {tool} on this machine, so the agent didn't start. Your profile and service are ready."
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(ui::tag("Recommended", ui::Tone::Tag))
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child("Fix the sandbox"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .when(!self.fallback_open(), |row| {
+                            row.child(
+                                ui::button(
+                                    "setup-retry-sandboxed",
+                                    "Try the sandbox again",
+                                    ui::Button::Secondary,
+                                )
+                                .on_click(cx.listener(|form, _, _, cx| {
+                                    form.retry_sandboxed(cx);
+                                })),
+                            )
+                        })
+                        .child(
+                            ui::button(
+                                "setup-sandbox-help",
+                                if self.sandbox_help {
+                                    "Hide sandbox help"
+                                } else {
+                                    "How to fix the sandbox"
+                                },
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|form, _, _, cx| {
+                                form.toggle_sandbox_help(cx);
+                            })),
+                        ),
+                );
+            if self.sandbox_help {
+                warning = warning.child(self.sandbox_help_details(cx));
+            }
+            warning = warning
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::text(div().text_color(c.text), &t.text.card_title)
+                                .child("Or run unsandboxed"),
+                        )
+                        .child(ui::tag("No OS sandbox", ui::Tone::Quiet)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::switch("run-unsandboxed", self.unsandboxed).on_click(
+                                cx.listener(move |form, _, _, cx| {
+                                    if !form.ticket_live(&expected, cx) {
+                                        return;
+                                    }
+                                    form.unsandboxed = !form.unsandboxed;
+                                    form.fallback_error = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            ui::text(
+                                div().flex_1().min_w_0().text_color(c.text),
+                                &t.text.row,
+                            )
+                            .child("Run unsandboxed"),
+                        ),
+                )
+                .child(note(
+                    "No OS sandbox: the agent runs as you, under its CLI's own permission prompts. Only use this for folders you trust. Starting unsandboxed uses Core's direct start, so the instructions and greeting option above do not apply."
+                        .into(),
+                    false,
+                ));
+            body = body.child(warning);
+        }
+        if self.fallback_needs_recovery(cx) {
+            body = body.child(self.fallback_recovery(cx));
+        }
+        body = show_fallback_error(body, self.fallback_error.as_deref());
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
@@ -752,7 +858,7 @@ impl Form {
             body = body.child(div().flex().justify_end().child(
                 ui::text_action("recheck-tools", "Check again").on_click(cx.listener(
                     |form, _, _, cx| {
-                        if !form.finished && !form.busy(cx) {
+                        if !form.locked(cx) {
                             form.recheck_tools(cx);
                         }
                     },
@@ -809,10 +915,7 @@ impl Form {
                         .child("folder, instructions, model, greeting"),
                 )
             })
-            .on_click(cx.listener(|form, _, _, cx| {
-                form.more = !form.more;
-                cx.notify();
-            })),
+            .on_click(cx.listener(|form, _, _, cx| form.toggle_more(cx))),
         );
         if self.more {
             body = body.child(self.more_options(cx));
@@ -825,13 +928,27 @@ impl Form {
                 .as_ref()
                 .and_then(|(pane, _)| pane.read(cx).again_label())
         });
-        let start = start_label(busy, again, tool, valid, &name);
-        let status = self
-            .start
-            .as_ref()
-            .filter(|_| busy)
-            .map(|(pane, _)| setup::stage(pane.read(cx).step(), &name));
+        let start = if sandbox_refused {
+            Some(if busy {
+                format!("Starting {name}…")
+            } else if self.unsandboxed {
+                "Start unsandboxed".to_owned()
+            } else {
+                "Start".to_owned()
+            })
+        } else {
+            start_label(busy, again, tool, valid, &name)
+        };
+        let status = if self.fallback_running {
+            Some("Starting without a sandbox…".to_owned())
+        } else {
+            self.start
+                .as_ref()
+                .filter(|_| busy)
+                .map(|(pane, _)| setup::stage(pane.read(cx).step(), &name))
+        };
         let problem = failure
+            .filter(|_| !sandbox_refused)
             .map(|failure| {
                 match self.start.as_ref().and_then(|(pane, _)| pane.read(cx).saved_open()) {
                     Some(true) if self.changed => format!(
@@ -877,6 +994,11 @@ impl Form {
             },
         ));
         let expected = ticket.clone();
+        let card = ui::setup_card(body.child(tail)).child(ui::setup_footer(
+            self.first,
+            ui::SetupStep::Orchestrator,
+            skip,
+        ));
         div()
             .id("guide-choices")
             .w_full()
@@ -896,6 +1018,9 @@ impl Form {
                     // arrow keys never change the tool.
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
+                        "tab" => {
+                            form.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+                        }
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
                         "enter" if !brief => form.submit(&expected, cx),
                         // Up and down move between the tools that can run.
@@ -907,11 +1032,23 @@ impl Form {
                     cx.stop_propagation();
                 }),
             )
-            .child(ui::setup_card(body.child(tail)).child(ui::setup_footer(
-                self.first,
-                ui::SetupStep::Orchestrator,
-                skip,
-            )))
+            .when(self.first, |root| {
+                // The stage measures the whole card too; measuring the form's
+                // own bottom keeps expanding More options or sandbox help
+                // refitting the window when only this child updates.
+                root.relative().child(
+                    gpui::canvas(
+                        |bounds, window, cx| {
+                            ui::fit_setup_window(f32::from(bounds.bottom()), window, cx);
+                        },
+                        |_, (), _, _| (),
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            })
+            .child(card)
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup
@@ -1010,20 +1147,11 @@ impl Form {
                         "Coordinating agent",
                         !self.custom_brief,
                     )
-                    .on_click(cx.listener(|form, _, _, cx| {
-                        form.custom_brief = false;
-                        form.changed = true;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|form, _, _, cx| form.set_custom_brief(false, cx))),
                 )
                 .child(
-                    ui::segment("brief-own", "My own", self.custom_brief).on_click(cx.listener(
-                        |form, _, _, cx| {
-                            form.custom_brief = true;
-                            form.changed = true;
-                            cx.notify();
-                        },
-                    )),
+                    ui::segment("brief-own", "My own", self.custom_brief)
+                        .on_click(cx.listener(|form, _, _, cx| form.set_custom_brief(true, cx))),
                 )
                 .into_any_element(),
         ));
@@ -1045,10 +1173,10 @@ impl Form {
                         selected,
                     )
                     .on_click(cx.listener(move |form, _, _, cx| {
-                        if form.finished
-                            || !form.ticket.accepts(&expected)
-                            || form.runtime.as_ref() != Some(&origin_runtime)
-                        {
+                        if !form.ticket_live(&expected, cx) {
+                            return;
+                        }
+                        if form.runtime.as_ref() != Some(&origin_runtime) {
                             return;
                         }
                         if form
@@ -1056,7 +1184,7 @@ impl Form {
                             .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
                         {
                             form.model = model.clone();
-                            form.changed = true;
+                            form.changed_choices();
                             cx.notify();
                         }
                     })),
@@ -1073,16 +1201,9 @@ impl Form {
                 .min_w_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .child(ui::switch("Greeting", self.greeting).on_click(cx.listener(
-                    move |form, _, _, cx| {
-                        if form.finished || !form.ticket.accepts(&expected) {
-                            return;
-                        }
-                        form.greeting = !form.greeting;
-                        form.changed = true;
-                        cx.notify();
-                    },
-                )))
+                .child(ui::switch("Greeting", self.greeting).on_click(
+                    cx.listener(move |form, _, _, cx| form.toggle(Toggle::Greeting, &expected, cx)),
+                ))
                 .child(quiet("The orchestrator says hello first"))
                 .into_any_element(),
         ));
@@ -1097,14 +1218,7 @@ impl Form {
                 .gap(px(t.space.s8))
                 .child(
                     ui::switch("Orchestrator", self.orchestrator).on_click(cx.listener(
-                        move |form, _, _, cx| {
-                            if form.finished || !form.ticket.accepts(&expected) {
-                                return;
-                            }
-                            form.orchestrator = !form.orchestrator;
-                            form.changed = true;
-                            cx.notify();
-                        },
+                        move |form, _, _, cx| form.toggle(Toggle::Orchestrator, &expected, cx),
                     )),
                 )
                 .child(quiet(
@@ -1113,6 +1227,13 @@ impl Form {
                 .into_any_element(),
         ));
         group
+    }
+}
+
+fn show_fallback_error(body: gpui::Div, error: Option<&str>) -> gpui::Div {
+    match error {
+        Some(error) => body.child(attention(error.to_owned().into())),
+        None => body,
     }
 }
 

@@ -258,7 +258,7 @@ group!(
         notes_width: f32 = number, notes_height: f32 = number, notes_list: f32 = number,
         quick_list: f32 = number, quick_list_row: f32 = number, quick_split: f32 = number,
         quick_agents: f32 = number, quick_agents_narrow: f32 = number, quick_messages: f32 = number, quick_reader: f32 = number,
-        scene_mark: f32 = number, setup_column: f32 = number, setup_stage: f32 = number,
+        scene_mark: f32 = number, setup_column: f32 = number, setup_window_width: f32 = number, setup_stage: f32 = number,
         setup_mark: f32 = number, setup_control: f32 = number, settings_nav: f32 = number, theme_card: f32 = number,
         empty_icon: f32 = number, empty_width: f32 = number,
         menu_heading: f32 = number, keycap: f32 = number, hairline: f32 = number,

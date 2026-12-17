@@ -201,6 +201,9 @@ impl Controller {
             if existing.profile_id == setup.profile_id() && !existing.closed() {
                 return Err(Error::Pending);
             }
+            if self.journal.fallback_held(setup.profile_id())? {
+                return Err(Error::Pending);
+            }
             Ok(())
         })?;
         Ok(Stored {
@@ -254,6 +257,29 @@ impl Controller {
             return Err(Error::Client(super::Error::TimedOut));
         }
         Ok(pending)
+    }
+
+    /// Claim the profile's setup slot for a direct fallback, refusing while an
+    /// open setup request or another fallback holds it.
+    pub fn reserve_fallback(
+        &self,
+        profile_id: &str,
+        live: &dyn Fn() -> bool,
+    ) -> Result<journal::Reservation, Error> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        self.journal.reserve_fallback_checked(profile_id, |record| {
+            if !live() {
+                return Err(Error::Client(super::Error::Cancelled));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::Client(super::Error::TimedOut));
+            }
+            let (_, snapshot) = inspect(&record)?;
+            if snapshot.profile_id == profile_id && !snapshot.closed() {
+                return Err(Error::Pending);
+            }
+            Ok(())
+        })
     }
 
     /// Remove a saved request from the app. This runs no command, so an agent the

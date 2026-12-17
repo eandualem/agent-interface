@@ -230,7 +230,7 @@ pub(super) fn open_browser(
     settings::Settings::default().apply();
     cx.update(register_app_actions);
     let shell_environment = Some(test_shell_environment());
-    let window = cx.open_window(size(px(1200.0), px(800.0)), |_, cx| {
+    let window = cx.open_window(size(px(1200.0), px(800.0)), |window, cx| {
         let mut browser = Browser {
             source: Some(source),
             shell_environment,
@@ -239,7 +239,7 @@ pub(super) fn open_browser(
             profile_client: Some(profile_client.ok_or(())),
             ..Browser::default()
         };
-        browser.open(directory, cx);
+        browser.open(directory, window, cx);
         browser
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
