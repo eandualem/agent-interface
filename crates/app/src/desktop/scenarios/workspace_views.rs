@@ -982,10 +982,12 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
 }
 
 /// Settings › Profiles' Open Usage shows Usage over the profile's
-/// workspace; a profile with none says so and opens nothing.
+/// workspace. A profile with none gets one, as Open connections makes it,
+/// with Usage in its pane and no agent, and opening again reuses it.
 #[gpui::test]
 fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
+    use agent_interface_model::ViewKind;
     let core = FakeCore::start("profile-usage");
     route_default_core(&core);
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
@@ -993,16 +995,63 @@ fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
         browser.quick_connection().is_some()
     });
     let profile = core.profile_id().to_owned();
+    let other = "another-profile";
+    let spaces = |browser: &crate::desktop::Browser| {
+        browser.layout.as_ref().unwrap().model().workspaces.len()
+    };
+    let before = window
+        .read_with(&vcx, |browser, _| spaces(browser))
+        .expect("read browser");
     window
         .update(&mut vcx, |browser, window, cx| {
-            browser.open_profile_usage("another-profile", "Other", window, cx);
-            assert_eq!(browser.quick.open(), None);
+            browser.open_profile_usage(other, "Other", window, cx)
+        })
+        .expect("open Usage for a profile with no workspace");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving && browser.pending_save.is_none()
+    });
+    let made = window
+        .read_with(&vcx, |browser, _| {
+            assert_eq!(spaces(browser), before + 1);
+            let model = browser.layout.as_ref().unwrap().model();
+            let space = model.workspace().expect("a workspace is shown");
+            assert_eq!(space.profile_id.as_deref(), Some(other));
+            assert_eq!(space.name, "Other");
+            let [tab] = space.tabs.as_slice() else {
+                panic!("one tab: {:?}", space.tabs.len());
+            };
+            let leaves = tab.tree.leaves();
+            let [leaf] = leaves.as_slice() else {
+                panic!("one pane");
+            };
             assert_eq!(
-                browser.save_notice.as_deref(),
-                Some("Open a workspace on Other to see its accounts in Usage.")
+                leaf.view.as_ref().map(|view| view.kind),
+                Some(ViewKind::Usage)
             );
+            assert!(leaf.attachment.is_none(), "no agent in it");
+            space.id.clone()
+        })
+        .expect("read browser");
+    // Again: the same workspace, no other.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_profile_usage(other, "Other", window, cx);
+            assert_eq!(spaces(browser), before + 1);
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.selected, made);
+        })
+        .expect("open Usage again");
+    // A profile with a workspace shows Usage over it, never another's.
+    window
+        .update(&mut vcx, |browser, window, cx| {
             browser.open_profile_usage(&profile, "Work", window, cx);
             assert_eq!(browser.quick.open(), Some(Quick::Usage));
+            assert_eq!(spaces(browser), before + 1);
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(
+                model.workspace().unwrap().profile_id.as_deref(),
+                Some(profile.as_str())
+            );
         })
         .expect("open Usage from Profiles");
     close_browser(window, &mut vcx);

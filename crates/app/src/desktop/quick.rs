@@ -810,7 +810,8 @@ impl Browser {
     }
 
     /// Show Usage for `profile`, as Settings › Profiles asks: over the
-    /// workspace shown when it is that profile's, else its first one.
+    /// workspace shown when it is that profile's, else its first one, else
+    /// in a workspace made for it.
     pub(super) fn open_profile_usage(
         &mut self,
         profile: &str,
@@ -818,6 +819,16 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(update) = self
+            .library
+            .as_ref()
+            .and_then(crate::library::Library::take_update)
+        {
+            self.apply(update);
+        }
+        if self.saving || self.save_failed {
+            return;
+        }
         let Some(layout) = &mut self.layout else {
             return;
         };
@@ -831,9 +842,13 @@ impl Browser {
             .or_else(|| model.workspaces.iter().find(of))
             .map(|space| space.id.clone())
         else {
-            self.save_notice = Some(format!(
-                "Open a workspace on {name} to see its accounts in Usage."
-            ));
+            // None yet: make the profile's workspace, as Open connections
+            // does, with Usage in its pane. Later opens find it.
+            self.draft = None;
+            if self.create_profile_workspace(profile, name, ViewKind::Usage, cx) {
+                window.activate_window();
+                self.reset_focus = true;
+            }
             cx.notify();
             return;
         };

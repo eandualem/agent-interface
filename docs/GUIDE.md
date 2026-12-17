@@ -297,8 +297,9 @@ In **Settings → Profiles**, choose **New profile** (or **New Profile…** in t
 application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **Sign-in**
 (**Open Usage**, where the profile's Claude Code, Codex and Antigravity
-accounts are signed in to and kept, and **Open shell** for signing in
-manually), **Terminals** (the profile's workspace
+accounts are signed in to and kept: it opens over the profile's workspace,
+or makes one for the profile, with no agent, when it has none; and **Open
+shell** for signing in manually), **Terminals** (the profile's workspace
 root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
