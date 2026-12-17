@@ -1124,23 +1124,26 @@ fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(body).map_err(|_| Failure::Connection(Error::Invalid))
 }
 
-/// Core's refusal with its reason, or the status when it gave none. A
-/// server failure other than 503 (unsupported or unreachable, which Core
-/// explains) is only its status, whatever its body: the change may have
-/// been made.
+/// Core's refusal with its reason, or the status when it gave none.
+/// Structured Core 5xx refusals with a non-empty code (other than
+/// `outcome_unknown`) keep their message; empty, unstructured, or
+/// `outcome_unknown` 5xx replies remain status-only so callers treat the
+/// outcome as uncertain.
 fn refusal(response: &local::Response) -> Result<(), Failure> {
     if (200..300).contains(&response.status) {
         return Ok(());
-    }
-    if response.status >= 500 && response.status != 503 {
-        return Err(Error::Refused(response.status).into());
     }
     #[derive(Deserialize)]
     struct Body {
         detail: Refusal,
     }
+    let structured_5xx = response.status >= 500 && response.status != 503;
     match serde_json::from_slice::<Body>(&response.body) {
-        Ok(body) if !body.detail.message.trim().is_empty() => {
+        Ok(body)
+            if !body.detail.message.trim().is_empty()
+                && body.detail.code != "outcome_unknown"
+                && (!structured_5xx || !body.detail.code.trim().is_empty()) =>
+        {
             Err(Failure::Refused(Box::new(body.detail)))
         }
         _ => Err(successful(response).unwrap_err().into()),

@@ -337,6 +337,10 @@ pub struct Connection {
     local_machine: served::LocalMachine,
 }
 
+/// How long an existing agent start or restart may wait for Core to answer,
+/// matching Core's `POST /api/agents/{name}/start` timeout.
+const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
+
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
     /// Fresh connections must not reuse workers of an older connection.
@@ -488,10 +492,11 @@ impl Connection {
         let Ok(body) = serde_json::to_vec(&body) else {
             return Outcome::Unknown;
         };
-        let reply = match self.response(
+        let reply = match self.response_within(
             &format!("/api/agents/{name}/start"),
             Some(body),
             RESPONSE_LIMIT,
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {
@@ -555,10 +560,11 @@ impl Connection {
         let Ok(body) = serde_json::to_vec(&body) else {
             return ActionOutcome::Unknown;
         };
-        let reply = match self.response(
+        let reply = match self.response_within(
             &format!("/api/agents/{name}/restart"),
             Some(body),
             RESPONSE_LIMIT,
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {

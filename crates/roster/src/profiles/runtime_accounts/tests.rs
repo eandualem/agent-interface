@@ -399,12 +399,31 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
         c.remove_account("m1", "a", 42, "rq"),
         Err(Failure::Connection(Error::Refused(409)))
     );
-    // A server failure may have made the change, whatever it says.
-    let (c, _server) = served(vec![(502, json!({"detail": {"message": "Bad gateway."}}))]);
+    // Unstructured 5xx and explicit outcome_unknown stay uncertain, while
+    // structured Core 500/502 errors keep their message.
+    let (c, _server) = served(vec![
+        (502, json!({"detail": {"message": "Bad gateway."}})),
+        (
+            504,
+            json!({"detail": {"code": "outcome_unknown", "message": "Timed out."}}),
+        ),
+        (
+            500,
+            json!({"detail": {"code": "internal", "message": "Account store unreadable."}}),
+        ),
+    ]);
     assert_eq!(
         c.remove_account("m1", "a", 42, "rq"),
         Err(Failure::Connection(Error::Refused(502)))
     );
+    assert_eq!(
+        c.remove_account("m1", "a", 42, "rq"),
+        Err(Failure::Connection(Error::Refused(504)))
+    );
+    let Err(Failure::Refused(internal)) = c.remove_account("m1", "a", 42, "rq") else {
+        panic!("structured 500 refusal")
+    };
+    assert_eq!(internal.message, "Account store unreadable.");
     // Only 204 confirms a removal, a cancel or a dismissal; another
     // success is an unknown outcome.
     let (c, _server) = served(vec![(202, json!({})), (200, json!({})), (202, json!({}))]);

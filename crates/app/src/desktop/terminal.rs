@@ -592,6 +592,7 @@ impl LiveTerminal {
                     use agent_interface_roster::lifecycle::Outcome;
                     // A remote stream that opened meanwhile stays as it is.
                     let closed = !remote || terminal.error.is_some();
+                    let refused = matches!(result, Outcome::Refused(_));
                     terminal.launched = remote
                         && closed
                         && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
@@ -599,10 +600,8 @@ impl LiveTerminal {
                         // Open it as soon as it is up, not after an earlier backoff.
                         terminal.retry = Retry::default();
                     }
-                    if same {
-                        terminal.launch_result = Some(result);
-                    }
-                    if closed {
+                    terminal.launch_result = Some(result);
+                    if closed && !refused {
                         terminal.start(cx);
                     }
                     terminal.sync_reconnect_task(cx);
@@ -1601,13 +1600,24 @@ impl Render for LiveTerminal {
                             )
                         }),
                 )
-                .when(!remote && launching, |el| {
+                .when(launching, |el| {
                     el.child(line("Asking Agent Interface Core…".into(), c.muted))
                 })
-                .when_some(
-                    self.launch_result.as_ref().filter(|_| !remote),
-                    |el, result| el.child(line(result.message(), c.muted)),
-                )
+                .when_some(self.launch_result.as_ref(), |el, result| {
+                    let color = if matches!(
+                        result,
+                        agent_interface_roster::lifecycle::Outcome::Refused(_)
+                    ) {
+                        c.attention_text
+                    } else {
+                        c.muted
+                    };
+                    el.child(
+                        div()
+                            .debug_selector(|| "terminal-launch-result".into())
+                            .child(line(result.message(), color)),
+                    )
+                })
             })
             // Last, so it paints over the terminal, whose size it leaves alone.
             .when(drawn.pending, |el| {
@@ -2019,5 +2029,78 @@ mod tests {
             Some(missing.to_str().unwrap().into());
         assert!(connect(target).is_err());
         assert!(!missing.exists());
+    }
+
+    #[gpui::test]
+    fn remote_pane_surfaces_core_launch_refusal_even_when_agent_clears(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::tests::{FakeCore, FakeReply};
+        use agent_interface_roster::lifecycle::Outcome;
+        crate::desktop::tests::allow_external_wakes(cx);
+
+        let core = FakeCore::start("remote-launch-refusal");
+        core.route(
+            "POST",
+            "/api/agents/worker/start",
+            FakeReply::json(
+                500,
+                serde_json::json!({
+                    "detail": {
+                        "code": "internal",
+                        "message": "Account login expired on remote machine"
+                    }
+                }),
+            ),
+        );
+        let connection = core.connection();
+        let target = Target {
+            connection: Some(connection),
+            leaf: Leaf {
+                id: "leaf-remote-1".into(),
+                cwd: None,
+                empty: false,
+                view: None,
+                attachment: Some(Attachment {
+                    remote_profile: Some(core.profile_id().to_owned()),
+                    session: "worker".into(),
+                    source_socket: None,
+                }),
+            },
+            directory: None,
+            source: Err("remote".into()),
+        };
+        let (terminal, vcx) = cx.add_window_view(|_, cx| LiveTerminal::new(target, None, None, cx));
+        terminal.update(vcx, |terminal, cx| {
+            terminal.error = Some("Session not running".into());
+            terminal.agent = Some("worker".into());
+            terminal.launch_agent(false, cx);
+            // Simulate roster clearing `agent` while the remote start request is in flight.
+            terminal.agent = None;
+        });
+        vcx.run_until_parked();
+        core.wait_for_request(0, "POST", "/api/agents/worker/start");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let done = terminal.read_with(vcx, |terminal, _| {
+                !terminal.launching && terminal.launch_result.is_some()
+            });
+            if done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "launch_agent did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.read_with(vcx, |terminal, _| {
+            assert_eq!(
+                terminal.launch_result,
+                Some(Outcome::Refused(
+                    "Account login expired on remote machine".into()
+                ))
+            );
+        });
+        vcx.refresh().unwrap();
+        assert!(vcx.debug_bounds("terminal-launch-result").is_some());
     }
 }
