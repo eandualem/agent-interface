@@ -1625,6 +1625,150 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
 }
 
 #[gpui::test]
+fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_clears_on_expiry(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let send_sse = Arc::new(AtomicBool::new(false));
+
+    let mut local_snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    local_snapshot["machine"] = MACHINE.into();
+    let remote_v1 = json!({
+        "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
+        "runtimes": [{"runtime": "claude", "items": [], "capabilities": {
+            "sign_in": true, "remote_sign_in": true
+        }}]
+    });
+    let mut waiting = sign_in(
+        "sse-paste",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    waiting["runtime"] = "claude".into();
+    waiting["machine"] = PEER.into();
+    waiting["code_format"] = "code_with_state".into();
+
+    let send_sse_srv = Arc::clone(&send_sse);
+    let mut harness = BoundViewHarness::open(
+        "usage-sign-in",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &path(""), FakeReply::ok(&local_snapshot));
+            core.route("GET", &remote_path(""), FakeReply::ok(&remote_v1));
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(json!({"machines":[
+                    {"id": MACHINE, "name": "laptop", "state": "online"},
+                    {"id": PEER, "name": "Linux", "state": "online"}
+                ]})),
+            );
+            core.route(
+                "POST",
+                &remote_path("/sign-ins"),
+                FakeReply::json(201, &waiting),
+            );
+            core.route(
+                "GET",
+                &remote_path("/sign-ins/sse-paste"),
+                FakeReply::ok(&waiting),
+            );
+            core.route_fn(
+                "GET",
+                "/api/stream?kinds=account.changed,resync",
+                move |_| {
+                    if send_sse_srv.swap(false, Ordering::AcqRel) {
+                        FakeReply::raw(
+                            200,
+                            format!(
+                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"revision\":2,\"kind\":\"updated\"}}\n\n"
+                            ),
+                        )
+                    } else {
+                        FakeReply::raw(503, "")
+                    }
+                },
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            accounts.read(cx).snapshot().is_some() && accounts.read(cx).signs_in(PEER, "claude")
+        })
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        accounts.update(cx, |pane, cx| {
+            pane.choose_machine(PEER.into(), cx);
+            pane.add_account(Some("claude".into()), window, cx);
+        })
+    });
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+
+    // Open the typed code field with a synthetic draft.
+    harness.update(|_, window, cx| {
+        dialog.update(cx, |d, cx| {
+            d.type_code(window, cx);
+            let (field, _) = d.typing.as_ref().expect("typing field open");
+            field.update(cx, |f, cx| f.set_value("draft-code#state", cx));
+        })
+    });
+
+    // Deliver SSE `account.changed` (revision 2) while GET /api/runtime-accounts
+    // lags on revision 1, AND drive a matching waiting status poll on the 1s tick.
+    harness.wait_until(|_, cx| !accounts.read(cx).held_of(PEER).reading);
+    let since = harness.core.request_cursor();
+    send_sse.store(true, Ordering::Release);
+    harness.drive_until_request(since, "GET", &remote_path(""));
+    harness.wait_until(|_, cx| accounts.read(cx).held_of(PEER).wanted == 2);
+    let poll_since = harness.core.request_cursor();
+    beat(&mut harness);
+    harness.drive_until_request(poll_since, "GET", &remote_path("/sign-ins/sse-paste"));
+    harness.wait_until(|_, cx| !dialog.read(cx).reading);
+
+    // Active challenge input and typed code draft must survive SSE refresh lag.
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert!(d.wants_code());
+        let (field, _) = d.typing.as_ref().expect("code draft must not be cleared");
+        assert_eq!(field.read(cx).value(), "draft-code#state");
+    });
+
+    // Normal expiry still clears the inactive code field on the next tick.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            if let super::Stage::Running(action) = &mut d.stage {
+                action.expires_at = Some("2000-01-01T00:00:00Z".into());
+            }
+            cx.notify();
+        })
+    });
+    beat(&mut harness);
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert!(!d.wants_code());
+        assert!(
+            d.typing.is_none(),
+            "expired challenge must clear code field"
+        );
+    });
+    harness.finish();
+}
+
+#[gpui::test]
 fn remote_503_runtime_unsupported_returns_to_choose_and_paste_503_keeps_following(
     cx: &mut gpui::TestAppContext,
 ) {

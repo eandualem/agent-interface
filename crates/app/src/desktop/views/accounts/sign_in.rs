@@ -546,10 +546,13 @@ impl Dialog {
     }
 
     /// The accounts shown are behind Core: nothing new starts until the
-    /// next read says what holds.
+    /// next read says what holds. An in-progress challenge keeps its own poll
+    /// and input unaffected.
     pub(super) fn hold(&mut self, cx: &mut Context<Self>) {
-        self.held = true;
-        cx.notify();
+        if self.stage == Stage::Choose {
+            self.held = true;
+            cx.notify();
+        }
     }
 
     /// The sign-in's deadline passed: its page and code are no longer
@@ -569,14 +572,17 @@ impl Dialog {
                 .any(|spot| spot.place.machine == self.place.machine && !spot.unavailable)
     }
 
-    fn supported(&self) -> bool {
+    fn runtime_supported(&self) -> bool {
         self.target_available()
-            && !self.held
             && self.runtime.as_ref().is_some_and(|runtime| {
                 self.choices
                     .iter()
                     .any(|choice| choice.runtime == *runtime && choice.unavailable.is_none())
             })
+    }
+
+    fn supported(&self) -> bool {
+        self.runtime_supported() && !self.held
     }
 
     fn remote_unavailable(&self) -> Option<String> {
@@ -822,7 +828,7 @@ impl Dialog {
     }
 
     fn challenge_blocked(&self) -> bool {
-        !self.here() && (self.busy || self.unreachable || !self.supported())
+        !self.here() && (self.busy || self.unreachable || !self.runtime_supported())
     }
 
     fn device_code(&self) -> Option<&str> {

@@ -337,13 +337,10 @@ pub struct Connection {
     local_machine: served::LocalMachine,
 }
 
-/// How long an existing agent start or restart may wait for Core to answer,
-/// matching Core's `POST /api/agents/{name}/start` timeout.
+/// How long an existing agent start, stop, or restart may wait for Core to
+/// answer, matching Core's `POST /api/agents/{name}/start` timeout and leaving
+/// headroom above Core's stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
-
-/// How long an agent stop may wait for Core to answer, matching Core's
-/// `POST /api/agents/{name}/stop` timeout.
-const STOP_WAIT: Duration = Duration::from_secs(30);
 
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
@@ -540,7 +537,7 @@ impl Connection {
             &format!("/api/agents/{name}/stop{query}"),
             Some(Vec::new()),
             RESPONSE_LIMIT,
-            STOP_WAIT,
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {
