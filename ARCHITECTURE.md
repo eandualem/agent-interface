@@ -3431,13 +3431,10 @@ answer Core still offers for the same conflict. **Use Flexible**, offered on a
 Dedicated profile while no machine's entry says `root_required`, sends `PUT
 /api/profile/workspace-roots` with `{"mode": "flexible", "machine": null,
 "root": null}` after a confirmation and shows the roots Core answers with;
-Core's refusal is shown in its words. For a Flexible profile it reads and sets the
-`shells.default_directory` setting: `PUT /api/config/shells.default_directory`
-with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
-path's form when it is saved (absolute or `~/`); a folder missing on a machine
-falls back to the home folder there, which the section says. A Core without
-the setting answers 404: it starts every terminal in the home folder, so the
-section shows the root and makes no claim about where terminals start. A new profile terminal asks Core for its shell with no folder, so Core's
+Core's refusal is shown in its words. Where new terminals start is not set
+here: a Dedicated profile's start in the machine's root, and a Flexible
+profile's in the machine's own `shell_directory` (below) or, with none, the
+folder its agents share, which the section says and points to Machines for. A new profile terminal asks Core for its shell with no folder, so Core's
 order applies; a split passes its pane's folder, which wins, unless that folder
 is `/` (the placeholder a new pane saves), so the section says a split
 usually keeps it. The pane header shows where each started.
@@ -3450,7 +3447,9 @@ Each machine row of the Machines section opens that machine's settings
 `toolchains.custom`, `writable_dirs` (each with the `validation` its machine
 gave: `ok`, `refused` or `unverified`, with a reason) and `shell_directory`
 (null when Core picks), with a `revision` and whether this caller may change
-them (`editable`). A change is one `PUT` of all of them with
+them (`editable`). A machine never changed answers with empty settings; a
+`404` coded `not_found` is a machine that is not the profile's, and any other
+`404` a Core without machine settings, and each is said as that. A change is one `PUT` of all of them with
 `expected_revision`, so adding or removing one folder sends the rest as read.
 `409 stale_revision` carries `current_settings`, which replace what is shown
 and nothing is sent again; when it carries none that can be read, or the

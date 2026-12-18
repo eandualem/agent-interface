@@ -314,10 +314,9 @@ leave outside, each with a choice of **Forget**, **Keep read-only** or
 **Leave out** as Core offers them, and **Set root** appears once each has an
 answer; typing another folder and checking again is always a way out. While
 no machine of the profile must have a root, **Use Flexible** takes the profile
-back to having none, once you confirm it. For a
-Flexible profile it also shows the folder a new profile terminal starts in:
-**Change** sets it, **Use automatic** lets Agent Interface Core pick the common
-agent folder in your home folder, or your home folder; a split usually keeps
+back to having none, once you confirm it. A Dedicated profile's new terminals
+start in the machine's workspace root; a Flexible profile's start in the folder
+chosen for each machine under **Machines**; a split usually keeps
 the folder of the pane it splits), **Secrets**
 (one set for the profile, kept on its home machine only, and whose values are
 never shown back),
@@ -877,7 +876,9 @@ other machines of the profile don't share:
   write. A folder the machine doesn't take says why, such as **Refused: outside
   the profile's workspace root**; one it couldn't be asked about says **Not
   checked**, as while the machine is offline.
-- **New terminals start in**: a folder, or **Automatic**.
+- **New terminals start in**: a folder, or **Automatic**, which is the folder
+  the machine's agents share. It is used while the profile is Flexible: a
+  Dedicated profile's terminals start in its workspace root.
 
 **Add a folder**, **Remove**, **Change** and **Use automatic** each save at
 once. Agent Interface Core checks a folder on the machine it belongs to and

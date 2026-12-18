@@ -14,9 +14,10 @@ fn a_machines_settings_read_with_what_it_said_of_each_folder() {
             200,
             fixture(include_str!("fixtures/machine-settings-unverified.json")),
         ),
+        (404, json!({"detail": "Not Found"})),
         (
             404,
-            json!({"detail": {"code": "not_found", "message": "Not found"}}),
+            json!({"detail": {"code": "not_found", "message": "unknown machine \"machine-9\""}}),
         ),
     ]);
     let here = connection.machine_settings("machine-1").unwrap();
@@ -51,9 +52,14 @@ fn a_machines_settings_read_with_what_it_said_of_each_folder() {
             reason: Some(Reason::MachineOffline),
         }
     );
+    // An older Core has no such route; this one knows no such machine.
     assert_eq!(
-        connection.machine_settings("machine-3"),
-        Err(Error::Unsupported)
+        connection.machine_settings("machine-1"),
+        Err(Unread::Connection(Error::Unsupported))
+    );
+    assert_eq!(
+        connection.machine_settings("machine-9"),
+        Err(Unread::NotMember)
     );
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("GET /api/config/machines/machine-1 HTTP/1.1\r\n"));

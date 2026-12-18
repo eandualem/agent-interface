@@ -8,21 +8,11 @@ fn fixture(text: &str) -> serde_json::Value {
 }
 
 #[test]
-fn each_machines_root_reads_and_the_starting_folder_of_an_older_core_is_unsupported() {
-    let (connection, server) = served(vec![
-        (
-            200,
-            fixture(include_str!("fixtures/profile-workspace-roots.json")),
-        ),
-        (
-            200,
-            json!({"key": "shells.default_directory", "value": "~/work"}),
-        ),
-        (
-            404,
-            json!({"detail": {"code": "not_found", "message": "Unknown setting"}}),
-        ),
-    ]);
+fn each_machines_root_reads() {
+    let (connection, server) = served(vec![(
+        200,
+        fixture(include_str!("fixtures/profile-workspace-roots.json")),
+    )]);
     let roots = connection.workspace_roots().unwrap();
     assert_eq!((roots.revision, roots.workspace_mode), (2, Mode::Dedicated));
     let here = roots.on("machine-1").unwrap();
@@ -33,11 +23,8 @@ fn each_machines_root_reads_and_the_starting_folder_of_an_older_core_is_unsuppor
     assert!(other.root_required && other.root.is_none() && other.suggested_root.is_none());
     assert_eq!(other.reason, Some(Required::SecondMachine));
     assert!(roots.on("machine-3").is_none());
-    assert_eq!(connection.terminal_directory(), Ok("~/work".into()));
-    assert_eq!(connection.terminal_directory(), Err(Error::Unsupported));
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("GET /api/profile/workspace-roots HTTP/1.1\r\n"));
-    assert!(requests[2].starts_with("GET /api/config/shells.default_directory HTTP/1.1\r\n"));
 }
 
 #[test]
@@ -134,41 +121,6 @@ fn a_root_is_checked_then_set_with_an_answer_for_each_conflict() {
         fixture(include_str!("fixtures/workspace-root-apply.json"))
     );
     assert_eq!(requests.len(), 4);
-}
-
-#[test]
-fn a_folder_is_put_an_empty_one_resets_and_a_refusal_keeps_its_message() {
-    let (connection, server) = served(vec![
-        (
-            200,
-            json!({"key": "shells.default_directory", "value": "/srv/work"}),
-        ),
-        (
-            200,
-            json!({"key": "shells.default_directory", "value": "", "default": true}),
-        ),
-        (
-            400,
-            json!({"detail": {"code": "invalid_request",
-                "message": "expected an absolute directory path, or an empty string"}}),
-        ),
-    ]);
-    assert_eq!(
-        connection.set_terminal_directory(" /srv/work "),
-        Ok("/srv/work".into())
-    );
-    assert_eq!(connection.set_terminal_directory("  "), Ok(String::new()));
-    match connection.set_terminal_directory("work") {
-        Err(Failure::Refused(refusal)) => assert_eq!(
-            refusal.message,
-            "expected an absolute directory path, or an empty string"
-        ),
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    let requests = server.join().unwrap();
-    assert!(requests[1].starts_with("PUT /api/config/shells.default_directory HTTP/1.1\r\n"));
-    assert!(requests[1].ends_with(r#"{"value":"/srv/work"}"#));
-    assert!(requests[2].starts_with("DELETE /api/config/shells.default_directory HTTP/1.1\r\n"));
 }
 
 #[test]

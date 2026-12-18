@@ -4,9 +4,8 @@
 //! setting one machine's root would leave outside it, and `POST
 //! /api/profile/workspace-roots` sets it with an answer for each conflict;
 //! `PUT /api/profile/workspace-roots` takes the profile back to Flexible.
-//! The `shells.default_directory` setting (`GET`, `PUT` and `DELETE
-//! /api/config/shells.default_directory`) is where a new terminal of a
-//! Flexible profile starts. A Dedicated profile's terminals start in its root.
+//! A Dedicated profile's terminals start in its root; a Flexible one's start
+//! where each machine's own settings say (see `machine_settings`).
 
 use std::collections::BTreeMap;
 
@@ -18,7 +17,6 @@ use crate::RESPONSE_LIMIT;
 
 const ROOTS: &str = "/api/profile/workspace-roots";
 const PREFLIGHT: &str = "/api/profile/workspace-roots/preflight";
-const DIRECTORY: &str = "/api/config/shells.default_directory";
 /// The refusal code of a root set against a revision that has since changed:
 /// check it again, then set it with the answers that still apply.
 pub const PREFLIGHT_STALE: &str = "preflight_stale";
@@ -179,11 +177,6 @@ pub struct Overlap {
     pub root: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Setting {
-    value: String,
-}
-
 impl Connection {
     /// The profile's workspace root on each of its machines. Runs on an I/O
     /// worker.
@@ -238,34 +231,6 @@ impl Connection {
         let body = json!({ "mode": "flexible", "machine": null, "root": null });
         let response = self.send_change("PUT", ROOTS, Some(body))?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
-    }
-
-    /// Where a new Flexible terminal starts, as set: empty when Core picks.
-    /// A service without the setting is `Unsupported`. Runs on an I/O worker.
-    pub fn terminal_directory(&self) -> Result<String, Error> {
-        let response = self.response(DIRECTORY, None, RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
-        successful(&response)?;
-        let setting: Setting =
-            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        Ok(setting.value)
-    }
-
-    /// Set where a new Flexible terminal starts, or with an empty `directory`
-    /// let Core pick again, and read back what Core holds now. Core refuses a
-    /// relative path with a message for the person. Runs on an I/O worker.
-    pub fn set_terminal_directory(&self, directory: &str) -> Result<String, Failure> {
-        let directory = directory.trim();
-        let response = if directory.is_empty() {
-            self.send_change("DELETE", DIRECTORY, None)?
-        } else {
-            self.send_change("PUT", DIRECTORY, Some(json!({ "value": directory })))?
-        };
-        let setting: Setting =
-            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        Ok(setting.value)
     }
 }
 

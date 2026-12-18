@@ -10,7 +10,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Error,
-    machine_settings::{Change, Checked, Failure, Reason, Settings, Validation},
+    machine_settings::{Change, Checked, Failure, Reason, Settings, Unread, Validation},
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -474,6 +474,10 @@ impl Section {
                 )
             }
         });
+        // A Dedicated profile's terminals start in its root whatever is here.
+        card = card.child(row().child(meta(
+            "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share.".into(),
+        )));
         if !settings.editable {
             card = card.child(
                 ruled().child(meta(
@@ -519,10 +523,13 @@ fn said(validation: &Validation) -> &'static str {
 }
 
 /// Why a machine's settings couldn't be read.
-fn unread(error: Error) -> String {
+fn unread(error: Unread) -> String {
     match error {
-        Error::BindingRequired | Error::BindingMismatch => super::super::secrets::CHANGED.into(),
-        Error::Unsupported => {
+        Unread::NotMember => "This machine is no longer one of the profile\u{2019}s.".into(),
+        Unread::Connection(Error::BindingRequired | Error::BindingMismatch) => {
+            super::super::secrets::CHANGED.into()
+        }
+        Unread::Connection(Error::Unsupported) => {
             "This version of Agent Interface Core keeps no settings for a machine.".into()
         }
         _ => "Agent Interface Core didn\u{2019}t give this machine\u{2019}s settings. Try again."

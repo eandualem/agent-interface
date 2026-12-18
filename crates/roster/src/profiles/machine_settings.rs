@@ -146,6 +146,22 @@ pub struct Refusal {
     pub reason: Option<Reason>,
 }
 
+/// Why a machine's settings were not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The machine is not one of this profile's.
+    NotMember,
+    /// The connection failed, or Core's answer was not settings; a service
+    /// without machine settings is `Unsupported`.
+    Connection(Error),
+}
+
+impl From<Error> for Unread {
+    fn from(error: Error) -> Self {
+        Self::Connection(error)
+    }
+}
+
 /// A change Core did not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -169,13 +185,20 @@ fn path(machine_id: &str) -> String {
     format!("/api/config/machines/{}", encode(machine_id))
 }
 
-/// Why Core did not make a change, from its reply.
-fn refused(response: &local::Response) -> Failure {
+/// The `detail` of a refusal as Core wrote it; empty when it gave none.
+fn detail(response: &local::Response) -> &str {
     #[derive(Deserialize)]
     struct Body<'a> {
         #[serde(borrow)]
         detail: &'a RawValue,
     }
+    serde_json::from_slice::<Body>(&response.body)
+        .map(|body| body.detail.get())
+        .unwrap_or_default()
+}
+
+/// Why Core did not make a change, from its reply.
+fn refused(response: &local::Response) -> Failure {
     #[derive(Deserialize)]
     struct Stale {
         #[serde(default, deserialize_with = "crate::lenient_string")]
@@ -183,9 +206,7 @@ fn refused(response: &local::Response) -> Failure {
         #[serde(default, deserialize_with = "crate::lenient")]
         current_settings: Option<Settings>,
     }
-    let detail = serde_json::from_slice::<Body>(&response.body)
-        .map(|body| body.detail.get())
-        .unwrap_or_default();
+    let detail = detail(response);
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
         && stale.code == "stale_revision"
     {
@@ -202,15 +223,23 @@ fn refused(response: &local::Response) -> Failure {
 
 impl Connection {
     /// The settings of the machine `machine_id`. Core answers for a machine
-    /// it can't reach too, with its folders unchecked. A service without
-    /// machine settings is `Unsupported`. Runs on an I/O worker.
-    pub fn machine_settings(&self, machine_id: &str) -> Result<Settings, Error> {
+    /// it can't reach too, with its folders unchecked, and for one never
+    /// changed, with none. Its `404` coded `not_found` is a machine that is
+    /// not the profile's; any other is a service without machine settings,
+    /// which is `Unsupported`. Runs on an I/O worker.
+    pub fn machine_settings(&self, machine_id: &str) -> Result<Settings, Unread> {
         let response = self.response(&path(machine_id), None, RESPONSE_LIMIT)?;
         if response.status == 404 {
-            return Err(Error::Unsupported);
+            let unknown = serde_json::from_str::<Refusal>(detail(&response))
+                .is_ok_and(|refusal| refusal.code == "not_found");
+            return Err(if unknown {
+                Unread::NotMember
+            } else {
+                Error::Unsupported.into()
+            });
         }
         successful(&response)?;
-        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
     /// Replace the settings of the machine `machine_id` with `change`, and
