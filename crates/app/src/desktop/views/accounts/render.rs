@@ -1222,7 +1222,8 @@ impl Pane {
         .child(ui::machine_tag(&place, false));
         let quota = &account.quota;
         let signed_out = quota.state == QuotaState::SignedOut;
-        let window = |label: &'static str, left: words::Left, reset: String| {
+        let window = |label: &str, left: words::Left, reset: String| {
+            let label = SharedString::from(label.to_owned());
             let stale = signed_out || (!quota.fresh && quota.state != QuotaState::Limited);
             let reported = left.fraction.is_some();
             let figure = if !reported && !left.low {
@@ -1308,7 +1309,36 @@ impl Pane {
                 ));
             }
         }
-        let reported = words::has_week(quota) || words::has_session(quota);
+        // Every window Core reports, under the provider's name for each
+        // group when it names one.
+        let groups = words::groups(quota, now).filter(|_| !signed_out);
+        let reported = match &groups {
+            Some(groups) => !groups.is_empty(),
+            None => words::has_week(quota) || words::has_session(quota),
+        };
+        if let Some(groups) = groups {
+            tiles = div().flex().flex_col().gap(px(t.space.s10));
+            for group in groups {
+                let mut row = div()
+                    .flex()
+                    .when(self.narrow, |el| el.flex_col())
+                    .gap(px(t.space.s10));
+                for tile in group.tiles {
+                    row = row.child(window(&tile.label, tile.left, tile.reset));
+                }
+                tiles = tiles.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .children(group.label.map(|label| {
+                            ui::text(div().text_color(c.muted), &t.text.status)
+                                .child(selection::text(self, &label, cx))
+                        }))
+                        .child(row),
+                );
+            }
+        }
         let left = if !signed_out && !reported {
             ui::text(div().text_color(c.text_2), &t.text.body).child(selection::text(
                 self,
@@ -1332,6 +1362,15 @@ impl Pane {
             });
         let under = if signed_out {
             Some("Nothing can be read while it is signed out.".to_owned())
+        } else if quota.checking {
+            Some("Checking what is left…".to_owned())
+        } else if let Some(why) = words::unavailable(account) {
+            Some(match &checked {
+                Some(checked) => format!("{why} {checked}"),
+                None => why,
+            })
+        } else if quota.groups.is_some() {
+            checked
         } else if words::week_only_reported(quota) {
             Some("Only weekly data is reported.".to_owned())
         } else {

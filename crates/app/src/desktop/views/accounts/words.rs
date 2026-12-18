@@ -4,7 +4,7 @@ use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
         Account, Binding, BindingKind, CodeFormat, Failure, NextAction, Phase, Pool, Quota,
-        QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger,
+        QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -105,7 +105,7 @@ pub(super) fn session_left(quota: &Quota) -> Left {
 
 /// Whether the account needs the owner: signed out, used up or low.
 pub(super) fn needs_attention(quota: &Quota) -> bool {
-    week_left(quota).low || session_left(quota).low
+    week_left(quota).low || session_left(quota).low || state_tag(quota).is_some()
 }
 
 pub(super) fn parse(at: &str) -> Option<DateTime<Utc>> {
@@ -117,7 +117,11 @@ pub(super) fn parse(at: &str) -> Option<DateTime<Utc>> {
 /// When the session's window resets, from `now`: "resets in 1 h 40 min",
 /// or nothing when not known or already past.
 pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
-    let Some(at) = quota.session_resets_at.as_deref().and_then(parse) else {
+    reset_in(quota.session_resets_at.as_deref(), now)
+}
+
+fn reset_in(at: Option<&str>, now: DateTime<Utc>) -> String {
+    let Some(at) = at.and_then(parse) else {
         return String::new();
     };
     // A reset already past is an old reading, not one about to happen.
@@ -132,6 +136,94 @@ pub(super) fn session_reset(quota: &Quota, now: DateTime<Utc>) -> String {
         (h, m) if h < 24 => format!("resets in {h} h {m} min"),
         _ => format!("resets {}", at.format("%a %-d %b, %H:%M UTC")),
     }
+}
+
+/// One window of an allowance, as its tile shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Tile {
+    pub label: String,
+    pub left: Left,
+    pub reset: String,
+}
+
+/// The windows a provider reports together, under its name for them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Tiles {
+    pub label: Option<String>,
+    pub tiles: Vec<Tile>,
+}
+
+/// Every window Core reports of an account, group by group; none from a
+/// Core that sends the week and the session alone.
+pub(super) fn groups(quota: &Quota, now: DateTime<Utc>) -> Option<Vec<Tiles>> {
+    let groups = quota.groups.as_ref()?;
+    let tile = |window: &Window| {
+        let label = match (window.id.as_str(), window.minutes) {
+            ("session", _) => "This session".into(),
+            ("week", _) => "This week".into(),
+            ("month", _) => "This month".into(),
+            (_, Some(minutes)) if minutes >= 1440 => format!("{} days", minutes / 1440),
+            (_, Some(minutes)) if minutes >= 60 => format!("{} hours", minutes / 60),
+            (_, Some(minutes)) => format!("{minutes} minutes"),
+            (id, None) => id.to_owned(),
+        };
+        // Closed by the provider until it resets, whatever figure it gave.
+        let left = if window.disabled && quota.state != QuotaState::SignedOut {
+            Left {
+                text: "Used up".into(),
+                fraction: Some(0.0),
+                low: true,
+            }
+        } else {
+            left(quota, window.left())
+        };
+        let reset = match window.minutes {
+            Some(minutes) if minutes < 1440 => reset_in(window.resets_at.as_deref(), now),
+            _ => reset_at(window.resets_at.as_deref())
+                .map_or_else(String::new, |at| format!("resets {at}")),
+        };
+        Tile { label, left, reset }
+    };
+    Some(
+        groups
+            .iter()
+            .filter(|group| !group.windows.is_empty())
+            .map(|group| Tiles {
+                label: group.label.clone(),
+                tiles: group.windows.iter().map(tile).collect(),
+            })
+            .collect(),
+    )
+}
+
+/// The least left in any window the provider keeps open, which is what
+/// Core counts an account low by; none without a reading.
+fn least_left(quota: &Quota) -> Option<f64> {
+    quota
+        .groups
+        .iter()
+        .flatten()
+        .flat_map(|group| &group.windows)
+        .filter(|window| !window.disabled)
+        .filter_map(Window::left)
+        .min_by(f64::total_cmp)
+}
+
+/// Why the provider gave no reading, from Core's reason code; nothing
+/// when Core gives none.
+pub(super) fn unavailable(account: &Account) -> Option<String> {
+    let cli = runtime_label(&account.runtime);
+    Some(match account.quota.unavailable_reason.as_deref()? {
+        // The tag and the callout say it.
+        "signed_out" => return None,
+        "provider_unsupported" => format!("{cli} doesn’t say what is left on this account."),
+        "rate_limited" => format!("{cli} was asked too often. It will be asked again shortly."),
+        "cli_missing" => format!("{cli} isn’t installed there, so what is left can’t be read."),
+        "unsupported_version" => {
+            format!("The {cli} there is too old to say what is left.")
+        }
+        _ => format!("{cli} didn’t answer when asked what is left."),
+    })
 }
 
 /// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or nothing when
@@ -166,6 +258,7 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
         QuotaState::SignedOut => Some("Signed out"),
         QuotaState::Limited => Some("Waiting for reset"),
         _ if week_left(quota).low => Some("Low"),
+        _ if quota.fresh && least_left(quota).is_some_and(|left| left < LOW_LEFT) => Some("Low"),
         _ => None,
     }
 }

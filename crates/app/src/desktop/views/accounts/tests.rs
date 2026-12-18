@@ -2135,3 +2135,72 @@ fn signed_out_account_offers_add_account_recovery_when_not_renewable(
     });
     harness.finish();
 }
+
+/// Antigravity's model groups and Claude Code's weeks by model are each
+/// drawn under the provider's name, and the least left of them counts.
+#[test]
+fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let mut quota: Quota = serde_json::from_value(serde_json::json!({
+        "state": "healthy", "fresh": true, "observed_at": "2026-12-14T09:59:00Z",
+        "week_used_pct": 22.0,
+        "groups": [
+            {"id": "gemini", "label": "Gemini Models", "windows": [
+                {"id": "session", "minutes": 300, "used_pct": 40.0,
+                 "resets_at": "2026-12-14T11:40:00Z"},
+                {"id": "week", "minutes": 10080, "used_pct": 22.0,
+                 "resets_at": "2026-12-16T16:00:00Z"}]},
+            {"id": "3p", "label": "Claude and GPT models", "windows": [
+                {"id": "session", "minutes": 300, "used_pct": 5.0},
+                {"id": "week", "minutes": 10080, "used_pct": 91.0, "disabled": true},
+                {"id": "fortnight", "minutes": 20160, "used_pct": 88.0}]},
+            {"id": "empty", "label": "Nothing", "windows": []}
+        ]
+    }))
+    .unwrap();
+    let groups = words::groups(&quota, now).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].label.as_deref(), Some("Gemini Models"));
+    let said: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.tiles)
+        .map(|tile| {
+            (
+                tile.label.as_str(),
+                tile.left.text.as_str(),
+                tile.reset.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("This session", "60% left", "resets in 1 h 40 min"),
+            ("This week", "78% left", "resets Wed 16 Dec, 16:00 UTC"),
+            ("This session", "95% left", ""),
+            ("This week", "Used up", ""),
+            ("14 days", "12% left", ""),
+        ]
+    );
+    // The week by the older fields is fine; a window of another group is low.
+    assert_eq!(words::state_tag(&quota), Some("Low"));
+    quota.groups.as_mut().unwrap()[1].windows.pop();
+    assert_eq!(words::state_tag(&quota), None);
+    // An older Core sends no groups: the week and the session as before.
+    quota.groups = None;
+    assert_eq!(words::groups(&quota, now), None);
+}
+
+#[test]
+fn a_reading_that_could_not_be_had_says_why() {
+    let mut snapshot = snapshot();
+    let account = &mut snapshot.runtimes[0].items[0];
+    assert_eq!(words::unavailable(account), None);
+    account.quota.unavailable_reason = Some("provider_error".into());
+    assert_eq!(
+        words::unavailable(account).unwrap(),
+        "Codex didn’t answer when asked what is left."
+    );
+    account.quota.unavailable_reason = Some("signed_out".into());
+    assert_eq!(words::unavailable(account), None);
+}
