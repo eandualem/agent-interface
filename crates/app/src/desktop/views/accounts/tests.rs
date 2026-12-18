@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Cli, Quota, QuotaState, Snapshot, Trigger,
+    Binding, BindingKind, Quota, QuotaState, Snapshot, Trigger,
 };
 use chrono::{TimeZone, Utc};
 
@@ -307,40 +307,36 @@ fn a_missing_or_old_cli_is_said_by_name_and_machine() {
     let mut snapshot = snapshot();
     snapshot.machine_name = Some("srv1".into());
     let said = |snapshot: &Snapshot| words::pool_reason(&snapshot.runtimes[0], snapshot, false);
-    let caps = &mut snapshot.runtimes[0].capabilities;
-    caps.reason = Some("runtime_unsupported".into());
-    caps.managed_reason = Some("cli_missing".into());
+    snapshot.runtimes[0].capabilities.reason = Some("not_installed".into());
     assert_eq!(said(&snapshot).unwrap(), "Codex isn’t installed on srv1.");
     let caps = &mut snapshot.runtimes[0].capabilities;
-    caps.managed_reason = Some("cli_version_unsupported".into());
+    caps.reason = Some("unsupported_version".into());
     assert_eq!(
         said(&snapshot).unwrap(),
         "The Codex on srv1 is too old for managed accounts."
     );
-    snapshot.runtimes[0].capabilities.cli = Some(Cli {
-        installed: true,
-        version: Some("0.176.0".into()),
-        minimum_version: Some("0.177.4".into()),
-    });
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.installed_version = Some("0.176.0".into());
+    caps.minimum_version = Some("0.177.4".into());
     assert_eq!(
         said(&snapshot).unwrap(),
         "Codex 0.176.0 is installed on srv1. Managed accounts need 0.177.4 or later."
     );
-    let caps = &mut snapshot.runtimes[0].capabilities;
-    caps.sign_in_reason = Some("cli_missing".into());
-    caps.remote_sign_in_reason = Some("machine_outdated".into());
+    // From another machine only Core's reason for that counts; an older
+    // Core gives none.
     let pool = &snapshot.runtimes[0];
-    assert_eq!(
-        words::sign_in_reason(pool, &snapshot, false).unwrap(),
-        "Agent Interface Core on srv1 is too old for this."
-    );
+    assert_eq!(words::sign_in_reason(pool, &snapshot, false), None);
     assert!(
         words::sign_in_reason(pool, &snapshot, true)
             .unwrap()
-            .starts_with("Codex isn’t installed on this ")
+            .starts_with("Codex 0.176.0 is installed on this ")
     );
-    let caps = &mut snapshot.runtimes[0].capabilities;
-    (caps.reason, caps.managed_reason) = (None, None);
+    snapshot.runtimes[0].capabilities.remote_sign_in_reason = Some("peer_too_old".into());
+    assert_eq!(
+        words::sign_in_reason(&snapshot.runtimes[0], &snapshot, false).unwrap(),
+        "Agent Interface Core on srv1 is too old to add Codex accounts from another machine."
+    );
+    snapshot.runtimes[0].capabilities.reason = None;
     assert_eq!(said(&snapshot), None);
 }
 

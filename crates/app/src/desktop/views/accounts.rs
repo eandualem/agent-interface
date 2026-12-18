@@ -486,7 +486,8 @@ impl Pane {
         self.keep_selection();
         let chosen = self.chosen.clone();
         if !self.offline(&chosen) {
-            self.read(chosen, cx);
+            self.read(chosen.clone(), cx);
+            self.ask(chosen, cx);
         }
         cx.notify();
     }
@@ -538,6 +539,7 @@ impl Pane {
         }
         self.read_machines(cx);
         self.read_all(cx);
+        self.ask_all(cx);
         if self._poll.is_none() {
             self._poll = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -665,10 +667,36 @@ impl Pane {
         false
     }
 
-    /// Refresh: read the shown machine again. Core reads providers on its
-    /// own schedule; it offers no check on demand.
+    /// Refresh: have Core read the shown machine's accounts from their
+    /// providers, and read the machine again.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read(self.machine(), cx);
+        self.ask(self.machine(), cx);
+    }
+
+    /// Have Core read `machine`'s accounts from their providers, whether
+    /// or not an agent runs on them, then read the machine. Core reuses a
+    /// recent reading and sends the new ones as changes, so asking is
+    /// cheap; one that keeps no route for it is only read.
+    fn ask(&mut self, machine: String, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let of = machine.clone();
+        let asked = cx
+            .background_executor()
+            .spawn(async move { connection.refresh_accounts(&of) });
+        cx.spawn(async move |this, cx| {
+            let _ = asked.await;
+            let _ = this.update(cx, |pane, cx| pane.read(machine, cx));
+        })
+        .detach();
+    }
+
+    /// Ask for every machine that isn't offline, as the view is shown.
+    fn ask_all(&mut self, cx: &mut Context<Self>) {
+        for machine in self.listed() {
+            if !self.offline(&machine.id) {
+                self.ask(machine.id, cx);
+            }
+        }
     }
 
     /// Read `machine`'s snapshot. A read asked for while one is under way

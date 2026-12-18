@@ -567,38 +567,34 @@ fn machine_words(snapshot: &Snapshot, local: bool) -> String {
     }
 }
 
-/// Why a CLI's agents can't run on managed accounts on the snapshot's
-/// machine, from Core's reason code and what it read of the CLI there;
-/// nothing when Core gives no reason.
+/// Why a CLI's accounts can't be used on the snapshot's machine, from
+/// Core's reason code and what it read of the CLI there; nothing when Core
+/// gives no reason.
 pub(super) fn pool_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
-    let caps = &pool.capabilities;
-    let code = caps.managed_reason.as_deref().or(caps.reason.as_deref())?;
+    let code = pool.capabilities.reason.as_deref()?;
     Some(reason_words(code, pool, snapshot, local))
 }
 
 /// Why an account of a CLI can't be added from the app on the snapshot's
-/// machine: for another machine, why not from here, else why not at all.
+/// machine: on another machine, Core's reason for that alone.
 pub(super) fn sign_in_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
     let caps = &pool.capabilities;
-    let remote = caps.remote_sign_in_reason.as_deref().filter(|_| !local);
-    // The older single reason says nothing of signing in from elsewhere.
-    let code = remote
-        .or(caps.sign_in_reason.as_deref())
-        .or(caps.reason.as_deref().filter(|_| local))?;
+    let code = if local {
+        caps.reason.as_deref()
+    } else {
+        caps.remote_sign_in_reason.as_deref()
+    }?;
     Some(reason_words(code, pool, snapshot, local))
 }
 
 fn reason_words(code: &str, pool: &Pool, snapshot: &Snapshot, local: bool) -> String {
-    let (cli, on) = (
-        runtime_label(&pool.runtime),
-        machine_words(snapshot, local),
-    );
-    let read = pool.capabilities.cli.as_ref();
+    let (cli, on) = (runtime_label(&pool.runtime), machine_words(snapshot, local));
+    let caps = &pool.capabilities;
     match code {
-        "cli_missing" => format!("{cli} isn’t installed on {on}."),
-        "cli_version_unsupported" => match (
-            read.and_then(|read| read.version.as_deref()),
-            read.and_then(|read| read.minimum_version.as_deref()),
+        "not_installed" => format!("{cli} isn’t installed on {on}."),
+        "unsupported_version" => match (
+            caps.installed_version.as_deref(),
+            caps.minimum_version.as_deref(),
         ) {
             (Some(installed), Some(minimum)) => format!(
                 "{cli} {installed} is installed on {on}. Managed accounts need {minimum} or later."
@@ -609,10 +605,17 @@ fn reason_words(code: &str, pool: &Pool, snapshot: &Snapshot, local: bool) -> St
             _ => format!("The {cli} on {on} is too old for managed accounts."),
         },
         "platform_unsupported" => format!("{cli} accounts aren’t supported on {on} yet."),
-        "sandbox_unavailable" => {
-            format!("The sandbox that {cli} accounts need isn’t available on {on}.")
+        "confinement_unavailable" => {
+            format!("Accounts can’t be added on {on} because sandboxing isn’t available there.")
         }
-        "machine_outdated" => format!("Agent Interface Core on {on} is too old for this."),
+        "peer_too_old" => format!(
+            "Agent Interface Core on {on} is too old to add {cli} accounts from another machine."
+        ),
+        "remote_sign_in_unsupported" => {
+            format!(
+                "{cli} accounts can’t be added from another machine yet. Sign in on {on} itself."
+            )
+        }
         "runtime_unsupported" => "This CLI can’t launch with a managed account here.".into(),
         "file_store_required" => "This CLI needs file storage for managed accounts.".into(),
         "account_switch_unavailable" => "This CLI keeps using the account it started with.".into(),

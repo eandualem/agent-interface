@@ -2284,7 +2284,9 @@ fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let local = pane.chosen == pane.local();
     let reason = words::pool_reason(pool, pane.snapshot()?, local)?;
-    Some(ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(pane, &reason, cx)))
+    Some(
+        ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(pane, &reason, cx)),
+    )
 }
 
 /// The attention mark: "!" on the attention fill.

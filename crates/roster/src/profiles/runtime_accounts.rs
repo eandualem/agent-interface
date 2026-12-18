@@ -125,29 +125,17 @@ pub struct Capabilities {
     /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
     /// `profile` or `account_required`. Missing means not known.
     pub unmanaged_unsandboxed: Option<String>,
-    /// Why some of these can't be done, such as `runtime_unsupported`, as
-    /// a Core that names no cause per ability says it.
+    /// Why some of these can't be done, such as `not_installed` or
+    /// `unsupported_version`; `runtime_unsupported` from a Core that names
+    /// no cause.
     pub reason: Option<String>,
-    /// What Core read of the CLI on the machine.
-    pub cli: Option<Cli>,
-    /// Why `managed` is false, such as `cli_missing`.
-    pub managed_reason: Option<String>,
-    /// Why `sign_in` is false.
-    pub sign_in_reason: Option<String>,
-    /// Why `remote_sign_in` is false.
-    pub remote_sign_in_reason: Option<String>,
-}
-
-/// A CLI as Core found it on a machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct Cli {
-    /// Whether it is there.
-    pub installed: bool,
-    /// Its version, when read.
-    pub version: Option<String>,
-    /// The oldest version Core keeps accounts for there.
+    /// The CLI's version on the machine, when Core read one.
+    pub installed_version: Option<String>,
+    /// The oldest version of the CLI Core keeps accounts for there.
     pub minimum_version: Option<String>,
+    /// Why an account can't be added from another machine, such as
+    /// `peer_too_old`.
+    pub remote_sign_in_reason: Option<String>,
 }
 
 /// An account Core keeps for a CLI.
@@ -220,6 +208,49 @@ pub struct Quota {
     pub observed_at: Option<String>,
     /// Whether the reading is recent enough to act on.
     pub fresh: bool,
+    /// Core is asking the provider now.
+    pub checking: bool,
+    /// Why the provider gave no reading, such as `provider_error`.
+    pub unavailable_reason: Option<String>,
+    /// Every window the provider reports, by the groups it reports them
+    /// in. None from a Core that sends the week and the session alone;
+    /// empty when the provider was read and reported no window.
+    pub groups: Option<Vec<Group>>,
+}
+
+/// The windows a provider reports together, such as one family of models'.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    /// Its ID, `default` for the account's own.
+    pub id: String,
+    /// The provider's name for it; none for the account's own.
+    pub label: Option<String>,
+    /// Its windows, the shortest first.
+    pub windows: Vec<Window>,
+}
+
+/// One window of an allowance.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Window {
+    /// `session`, `week`, `month`, or one this version does not know.
+    pub id: String,
+    /// How long it is, in minutes.
+    pub minutes: Option<u32>,
+    /// How much of it is used.
+    pub used_pct: Option<f64>,
+    /// When it starts again, in RFC 3339.
+    pub resets_at: Option<String>,
+    /// The provider has closed it until it resets.
+    pub disabled: bool,
+}
+
+impl Window {
+    /// What is left of it, from 0 to 100, when known.
+    pub fn left(&self) -> Option<f64> {
+        left(self.used_pct)
+    }
 }
 
 impl Quota {
@@ -816,6 +847,16 @@ impl Connection {
         let body = serde_json::json!({ "expected_revision": expected });
         let path = accounts_path(machine, &format!("/{}/make-default", segment(id)?))?;
         self.account_write("POST", &path, Some(body), Some(request_id))
+    }
+
+    /// Ask Core to read every account of `machine` from its provider now,
+    /// and what CLIs the machine has. Core answers at once and reuses a
+    /// recent reading; the readings arrive as changes. A Core without the
+    /// route refuses. Runs on an I/O worker.
+    pub fn refresh_accounts(&self, machine: &str) -> Result<(), Failure> {
+        let path = accounts_path(machine, "/refresh")?;
+        self.account_send("POST", &path, Some(serde_json::json!({})), None)
+            .map(|_| ())
     }
 
     /// Check the account `id` with its provider now. Runs on an I/O worker.
