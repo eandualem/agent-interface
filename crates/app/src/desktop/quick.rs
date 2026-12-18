@@ -204,6 +204,10 @@ pub(super) struct QuickViews {
     /// returning to that workspace restores them cleanly without crossing
     /// profile boundaries.
     parked: HashMap<(ConnectionKey, Quick), (Entity<views::ViewPane>, Subscription)>,
+    /// The newest accounts revision Core announced that no read has reached,
+    /// by profile connection: kept across a switch to another profile and
+    /// back, so the read made on return is still tried again soon.
+    wanted: HashMap<ConnectionKey, Rc<Cell<u64>>>,
     /// The one shown now.
     open: Option<Quick>,
     /// Whether the shown one has the keys: it takes them when it opens or
@@ -427,7 +431,11 @@ impl Drop for Counts {
 }
 
 impl Counts {
-    fn start(connection: &Connection, cx: &mut Context<Browser>) -> Option<Self> {
+    fn start(
+        connection: &Connection,
+        wanted: Rc<Cell<u64>>,
+        cx: &mut Context<Browser>,
+    ) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
         let source = |request| {
             let wake = wake.clone();
@@ -456,9 +464,6 @@ impl Counts {
         let accounts = Rc::new(RefCell::new(None));
         let accounts_failed = Rc::new(Cell::new(false));
         let accounts_active = Rc::new(Cell::new(false));
-        // The newest snapshot revision Core announced that no read has
-        // reached.
-        let wanted = Rc::new(Cell::new(0));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
@@ -1061,6 +1066,9 @@ impl Browser {
         self.quick.parked.retain(|(key, _), (pane, _)| {
             self.workspace_profiles.has_connection(key) && pane.read(cx).has_unfinished_work(cx)
         });
+        self.quick
+            .wanted
+            .retain(|key, _| self.workspace_profiles.has_connection(key));
         if let Some(current) = &self.quick.owner {
             let restore: Vec<Quick> = self
                 .quick
@@ -1152,7 +1160,15 @@ impl Browser {
     fn follow_counts(&mut self, connection: Option<&Connection>, cx: &mut Context<Self>) {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
-            self.quick.counts = connection.and_then(|connection| Counts::start(connection, cx));
+            self.quick.counts = connection.and_then(|connection| {
+                let wanted = self
+                    .quick
+                    .wanted
+                    .entry(connection.connection_key())
+                    .or_default()
+                    .clone();
+                Counts::start(connection, wanted, cx)
+            });
         }
         if let Some(counts) = &self.quick.counts {
             counts.set_active(!self.window_hidden);

@@ -17,8 +17,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    close_browser, open_bound_browser, route_default_core, start_tmux_session, wait_for_request,
-    wait_for_save, wait_for_terminal_text, wait_until,
+    TwoProfileBrowser, close_browser, open_bound_browser, route_default_core, start_tmux_session,
+    wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
@@ -958,6 +958,74 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
         })
         .unwrap();
     agent.close();
+}
+
+/// A revision Core announced for a profile is still wanted after another
+/// profile was shown: the read made on return is behind it, so another
+/// follows soon with no further event.
+#[gpui::test]
+fn an_announced_revision_is_still_wanted_after_another_profile_was_shown(cx: &mut TestAppContext) {
+    let mut accounts: Value = serde_json::from_str(ACCOUNTS_FIXTURE).expect("parse accounts");
+    let revision = accounts["revision"]
+        .as_u64()
+        .expect("the fixture's revision");
+    let mut path = String::new();
+    let mut two = TwoProfileBrowser::start_without_tmux(
+        "acc-wanted-a",
+        "acc-wanted-b",
+        |a| {
+            let machine = a.connection().identity().installation_id.clone();
+            accounts["machine"] = json!(machine);
+            path = format!("/api/runtime-accounts?machine={machine}");
+            a.route("GET", &path, FakeReply::ok(&accounts));
+            a.route("GET", ACCOUNTS_STREAM, FakeReply::raw(200, ""));
+        },
+        |_| {},
+        cx,
+    );
+    let at = |browser: &Browser| browser.accounts_read().map(|snapshot| snapshot.revision);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision)
+    });
+
+    // The event arrives before the new snapshot, and the other profile is
+    // shown before a read reaches it.
+    let since = two.core_a.request_cursor();
+    two.core_a.route(
+        "GET",
+        ACCOUNTS_STREAM,
+        FakeReply::raw(
+            200,
+            format!(
+                "event: account.changed\ndata: {}\n\n",
+                json!({"machine": accounts["machine"], "revision": revision + 1, "kind": "restarted"})
+            ),
+        ),
+    );
+    wait_for_request(&two.core_a, &mut two.vcx, since, "GET", &path);
+    two.core_a
+        .route("GET", ACCOUNTS_STREAM, FakeReply::raw(200, ""));
+    let (ws_a, ws_b) = (two.workspace_a.clone(), two.workspace_b.clone());
+    two.select_workspace(&ws_b);
+    wait_until(&mut two.vcx, two.window, |browser, _| at(browser).is_none());
+
+    // Back, the first read is still the older snapshot.
+    let since = two.core_a.request_cursor();
+    two.select_workspace(&ws_a);
+    wait_for_request(&two.core_a, &mut two.vcx, since, "GET", &path);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision)
+    });
+    accounts["revision"] = (revision + 1).into();
+    two.core_a.route("GET", &path, FakeReply::ok(&accounts));
+    two.vcx.run_until_parked();
+    two.vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision + 1)
+    });
+    two.close();
 }
 
 #[gpui::test]
