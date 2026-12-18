@@ -2555,6 +2555,18 @@ impl AccessHarness {
         draw_window(&mut self.visual);
     }
 
+    /// As `github`, with the window its forms' fields are made in.
+    fn github_in<R>(
+        &mut self,
+        f: impl FnOnce(&mut github::GitHub, &mut gpui::Window, &mut Context<github::GitHub>) -> R,
+    ) -> R {
+        self.window
+            .update(&mut self.visual, |pane, window, cx| {
+                pane.github.update(cx, |github, cx| f(github, window, cx))
+            })
+            .unwrap()
+    }
+
     fn github<R>(
         &mut self,
         f: impl FnOnce(&mut github::GitHub, &mut Context<github::GitHub>) -> R,
@@ -2896,27 +2908,8 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
     let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", pat, TEST_TIMEOUT);
     assert_eq!(req.json(), json!({"token": "example-token"}));
     h.wait_github(|github| github.read.is_some());
-    // Core's refusal is what the person reads.
-    h.core.enqueue(
-        "DELETE",
-        pat,
-        FakeReply::raw(403, github_fixture!("github-bot-setup-home-only.json")),
-    );
-    h.github(|github, cx| {
-        // Without a confirm asked of the token stored now, nothing is sent.
-        github.remove_token(cx);
-        assert!(!github.sending);
-        github.removing_token = Some(None);
-        github.remove_token(cx);
-    });
-    h.wait_github(|github| github.note.is_some());
-    h.github(|github, _| {
-        let (note, warning) = github.note.clone().unwrap();
-        assert!(warning && note.contains("home machine"), "{note}");
-    });
-
-    // A confirm is for the token it was asked of: another one stored since
-    // ends it, and so does a token signed in here being pasted over.
+    // A confirm is for the token it was asked of: without one, or with one
+    // asked of a token that is no longer the one stored, nothing is sent.
     let stored = |set_at: &str| {
         let mut identity: Value = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
@@ -2926,27 +2919,189 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         identity["pat"] = json!({"present": true, "set_at": set_at});
         FakeReply::ok(&identity)
     };
+    let connected = || -> agent_interface_roster::profiles::github_setup::SignIn {
+        serde_json::from_str(github_fixture!("github-signin-connected.json")).unwrap()
+    };
     let identity = "/api/github/identity";
     h.core
         .route("GET", identity, stored("2026-12-18T20:00:00Z"));
     h.github(|github, cx| github.read(cx));
-    h.wait_github(|github| github.editable());
+    h.wait_github(|github| !github.reading() && github.editable());
+    h.github(|github, cx| {
+        github.remove_token(cx);
+        github.removing_token = Some(Some("2026-12-18T19:00:00Z".into()));
+        github.remove_token(cx);
+        assert!(!github.sending && github.removing_token.is_none());
+    });
+    // Core's refusal is what the person reads.
+    h.core.enqueue(
+        "DELETE",
+        pat,
+        FakeReply::raw(403, github_fixture!("github-bot-setup-home-only.json")),
+    );
     h.github(|github, cx| {
         github.ask_remove_token(cx);
         assert_eq!(
             github.removing_token,
             Some(Some("2026-12-18T20:00:00Z".into()))
         );
-        github.sign_in =
-            Some(serde_json::from_str(github_fixture!("github-signin-connected.json")).unwrap());
+        github.remove_token(cx);
     });
+    h.wait_github(|github| github.note.is_some());
+    h.github(|github, _| {
+        let (note, warning) = github.note.clone().unwrap();
+        assert!(warning && note.contains("home machine"), "{note}");
+    });
+
+    // A sign-in connected here tells of the token it was first read with:
+    // it stays while that token does, and goes with a confirm asked of it
+    // once another is stored, here or elsewhere.
+    h.github(|github, cx| {
+        github.ask_remove_token(cx);
+        github.sign_in = Some(connected());
+        github.read(cx);
+    });
+    h.wait_github(|github| !github.reading());
+    h.github(|github, _| assert!(github.sign_in.is_some() && github.removing_token.is_some()));
     h.core
         .route("GET", identity, stored("2026-12-18T21:00:00Z"));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| !github.reading());
+    h.github(|github, _| assert!(github.sign_in.is_none() && github.removing_token.is_none()));
+    h.github(|github, cx| {
+        github.ask_remove_token(cx);
+        github.sign_in = Some(connected());
+    });
+    h.core
+        .route("GET", identity, stored("2026-12-18T22:00:00Z"));
     h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
     h.github(|github, cx| github.send_token("another-token".into(), cx));
-    h.wait_github(|github| github.removing_token.is_none());
+    h.wait_github(|github| !github.reading() && github.removing_token.is_none());
     h.github(|github, _| assert!(github.sign_in.is_none()));
     h.finish();
+}
+
+#[gpui::test]
+fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-forms", FakeReply::raw(404, ""));
+    let author = "/api/github/identity/author";
+    let pat = "/api/github/identity/pat";
+    let typed = |github: &github::GitHub, cx: &gpui::App| {
+        let form = github
+            .author_form
+            .as_ref()
+            .expect("the author form is open");
+        form.name.read(cx).value().to_owned()
+    };
+    let fill = |github: &github::GitHub, name: &str, cx: &mut Context<github::GitHub>| {
+        let form = github
+            .author_form
+            .as_ref()
+            .expect("the author form is open");
+        let (named, emailed) = (form.name.clone(), form.email.clone());
+        named.update(cx, |field, cx| field.set_value(name, cx));
+        emailed.update(cx, |field, cx| field.set_value("person@example.com", cx));
+    };
+
+    // Saved, then typed over before Core answers: a second Save waits, and
+    // the form stays with what was typed since.
+    h.core.enqueue("PUT", author, FakeReply::raw(200, "{}"));
+    let cursor = h.core.request_cursor();
+    h.github_in(|github, window, cx| {
+        github.open_author(window, cx);
+        fill(&*github, "Example Person", cx);
+        github.save_author(window, cx);
+        assert!(github.sending);
+        fill(&*github, "Another Person", cx);
+        github.save_author(window, cx);
+    });
+    let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", author, TEST_TIMEOUT);
+    assert_eq!(req.json()["name"], json!("Example Person"));
+    h.wait_github(|github| !github.reading());
+    h.github(|github, cx| {
+        assert!(github.note.is_none(), "{:?}", github.note);
+        assert_eq!(typed(github, &**cx), "Another Person");
+    });
+
+    // Saved, cancelled and opened again before Core answers: the form opened
+    // since stays open.
+    h.core.enqueue("PUT", author, FakeReply::raw(200, "{}"));
+    h.github_in(|github, window, cx| {
+        github.save_author(window, cx);
+        github.close_forms(window, cx);
+        github.open_author(window, cx);
+    });
+    h.wait_github(|github| !github.reading());
+    h.github(|github, _| assert!(github.author_form.is_some()));
+    // Saved and left alone, it closes.
+    h.core.enqueue("PUT", author, FakeReply::raw(200, "{}"));
+    h.github_in(|github, window, cx| {
+        fill(&*github, "Another Person", cx);
+        github.save_author(window, cx);
+    });
+    h.wait_github(|github| !github.reading());
+    h.github(|github, _| assert!(github.author_form.is_none() && github.note.is_none()));
+
+    // A token typed while the one before is on its way stays in its form.
+    h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
+    h.github_in(|github, window, cx| github.open_token(window, cx));
+    h.visual.simulate_keystrokes("t o k e n 1 2 3");
+    let cursor = h.core.request_cursor();
+    h.github_in(|github, window, cx| {
+        github.save_token(window, cx);
+        assert!(github.sending);
+        let form = github.token_form.as_ref().expect("the token form is open");
+        let focus = form.value.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    h.visual.simulate_keystrokes("n e w 4 5 6");
+    let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", pat, TEST_TIMEOUT);
+    assert_eq!(req.json(), json!({"token": "token123"}));
+    h.wait_github(|github| !github.reading());
+    h.github(|github, cx| {
+        let form = github.token_form.as_ref().expect("the token form stays");
+        assert!(!form.value.read(cx).is_empty());
+    });
+
+    // While GitHub can't be read, nothing is saved from a form left open:
+    // what it would replace is not known.
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(500, ""));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| !github.reading());
+    h.github_in(|github, window, cx| {
+        assert!(!github.editable() && github.token_form.is_some());
+        github.save_token(window, cx);
+        github.send_author("Example Person".into(), "person@example.com".into(), cx);
+        github.sign_in(false, cx);
+        assert!(!github.sending);
+        let (note, warning) = github.note.clone().expect("it says why");
+        assert!(warning && note.contains("couldn't be read"), "{note}");
+        let form = github.token_form.as_ref().expect("the token form stays");
+        assert!(!form.value.read(cx).is_empty());
+    });
+    h.finish();
+}
+
+#[test]
+fn a_refusal_without_words_says_what_its_reason_and_field_tell() {
+    use agent_interface_roster::profiles::github_setup::Refusal;
+    let words = |detail: Value| {
+        let mut refusal: Refusal = serde_json::from_value(detail).unwrap();
+        refusal.status = 422;
+        github::refused_words(&refusal)
+    };
+    assert!(words(json!({"code": "invalid_request", "field": "token"})).contains("the token"));
+    let home = words(json!({"code": "forbidden", "reason": "home_only"}));
+    assert!(
+        home.contains("home machine") && home.contains("that machine"),
+        "{home}"
+    );
+    assert!(words(json!({"code": "invalid_request"})).contains("HTTP 422"));
+    assert_eq!(
+        words(json!({"message": "Core's own words."})),
+        "Core's own words."
+    );
 }
 
 #[gpui::test]

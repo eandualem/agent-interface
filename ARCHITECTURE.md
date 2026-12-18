@@ -3136,7 +3136,10 @@ the agent's card and its access record, and `profiles::access::Confinement`
 reads them one way for the pane header's shield, the card's Mode fact, the
 Runs row and the Agents tab's MODE column. What an agent's running session
 can reach, such as whether a dropped file is uploaded or read in place, goes
-by `Confinement::now()`, not by the mode it starts in next. Assignment follows `capabilities.pin`
+by `Confinement::for_files()`, not by the mode it starts in next: the running
+mode, and sandboxed whenever that is not known for sure (a `live_mode` this
+version does not know, or a pending change with no running mode named), so
+only a session known to be unsandboxed is handed a local path. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of

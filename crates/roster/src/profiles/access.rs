@@ -94,6 +94,19 @@ impl Confinement {
         self.running().or(self.next)
     }
 
+    /// The mode to hand its session files by: the one that holds now, but
+    /// sandboxed whenever that is not known for sure, as when Core names a
+    /// running mode this version does not know, or says a change waits
+    /// without naming the mode that runs. A sandboxed session is handed a
+    /// copy it can read; only one known to be unsandboxed is given a path
+    /// on this machine.
+    pub fn for_files(self) -> Option<Mode> {
+        if self.running().is_none() && (self.live.is_some() || self.pending) {
+            return Some(Mode::Sandboxed);
+        }
+        self.now()
+    }
+
     /// The mode it runs in and the one it starts in next, while a change
     /// waits for its restart and both are known.
     pub fn waiting(self) -> Option<(Mode, Mode)> {

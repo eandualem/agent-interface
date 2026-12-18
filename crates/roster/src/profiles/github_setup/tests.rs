@@ -288,6 +288,10 @@ fn refusals_carry_what_to_do_next() {
             ),
         ),
         (403, json(r#"{"detail":{"code":"forbidden"}}"#)),
+        (
+            422,
+            json(r#"{"detail":{"code":"invalid_request","field":"token"}}"#),
+        ),
     ]);
     let start = Start {
         source: Source::Existing,
@@ -342,6 +346,16 @@ fn refusals_carry_what_to_do_next() {
     assert_eq!(
         connection.start_bot_setup(&start),
         Err(Failure::Connection(Error::Refused(403)))
+    );
+    // A field refused without a word of why is still a refusal of that field.
+    let fieldless = refused(connection.start_bot_setup(&start));
+    assert_eq!(
+        (
+            fieldless.status,
+            fieldless.message.as_str(),
+            fieldless.field.as_deref()
+        ),
+        (422, "", Some("token"))
     );
     // An existing App's request leaves the write switches out.
     let requests = server.join().unwrap();

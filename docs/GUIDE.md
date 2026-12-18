@@ -1104,8 +1104,9 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
-  While a session started in the other mode still runs, the row says which
-  mode it runs in and which it starts in next.
+  A switch takes effect when the agent next starts: while a session started
+  in the other mode still runs, the setting is labelled **Next start** and the
+  row says which mode it runs in and which it starts in next.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
   Agent Interface Core), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,

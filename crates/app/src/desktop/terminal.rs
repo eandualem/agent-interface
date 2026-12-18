@@ -993,8 +993,8 @@ impl LiveTerminal {
                 }
                 let machine = roster.machine(&name);
                 // What its running session can read decides, not the mode it
-                // starts in next.
-                let mode = roster.get(&name).confinement.now();
+                // starts in next; one not known for sure counts as sandboxed.
+                let mode = roster.get(&name).confinement.for_files();
                 let elsewhere = machine
                     .as_ref()
                     .is_some_and(|m| m.is_remote(connection.identity()));

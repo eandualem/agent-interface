@@ -871,6 +871,22 @@ mod tests {
         assert_eq!(details["newer"].live_mode, Some(Mode::Unknown));
         assert_eq!(of("newer").running(), None);
         assert_eq!(of("newer").waiting(), None);
+        // Its files are handed over as to a sandboxed session, as are those
+        // of one whose change waits with no running mode named.
+        let unsure = profiles::access::Confinement {
+            next: Some(Mode::Unsandboxed),
+            live: Some(Mode::Unknown),
+            pending: true,
+        };
+        assert_eq!(unsure.now(), Some(Mode::Unsandboxed));
+        assert_eq!(unsure.for_files(), Some(Mode::Sandboxed));
+        let unnamed = profiles::access::Confinement {
+            live: None,
+            ..unsure
+        };
+        assert_eq!(unnamed.for_files(), Some(Mode::Sandboxed));
+        assert_eq!(of("switched").for_files(), Some(Mode::Sandboxed));
+        assert_eq!(of("stopped").for_files(), Some(Mode::Unsandboxed));
 
         // An access record carries the same three, read as leniently.
         let record: AgentAccess = serde_json::from_str(

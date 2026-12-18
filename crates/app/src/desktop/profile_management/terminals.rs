@@ -80,9 +80,10 @@ impl Checked {
         }
     }
 
-    /// Whether the root can be set: Core said so, or the folder is there or
-    /// can be made, no other profile's root overlaps it, and every conflict
-    /// has an answer.
+    /// Whether the root can be set: Core said so, or what stands in its way
+    /// is conflicts alone and each has an answer, the folder being there or
+    /// makeable and no other profile's root overlapping it. A refusal that
+    /// names nothing to answer is not answered.
     fn ready(&self) -> bool {
         let said = &self.preflight;
         said.ok
@@ -90,6 +91,7 @@ impl Checked {
                 .directory
                 .is_none_or(|folder| folder.exists || folder.creatable)
                 && said.overlaps.is_empty()
+                && !said.conflicts.is_empty()
                 && said
                     .conflicts
                     .iter()
@@ -224,7 +226,9 @@ impl Section {
             let result = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                section.checked(root, result, cx);
+                if let Some(why) = section.checked(root, result, cx) {
+                    section.note = Some(why);
+                }
                 cx.notify();
             });
         })
@@ -232,22 +236,25 @@ impl Section {
     }
 
     /// Take what Core said of `root`, unless the field has since moved on
-    /// from it.
-    fn checked(&mut self, root: String, result: Result<Preflight, Failure>, cx: &Context<Self>) {
-        let Some(rooting) = self
+    /// from it. Gives why the folder couldn't be checked, when it couldn't.
+    fn checked(
+        &mut self,
+        root: String,
+        result: Result<Preflight, Failure>,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let rooting = self
             .rooting
             .as_mut()
-            .filter(|rooting| rooting.field.read(cx).value().trim() == root)
-        else {
-            return;
-        };
+            .filter(|rooting| rooting.field.read(cx).value().trim() == root)?;
         match result {
             Ok(preflight) => {
                 rooting.checked = Some(Checked::new(root, preflight, rooting.checked.take()));
+                None
             }
             Err(failure) => {
                 rooting.checked = None;
-                self.note = Some(unsaved(failure));
+                Some(unsaved(failure))
             }
         }
     }
@@ -323,13 +330,14 @@ impl Section {
                         }
                     }
                     Err(failure) => {
+                        let mut unchecked = None;
                         if let Some((again, now)) = after {
                             if let (Some(now), Read::Shown(held, _)) = (now, &mut section.read) {
                                 *held = now;
                             }
-                            section.checked(root, again, cx);
+                            unchecked = section.checked(root, again, cx);
                         }
-                        section.note = Some(unset(failure));
+                        section.note = Some(unset(failure, unchecked));
                     }
                 }
                 cx.notify();
@@ -501,14 +509,22 @@ fn unsaved(failure: Failure) -> String {
     }
 }
 
-/// Why the root may not have been set. After a stale check the answers are
-/// asked again, so the person looks them over before setting it.
-fn unset(failure: Failure) -> String {
-    match failure {
-        Failure::Refused(refused) if refused.code == PREFLIGHT_STALE => {
-            "The profile changed after this folder was checked. Look over what it leaves outside, then set it again.".into()
+/// Why the root may not have been set. The folder is checked again after,
+/// so the person looks its answers over before setting it; `unchecked` is
+/// why that check failed too, which leaves only checking it again.
+fn unset(failure: Failure, unchecked: Option<String>) -> String {
+    let stale = matches!(&failure, Failure::Refused(refused) if refused.code == PREFLIGHT_STALE);
+    let why = if stale {
+        "The profile changed after this folder was checked.".to_owned()
+    } else {
+        unsaved(failure)
+    };
+    match unchecked {
+        Some(unchecked) => {
+            format!("{why} Checking the folder again failed too: {unchecked} Check it again.")
         }
-        failure => unsaved(failure),
+        None if stale => format!("{why} Look over what it leaves outside, then set it again."),
+        None => why,
     }
 }
 
@@ -971,6 +987,26 @@ mod tests {
             Some(again),
         );
         assert!(narrowed.answers.is_empty() && !narrowed.ready());
+
+        // A refusal that names nothing to answer is not ready to be set.
+        let mut bare = said(vec![], serde_json::json!([]));
+        bare["directory"] = serde_json::Value::Null;
+        assert!(!checked(bare, None).ready());
+
+        // Both the refusal and the check that failed after it are said.
+        let stale = Failure::Refused(
+            serde_json::from_value(serde_json::json!({
+                "code": PREFLIGHT_STALE, "message": "stale",
+            }))
+            .unwrap(),
+        );
+        let both = unset(
+            stale.clone(),
+            Some("Couldn't reach the profile's service.".into()),
+        );
+        assert!(both.contains("changed after") && both.contains("Couldn't reach"));
+        assert!(!both.contains("set it again") && both.ends_with("Check it again."));
+        assert!(unset(stale, None).ends_with("then set it again."));
 
         // Another profile's root in the way has no answer but another folder.
         let overlapping = checked(
