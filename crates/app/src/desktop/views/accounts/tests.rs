@@ -2682,8 +2682,31 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     spent["state"] = "limited".into();
     spent["groups"][0]["windows"][1]["used_pct"] = 100.0.into();
     assert_eq!(
-        said("antigravity", spent),
+        said("antigravity", spent.clone()),
         "Waiting for reset | Used up | Claude and GPT models · week resets Sat 19 Dec, 04:20 UTC | "
+    );
+    // A spent window with no reset known may hold its group longest, so
+    // the group whose every spent window has one is the one waited for,
+    // whichever comes first in the list.
+    let mut mixed = spent;
+    mixed["groups"][0]["windows"][0]["used_pct"] = 100.0.into();
+    mixed["groups"][0]["windows"][0]["resets_at"] = serde_json::Value::Null;
+    mixed["groups"][0]["windows"][1]["resets_at"] = "2026-12-19T03:00:00Z".into();
+    let waits = "Waiting for reset | Used up | \
+                 Claude and GPT models · week resets Sat 19 Dec, 04:20 UTC | ";
+    assert_eq!(said("antigravity", mixed.clone()), waits);
+    let mut reversed = mixed.clone();
+    reversed["groups"].as_array_mut().unwrap().reverse();
+    assert_eq!(said("antigravity", reversed), waits);
+    // No group with every reset known: no time is given, though the
+    // window read has one.
+    let mut unknown = mixed;
+    unknown["groups"][0]["windows"][0]["resets_at"] = "2026-12-18T14:05:02Z".into();
+    unknown["groups"][0]["windows"][1]["resets_at"] = serde_json::Value::Null;
+    unknown["groups"][1]["windows"][1]["resets_at"] = serde_json::Value::Null;
+    assert_eq!(
+        said("antigravity", unknown),
+        "Waiting for reset | Used up | Gemini Models · this session | "
     );
     let mut eased = antigravity;
     eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();

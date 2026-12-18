@@ -94,7 +94,29 @@ fn opencode_signs_in_and_is_read_and_checked_like_the_others() {
         connection.check_sign_in("opencode").unwrap().answer,
         Answer::SignedOut
     );
-    server.join().unwrap();
+    let requests = server.join().unwrap();
+    let asked = |request: &str, line: &str| {
+        assert!(request.starts_with(line), "{request}");
+        if line.starts_with("POST ") {
+            let body = request.split("\r\n\r\n").nth(1).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Json>(body).unwrap(),
+                json!({"schema_version": 1, "runtime": "opencode"})
+            );
+        }
+    };
+    asked(
+        &requests[1],
+        "POST /api/profile/accounts/sign-in HTTP/1.1\r\n",
+    );
+    asked(
+        &requests[2],
+        "GET /api/profile/accounts/status?runtime=opencode HTTP/1.1\r\n",
+    );
+    asked(
+        &requests[3],
+        "POST /api/profile/accounts/check HTTP/1.1\r\n",
+    );
 }
 
 #[test]

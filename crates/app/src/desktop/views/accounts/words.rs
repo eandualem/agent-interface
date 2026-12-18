@@ -305,16 +305,22 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
             .iter()
             .enumerate()
             .filter_map(|(at, group)| {
-                let spent = group.windows.iter().filter(open).filter(|w| left(w) <= 0.0);
-                spent.max_by_key(|w| reset(w)).map(|w| (at, w))
+                let spent = || group.windows.iter().filter(open).filter(|w| left(w) <= 0.0);
+                // One spent window with no reset known may hold the group
+                // past the others, so the group's time isn't known either.
+                let known = spent().all(|w| reset(w).is_some());
+                spent()
+                    .max_by_key(|w| reset(w))
+                    .filter(|_| known)
+                    .map(|w| (at, w))
             })
-            .filter(|(_, window)| reset(window).is_some())
             .min_by_key(|(_, window)| reset(window))
     };
-    let worst = (quota.state == QuotaState::Limited)
-        .then(freed)
-        .flatten()
-        .or(worst);
+    let freed = (quota.state == QuotaState::Limited).then(freed).flatten();
+    // Limited with no group's freeing time known: a spent window's own
+    // reset isn't shown as when the account works again.
+    let unproven = quota.state == QuotaState::Limited && freed.is_none();
+    let worst = freed.or(worst);
     let usual = || {
         let (at, group) = groups
             .iter()
@@ -338,7 +344,11 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     };
     let mut read = quota.clone();
     read.week_used_pct = window.used_pct;
-    read.week_resets_at = window.resets_at.clone();
+    read.week_resets_at = if unproven && left(window) <= 0.0 {
+        None
+    } else {
+        window.resets_at.clone()
+    };
     let beside = if window.id == "session" {
         "week"
     } else {
