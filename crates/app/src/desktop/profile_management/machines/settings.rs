@@ -292,12 +292,18 @@ impl Section {
     }
 
     /// Take the marked folders off their lists in one change. No other
-    /// change carries them: each sends only its own.
-    fn remove_marked(&mut self, cx: &mut Context<Self>) {
+    /// change carries them: each sends only its own. With `automatic`, Core
+    /// also picks again where new terminals start, in the same change: Core
+    /// refuses a whole change for one setting it doesn't take, so a folder
+    /// and a starting folder it both refuses can only go together.
+    fn remove_marked(&mut self, automatic: bool, cx: &mut Context<Self>) {
         let Some(open) = &self.settings else {
             return;
         };
         if let Some(mut change) = open.change() {
+            if automatic {
+                change.shell_directory = None;
+            }
             for (what, path) in &open.removing {
                 match what {
                     What::Toolchain => change.toolchains.custom.retain(|held| held != path),
@@ -592,7 +598,7 @@ impl Section {
                 .justify_between()
                 .child(div().text_color(c.text).child("Found command folders"))
                 .child(div().flex_1().min_w(px(200.)).child(meta(
-                    "Folders of tools this machine found. One turned off is not given to its agents.".into(),
+                    "Folders of tools this machine found, added to what its sandboxed agents may read and run from their next start. One turned off is no longer added; a folder also listed under Command folders stays in use.".into(),
                 ))),
         );
         let mut rows: Vec<(String, SharedString, bool)> = found
@@ -606,9 +612,14 @@ impl Section {
                 )
             })
             .collect();
+        // Only a machine that answered can say a folder is gone.
+        let absent = match found.unverified {
+            Some(_) => "Not checked",
+            None => "Not found now",
+        };
         for path in &found.disabled {
             if !found.detected.iter().any(|folder| folder.path == *path) {
-                rows.push((path.clone(), "Not found now".into(), false));
+                rows.push((path.clone(), absent.into(), false));
             }
         }
         if let Some(why) = found.unverified {
@@ -705,7 +716,22 @@ impl Section {
                                 "Remove marked",
                                 ui::Button::Primary,
                             )
-                            .on_click(cx.listener(|section, _, _, cx| section.remove_marked(cx))),
+                            .on_click(
+                                cx.listener(|section, _, _, cx| section.remove_marked(false, cx)),
+                            ),
+                        )
+                    })
+                    // One change for both, for when Core refuses a marked
+                    // folder and the starting folder alike.
+                    .when(can && settings.shell_directory.is_some(), |el| {
+                        el.child(
+                            ui::text_action(
+                                "machine-settings-remove-marked-automatic",
+                                "Remove marked and use automatic",
+                            )
+                            .on_click(
+                                cx.listener(|section, _, _, cx| section.remove_marked(true, cx)),
+                            ),
                         )
                     })
                     .when(!open.busy, |el| {
@@ -881,7 +907,7 @@ mod tests {
         assert!(puts().is_empty());
         section.update(cx, |section, cx| {
             assert_eq!(section.settings.as_ref().unwrap().machine_id, "machine-1");
-            section.remove_marked(cx);
+            section.remove_marked(false, cx);
         });
         cx.run_until_parked();
         assert_eq!(
@@ -976,7 +1002,7 @@ mod tests {
         server.enqueue("GET", one, FakeReply::raw(500, "{}"));
         section.update_in(cx, |section, window, cx| {
             section.edit_setting(What::Shell, "~/kept", window, cx);
-            section.remove_marked(cx);
+            section.remove_marked(false, cx);
         });
         cx.run_until_parked();
         cx.refresh().unwrap();
@@ -996,6 +1022,47 @@ mod tests {
             assert_eq!(field.read(cx).value(), "~/kept");
         });
 
+        // Core refuses a whole change for one setting it doesn't take. With
+        // a listed folder and the starting folder both refused, removing
+        // the one keeps the other and the reverse, so neither is taken;
+        // one change of both is.
+        let mut both: Value = serde_json::from_str(HELD).unwrap();
+        both["revision"] = json!(6);
+        both["shell_directory"] = json!("~/kept");
+        server.enqueue("PUT", one, FakeReply::ok(&both));
+        server.enqueue("PUT", one, FakeReply::raw(422, REFUSED));
+        server.enqueue("PUT", one, FakeReply::raw(422, REFUSED));
+        both["revision"] = json!(7);
+        both["shell_directory"] = json!(null);
+        both["toolchains"]["custom"] = json!(["~/.cargo/bin"]);
+        server.enqueue("PUT", one, FakeReply::ok(&both));
+        section.update(cx, |section, cx| section.submit_setting(cx));
+        cx.run_until_parked();
+        section.update(cx, |section, cx| section.remove_marked(false, cx));
+        cx.run_until_parked();
+        section.update(cx, |section, cx| section.automatic_shell(cx));
+        cx.run_until_parked();
+        let sent = puts();
+        assert_eq!(sent[6]["shell_directory"], json!("~/kept"));
+        assert_eq!(sent[6]["toolchains"]["custom"], json!(["~/.cargo/bin"]));
+        assert_eq!(sent[7]["shell_directory"], json!(null));
+        assert_eq!(
+            sent[7]["toolchains"]["custom"],
+            json!(["/opt/homebrew/bin", "~/.cargo/bin"])
+        );
+        section.update(cx, |section, cx| {
+            assert_eq!(shown(section).revision, 6);
+            section.remove_marked(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(puts()[8]["expected_revision"], json!(6));
+        assert_eq!(puts()[8]["shell_directory"], json!(null));
+        assert_eq!(puts()[8]["toolchains"]["custom"], json!(["~/.cargo/bin"]));
+        section.read_with(cx, |section, _| {
+            assert_eq!(shown(section).shell_directory, None);
+            assert!(section.settings.as_ref().unwrap().removing.is_empty());
+        });
+
         // A machine this caller may not change is shown, and nothing of it
         // is sent.
         section.update(cx, |section, cx| {
@@ -1013,6 +1080,6 @@ mod tests {
                 "Not checked: the machine is offline"
             );
         });
-        assert_eq!(puts().len(), 5);
+        assert_eq!(puts().len(), 9);
     }
 }

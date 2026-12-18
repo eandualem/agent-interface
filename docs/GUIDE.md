@@ -873,10 +873,12 @@ other machines of the profile don't share:
 - **Command folders**: folders of tools that its sandboxed agents may read and
   run. They don't change where a terminal looks for commands.
 - **Found command folders**: the tool folders the machine found itself, each
-  with the tools in it. **Turn off** keeps one from its agents and **Turn on**
-  gives it back, each saved at once. One turned off that the machine no longer
-  finds stays listed as **Not found now**; while the machine can't be asked,
-  the list says **Not checked**.
+  with the tools in it. They are added to what its sandboxed agents may read
+  and run when an agent next starts. **Turn off** stops one being added and
+  **Turn on** adds it again, each saved at once; a folder also listed under
+  **Command folders** stays in use while it is off. One turned off that the
+  machine no longer finds stays listed as **Not found now**; while the machine
+  can't be asked, the list and each such folder say **Not checked**.
 - **Writable folders**: folders outside their workspaces that its agents may
   write. A folder the machine doesn't take says why, such as **Refused: outside
   the profile's workspace root**; one it couldn't be asked about says **Not
@@ -893,9 +895,11 @@ cancel it. **Remove** marks a folder as **To be removed**, and **Remove
 marked** takes every marked folder off together, which is how to clear several
 folders the machine refuses. Nothing else removes a marked folder: **Save**,
 **Use automatic**, **Turn off** and **Turn on** each send only their own
-change and leave the marks as they are. **Use automatic** saves at once. Agent Interface
-Core checks a folder on the machine it belongs to and refuses one it can't
-use, in its own words. If the settings were changed somewhere else meanwhile,
+change and leave the marks as they are. **Use automatic** saves at once.
+Agent Interface Core checks a folder on the machine it belongs to and refuses
+a whole change for one it can't use, in its own words. When it refuses both a
+listed folder and the starting folder, mark the folder and choose **Remove
+marked and use automatic**, which sends both in one change. If the settings were changed somewhere else meanwhile,
 nothing is changed from here and they are shown as they are now, beside
 anything you had typed. If they can't be read again either, they are put out
 of sight and nothing can be sent, while what you typed and marked is kept:
