@@ -429,7 +429,8 @@ impl Render for Section {
                     .gap(px(t.space.s8))
                     .child("Machines")
                     .children(pro::one_machine(cx).then(|| pro::tag(cx)).flatten()),
-                Some("Where the profile's agents can run."),
+                // The profile's home keeps the list, so every machine shows the same.
+                Some("Where the profile's agents can run. Shared by the whole profile: the same list on every machine."),
             ));
         let machines = match &self.list {
             List::Loading => return body.child(ui::group_note("Reading machines…")),
