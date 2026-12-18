@@ -883,10 +883,9 @@ other machines of the profile don't share:
   checked**, as while the machine is offline.
 - **New terminals start in**: a folder, or **Automatic**, which is the folder
   the machine's agents share. It is used while the profile is Flexible: a
-  Dedicated profile's terminals start in its workspace root. Agent Interface
-  Core doesn't look for the folder when it is saved: where it is missing, or
-  the machine has no agents or they share no folder in your home folder, a new
-  terminal starts in your home folder.
+  Dedicated profile's terminals start in its workspace root. Where the
+  folder is missing, or the machine has no agents or they share no folder in
+  your home folder, a new terminal starts in your home folder.
 
 **Add a folder** and **Change** open a field, and **Save** sends what it
 holds; one field is open at a time, and what it holds stays until you save or

@@ -1,7 +1,8 @@
 //! One machine's own settings of a profile: the folders its launches look
-//! for commands in (the ones it found, each on or off, and ones added), the folders outside their workspaces its agents may
-//! write, and where its new terminals start. `GET` and `PUT
-//! /api/config/machines/{machine_id}` read and replace them. A change names
+//! for commands in (the ones it found, each on or off, and ones added), the
+//! folders outside their workspaces its agents may write, and where its new
+//! terminals start. `GET` and `PUT /api/config/machines/{machine_id}` read
+//! and replace them. A change names
 //! the revision it was drawn up at, and one made against a revision that has
 //! since moved is refused with the settings Core holds now. Since a change
 //! replaces all of them, settings are read only whole, as those of the

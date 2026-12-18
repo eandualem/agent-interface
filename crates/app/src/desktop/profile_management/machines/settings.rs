@@ -687,7 +687,7 @@ impl Section {
         });
         // A Dedicated profile's terminals start in its root whatever is here.
         card = card.child(row().child(meta(
-            "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share. A folder is not looked for when it is saved: where it is missing, or its agents share no folder in your home folder, new terminals start in your home folder.".into(),
+            "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share. Where the folder is missing, or its agents share none in your home folder, new terminals start in your home folder.".into(),
         )));
         if !open.removing.is_empty() {
             card = card.child(
@@ -959,7 +959,7 @@ mod tests {
             puts()[3]["toolchains"],
             json!({
                 "custom": ["/opt/homebrew/bin"],
-                "disabled": ["/opt/tools/bin", "/opt/homebrew/Cellar/gh/2.102.0"],
+                "disabled": ["/opt/homebrew/Cellar/gh/2.102.0"],
             })
         );
         section.read_with(cx, |section, _| {

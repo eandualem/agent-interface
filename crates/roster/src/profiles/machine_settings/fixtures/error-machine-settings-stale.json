@@ -15,19 +15,12 @@
             "path": "/opt/homebrew/Cellar/gh/2.102.0",
             "label": "gh",
             "enabled": true
-          },
-          {
-            "path": "/opt/tools/bin",
-            "label": "git, git-lfs",
-            "enabled": false
           }
         ],
         "custom": [
           "/opt/homebrew/bin"
         ],
-        "disabled": [
-          "/opt/tools/bin"
-        ]
+        "disabled": []
       },
       "writable_dirs": [
         {
