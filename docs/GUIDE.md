@@ -883,17 +883,24 @@ other machines of the profile don't share:
   checked**, as while the machine is offline.
 - **New terminals start in**: a folder, or **Automatic**, which is the folder
   the machine's agents share. It is used while the profile is Flexible: a
-  Dedicated profile's terminals start in its workspace root.
+  Dedicated profile's terminals start in its workspace root. Agent Interface
+  Core doesn't look for the folder when it is saved: where it is missing, or
+  the machine has no agents or they share no folder in your home folder, a new
+  terminal starts in your home folder.
 
 **Add a folder** and **Change** open a field, and **Save** sends what it
 holds; one field is open at a time, and what it holds stays until you save or
 cancel it. **Remove** marks a folder as **To be removed**, and **Remove
 marked** takes every marked folder off together, which is how to clear several
-folders the machine refuses. **Use automatic** saves at once. Agent Interface
+folders the machine refuses. Nothing else removes a marked folder: **Save**,
+**Use automatic**, **Turn off** and **Turn on** each send only their own
+change and leave the marks as they are. **Use automatic** saves at once. Agent Interface
 Core checks a folder on the machine it belongs to and refuses one it can't
 use, in its own words. If the settings were changed somewhere else meanwhile,
 nothing is changed from here and they are shown as they are now, beside
-anything you had typed. Only the profile's owner changes them; anyone else
+anything you had typed. If they can't be read again either, they are put out
+of sight and nothing can be sent, while what you typed and marked is kept:
+**Read again** shows them once Agent Interface Core answers. Only the profile's owner changes them; anyone else
 sees them shown only.
 
 ## Watch and use an agent's browser

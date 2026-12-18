@@ -731,7 +731,7 @@ impl Render for Section {
                 "New terminals start in this machine\u{2019}s workspace root, and in your home folder while it has none or its folder is missing.",
             ),
             Mode::Flexible => Some(
-                "New terminals start in the folder chosen for each machine: open Settings on its row under Machines. With none chosen, they start in the folder that machine\u{2019}s agents share.",
+                "New terminals start in the folder chosen for each machine: open Settings on its row under Machines. With none chosen, they start in the folder that machine\u{2019}s agents share. Where the folder is missing, or its agents share none in your home folder, they start in your home folder.",
             ),
             Mode::Unknown => None,
         };

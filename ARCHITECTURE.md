@@ -3459,13 +3459,15 @@ from them, so a part left out is never filled in. A machine never changed answer
 (Core refuses `detected` there; a found folder is turned off or on by its
 path in `disabled`), so adding a folder sends the rest as read. Core refuses
 a whole change for one folder it doesn't take, so removals are marked in the
-card and sent together, and every other change carries the marks too. An
+card and sent together by their own action, and no other change carries the
+marks: each sends only its own. An
 answer is taken only by the opening of the card that asked, one field is open
 at a time, and nothing is sent of settings shown as not `editable`.
 `409 stale_revision` carries `current_settings`, which replace what is shown
 beside any folder still typed, and nothing is sent again; when it carries
 none that can be read, or the answer was lost, the settings are read again,
-and stale settings that can't be read again are no longer shown. Any other refusal
+and stale settings that can't be read again are no longer shown and take no
+change, with what was typed and marked kept for when they are read again. Any other refusal
 (`invalid_request` for a folder, `machine_unreachable`) shows Core's message
 and leaves the field open. A state this version does not know, or none, is said as not known, and a
 reason it does not know is left out. The module adds no dependency.

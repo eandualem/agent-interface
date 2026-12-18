@@ -28,32 +28,33 @@ pub(super) struct Open {
     opening: u64,
     read: Read,
     editing: Option<Editing>,
-    /// The folders marked to be taken off their lists by the next change.
+    /// The folders marked to be taken off their lists by Remove marked.
     removing: Vec<(What, String)>,
     busy: bool,
     note: Option<String>,
 }
 
 impl Open {
-    /// The change that takes the marked folders off what is shown, to alter
-    /// before it is sent; none while nothing is shown, a change is under
-    /// way, or this caller may not change them.
+    /// The change that leaves what is shown as it is, to alter before it is
+    /// sent; none while nothing is shown, a change is under way, or this
+    /// caller may not change them. The folders marked stay on it: only
+    /// Remove marked takes them off.
     fn change(&self) -> Option<Change> {
         let Read::Shown(settings) = &self.read else {
             return None;
         };
-        if self.busy || !settings.editable {
-            return None;
-        }
-        let mut change = settings.change();
-        for (what, path) in &self.removing {
-            match what {
-                What::Toolchain => change.toolchains.custom.retain(|held| held != path),
-                What::Writable => change.writable_dirs.retain(|held| held != path),
-                What::Shell => {}
-            }
-        }
-        Some(change)
+        (!self.busy && settings.editable).then(|| settings.change())
+    }
+
+    /// Show `held`, what Core holds now. A marked folder no longer listed
+    /// has nothing to remove.
+    fn show(&mut self, held: Settings) {
+        self.removing.retain(|(what, path)| match what {
+            What::Toolchain => held.toolchains.custom.contains(path),
+            What::Writable => held.writable_dirs.iter().any(|folder| folder.path == *path),
+            What::Shell => false,
+        });
+        self.read = Read::Shown(held);
     }
 }
 
@@ -98,9 +99,9 @@ impl Section {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(connection) = self.connection.clone() else {
+        if self.connection.is_none() {
             return;
-        };
+        }
         if let Some(open) = &mut self.settings {
             if open.busy {
                 return;
@@ -116,18 +117,34 @@ impl Section {
                 return;
             }
         }
-        self.settings_opened += 1;
-        let opening = self.settings_opened;
         self.settings = Some(Open {
-            machine_id: machine_id.clone(),
+            machine_id,
             name,
-            opening,
+            opening: self.settings_opened,
             read: Read::Loading,
             editing: None,
             removing: Vec::new(),
             busy: false,
             note: None,
         });
+        self.read_settings(cx);
+    }
+
+    /// Read the open machine's settings on an I/O worker, as a new opening.
+    /// What is typed or marked in them stays.
+    fn read_settings(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(open)) = (
+            self.connection.clone(),
+            self.settings.as_mut().filter(|open| !open.busy),
+        ) else {
+            return;
+        };
+        self.settings_opened += 1;
+        let opening = self.settings_opened;
+        open.opening = opening;
+        open.read = Read::Loading;
+        open.note = None;
+        let machine_id = open.machine_id.clone();
         cx.notify();
         let work = cx
             .background_executor()
@@ -139,10 +156,10 @@ impl Section {
                 if let Some(open) = &mut section.settings
                     && open.opening == opening
                 {
-                    open.read = match read {
-                        Ok(settings) => Read::Shown(settings),
-                        Err(error) => Read::Unavailable(unread(error)),
-                    };
+                    match read {
+                        Ok(settings) => open.show(settings),
+                        Err(error) => open.read = Read::Unavailable(unread(error)),
+                    }
                     cx.notify();
                 }
             });
@@ -212,8 +229,8 @@ impl Section {
         cx.notify();
     }
 
-    /// Send the folder the field holds, with the folders marked taken off.
-    /// An empty field, which an oversized paste also leaves, sends nothing.
+    /// Send the folder the field holds, and nothing else changed. An empty
+    /// field, which an oversized paste also leaves, sends nothing.
     fn submit_setting(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.settings else {
             return;
@@ -274,15 +291,25 @@ impl Section {
         }
     }
 
-    /// Take the marked folders off their lists in one change.
+    /// Take the marked folders off their lists in one change. No other
+    /// change carries them: each sends only its own.
     fn remove_marked(&mut self, cx: &mut Context<Self>) {
-        if let Some(change) = self.settings.as_ref().and_then(Open::change) {
+        let Some(open) = &self.settings else {
+            return;
+        };
+        if let Some(mut change) = open.change() {
+            for (what, path) in &open.removing {
+                match what {
+                    What::Toolchain => change.toolchains.custom.retain(|held| held != path),
+                    What::Writable => change.writable_dirs.retain(|held| held != path),
+                    What::Shell => {}
+                }
+            }
             self.send_settings(change, None, cx);
         }
     }
 
-    /// Turn the found command folder `path` off, or on again, with the
-    /// folders marked taken off.
+    /// Turn the found command folder `path` off, or on again.
     fn toggle_found(&mut self, path: String, cx: &mut Context<Self>) {
         if let Some(mut change) = self.settings.as_ref().and_then(Open::change) {
             let off = &mut change.toolchains.disabled;
@@ -351,7 +378,6 @@ impl Section {
                 match result {
                     Ok(saved) => {
                         held = Some(saved);
-                        open.removing.clear();
                         // Text typed while it was sent stays to be saved.
                         if open.editing.as_ref().is_some_and(|editing| {
                             Some(editing.field.read(cx).value().trim()) == typed.as_deref()
@@ -371,26 +397,15 @@ impl Section {
                     Err(failure) => open.note = Some(unsaved(failure)),
                 }
                 match held {
-                    Some(held) => {
-                        // A folder no longer listed has nothing to remove.
-                        open.removing.retain(|(what, path)| match what {
-                            What::Toolchain => held.toolchains.custom.contains(path),
-                            What::Writable => {
-                                held.writable_dirs.iter().any(|folder| folder.path == *path)
-                            }
-                            What::Shell => false,
-                        });
-                        open.read = Read::Shown(held);
-                    }
+                    Some(held) => open.show(held),
                     // What is shown is known to be old, and so is nothing
-                    // to change again.
+                    // to change again. What was typed or marked stays for
+                    // when they are read.
                     None if stale => {
                         open.read = Read::Unavailable(
-                            "These settings were changed elsewhere, and couldn\u{2019}t be read again. Close them, then open them again."
+                            "These settings were changed elsewhere, and couldn\u{2019}t be read again, so nothing was changed from here."
                                 .into(),
                         );
-                        open.editing = None;
-                        open.removing.clear();
                         open.note = None;
                     }
                     None => {}
@@ -435,7 +450,31 @@ impl Section {
                 return Some(card.child(ruled().child(meta("Reading its settings…".into()))));
             }
             Read::Unavailable(why) => {
-                return Some(card.child(ruled().child(meta(why.clone().into()))));
+                // Nothing is sent until they are read; a folder typed stays
+                // in its field for then.
+                let again = ruled()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(meta(why.clone().into())),
+                    )
+                    .child(
+                        ui::text_action("machine-settings-read-again", "Read again")
+                            .on_click(cx.listener(|section, _, _, cx| section.read_settings(cx))),
+                    );
+                let card = card.child(again);
+                return Some(match &open.editing {
+                    Some(editing) => card.child(
+                        row().child(meta("Typed here, not saved:".into())).child(
+                            div().flex_1().min_w(px(200.)).child(
+                                ui::setup_field(editing.field.read(cx).focus.is_focused(window))
+                                    .child(editing.field.clone()),
+                            ),
+                        ),
+                    ),
+                    None => card,
+                });
             }
             Read::Shown(settings) => settings,
         };
@@ -648,7 +687,7 @@ impl Section {
         });
         // A Dedicated profile's terminals start in its root whatever is here.
         card = card.child(row().child(meta(
-            "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share.".into(),
+            "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share. A folder is not looked for when it is saved: where it is missing, or its agents share no folder in your home folder, new terminals start in your home folder.".into(),
         )));
         if !open.removing.is_empty() {
             card = card.child(
@@ -907,10 +946,12 @@ mod tests {
 
         // A found folder is turned off by naming it among the ones off; the
         // found ones themselves are never sent.
+        // A folder marked is not removed by it: only Remove marked does.
         after["revision"] = json!(5);
         server.enqueue("PUT", one, FakeReply::ok(&after));
         section.update(cx, |section, cx| {
             section.close(cx);
+            section.mark_setting(What::Toolchain, "/opt/homebrew/bin".into(), cx);
             section.toggle_found("/opt/homebrew/Cellar/gh/2.102.0".into(), cx);
         });
         cx.run_until_parked();
@@ -921,11 +962,45 @@ mod tests {
                 "disabled": ["/opt/tools/bin", "/opt/homebrew/Cellar/gh/2.102.0"],
             })
         );
+        section.read_with(cx, |section, _| {
+            assert_eq!(section.settings.as_ref().unwrap().removing.len(), 1);
+        });
+
+        // Changed elsewhere and not readable again: nothing is sent until
+        // they are read, and what was typed and marked is still there then.
+        server.enqueue(
+            "PUT",
+            one,
+            FakeReply::json(409, json!({"detail": {"code": "stale_revision"}})),
+        );
+        server.enqueue("GET", one, FakeReply::raw(500, "{}"));
+        section.update_in(cx, |section, window, cx| {
+            section.edit_setting(What::Shell, "~/kept", window, cx);
+            section.remove_marked(cx);
+        });
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        section.update(cx, |section, cx| {
+            let open = section.settings.as_ref().unwrap();
+            assert!(matches!(open.read, Read::Unavailable(_)));
+            section.submit_setting(cx);
+            section.read_settings(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(puts().len(), 5);
+        section.read_with(cx, |section, cx| {
+            assert_eq!(shown(section).revision, 3);
+            let open = section.settings.as_ref().unwrap();
+            assert_eq!(open.removing.len(), 1);
+            let field = &open.editing.as_ref().unwrap().field;
+            assert_eq!(field.read(cx).value(), "~/kept");
+        });
 
         // A machine this caller may not change is shown, and nothing of it
         // is sent.
         section.update(cx, |section, cx| {
             section.close(cx);
+            section.keep_marked(cx);
             section.open_settings("machine-2".into(), "tower".into(), cx)
         });
         cx.run_until_parked();
@@ -938,6 +1013,6 @@ mod tests {
                 "Not checked: the machine is offline"
             );
         });
-        assert_eq!(puts().len(), 4);
+        assert_eq!(puts().len(), 5);
     }
 }
