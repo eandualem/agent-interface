@@ -508,9 +508,6 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
-Where Core can keep a
-login you made in an agent's terminal, the Accounts tab asks whether to keep
-it as an account, under a name you choose, or dismiss it.
 A dot beside **Usage** in the status row means something there needs
 you, such as an account that is signed out or running low with nothing
 to cover it; it clears once that is dealt with, not when you open Usage.

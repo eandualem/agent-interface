@@ -1139,12 +1139,6 @@ pub(super) const RENAME_WAITS: &str = "The accounts are updating. Save the name 
 pub(super) const PINNING_STOPPED: &str = "The accounts changed elsewhere before every agent \
      you chose was pinned. Check the Agents tab and pin the rest there.";
 
-/// Whether the RFC 3339 time `at` has passed.
-pub(super) fn past(at: Option<&str>) -> bool {
-    at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .is_some_and(|at| at < Utc::now())
-}
-
 /// "a" or "an" before a CLI's name.
 pub(super) fn article(name: &str) -> &'static str {
     match name.chars().next().map(|c| c.to_ascii_lowercase()) {
@@ -1302,21 +1296,6 @@ pub(super) fn agents_lead<'a>(
     };
     format!(
         "{modes}Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start."
-    )
-}
-
-/// The question over a login made in an agent's terminal.
-pub(super) fn capture_title(runtime: &str) -> String {
-    format!("Keep this {} login?", runtime_label(runtime))
-}
-
-/// What keeping a login made in an agent's terminal does: it serves that
-/// CLI's agents on the machine it was made on, `on`, and no others.
-pub(super) fn capture_body(runtime: &str, agent: &str, on: &str) -> String {
-    let cli = runtime_label(runtime);
-    format!(
-        "You just signed in to {cli} in {agent}'s terminal, with an account that isn't here \
-         yet. Keep it and {cli} agents on {on} can use it, with no second sign-in."
     )
 }
 

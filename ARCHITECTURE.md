@@ -3193,13 +3193,10 @@ A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's sign-in from the machine's
 list instead of starting another; a new account's never takes one up,
 since nothing ties a running one to the dialog. Past its `expires_at`, a
-sign-in's page and code are no longer offered, nor a terminal login's Keep. Closing cancels one under
+sign-in's page and code are no longer offered. Closing cancels one under
 way; when Core can't confirm the cancel, closing again leaves it to
-expire. A sign-in Core no longer knows (404) ends the dialog. Where
-`capabilities.capture` is set, a login made in an agent's terminal is offered
-to keep (`POST /captures/{id}/keep`, with a label and the configuration
-revision) or dismiss (`DELETE /captures/{id}`). An account a sign-in or a
-kept login made is selected once a read has it. The view has no token or
+expire. A sign-in Core no longer knows (404) ends the dialog. An account a
+sign-in made is selected once a read has it. The view has no token or
 cost table: Usage is accounts and agents only. An agent's card still
 shows that agent's own token usage from `GET /api/usage`.
 
@@ -3868,9 +3865,9 @@ copies nothing, so once the profile is running the app sets those two in it, as
 for a name and email typed there. Otherwise the mark is omitted, keeping the
 saved request's bytes unchanged, and recovery restores whichever request was
 saved. The orchestrator screen reads the profile's runtime catalog
-and asks `GET /api/profile/accounts/status` once for each installed CLI, so each
-tool card can say whether it is signed in; signed in means a stored sign-in, not a
-working account. Its Start saves and sends setup's `first_agent` request; Add
+and reads this machine's `GET /api/runtime-accounts` once, so each
+tool card can say whether the account an unpinned launch uses is signed in; with
+no such read, none is said to be. Its Start saves and sends setup's `first_agent` request; Add
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands

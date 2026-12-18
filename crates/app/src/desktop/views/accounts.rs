@@ -10,8 +10,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
-            Restarted, Selection, Snapshot, Written,
+            Account, Binding, BindingKind, Changed, Failure, Refusal, RestartStatus, Restarted,
+            Selection, Snapshot, Written,
         },
     },
 };
@@ -85,13 +85,6 @@ enum Change {
         agent: String,
         selection: Selection,
     },
-    /// Keep a login made in an agent's terminal as an account.
-    Keep {
-        capture: String,
-        label: String,
-    },
-    /// Let a login made in an agent's terminal go.
-    Dismiss(String),
     /// Give the account a new name.
     Rename {
         account: String,
@@ -127,10 +120,6 @@ struct Sent {
     awaiting: Option<Awaiting>,
     /// A restart Core took, by registration and CLI, to hold.
     restart: Option<((String, String), (String, i64))>,
-    /// The account to show.
-    select: Option<String>,
-    /// A login dismissed.
-    let_go: Option<String>,
 }
 
 impl Sent {
@@ -261,8 +250,6 @@ pub(in crate::desktop) struct Pane {
     removing: Option<String>,
     /// The account being renamed, and its name field.
     renaming: Option<Renaming>,
-    /// Logins dismissed, offered no more while a read still shows them.
-    let_go: std::collections::HashSet<String>,
     /// Restarts Core took, by registration and CLI, with the agent's
     /// machine, the agent and the restart's ID: held, with no second
     /// Restart now, until it ends.
@@ -272,9 +259,6 @@ pub(in crate::desktop) struct Pane {
     /// Changes to an account just added, sent one after another once its
     /// machine's snapshot shows the last.
     pinning: Option<Pinning>,
-    /// The name field of the login offered to keep, by the capture's ID.
-    /// With the name suggested, replaced while untouched.
-    capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
     /// Whether the active tab needs a stacked layout at the last measured width.
     narrow: bool,
     #[cfg(test)]
@@ -340,9 +324,7 @@ impl Pane {
             restarts: HashMap::new(),
             sign_in: None,
             pinning: None,
-            capture: None,
             showing: None,
-            let_go: Default::default(),
             narrow: false,
             #[cfg(test)]
             geometry: None,
@@ -513,11 +495,6 @@ impl Pane {
     /// says which.
     pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
-            if self.tab == Tab::Accounts && self.capture.is_some() {
-                // The login's name field goes with the tab, but would keep
-                // the keys out of sight.
-                cx.emit(super::KeysBack);
-            }
             self.tab = tab;
             self.menu = None;
             self.removing = None;
@@ -861,10 +838,6 @@ impl Pane {
                         });
                     self.untracked
                         .retain(|key, _| self.restarts.contains_key(key));
-                    if shown {
-                        self.let_go
-                            .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
-                    }
                     held.error = None;
                     held.unreadable = false;
                     held.snapshot = Some(snapshot);
@@ -962,14 +935,8 @@ impl Pane {
     /// Whether a sign-in is open, a change is in flight, a restart is
     /// followed, or what Core answered is not yet seen: a profile switch
     /// must not drop the pane.
-    pub(in crate::desktop) fn unfinished(&self, cx: &gpui::App) -> bool {
-        // A name typed for a login still offered.
-        let named = self.capture.as_ref().is_some_and(|(id, field, _, given)| {
-            field.read(cx).value() != given.as_str()
-                && self.offered().is_some_and(|offered| offered.id == *id)
-        });
-        named
-            || self.sign_in.is_some()
+    pub(in crate::desktop) fn unfinished(&self) -> bool {
+        self.sign_in.is_some()
             || self.pinning.is_some()
             || self.sending.is_some()
             || !self.restarts.is_empty()
@@ -1088,76 +1055,6 @@ impl Pane {
             return;
         };
         self.send_against(machine, change, expected, cx);
-    }
-
-    /// The first login made in an agent's terminal that can be kept, where
-    /// Core can keep one for its CLI.
-    fn offered(&self) -> Option<&Capture> {
-        let snapshot = self.snapshot()?;
-        snapshot.captures.iter().find(|capture| {
-            !self.let_go.contains(&capture.id)
-                && !words::past(capture.expires_at.as_deref())
-                && snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == capture.runtime && pool.capabilities.capture)
-        })
-    }
-
-    /// Give the login offered a name field, suggesting a name none of its
-    /// CLI's accounts has; a name typed stays while the same login is
-    /// offered, and an untouched suggestion avoids names taken since.
-    fn name_capture(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let Some(capture) = self.offered() else {
-            self.capture = None;
-            return;
-        };
-        let (id, runtime) = (capture.id.clone(), capture.runtime.clone());
-        let labels: Vec<String> = self
-            .snapshot()
-            .into_iter()
-            .flat_map(|snapshot| &snapshot.runtimes)
-            .filter(|pool| pool.runtime == runtime)
-            .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
-            .collect();
-        let suggested = words::suggested_label(&runtime, &labels);
-        if let Some((shown, field, _, given)) = &mut self.capture
-            && *shown == id
-        {
-            if *given != suggested && field.read(cx).value() == given.as_str() {
-                field.update(cx, |field, cx| field.set_value(&suggested, cx));
-                *given = suggested;
-            }
-            return;
-        }
-        // It arrives on its own: it never takes the keyboard from what has it.
-        let field = cx.new(|cx| NameField::bare(&suggested, window, cx));
-        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
-            NameEvent::Save if pane.tab == Tab::Accounts && pane.sign_in.is_none() => {
-                pane.keep_capture(cx)
-            }
-            NameEvent::Save => {}
-            NameEvent::Changed(_) => cx.notify(),
-            // Escape leaves the field, the login still offered.
-            NameEvent::Cancel => cx.emit(super::KeysBack),
-        });
-        self.capture = Some((id, field, events, suggested));
-    }
-
-    /// Keep the login offered, under the name given, while it still can be.
-    fn keep_capture(&mut self, cx: &mut Context<Self>) {
-        let Some((capture, field, ..)) = &self.capture else {
-            return;
-        };
-        if self.offered().is_none_or(|offered| offered.id != *capture) {
-            cx.notify();
-            return;
-        }
-        let label = field.read(cx).value().trim().to_owned();
-        if !label.is_empty() {
-            let capture = capture.clone();
-            self.send(self.machine(), Change::Keep { capture, label }, cx);
-        }
     }
 
     /// Open the Add an account dialog on the machine shown: for `runtime`
@@ -1496,18 +1393,6 @@ impl Pane {
                         }
                     })
                 }
-                Change::Keep { capture, label } => connection
-                    .keep_capture(&machine, &capture, &label, expected, id)
-                    .map(|(account, written)| Sent {
-                        select: Some(account),
-                        ..Sent::awaiting(Awaiting::Written(written))
-                    }),
-                Change::Dismiss(capture) => connection
-                    .dismiss_capture(&machine, &capture, expected, id)
-                    .map(|()| Sent {
-                        let_go: Some(capture),
-                        ..Sent::default()
-                    }),
                 Change::Rename { account, label } => connection
                     .rename_account(&machine, &account, &label, expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
@@ -1518,13 +1403,7 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
                 match sent {
-                    Ok(Sent {
-                        awaiting,
-                        restart,
-                        select,
-                        let_go,
-                    }) => {
-                        pane.let_go.extend(let_go);
+                    Ok(Sent { awaiting, restart }) => {
                         if let Some((key, (agent, id))) = restart {
                             pane.restarts.insert(key, (machine.clone(), agent, id));
                         }
@@ -1538,9 +1417,6 @@ impl Pane {
                             }
                         }
                         held.awaiting = awaiting;
-                        if select.is_some() && machine == pane.chosen {
-                            pane.showing = select;
-                        }
                     }
                     Err(failure) => {
                         // Agents still to pin to a new account wait for no

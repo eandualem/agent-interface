@@ -75,11 +75,10 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
 
 /// Each CLI's sign-in readiness on the profile's local machine. Reads
 /// `/api/runtime-accounts` first so Setup and Onboarding reflect the active
-/// default managed account an unpinned launch uses, falling back to
-/// `/api/profile/accounts/status` only when Core confirms `/api/runtime-accounts`
-/// is absent (HTTP 404). Incompatible schemas stay `Unavailable`. Runs on an I/O worker.
+/// default managed account an unpinned launch uses. A read that fails, or
+/// an incompatible schema, leaves each `Unavailable`. Runs on an I/O worker.
 fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Authentication)> {
-    use agent_interface_roster::profiles::runtime_accounts::{Failure, Pool, QuotaState};
+    use agent_interface_roster::profiles::runtime_accounts::{Pool, QuotaState};
     fn pool_authentication(pool: &Pool) -> Authentication {
         let active_id = pool
             .effective_default_account_id
@@ -120,19 +119,6 @@ fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Auth
                 (id, status)
             })
             .collect(),
-        Err(failure)
-            if matches!(failure, Failure::Connection(ProfileError::Refused(404)))
-                || matches!(&failure, Failure::Refused(refusal) if refusal.status == 404) =>
-        {
-            ids.into_iter()
-                .map(|id| {
-                    let status = connection
-                        .account_status(&id)
-                        .unwrap_or(Authentication::Unavailable);
-                    (id, status)
-                })
-                .collect()
-        }
         Err(_) => ids
             .into_iter()
             .map(|id| (id, Authentication::Unavailable))

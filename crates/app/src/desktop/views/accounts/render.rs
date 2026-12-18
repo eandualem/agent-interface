@@ -21,7 +21,6 @@ impl Render for Pane {
             // A new map per render. An older frame cannot populate this one.
             self.geometry = Some(Default::default());
         }
-        self.name_capture(window, cx);
         for held in self.held.values_mut() {
             held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
         }
@@ -760,13 +759,7 @@ impl Pane {
         }
         // A single list belongs directly in the vertical stack. A horizontal
         // flex parent would let long, unwrapped captions set its minimum width.
-        let stack = div()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .children(self.capture_card(cx));
+        let stack = div().flex_1().min_h_0().min_w_0().flex().flex_col();
         if self.narrow {
             return stack.w_full().child(list).into_any_element();
         }
@@ -844,101 +837,6 @@ impl Pane {
             "server",
             format!("{name} is offline"),
             Some((words::OFFLINE_BODY, seen)),
-        )
-    }
-
-    /// The login made in an agent's terminal, offered to keep as an
-    /// account.
-    fn capture_card(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (t, c) = (tokens(), colors());
-        let capture = self.offered()?;
-        let (_, field, ..) = self.capture.as_ref()?;
-        let can = self.writable(&self.chosen) && !field.read(cx).value().trim().is_empty();
-        let dismiss = capture.id.clone();
-        // At most half the tab, scrolling, so its buttons and the accounts
-        // stay in reach in a short panel.
-        Some(
-            div()
-                .id("capture-area")
-                .flex_shrink_0()
-                .max_h(relative(0.5))
-                .overflow_y_scroll()
-                .p(px(t.space.s8))
-                .border_b(px(t.size.hairline))
-                .border_color(ui::rule())
-                .child(
-                    div()
-                        // Keyed by the login, so a press on one offer
-                        // never lands on the next.
-                        .id(SharedString::from(format!("capture-card-{}", capture.id)))
-                        .max_w(px(t.size.list_dialog))
-                        .flex()
-                        .flex_col()
-                        .gap(px(t.space.s6))
-                        .p(px(t.space.s12))
-                        .rounded(px(t.radius.row))
-                        .border(px(t.size.hairline))
-                        .border_color(c.line_strong)
-                        .child(
-                            ui::text(div().text_color(c.text), &t.text.card_title).child(
-                                selection::text(self, &words::capture_title(&capture.runtime), cx),
-                            ),
-                        )
-                        .child(ui::text(div().text_color(c.text_2), &t.text.row).child(
-                            selection::text(
-                                self,
-                                &words::capture_body(
-                                    &capture.runtime,
-                                    &capture.agent,
-                                    &words::on_machine(
-                                        &self.machine_name(&self.chosen),
-                                        self.chosen == self.local(),
-                                    ),
-                                ),
-                                cx,
-                            ),
-                        ))
-                        .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
-                        .child(ui::field_frame(true).child(field.clone()))
-                        .children(capture.hint.clone().map(|hint| {
-                            ui::text(div().text_color(c.muted), &t.text.meta)
-                                .child(selection::text(self, &hint, cx))
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(px(t.space.s8))
-                                .child(
-                                    ui::button("capture-dismiss", "Dismiss", Button::Quiet)
-                                        .when(!self.writable(&self.chosen), |el| {
-                                            el.opacity(c.pane_dim)
-                                        })
-                                        .when(self.writable(&self.chosen), |el| {
-                                            el.on_click(cx.listener(move |pane, _, _, cx| {
-                                                pane.send(
-                                                    pane.machine(),
-                                                    Change::Dismiss(dismiss.clone()),
-                                                    cx,
-                                                )
-                                            }))
-                                        }),
-                                )
-                                .child(
-                                    ui::button(
-                                        "capture-keep",
-                                        "Keep as an account",
-                                        Button::Primary,
-                                    )
-                                    .when(!can, |el| el.opacity(c.pane_dim))
-                                    .when(can, |el| {
-                                        el.on_click(
-                                            cx.listener(|pane, _, _, cx| pane.keep_capture(cx)),
-                                        )
-                                    }),
-                                ),
-                        ),
-                ),
         )
     }
 

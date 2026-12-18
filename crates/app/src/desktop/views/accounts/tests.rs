@@ -426,10 +426,9 @@ fn an_agents_mode_line_names_the_cli_the_machine_and_why() {
 }
 
 /// That both modes share accounts is said only where every CLI with agents
-/// is managed in both, and a kept login is promised to no more than its
-/// CLI's agents on its machine.
+/// is managed in both.
 #[test]
-fn shared_modes_and_a_kept_login_claim_no_more_than_holds() {
+fn shared_modes_claim_no_more_than_holds() {
     const REST: &str =
         "Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start.";
     let mut snapshot = snapshot();
@@ -457,12 +456,6 @@ fn shared_modes_and_a_kept_login_claim_no_more_than_holds() {
     );
     snapshot.runtimes[with_agents].capabilities.managed_modes = vec!["sandboxed".into()];
     assert_eq!(words::agents_lead([&snapshot], true), REST);
-
-    assert_eq!(
-        words::capture_body("codex", "worker", "srv1"),
-        "You just signed in to Codex in worker's terminal, with an account that isn't here yet. \
-         Keep it and Codex agents on srv1 can use it, with no second sign-in."
-    );
 }
 
 /// A read under way or failed is said under the windows still drawn, with
@@ -1066,7 +1059,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
             pane.failures,
             ["editor wasn't restarted: Its machine went offline."]
         );
-        assert!(pane.unfinished(cx));
+        assert!(pane.unfinished());
     });
     harness.finish();
 }
@@ -1133,126 +1126,6 @@ fn a_sign_in_asks_for_what_its_next_action_says_and_a_failure_gives_cores_words(
         "This provider can't finish signing in here."
     );
     assert_eq!(words::sign_in_status(&failed, "Claude"), "Claude · failed");
-}
-
-#[gpui::test]
-fn a_login_made_in_a_terminal_is_offered_only_where_core_can_keep_it(
-    cx: &mut gpui::TestAppContext,
-) {
-    use super::super::test_core::BoundViewHarness;
-    use crate::desktop::tests::FakeReply;
-    use agent_interface_model::{View, ViewKind};
-    let machine = "machine-usage-capture";
-    let accounts_path = |rest: &str| format!("/api/runtime-accounts{rest}?machine={machine}");
-    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
-    ))
-    .unwrap();
-    fixture["machine"] = machine.into();
-    let mut capture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/capture.json"
-    ))
-    .unwrap();
-    capture["runtime"] = "codex".into();
-    fixture["captures"] = serde_json::json!([capture]);
-    let mut harness = BoundViewHarness::open(
-        "usage-capture",
-        View::of(ViewKind::Usage),
-        |core| core.route("GET", &accounts_path(""), FakeReply::ok(&fixture)),
-        cx,
-    );
-    harness.wait_until(|pane, cx| {
-        pane.accounts
-            .as_ref()
-            .is_some_and(|accounts| accounts.read(cx).snapshot().is_some())
-    });
-    harness.draw();
-    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
-    // Codex can't keep one here: nothing is offered.
-    assert!(harness.read(|_, cx| accounts.read(cx).capture.is_none()));
-
-    // Where it can, one past its deadline is not offered either.
-    let mut offered = fixture.clone();
-    offered["runtimes"][0]["capabilities"]["capture"] = true.into();
-    offered["revision"] = 109.into();
-    harness
-        .core
-        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).snapshot().unwrap().revision == 109);
-    assert!(harness.read(|_, cx| accounts.read(cx).offered().is_none()));
-
-    offered["captures"][0]["expires_at"] = "2999-01-01T00:00:00Z".into();
-    offered["revision"] = 110.into();
-    harness
-        .core
-        .route("GET", &accounts_path(""), FakeReply::ok(&offered));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).offered().is_some());
-    harness.draw();
-    let field = harness.read(|_, cx| accounts.read(cx).capture.as_ref().unwrap().1.clone());
-    assert_eq!(
-        harness.read(|_, cx| field.read(cx).value().to_owned()),
-        "Codex"
-    );
-
-    // Kept under its name, against the configuration shown; the new
-    // account is shown.
-    harness.core.route(
-        "POST",
-        &accounts_path("/captures/k1/keep"),
-        FakeReply::json(
-            201,
-            serde_json::json!({"account_id": "c", "revision": 111, "config_revision": 43}),
-        ),
-    );
-    let since = harness.core.requests().len();
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.keep_capture(cx)));
-    let kept = harness.drive_until_request(since, "POST", &accounts_path("/captures/k1/keep"));
-    assert_eq!(
-        kept.json(),
-        serde_json::json!({"label": "Codex", "expected_revision": 42})
-    );
-    // A read without it yet keeps the account shown; the next with it
-    // shows it.
-    harness.wait_until(|_, cx| {
-        let pane = accounts.read(cx);
-        pane.shown().awaiting.is_some() && !pane.shown().reading
-    });
-    let selected =
-        |harness: &BoundViewHarness| harness.read(|_, cx| accounts.read(cx).selected.clone());
-    assert_eq!(selected(&harness).as_deref(), Some("a"));
-    let mut later = offered.clone();
-    (later["revision"], later["config_revision"]) = (111.into(), 43.into());
-    let mut kept = later["runtimes"][0]["items"][1].clone();
-    (kept["id"], kept["label"]) = ("c".into(), "Codex".into());
-    later["runtimes"][0]["items"]
-        .as_array_mut()
-        .unwrap()
-        .push(kept);
-    harness
-        .core
-        .route("GET", &accounts_path(""), FakeReply::ok(&later));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).shown().awaiting.is_none());
-    assert_eq!(selected(&harness).as_deref(), Some("c"));
-
-    // Dismissed against the configuration shown.
-    let dismiss = format!("{}&expected_revision=43", accounts_path("/captures/k1"));
-    harness
-        .core
-        .route("DELETE", &dismiss, FakeReply::raw(204, ""));
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).writable_here());
-    harness.draw();
-    let since = harness.core.requests().len();
-    harness.update(|_, _, cx| {
-        accounts.update(cx, |pane, cx| {
-            pane.send(pane.machine(), super::Change::Dismiss("k1".into()), cx)
-        })
-    });
-    harness.drive_until_request(since, "DELETE", &dismiss);
-    harness.finish();
 }
 
 // `debug_bounds` is recorded only with debug assertions.

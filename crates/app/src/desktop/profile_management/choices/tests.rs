@@ -832,57 +832,32 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
 }
 
 #[test]
-fn read_accounts_falls_back_to_legacy_status_when_runtime_accounts_is_absent() {
+fn read_accounts_reads_no_other_store_when_runtime_accounts_is_absent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let (server, profile, connection, _client) =
-        setup_guide_fixture("choices-legacy-fallback", &root, None);
-    let profile_id = profile.item().profile_id.as_str();
+    let (server, _profile, connection, _client) =
+        setup_guide_fixture("choices-no-accounts-route", &root, None);
     server.route(
         "GET",
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
     );
-    server.route(
-        "GET",
-        "/api/profile/accounts/status?runtime=codex",
-        crate::desktop::tests::FakeReply::ok(json!({
-            "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "codex",
-            "storage": "missing"
-        })),
-    );
-    server.route(
-        "GET",
-        "/api/profile/accounts/status?runtime=claude",
-        crate::desktop::tests::FakeReply::ok(json!({
-            "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "claude",
-            "storage": "present"
-        })),
-    );
-
-    let read = super::super::read_accounts(&connection, vec!["codex".into(), "claude".into()]);
-    assert_eq!(
-        read,
-        vec![
-            ("codex".into(), Authentication::NotAuthenticated),
-            ("claude".into(), Authentication::Authenticated),
-        ]
+    let since = server.request_cursor();
+    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+    assert!(
+        !server.requests()[since..]
+            .iter()
+            .any(|req| req.path.starts_with("/api/profile/accounts/status")),
     );
 }
 
 #[test]
-fn read_accounts_checks_effective_and_configured_default_and_never_falls_back_on_schema_mismatch() {
+fn read_accounts_checks_effective_and_configured_default_and_refuses_a_schema_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let (server, profile, connection, _client) =
+    let (server, _profile, connection, _client) =
         setup_guide_fixture("choices-default-and-schema", &root, None);
-    let profile_id = profile.item().profile_id.as_str();
 
     // Mixed pools:
     // - codex: signed-out default + healthy secondary -> NotAuthenticated (default is used on launch)
@@ -939,8 +914,7 @@ fn read_accounts_checks_effective_and_configured_default_and_never_falls_back_on
         ]
     );
 
-    // Incompatible HTTP 200 schema_version: 2 must stay Unavailable and never
-    // fall back to the legacy /api/profile/accounts/status store.
+    // Incompatible HTTP 200 schema_version: 2 must stay Unavailable.
     server.route(
         "GET",
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
@@ -952,24 +926,6 @@ fn read_accounts_checks_effective_and_configured_default_and_never_falls_back_on
             "runtimes": []
         })),
     );
-    server.route(
-        "GET",
-        "/api/profile/accounts/status?runtime=codex",
-        crate::desktop::tests::FakeReply::ok(json!({
-            "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "codex",
-            "storage": "present"
-        })),
-    );
-    let since = server.request_cursor();
     let read = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
-    assert!(
-        !server.requests()[since..]
-            .iter()
-            .any(|req| req.path.starts_with("/api/profile/accounts/status")),
-        "schema mismatch must not fall back to legacy account status"
-    );
 }
