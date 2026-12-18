@@ -2654,9 +2654,8 @@ fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value)
 fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
     let said = |runtime: &str, quota| row_said(now, runtime, quota);
-    // Core's example names no state of its own; a usable account is
-    // `healthy` on the wire.
-    let antigravity = serde_json::json!({"state":"healthy","fresh":true,
+    // Core sends `unknown` for every account's state today.
+    let antigravity = serde_json::json!({"state":"unknown","fresh":true,
         "observed_at":"2026-12-18T12:00:00Z","checking":false,"unavailable_reason":null,
         "next_check_after":"2026-12-18T12:01:00Z","source":"provider",
         "groups":[
@@ -2679,8 +2678,6 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     // beside it counts for nothing.
     let mut eased = antigravity;
     eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();
-    let read: Quota = serde_json::from_value(eased.clone()).unwrap();
-    assert_eq!(read.state, QuotaState::Healthy);
     assert_eq!(
         said("antigravity", eased),
         "- | 50% left | Gemini Models · week resets Sat 19 Dec | "
