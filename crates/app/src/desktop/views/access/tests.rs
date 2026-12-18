@@ -2986,14 +2986,14 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     let mut h = AccessHarness::open_github(cx, "github-forms", FakeReply::raw(404, ""));
     let author = "/api/github/identity/author";
     let pat = "/api/github/identity/pat";
-    let typed = |github: &github::GitHub, cx: &gpui::App| {
+    fn typed(github: &github::GitHub, cx: &gpui::App) -> String {
         let form = github
             .author_form
             .as_ref()
             .expect("the author form is open");
         form.name.read(cx).value().to_owned()
-    };
-    let fill = |github: &github::GitHub, name: &str, cx: &mut Context<github::GitHub>| {
+    }
+    fn fill(github: &github::GitHub, name: &str, cx: &mut Context<github::GitHub>) {
         let form = github
             .author_form
             .as_ref()
@@ -3001,7 +3001,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
         let (named, emailed) = (form.name.clone(), form.email.clone());
         named.update(cx, |field, cx| field.set_value(name, cx));
         emailed.update(cx, |field, cx| field.set_value("person@example.com", cx));
-    };
+    }
 
     // Saved, then typed over before Core answers: a second Save waits, and
     // the form stays with what was typed since.
@@ -3009,10 +3009,10 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     let cursor = h.core.request_cursor();
     h.github_in(|github, window, cx| {
         github.open_author(window, cx);
-        fill(&*github, "Example Person", cx);
+        fill(github, "Example Person", cx);
         github.save_author(window, cx);
         assert!(github.sending);
-        fill(&*github, "Another Person", cx);
+        fill(github, "Another Person", cx);
         github.save_author(window, cx);
     });
     let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", author, TEST_TIMEOUT);
@@ -3020,7 +3020,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     h.wait_github(|github| !github.reading());
     h.github(|github, cx| {
         assert!(github.note.is_none(), "{:?}", github.note);
-        assert_eq!(typed(github, &**cx), "Another Person");
+        assert_eq!(typed(github, cx), "Another Person");
     });
 
     // Saved, cancelled and opened again before Core answers: the form opened
@@ -3036,7 +3036,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     // Saved and left alone, it closes.
     h.core.enqueue("PUT", author, FakeReply::raw(200, "{}"));
     h.github_in(|github, window, cx| {
-        fill(&*github, "Another Person", cx);
+        fill(github, "Another Person", cx);
         github.save_author(window, cx);
     });
     h.wait_github(|github| !github.reading());
