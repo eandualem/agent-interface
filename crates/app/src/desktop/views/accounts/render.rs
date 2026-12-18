@@ -777,7 +777,13 @@ impl Pane {
                 .child(ui::empty_state(
                     ui::empty_tile("users", c.selected, c.muted),
                     "No accounts yet",
-                    "Accounts signed in on this machine show here.",
+                    format!(
+                        "Accounts signed in on {} show here.",
+                        words::on_machine(
+                            &self.machine_name(&snapshot.machine),
+                            snapshot.machine == self.local()
+                        )
+                    ),
                 ))
                 .into_any_element(),
         };
@@ -881,7 +887,14 @@ impl Pane {
                         .child(ui::text(div().text_color(c.text_2), &t.text.row).child(
                             selection::text(
                                 self,
-                                &words::capture_body(&capture.runtime, &capture.agent),
+                                &words::capture_body(
+                                    &capture.runtime,
+                                    &capture.agent,
+                                    &words::on_machine(
+                                        &self.machine_name(&self.chosen),
+                                        self.chosen == self.local(),
+                                    ),
+                                ),
                                 cx,
                             ),
                         ))
@@ -1584,11 +1597,7 @@ impl Pane {
             let id = account.id.clone();
             // Named, and sent to, the machine the account is on.
             let on = self.chosen.clone();
-            let from = if local {
-                "this machine".to_owned()
-            } else {
-                self.machine_name(&on)
-            };
+            let from = words::on_machine(&self.machine_name(&on), local);
             return row
                 .child(
                     div()
@@ -1672,20 +1681,27 @@ impl Pane {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
-                "Both modes use the same accounts. Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start.",
-            ))
-            .when(!self.narrow, |el| el.child(
-                columns(
-                    heading("AGENT"),
-                    heading("MODE"),
-                    heading("ACCOUNT AT NEXT START"),
-                    heading("LEFT ON IT"),
-                    heading("USED THIS WEEK"),
+            .child(
+                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
+                    words::agents_lead(
+                        self.held.values().filter_map(|held| held.snapshot.as_ref()),
+                        several,
+                    ),
+                ),
+            )
+            .when(!self.narrow, |el| {
+                el.child(
+                    columns(
+                        heading("AGENT"),
+                        heading("MODE"),
+                        heading("ACCOUNT AT NEXT START"),
+                        heading("LEFT ON IT"),
+                        heading("USED THIS WEEK"),
+                    )
+                    .h(px(t.size.row))
+                    .mt(px(t.space.s10)),
                 )
-                .h(px(t.size.row))
-                .mt(px(t.space.s10)),
-            ));
+            });
         let machines: Vec<ProfileMachine> = if several {
             self.listed()
         } else {
@@ -1748,7 +1764,13 @@ impl Pane {
                 }
             }
             if several && !shown {
-                table = table.child(note(self, cx, "No agents for these CLIs on this machine."));
+                let on =
+                    words::on_machine(&self.machine_name(&machine.id), machine.id == self.local());
+                table = table.child(note(
+                    self,
+                    cx,
+                    &format!("No agents for these CLIs on {on}."),
+                ));
             }
         }
         if !any && !several {

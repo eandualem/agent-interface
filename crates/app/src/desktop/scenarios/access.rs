@@ -827,7 +827,7 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut TestAppContext) {
+fn a_remote_pane_uses_its_hosts_account_without_moving_actions(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-remote", ACCOUNTS_FIXTURE, cx);
     let mut remote = agent.accounts.clone();
     remote["machine"] = "member".into();
@@ -860,7 +860,7 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
             let badges = browser.tab_leaf_accounts(&leaves, &names);
             assert_eq!(badges[&agent.pane_id].label, "Remote");
             assert!(browser.tab_leaf_low(&leaves, &names).is_empty());
-            assert_eq!(browser.quick_count(Quick::Usage, cx), 1);
+            assert_eq!(browser.quick_count(Quick::Usage, cx), 10);
         })
         .unwrap();
 
@@ -944,6 +944,48 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
             assert!(browser.remote_accounts("member").is_none());
         })
         .unwrap();
+    agent.close();
+}
+
+#[gpui::test]
+fn the_status_row_counts_what_accounts_need_on_every_online_machine(cx: &mut TestAppContext) {
+    let mut agent = AgentPane::open("acc-machines", ACCOUNTS_FIXTURE, cx);
+    let mut remote = agent.accounts.clone();
+    remote["machine"] = "member".into();
+    remote["attention_count"] = 9.into();
+    let path = "/api/runtime-accounts?machine=member";
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    // No pane runs on the member: being listed online is enough.
+    let list = |agent: &mut AgentPane, state| {
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update(AGENTS_FIXTURE.as_bytes());
+        snapshot.machines = vec![agent_interface_roster::ProfileMachine {
+            id: "member".into(),
+            name: "Member".into(),
+            home: false,
+            state,
+            joined_at: None,
+            last_seen: None,
+        }];
+        snapshot.machines_read = true;
+        agent
+            .window
+            .update(&mut agent.vcx, |browser, _, cx| {
+                let live = browser.active_agents().unwrap();
+                live.stop_updates();
+                live.update(snapshot);
+                cx.notify();
+            })
+            .unwrap();
+    };
+    list(&mut agent, agent_interface_roster::MachineState::Online);
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 10
+    });
+    list(&mut agent, agent_interface_roster::MachineState::Offline);
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 1
+    });
     agent.close();
 }
 

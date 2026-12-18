@@ -1270,17 +1270,53 @@ pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     )
 }
 
+/// What the Agents tab says over its table. That both modes share accounts
+/// is said only when every CLI with agents starts with a managed account in
+/// both; otherwise each agent's mode line says what holds for it.
+pub(super) fn agents_lead<'a>(
+    snapshots: impl IntoIterator<Item = &'a Snapshot>,
+    several: bool,
+) -> String {
+    let shared = snapshots.into_iter().all(|snapshot| {
+        snapshot
+            .runtimes
+            .iter()
+            .filter(|pool| {
+                snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.runtime == pool.runtime)
+            })
+            .all(|pool| {
+                let caps = &pool.capabilities;
+                caps.managed
+                    && ["sandboxed", "unsandboxed"]
+                        .iter()
+                        .all(|mode| caps.managed_modes.iter().any(|m| m == mode))
+            })
+    });
+    let modes = match (shared, several) {
+        (false, _) => "",
+        (true, false) => "Both modes use the same accounts. ",
+        (true, true) => "On each machine, both modes use the same accounts. ",
+    };
+    format!(
+        "{modes}Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start."
+    )
+}
+
 /// The question over a login made in an agent's terminal.
 pub(super) fn capture_title(runtime: &str) -> String {
     format!("Keep this {} login?", runtime_label(runtime))
 }
 
-/// What keeping a login made in an agent's terminal does.
-pub(super) fn capture_body(runtime: &str, agent: &str) -> String {
+/// What keeping a login made in an agent's terminal does: it serves that
+/// CLI's agents on the machine it was made on, `on`, and no others.
+pub(super) fn capture_body(runtime: &str, agent: &str, on: &str) -> String {
+    let cli = runtime_label(runtime);
     format!(
-        "You just signed in to {} in {agent}'s terminal, with an account that isn't here \
-         yet. Keep it and every agent can use it, with no second sign-in.",
-        runtime_label(runtime)
+        "You just signed in to {cli} in {agent}'s terminal, with an account that isn't here \
+         yet. Keep it and {cli} agents on {on} can use it, with no second sign-in."
     )
 }
 

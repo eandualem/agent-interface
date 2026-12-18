@@ -425,6 +425,46 @@ fn an_agents_mode_line_names_the_cli_the_machine_and_why() {
     );
 }
 
+/// That both modes share accounts is said only where every CLI with agents
+/// is managed in both, and a kept login is promised to no more than its
+/// CLI's agents on its machine.
+#[test]
+fn shared_modes_and_a_kept_login_claim_no_more_than_holds() {
+    const REST: &str =
+        "Choose a name to keep it fixed, or Use default to reset. Changes apply at the next start.";
+    let mut snapshot = snapshot();
+    let with_agents = snapshot
+        .runtimes
+        .iter()
+        .position(|pool| {
+            snapshot
+                .agents
+                .iter()
+                .any(|agent| agent.runtime == pool.runtime)
+        })
+        .unwrap();
+    for pool in &mut snapshot.runtimes {
+        pool.capabilities.managed = true;
+        pool.capabilities.managed_modes = vec!["sandboxed".into(), "unsandboxed".into()];
+    }
+    assert_eq!(
+        words::agents_lead([&snapshot], false),
+        format!("Both modes use the same accounts. {REST}")
+    );
+    assert_eq!(
+        words::agents_lead([&snapshot], true),
+        format!("On each machine, both modes use the same accounts. {REST}")
+    );
+    snapshot.runtimes[with_agents].capabilities.managed_modes = vec!["sandboxed".into()];
+    assert_eq!(words::agents_lead([&snapshot], true), REST);
+
+    assert_eq!(
+        words::capture_body("codex", "worker", "srv1"),
+        "You just signed in to Codex in worker's terminal, with an account that isn't here yet. \
+         Keep it and Codex agents on srv1 can use it, with no second sign-in."
+    );
+}
+
 /// A read under way or failed is said under the windows still drawn, with
 /// when they were read once they are no longer fresh.
 #[test]
