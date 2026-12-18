@@ -10,8 +10,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Capture, Changed, Failure, RestartStatus, Restarted,
-            Selection, Snapshot, Written,
+            Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
+            Restarted, Selection, Snapshot, Written,
         },
     },
 };
@@ -1370,6 +1370,34 @@ impl Pane {
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Restart { agent, selection } => {
+                    // Older Core peers do not check whether the agent is still running
+                    // at guarded admission; recheck the live snapshot before posting
+                    // `start: true` so intentionally stopped work is never restarted.
+                    let Ok(latest) = connection.runtime_accounts(&machine, None) else {
+                        return Err(Failure::Refused(Box::new(Refusal {
+                            message: words::RESTART_UNCHECKED.into(),
+                            ..Refusal::default()
+                        })));
+                    };
+                    let still_restartable = latest
+                        .agents
+                        .iter()
+                        .find(|binding| {
+                            binding.registration_id == selection.registration_id
+                                && binding.runtime == selection.runtime
+                        })
+                        .is_some_and(|binding| {
+                            binding.mode == selection.mode
+                                && binding.next_account_id.as_deref()
+                                    == Some(selection.next_account_id.as_str())
+                                && restartable(&latest, binding)
+                        });
+                    if !still_restartable {
+                        return Err(Failure::Refused(Box::new(Refusal {
+                            message: words::RESTART_CHANGED.into(),
+                            ..Refusal::default()
+                        })));
+                    }
                     connection.restart_on_account(&agent, &selection).map(|id| {
                         let key = (selection.registration_id, selection.runtime);
                         Sent {
@@ -1687,10 +1715,20 @@ impl Stream {
                                     held.behind = 0;
                                 }
                                 held.wanted = held.wanted.max(change.revision);
+                                if let Some((dialog, _)) = &pane.sign_in
+                                    && dialog.read(cx).machine() == machine
+                                {
+                                    dialog.update(cx, |dialog, cx| dialog.hold(cx));
+                                }
                                 pane.read(machine, cx);
                             }
                         }
-                        None => pane.read_all(cx),
+                        None => {
+                            if let Some((dialog, _)) = &pane.sign_in {
+                                dialog.update(cx, |dialog, cx| dialog.hold(cx));
+                            }
+                            pane.read_all(cx);
+                        }
                     }
                 });
                 if kept.is_err() {

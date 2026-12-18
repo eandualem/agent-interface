@@ -965,8 +965,9 @@ impl Connection {
         body["resume"] = false.into();
         body["start"] = true.into();
         let path = format!("/api/agents/{agent}/restart");
-        self.account_write::<Asked>("POST", &path, Some(body), None)
-            .map(|asked| asked.id)
+        let response =
+            self.account_send_within("POST", &path, Some(body), None, super::LIFECYCLE_WAIT)?;
+        decode::<Asked>(&response.body).map(|asked| asked.id)
     }
 
     /// Find the restart Core accepted in its newest-first history.
@@ -1096,11 +1097,28 @@ impl Connection {
         body: Option<Value>,
         request_id: Option<&str>,
     ) -> Result<local::Response, Failure> {
+        self.account_send_within(
+            method,
+            path,
+            body,
+            request_id,
+            std::time::Duration::from_secs(15),
+        )
+    }
+
+    fn account_send_within(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        request_id: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<local::Response, Failure> {
         let body = body
             .map(|body| serde_json::to_vec(&body))
             .transpose()
             .map_err(|_| Error::Invalid)?;
-        let response = self.write(method, path, body, request_id)?;
+        let response = self.write_within(method, path, body, request_id, timeout)?;
         refusal(&response)?;
         Ok(response)
     }

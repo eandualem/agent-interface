@@ -639,15 +639,17 @@ impl Dialog {
                 }
                 started => started,
             };
-            // Only an explicit HTTP 503 runtime_unsupported on a new remote
-            // start proves no sign-in began. The same reason on an existing ID
-            // says nothing about its outcome.
+            // An explicit `runtime_unsupported` refusal on a new remote start
+            // (`503 unavailable` on current Core, `422 invalid_request` on older
+            // peers) proves no sign-in began. A spoofed `422 unavailable` stays
+            // uncertain, and the same reason on an existing ID says nothing about
+            // its outcome.
             let unsupported = remote
                 && new
                 && matches!(&result, Err(Failure::Refused(r))
-                    if r.status == 503
-                        && r.code == "unavailable"
-                        && r.reason.as_deref() == Some("runtime_unsupported"));
+                    if r.reason.as_deref() == Some("runtime_unsupported")
+                        && ((r.status == 503 && r.code == "unavailable")
+                            || (r.status == 422 && r.code == "invalid_request")));
             // A summary can warn of a pending login, never identify ours.
             let pending = remote
                 && !unsupported
@@ -1290,11 +1292,11 @@ fn maybe_started(failure: &Failure, start: &Start) -> bool {
     }
 }
 
-/// Whether Core's answer was lost or unreadable, or Core said it could not
-/// confirm, so it may have acted.
+/// Whether Core's answer was lost or unreadable, or Core answered with an
+/// ambiguous 5xx / `unavailable` failure so it may have acted.
 fn lost(failure: &Failure) -> bool {
     match failure {
-        Failure::Refused(refusal) => refusal.code == "unavailable",
+        Failure::Refused(refusal) => refusal.status >= 500 || refusal.code == "unavailable",
         Failure::Connection(error) => {
             matches!(
                 error,

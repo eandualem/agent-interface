@@ -351,6 +351,7 @@ pub(super) struct LiveTerminal {
     default_size: Option<(u16, u16)>,
     launching: bool,
     launch_result: Option<agent_interface_roster::lifecycle::Outcome>,
+    launch_result_agent: Option<String>,
     /// Whether the browser shows this terminal. A hidden one keeps its
     /// connection but does not follow its session's window list.
     shown: bool,
@@ -480,8 +481,26 @@ impl LiveTerminal {
             if agent.is_some() {
                 self.launched = false;
             }
+            let keep_refusal = matches!(
+                self.launch_result,
+                Some(agent_interface_roster::lifecycle::Outcome::Refused(_))
+            ) && self
+                .launch_result_agent
+                .as_deref()
+                .is_some_and(|for_agent| match agent.as_deref() {
+                    Some(name) => name == for_agent,
+                    None => self
+                        .target
+                        .leaf
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|a| a.session == for_agent),
+                });
             self.agent = agent;
-            self.launch_result = None;
+            if !keep_refusal {
+                self.launch_result = None;
+                self.launch_result_agent = None;
+            }
             self.retry = Retry::default();
             self.sync_reconnect_task(cx);
             cx.notify();
@@ -575,6 +594,7 @@ impl LiveTerminal {
         };
         self.launching = true;
         self.launch_result = None;
+        self.launch_result_agent = None;
         self.restarts.launched();
         let name = agent.clone();
         let work = cx
@@ -601,6 +621,7 @@ impl LiveTerminal {
                         terminal.retry = Retry::default();
                     }
                     terminal.launch_result = Some(result);
+                    terminal.launch_result_agent = Some(agent);
                     if closed && !refused {
                         terminal.start(cx);
                     }
@@ -776,6 +797,7 @@ impl LiveTerminal {
             default_size: None,
             launching: false,
             launch_result: None,
+            launch_result_agent: None,
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -1041,6 +1063,7 @@ impl LiveTerminal {
                         terminal.restarts.connected(false);
                         terminal.launched = false;
                         terminal.launch_result = None;
+                        terminal.launch_result_agent = None;
                         terminal.access = Some(access);
                         let view = cx.new(|cx| {
                             TerminalView::embedded(
@@ -1204,6 +1227,7 @@ impl LiveTerminal {
                         terminal.restarts.connected(switching);
                         terminal.restoring = false;
                         terminal.launch_result = None;
+                        terminal.launch_result_agent = None;
                         terminal.socket = Some(ready.socket.clone());
                         terminal.started_in = ready.started_in.take();
                         terminal.windows = std::mem::take(&mut ready.windows);
@@ -1374,6 +1398,7 @@ impl LiveTerminal {
             default_size: None,
             launching: false,
             launch_result: None,
+            launch_result_agent: None,
             shown: true,
             window_hidden: false,
             applied_appearance: None,
@@ -2100,7 +2125,27 @@ mod tests {
                 ))
             );
         });
+        // Returning to offline for the same agent preserves the refusal until
+        // retry, successful attach, or switching to another agent.
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_agent(Some("worker".into()), None, cx);
+        });
+        terminal.read_with(vcx, |terminal, _| {
+            assert_eq!(
+                terminal.launch_result,
+                Some(Outcome::Refused(
+                    "Account login expired on remote machine".into()
+                ))
+            );
+        });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+        // Switching to a different agent clears the stale refusal.
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_agent(Some("other".into()), None, cx);
+        });
+        terminal.read_with(vcx, |terminal, _| {
+            assert!(terminal.launch_result.is_none());
+        });
     }
 }

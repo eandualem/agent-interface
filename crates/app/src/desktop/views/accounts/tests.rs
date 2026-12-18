@@ -707,6 +707,53 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         },
     };
     let key = ("r2".to_owned(), "codex".to_owned());
+    let snapshot_path = format!("/api/runtime-accounts?machine={machine}");
+    // If another window stopped the agent between render and click while its
+    // selection (registration/runtime/mode/next) stayed identical, Restart now
+    // must not post `start=true` (older peers do not check `running`).
+    let mut stopped = moved.clone();
+    for binding in stopped["agents"].as_array_mut().unwrap() {
+        if binding["registration_id"] == "r2" {
+            binding["binding"] = "stopped".into();
+            binding["effective_account_id"] = serde_json::Value::Null;
+        }
+    }
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&stopped));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.send(pane.machine(), restart_editor.clone(), cx)
+        })
+    });
+    harness.wait_until(|_, cx| accounts.read(cx).notice.is_some());
+    assert_eq!(
+        harness
+            .read(|_, cx| accounts.read(cx).notice.clone())
+            .as_deref(),
+        Some(super::words::RESTART_CHANGED)
+    );
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.path == restart),
+        "stopped agent must not be started by Restart now"
+    );
+
+    // Once the live snapshot confirms the agent is still running and pending,
+    // Restart now posts Core's atomic Selection guard and surfaces 409 stale_selection.
+    harness
+        .core
+        .route("GET", &snapshot_path, FakeReply::ok(&moved));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.writable_here()
+            && pane
+                .binding(&pane.machine(), "r2", "codex")
+                .is_some_and(|b| b.binding != BindingKind::Stopped && b.pending_until_restart)
+    });
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| {
         accounts.update(cx, |pane, cx| {
@@ -714,14 +761,6 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
         })
     });
     let posted = harness.drive_until_request(since, "POST", restart);
-    assert!(
-        !harness.core.requests()[since..]
-            .iter()
-            .take_while(|request| request.path != restart)
-            .any(|request| request.method == "GET"
-                && request.path.starts_with("/api/runtime-accounts")),
-        "Restart now posts directly to Core without an extra snapshot round-trip"
-    );
     assert_eq!(
         posted.json(),
         serde_json::json!({

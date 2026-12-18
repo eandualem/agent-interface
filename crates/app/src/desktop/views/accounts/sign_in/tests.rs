@@ -1501,30 +1501,74 @@ fn remote_antigravity_callback_url_and_failure_reason_are_preserved(cx: &mut gpu
 }
 
 #[gpui::test]
-fn remote_add_account_uses_cached_snapshot_and_survives_background_change(
+fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wiping_form(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (mut harness, accounts) = open(cx);
-    let snapshot = json!({
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let send_sse = Arc::new(AtomicBool::new(false));
+
+    let mut local_snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    local_snapshot["machine"] = MACHINE.into();
+    let remote_v1 = json!({
         "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
         "runtimes": [{"runtime": "claude", "items": [], "capabilities": {
             "sign_in": true, "remote_sign_in": true
         }}]
     });
-    harness
-        .core
-        .route("GET", &remote_path(""), FakeReply::ok(&snapshot));
-    harness.core.route(
-        "GET",
-        "/api/profile/machines",
-        FakeReply::ok(json!({"machines":[
-            {"id": MACHINE, "name": "laptop", "state": "online"},
-            {"id": PEER, "name": "Linux", "state": "online"}
-        ]})),
+    let remote_v2 = json!({
+        "schema_version": 1, "machine": PEER, "revision": 2, "config_revision": 2,
+        "runtimes": [{"runtime": "claude", "items": [], "capabilities": {
+            "sign_in": true, "remote_sign_in": true
+        }}]
+    });
+
+    let send_sse_srv = Arc::clone(&send_sse);
+    let mut harness = BoundViewHarness::open(
+        "usage-sign-in",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &path(""), FakeReply::ok(&local_snapshot));
+            core.route("GET", &remote_path(""), FakeReply::ok(&remote_v1));
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(json!({"machines":[
+                    {"id": MACHINE, "name": "laptop", "state": "online"},
+                    {"id": PEER, "name": "Linux", "state": "online"}
+                ]})),
+            );
+            core.route_fn(
+                "GET",
+                "/api/stream?kinds=account.changed,resync",
+                move |_| {
+                    if send_sse_srv.swap(false, Ordering::AcqRel) {
+                        FakeReply::raw(
+                            200,
+                            format!(
+                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"revision\":2,\"kind\":\"updated\"}}\n\n"
+                            ),
+                        )
+                    } else {
+                        FakeReply::raw(503, "")
+                    }
+                },
+            );
+        },
+        cx,
     );
-    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
-    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
-    harness.wait_until(|_, cx| accounts.read(cx).signs_in(PEER, "claude"));
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            accounts.read(cx).snapshot().is_some() && accounts.read(cx).signs_in(PEER, "claude")
+        })
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
 
     // Opening Add account while viewing the remote machine uses its cached snapshot immediately.
     harness.update(|_, window, cx| {
@@ -1534,19 +1578,48 @@ fn remote_add_account_uses_cached_snapshot_and_survives_background_change(
         })
     });
     let dialog = dialog(&harness, &accounts);
-    harness.read(|_, cx| {
-        let d = dialog.read(cx);
-        assert!(d.read && d.supported());
-    });
-
-    // A background hold (e.g. revision lag) disables submit without hiding the form.
     harness.update(|_, _, cx| {
         dialog.update(cx, |d, cx| {
-            d.hold(cx);
-            assert!(d.held);
-            assert!(d.remote_unavailable().is_none());
-            assert!(!d.can_continue(cx));
+            assert!(d.read && d.supported() && d.can_continue(cx));
+            d.label
+                .update(cx, |field, cx| field.set_value("My Linux Claude", cx));
         })
+    });
+
+    // Wait for opening reads to settle, then deliver a real SSE `account.changed`
+    // frame (revision 2) while GET still answers revision 1 so submit stays held
+    // until revision 2 lands.
+    harness.wait_until(|_, cx| !accounts.read(cx).held_of(PEER).reading);
+    let since = harness.core.request_cursor();
+    send_sse.store(true, Ordering::Release);
+    harness.drive_until_request(since, "GET", &remote_path(""));
+    harness.wait_until(|_, cx| dialog.read(cx).held);
+
+    // Submit is held WITHOUT wiping target, runtime, or typed draft.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.held);
+            assert!(!d.can_continue(cx));
+            assert!(d.remote_unavailable().is_none());
+            assert_eq!(d.machine(), PEER);
+            assert_eq!(d.runtime.as_deref(), Some("claude"));
+            assert_eq!(d.label.read(cx).value(), "My Linux Claude");
+        });
+    });
+
+    // Once GET returns revision 2, the behind-retry clears the hold with target & draft intact.
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::ok(&remote_v2));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !dialog.read(cx).held);
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.can_continue(cx));
+            assert_eq!(d.machine(), PEER);
+            assert_eq!(d.runtime.as_deref(), Some("claude"));
+            assert_eq!(d.label.read(cx).value(), "My Linux Claude");
+        });
     });
     harness.finish();
 }
@@ -1631,6 +1704,140 @@ fn remote_503_runtime_unsupported_returns_to_choose_and_paste_503_keeps_followin
     harness.drive_until_request(since, "GET", &status);
     harness.wait_until(|_, cx| dialog.read(cx).wants_code());
     harness.finish();
+}
+
+#[gpui::test]
+fn legacy_422_invalid_request_runtime_unsupported_holds_choose_for_reread(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let collection = remote_path("/sign-ins");
+    harness.core.route(
+        "POST",
+        &collection,
+        FakeReply::json(
+            422,
+            json!({"detail": {
+                "code": "invalid_request",
+                "reason": "runtime_unsupported",
+                "message": "This peer cannot sign in to Claude remotely."
+            }}),
+        ),
+    );
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.drive_until_request(since, "POST", &collection);
+    harness.drive_until_request(since, "GET", &remote_path(""));
+    harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        assert_eq!(d.stage, super::Stage::Choose);
+        assert!(!d.unsure);
+        assert_eq!(
+            d.note.as_deref(),
+            Some("This peer cannot sign in to Claude remotely.")
+        );
+    });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|r| r.method == "GET" && r.path == collection)
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn ambiguous_5xx_with_message_stays_uncertain_on_start_and_code_while_keeping_message(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Message-only 503 and structured 500 `internal` must BOTH be treated as
+    // uncertain on start (never returning to Choose / allowing duplicate POST).
+    for (status, body, expected_msg) in [
+        (
+            503,
+            json!({"detail": {"message": "Proxy temporarily overloaded."}}),
+            "Proxy temporarily overloaded.",
+        ),
+        (
+            500,
+            json!({"detail": {"code": "internal", "message": "Database write timed out."}}),
+            "Database write timed out.",
+        ),
+    ] {
+        let (mut harness, dialog) = remote_dialog("claude", cx);
+        let collection = remote_path("/sign-ins");
+        harness
+            .core
+            .route("POST", &collection, FakeReply::json(status, &body));
+        harness
+            .core
+            .route("GET", &collection, FakeReply::ok(json!({"items": []})));
+        let since = harness.core.request_cursor();
+        harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+        harness.drive_until_request(since, "GET", &remote_path(""));
+        harness.wait_until(|_, cx| !dialog.read(cx).busy);
+        harness.read(|_, cx| {
+            let d = dialog.read(cx);
+            assert!(d.unsure, "HTTP {status} must keep start uncertain");
+            assert_eq!(d.stage, super::Stage::Starting);
+            assert_eq!(d.note.as_deref(), Some(expected_msg));
+        });
+        harness.finish();
+    }
+
+    // On `/code`, both message-only 503 and structured 500 `internal` must set
+    // `unanswered` (preventing duplicate submission before GET) while keeping Core's message.
+    for (status, body, expected_msg) in [
+        (
+            503,
+            json!({"detail": {"message": "Peer busy submitting code."}}),
+            "Peer busy submitting code.",
+        ),
+        (
+            500,
+            json!({"detail": {"code": "internal", "message": "Token exchange interrupted."}}),
+            "Token exchange interrupted.",
+        ),
+    ] {
+        let (mut harness, dialog) = remote_dialog("claude", cx);
+        let mut action = sign_in(
+            "ambig",
+            "waiting",
+            "paste_into_app",
+            Some("https://example.org/login"),
+        );
+        action["runtime"] = "claude".into();
+        action["machine"] = PEER.into();
+        action["code_format"] = "code_with_state".into();
+        let code = remote_path("/sign-ins/ambig/code");
+        let status_path = remote_path("/sign-ins/ambig");
+        harness
+            .core
+            .route("POST", &code, FakeReply::json(status, &body));
+        harness
+            .core
+            .route("GET", &status_path, FakeReply::ok(&action));
+        let since = harness.core.request_cursor();
+        harness.update(|_, _, cx| {
+            dialog.update(cx, |d, cx| {
+                d.take(serde_json::from_value(action).unwrap(), cx);
+                d.send_code("example#state".into(), cx);
+            })
+        });
+        harness.wait_until(|_, cx| !dialog.read(cx).busy);
+        harness.read(|_, cx| {
+            let d = dialog.read(cx);
+            assert!(
+                d.unanswered && !d.wants_code(),
+                "HTTP {status} on /code must hold resubmission until GET"
+            );
+            assert_eq!(d.note.as_deref(), Some(expected_msg));
+        });
+        beat(&mut harness);
+        harness.drive_until_request(since, "GET", &status_path);
+        harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+        harness.finish();
+    }
 }
 
 #[gpui::test]

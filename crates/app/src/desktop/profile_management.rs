@@ -75,38 +75,55 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
 }
 
 /// Each CLI's sign-in readiness on the profile's local machine. Reads
-/// `/api/runtime-accounts` first so Setup and Onboarding reflect managed Usage
-/// accounts, falling back to `/api/profile/accounts/status` only when an older
-/// Core does not serve `/api/runtime-accounts`. Runs on an I/O worker.
+/// `/api/runtime-accounts` first so Setup and Onboarding reflect the active
+/// default managed account an unpinned launch uses, falling back to
+/// `/api/profile/accounts/status` only when Core confirms `/api/runtime-accounts`
+/// is absent (HTTP 404). Incompatible schemas stay `Unavailable`. Runs on an I/O worker.
 fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Authentication)> {
-    use agent_interface_roster::profiles::runtime_accounts::{Failure, QuotaState};
+    use agent_interface_roster::profiles::runtime_accounts::{Failure, Pool, QuotaState};
+    fn pool_authentication(pool: &Pool) -> Authentication {
+        let active_id = pool
+            .effective_default_account_id
+            .as_deref()
+            .or(pool.default_account_id.as_deref());
+        let active = active_id
+            .and_then(|id| pool.items.iter().find(|account| account.id == id))
+            .or_else(|| {
+                active_id
+                    .is_none()
+                    .then(|| pool.items.iter().find(|account| account.is_default))
+                    .flatten()
+            });
+        if let Some(account) = active {
+            return if account.quota.state != QuotaState::SignedOut {
+                Authentication::Authenticated
+            } else {
+                Authentication::NotAuthenticated
+            };
+        }
+        if !pool.items.is_empty() || pool.capabilities.sign_in {
+            Authentication::NotAuthenticated
+        } else {
+            Authentication::Unavailable
+        }
+    }
+
     let machine = &connection.identity().installation_id;
     match connection.runtime_accounts(machine, None) {
         Ok(snapshot) => ids
             .into_iter()
             .map(|id| {
-                let status = match snapshot.runtimes.iter().find(|pool| pool.runtime == id) {
-                    Some(pool)
-                        if pool
-                            .items
-                            .iter()
-                            .any(|account| account.quota.state != QuotaState::SignedOut) =>
-                    {
-                        Authentication::Authenticated
-                    }
-                    Some(pool) if !pool.items.is_empty() || pool.capabilities.sign_in => {
-                        Authentication::NotAuthenticated
-                    }
-                    _ => Authentication::Unavailable,
-                };
+                let status = snapshot
+                    .runtimes
+                    .iter()
+                    .find(|pool| pool.runtime == id)
+                    .map_or(Authentication::Unavailable, pool_authentication);
                 (id, status)
             })
             .collect(),
         Err(failure)
-            if matches!(
-                failure,
-                Failure::Connection(ProfileError::Unsupported | ProfileError::Refused(404))
-            ) || matches!(&failure, Failure::Refused(refusal) if refusal.status == 404) =>
+            if matches!(failure, Failure::Connection(ProfileError::Refused(404)))
+                || matches!(&failure, Failure::Refused(refusal) if refusal.status == 404) =>
         {
             ids.into_iter()
                 .map(|id| {

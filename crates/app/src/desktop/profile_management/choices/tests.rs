@@ -697,21 +697,25 @@ fn setup_guide_fixture(
             "runtimes": [
                 {
                     "runtime": "codex",
+                    "default_account_id": "codex-expired",
                     "capabilities": {"sign_in": true},
                     "items": [{
                         "id": "codex-expired",
                         "runtime": "codex",
                         "label": "Expired Codex",
+                        "is_default": true,
                         "quota": {"state": "signed_out"}
                     }]
                 },
                 {
                     "runtime": "claude",
+                    "default_account_id": "claude-active",
                     "capabilities": {"sign_in": true},
                     "items": [{
                         "id": "claude-active",
                         "runtime": "claude",
                         "label": "Personal",
+                        "is_default": true,
                         "quota": {"state": "ok"}
                     }]
                 }
@@ -869,5 +873,103 @@ fn read_accounts_falls_back_to_legacy_status_when_runtime_accounts_is_absent() {
             ("codex".into(), Authentication::NotAuthenticated),
             ("claude".into(), Authentication::Authenticated),
         ]
+    );
+}
+
+#[test]
+fn read_accounts_checks_effective_and_configured_default_and_never_falls_back_on_schema_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, _client) =
+        setup_guide_fixture("choices-default-and-schema", &root, None);
+    let profile_id = profile.item().profile_id.as_str();
+
+    // Mixed pools:
+    // - codex: signed-out default + healthy secondary -> NotAuthenticated (default is used on launch)
+    // - claude: signed-out configured default, healthy effective_default covering -> Authenticated
+    // - opencode: healthy secondary with NO configured default -> NotAuthenticated
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 2,
+            "config_revision": 2,
+            "runtimes": [
+                {
+                    "runtime": "codex",
+                    "default_account_id": "codex-default",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "codex-default", "runtime": "codex", "label": "Default", "is_default": true, "quota": {"state": "signed_out"}},
+                        {"id": "codex-backup", "runtime": "codex", "label": "Backup", "quota": {"state": "ok"}}
+                    ]
+                },
+                {
+                    "runtime": "claude",
+                    "default_account_id": "claude-default",
+                    "effective_default_account_id": "claude-cover",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "claude-default", "runtime": "claude", "label": "Default", "is_default": true, "quota": {"state": "signed_out"}},
+                        {"id": "claude-cover", "runtime": "claude", "label": "Cover", "quota": {"state": "ok"}}
+                    ]
+                },
+                {
+                    "runtime": "opencode",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "oc-1", "runtime": "opencode", "label": "Spare", "quota": {"state": "ok"}}
+                    ]
+                }
+            ]
+        })),
+    );
+    let read = super::super::read_accounts(
+        &connection,
+        vec!["codex".into(), "claude".into(), "opencode".into()],
+    );
+    assert_eq!(
+        read,
+        vec![
+            ("codex".into(), Authentication::NotAuthenticated),
+            ("claude".into(), Authentication::Authenticated),
+            ("opencode".into(), Authentication::NotAuthenticated),
+        ]
+    );
+
+    // Incompatible HTTP 200 schema_version: 2 must stay Unavailable and never
+    // fall back to the legacy /api/profile/accounts/status store.
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 2,
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 3,
+            "config_revision": 3,
+            "runtimes": []
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/accounts/status?runtime=codex",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "profile_id": profile_id,
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "runtime": "codex",
+            "storage": "present"
+        })),
+    );
+    let since = server.request_cursor();
+    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+    assert!(
+        !server.requests()[since..]
+            .iter()
+            .any(|req| req.path.starts_with("/api/profile/accounts/status")),
+        "schema mismatch must not fall back to legacy account status"
     );
 }
