@@ -5,10 +5,9 @@
 //! The owner changes it with the routes under that prefix: renaming an
 //! account (`PATCH /{id}`), making it the default (`POST /{id}/make-default`),
 //! checking it (`POST /{id}/check`), pinning an agent to one
-//! (`PUT /bindings/{registration_id}`), removing it (`DELETE /{id}`), what
-//! happens when it runs low (`PUT /{id}/low-policy`), signing in
-//! (`/sign-ins`), keeping a login made in an agent's terminal (`/captures`)
-//! and an agent's part in a move to another account (`/transitions`).
+//! (`PUT /bindings/{registration_id}`), removing it (`DELETE /{id}`), signing
+//! in (`/sign-ins`) and keeping a login made in an agent's terminal
+//! (`/captures`).
 //!
 //! Every change but a sign-in names the `config_revision` it was drawn up
 //! against, and Core refuses it once that has moved on. The stream says only
@@ -19,7 +18,7 @@ use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A machine's accounts, agents and moves between accounts.
+/// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Snapshot {
     /// The machine, by ID.
@@ -41,9 +40,6 @@ pub struct Snapshot {
     /// Logins made in an agent's terminal that can be kept.
     #[serde(default)]
     pub captures: Vec<Capture>,
-    /// Moves to another account that are under way or need the owner.
-    #[serde(default)]
-    pub transitions: Vec<Transition>,
     /// How many things need the owner, for the status bar's dot.
     #[serde(default)]
     pub attention_count: u32,
@@ -120,8 +116,6 @@ pub struct Capabilities {
     pub quota: bool,
     /// A login made in an agent's terminal can be kept.
     pub capture: bool,
-    /// Agents can be restarted on another account when one runs low.
-    pub auto_restart: bool,
     /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
     /// `profile` or `account_required`. Missing means not known.
     pub unmanaged_unsandboxed: Option<String>,
@@ -168,9 +162,6 @@ pub struct Account {
     /// Each agent's share of its use this week.
     #[serde(default)]
     pub usage_by_agent: Vec<Share>,
-    /// What happens when it runs low.
-    #[serde(default)]
-    pub low_policy: LowPolicy,
 }
 
 /// Where an account stands with its provider.
@@ -309,41 +300,6 @@ pub struct Share {
     pub share_pct: Option<f64>,
 }
 
-/// What sets off a move when an account runs low.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Trigger {
-    /// A fresh reading of 10% left or less.
-    #[serde(rename = "threshold_10pct")]
-    Threshold,
-    /// The provider stopping work on it.
-    OnLimit,
-    /// A trigger this version does not know.
-    #[serde(other)]
-    Unknown,
-}
-
-/// What happens when an account runs low: its followers restart on the
-/// target.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct LowPolicy {
-    /// Whether it can be turned on.
-    pub available: bool,
-    /// Whether it is on.
-    pub enabled: bool,
-    /// What sets it off; none when nothing can.
-    pub trigger_mode: Option<Trigger>,
-    /// The percentage left that sets it off, for a threshold.
-    pub threshold_pct: Option<f64>,
-    /// The account followers move to.
-    pub target_account_id: Option<String>,
-    /// When it last moved them, in RFC 3339.
-    pub last_fired_at: Option<String>,
-    /// Why it can't be turned on, such as `no_alternative`.
-    pub reason: Option<String>,
-}
-
 /// How an agent's launch is bound to an account.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -416,116 +372,6 @@ pub struct Capture {
     /// Until when it can be kept, in RFC 3339.
     #[serde(default)]
     pub expires_at: Option<String>,
-}
-
-/// Why agents are moving to another account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    /// Their account is running low.
-    Low,
-    /// Their account's provider stopped work on it.
-    Blocked,
-    /// A reason this version does not know.
-    #[serde(other)]
-    Unknown,
-}
-
-/// Where a move between accounts stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransitionState {
-    /// Its agents are saving their place.
-    Handoff,
-    /// Its agents are restarting on the target.
-    Restarting,
-    /// The target stands in for the source.
-    Covering,
-    /// Its agents are going back to the source.
-    Returning,
-    /// Some agents moved and some did not.
-    Partial,
-    /// None moved.
-    Failed,
-    /// The owner kept its agents where they were.
-    Kept,
-    /// Over.
-    Done,
-    /// A state this version does not know.
-    #[serde(other)]
-    Unknown,
-}
-
-/// Where one agent stands in a move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    /// Told to save its place.
-    Notified,
-    /// Saving its place.
-    Saving,
-    /// Restarting on the target.
-    Restarting,
-    /// Running on the target.
-    Restarted,
-    /// Kept where it was.
-    Kept,
-    /// It could not be moved.
-    Failed,
-    /// A phase this version does not know.
-    #[serde(other)]
-    Unknown,
-}
-
-/// A move of an account's followers to another account.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Transition {
-    /// Its ID.
-    pub id: String,
-    /// The CLI.
-    pub runtime: String,
-    /// The account they leave.
-    pub from_account_id: String,
-    /// The account they move to.
-    pub to_account_id: String,
-    /// When it started, in RFC 3339.
-    pub started_at: String,
-    /// When it last changed, in RFC 3339.
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    /// Why.
-    pub reason: Reason,
-    /// Where it stands.
-    pub state: TransitionState,
-    /// The window that ran low: `week` or `session`.
-    #[serde(default)]
-    pub window: Option<String>,
-    /// When that window starts again, in RFC 3339.
-    #[serde(default)]
-    pub resets_at: Option<String>,
-    /// Each agent it moves.
-    #[serde(default)]
-    pub agents: Vec<Moved>,
-    /// How many are verified on the target.
-    #[serde(default)]
-    pub restarted_count: u32,
-}
-
-/// One agent in a move.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Moved {
-    /// The agent's name.
-    pub agent: String,
-    /// Its registration.
-    pub registration_id: String,
-    /// Where it stands.
-    pub phase: Phase,
-    /// Since when, in RFC 3339.
-    #[serde(default)]
-    pub at: Option<String>,
-    /// Why it failed, when it did.
-    #[serde(default)]
-    pub reason: Option<String>,
 }
 
 /// What the owner does next in a sign-in.
@@ -800,18 +646,9 @@ pub struct Changed {
     pub revision: u64,
     /// What changed, such as `restarted`.
     pub kind: String,
-    /// The move, for a move's change.
-    #[serde(default)]
-    pub transition_id: Option<String>,
     /// The sign-in, for a sign-in's change.
     #[serde(default)]
     pub sign_in_id: Option<String>,
-    /// The account its agents moved to, once they have.
-    #[serde(default)]
-    pub target_account_id: Option<String>,
-    /// How many agents are verified on it.
-    #[serde(default)]
-    pub restarted_count: Option<u32>,
 }
 
 impl Connection {
@@ -917,25 +754,6 @@ impl Connection {
         let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
         self.account_delete(&path, Some(request_id))
-    }
-
-    /// Turn on restarting the account `id`'s followers on `target` when it
-    /// runs low, or turn it off. Runs on an I/O worker.
-    pub fn set_low_policy(
-        &self,
-        machine: &str,
-        id: &str,
-        enabled: bool,
-        target: Option<&str>,
-        expected: u64,
-        request_id: &str,
-    ) -> Result<Written, Failure> {
-        let mut body = serde_json::json!({ "enabled": enabled, "expected_revision": expected });
-        if let Some(target) = target.filter(|_| enabled) {
-            body["target_account_id"] = target.into();
-        }
-        let path = accounts_path(machine, &format!("/{}/low-policy", segment(id)?))?;
-        self.account_write("PUT", &path, Some(body), Some(request_id))
     }
 
     /// Begin signing in, as `start` says. Never retried with a request ID:
@@ -1107,27 +925,6 @@ impl Connection {
             };
             cursor = next;
         }
-    }
-
-    /// In the move `id`, keep the agent registered as `registration_id`
-    /// where it is (`restart_now` false), or restart it on the target
-    /// without waiting for it to save its place. Runs on an I/O worker.
-    pub fn answer_transition(
-        &self,
-        machine: &str,
-        id: &str,
-        registration_id: &str,
-        restart_now: bool,
-        expected: u64,
-        request_id: &str,
-    ) -> Result<Written, Failure> {
-        let action = if restart_now { "restart-now" } else { "keep" };
-        let body = serde_json::json!({
-            "registration_id": registration_id,
-            "expected_revision": expected,
-        });
-        let path = accounts_path(machine, &format!("/transitions/{}/{action}", segment(id)?))?;
-        self.account_write("POST", &path, Some(body), Some(request_id))
     }
 
     /// Follow `account.changed` on the push stream until `cancel` is

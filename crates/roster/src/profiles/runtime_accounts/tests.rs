@@ -6,14 +6,12 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(match name {
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
-        "low-policy-on-limit" => include_str!("fixtures/low-policy-on-limit.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
         "sign-in-paste-into-app" => include_str!("fixtures/sign-in-paste-into-app.json"),
         "sign-in-signed-in" => include_str!("fixtures/sign-in-signed-in.json"),
         "sign-in-states" => include_str!("fixtures/sign-in-states.json"),
         "capture" => include_str!("fixtures/capture.json"),
-        "transition-partial" => include_str!("fixtures/transition-partial.json"),
         "event-account-changed" => include_str!("fixtures/event-account-changed.json"),
         "agent-host-binding" => include_str!("fixtures/agent-host-binding.json"),
         "requests" => include_str!("fixtures/requests.json"),
@@ -44,8 +42,6 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert_eq!(personal.quota.week_left(), Some(9.0));
     assert_eq!(personal.quota.session_left(), Some(66.0));
     assert_eq!(personal.usage_coverage, Coverage::Measured);
-    assert_eq!(personal.low_policy.trigger_mode, Some(Trigger::Threshold));
-    assert_eq!(personal.low_policy.target_account_id.as_deref(), Some("b"));
     assert_eq!(snapshot.account("b").unwrap().hint, None);
 
     // A pinned agent still running on another account moves at its restart.
@@ -55,11 +51,6 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert!(editor.pending_until_restart);
     assert_eq!(editor.binding, BindingKind::Managed);
 
-    let handoff = &snapshot.transitions[0];
-    assert_eq!(
-        (handoff.reason, handoff.state, handoff.agents[0].phase),
-        (Reason::Low, TransitionState::Handoff, Phase::Saving)
-    );
     assert_eq!(snapshot.attention_count, 1);
 
     // Another machine's snapshot is never taken for this one's.
@@ -89,10 +80,6 @@ fn what_is_not_known_stays_unknown() {
     let quota: Quota = read("quota-unknown");
     assert_eq!(quota.state, QuotaState::Unknown);
     assert_eq!((quota.week_left(), quota.session_left()), (None, None));
-
-    let on_limit: LowPolicy = read("low-policy-on-limit");
-    assert_eq!(on_limit.trigger_mode, Some(Trigger::OnLimit));
-    assert_eq!(on_limit.threshold_pct, None);
 
     let unsupported: Pool = read("runtime-unsupported");
     assert_eq!(
@@ -171,7 +158,7 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
 }
 
 #[test]
-fn sign_ins_captures_moves_and_events_read() {
+fn sign_ins_captures_and_events_read() {
     let device: SignIn = read("sign-in-enter-on-site");
     assert_eq!(
         (
@@ -218,17 +205,10 @@ fn sign_ins_captures_moves_and_events_read() {
         capture.hint.as_deref(),
         Some("w\u{2022}\u{2022}\u{2022}@example.org")
     );
-    let partial: Transition = read("transition-partial");
-    assert_eq!(partial.state, TransitionState::Partial);
-    assert_eq!(partial.agents[1].reason.as_deref(), Some("handoff_missing"));
     let event: Changed = read("event-account-changed");
     assert_eq!(
-        (
-            event.kind.as_str(),
-            event.restarted_count,
-            event.target_account_id.as_deref()
-        ),
-        ("restarted", Some(1), Some("b"))
+        (event.machine.as_str(), event.revision, event.kind.as_str()),
+        ("m1", 105, "restarted")
     );
 }
 
@@ -320,17 +300,10 @@ fn changes_are_sent_as_the_contract_has_them() {
     );
     assert_eq!(c.make_default_account("m1", "b", 42, id).unwrap(), written);
     assert_eq!(c.check_account("m1", "b").unwrap().label, "Work Max");
-    c.set_low_policy("m1", "a", true, Some("b"), 42, id)
-        .unwrap();
-    c.set_low_policy("m1", "a", false, Some("b"), 42, id)
-        .unwrap();
     c.remove_account("m1", "b", 42, id).unwrap();
     c.pin_account("m1", "r1", "codex", Some("b"), 42, id)
         .unwrap();
     c.pin_account("m1", "r1", "codex", None, 42, id).unwrap();
-    c.answer_transition("m1", "t1", "r1", true, 42, id).unwrap();
-    c.answer_transition("m1", "t1", "r1", false, 42, id)
-        .unwrap();
     assert_eq!(
         c.keep_capture("m1", "k1", "Personal Max", 42, id).unwrap(),
         (

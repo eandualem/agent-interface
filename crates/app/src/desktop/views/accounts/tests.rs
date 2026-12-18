@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Quota, QuotaState, Snapshot, Trigger,
+    Binding, BindingKind, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -128,33 +128,6 @@ fn resets_read_as_a_countdown_for_the_session_and_a_date_for_the_week() {
     let later = now + chrono::Duration::hours(3);
     assert_eq!(words::session_reset(quota, later), "");
     assert_eq!(words::week_reset(quota), "resets Mon 21 Dec, 00:00 UTC");
-}
-
-#[test]
-fn the_low_card_names_the_next_account_and_its_threshold() {
-    let snapshot = snapshot();
-    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
-    assert_eq!(
-        policy.title,
-        "Agents following the default restart on Work Max"
-    );
-    assert!(
-        policy
-            .meta
-            .starts_with("At 10% left they are told to save their place")
-    );
-    assert_eq!(policy.switch, Some(true));
-    // Alone on its CLI, there is nowhere to restart.
-    let mut alone = snapshot.clone();
-    alone.runtimes[0].items.truncate(1);
-    let policy = words::policy(alone.account("a").unwrap(), &alone, now);
-    assert_eq!(policy.title, "Its agents stop when it runs out");
-    // Its saved policy can still be turned off, but not on again.
-    assert_eq!(policy.switch, Some(true));
-    alone.runtimes[0].items[0].low_policy.enabled = false;
-    let policy = words::policy(alone.account("a").unwrap(), &alone, now);
-    assert_eq!(policy.switch, None);
 }
 
 #[test]
@@ -323,36 +296,6 @@ fn a_limited_account_keeps_each_windows_reading_and_unknown_resets_say_nothing()
     .unwrap();
     assert_eq!(words::session_reset(&unknown, Utc::now()), "");
     assert_eq!(words::week_reset(&unknown), "");
-}
-
-#[test]
-fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
-    let mut snapshot = snapshot();
-    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    snapshot.runtimes[0].items[0].low_policy.last_fired_at = Some("2026-12-14T09:00:00Z".into());
-    // Fired once, but Work Max covers for nobody now.
-    let meta =
-        |snapshot: &Snapshot| words::policy(snapshot.account("a").unwrap(), snapshot, now).meta;
-    assert!(!meta(&snapshot).starts_with("Done"));
-    snapshot.runtimes[0].items[1].covering_for = vec!["a".into()];
-    assert_eq!(
-        meta(&snapshot),
-        "Done today at 09:00. Agents following the default stay on Work Max until it resets."
-    );
-    snapshot.transitions[0] = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/transition-partial.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        meta(&snapshot),
-        "Only some of its agents moved to Work Max. Not moved: helper."
-    );
-    // Still said once no other account can take its agents.
-    snapshot.runtimes[0].items[0].low_policy.available = false;
-    assert_eq!(
-        meta(&snapshot),
-        "Only some of its agents moved to Work Max. Not moved: helper."
-    );
 }
 
 /// A CLI that isn't on a machine, or is too old there, is named with the
@@ -557,30 +500,6 @@ fn core_reason_codes_read_as_words() {
         reason("a_code_from_a_newer_core", false),
         "Some account features are unavailable for Codex on srv1."
     );
-    let mut snapshot = snapshot();
-    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    let policy = &mut snapshot.runtimes[0].items[0].low_policy;
-    policy.available = false;
-    policy.reason = Some("quota_unavailable".into());
-    assert_eq!(
-        words::policy(snapshot.account("a").unwrap(), &snapshot, now).meta,
-        "No verified usage limit is available."
-    );
-    // Nothing is promised, nor offered, where Core can't restart agents.
-    snapshot.runtimes[0].capabilities.auto_restart = false;
-    snapshot.runtimes[0].items[0].low_policy.available = true;
-    snapshot.runtimes[0].items[0].low_policy.enabled = false;
-    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
-    assert_eq!(
-        policy.meta,
-        "Codex agents can't restart on another account by themselves yet."
-    );
-    assert_eq!(policy.switch, None);
-    // A trigger this version doesn't know is never offered to turn on.
-    snapshot.runtimes[0].capabilities.auto_restart = true;
-    snapshot.runtimes[0].items[0].low_policy.trigger_mode = Some(Trigger::Unknown);
-    let policy = words::policy(snapshot.account("a").unwrap(), &snapshot, now);
-    assert_eq!(policy.switch, None);
 }
 
 #[test]
@@ -1250,118 +1169,6 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
 }
 
 #[test]
-fn a_card_shows_while_the_agent_saves_its_place_and_names_where_it_goes() {
-    use super::low::low_card;
-    use agent_interface_roster::profiles::runtime_accounts::{Phase, TransitionState};
-    let mut snapshot = snapshot();
-    let card = low_card(&snapshot, "r1", "codex").unwrap();
-    assert_eq!(
-        (
-            card.transition.as_str(),
-            card.title.as_str(),
-            card.body.as_str()
-        ),
-        (
-            "t1",
-            "Restarting on Work Max",
-            "Personal has 9% left this week. It is saving its place first."
-        )
-    );
-    snapshot.runtimes[0].items[0].quota.fresh = false;
-    assert!(
-        !low_card(&snapshot, "r1", "codex")
-            .unwrap()
-            .body
-            .contains('%')
-    );
-    snapshot.runtimes[0].items[0].quota.fresh = true;
-    // Another agent, another CLI, or a move past saving: no card.
-    assert_eq!(low_card(&snapshot, "r2", "codex"), None);
-    assert_eq!(low_card(&snapshot, "r1", "claude"), None);
-    snapshot.transitions[0].agents[0].phase = Phase::Restarting;
-    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
-    snapshot.transitions[0].agents[0].phase = Phase::Notified;
-    snapshot.transitions[0].state = TransitionState::Kept;
-    assert_eq!(low_card(&snapshot, "r1", "codex"), None);
-    // No window named: no figure is given for one.
-    snapshot.transitions[0].state = TransitionState::Handoff;
-    snapshot.transitions[0].window = None;
-    assert!(
-        low_card(&snapshot, "r1", "codex")
-            .unwrap()
-            .body
-            .starts_with("Personal is running low.")
-    );
-    // A session that ran low, then one the provider stopped with no figure.
-    snapshot.transitions[0].state = TransitionState::Handoff;
-    snapshot.transitions[0].window = Some("session".into());
-    assert!(
-        low_card(&snapshot, "r1", "codex")
-            .unwrap()
-            .body
-            .starts_with("Personal has 66% left this session.")
-    );
-    let quota = &mut snapshot.runtimes[0].items[0].quota;
-    (quota.state, quota.session_used_pct) = (QuotaState::Limited, None);
-    snapshot.transitions[0].reason =
-        agent_interface_roster::profiles::runtime_accounts::Reason::Blocked;
-    assert!(
-        low_card(&snapshot, "r1", "codex")
-            .unwrap()
-            .body
-            .starts_with("Personal's provider stopped work on it.")
-    );
-}
-
-#[test]
-fn the_notice_follows_a_move_seen_under_way_that_restarted_agents() {
-    use super::low::moved;
-    use agent_interface_roster::profiles::runtime_accounts::TransitionState;
-    let before = snapshot();
-    let mut after = before.clone();
-    after.transitions[0].state = TransitionState::Covering;
-    after.transitions[0].restarted_count = 2;
-    let notice = moved(&before, &after).unwrap();
-    assert_eq!(
-        (
-            notice.to_account_id.as_str(),
-            notice.title.as_str(),
-            notice.body.as_str()
-        ),
-        (
-            "b",
-            "2 agents restarted on Work Max",
-            "Personal has 9% left this week. It resets Mon 21 Dec, 00:00 UTC."
-        )
-    );
-    after.transitions[0].restarted_count = 1;
-    assert_eq!(
-        moved(&before, &after).unwrap().title,
-        "1 agent restarted on Work Max"
-    );
-    // Of two moves, the later by time, whatever offset Core writes it in.
-    let mut other = after.transitions[0].clone();
-    (other.id, other.to_account_id) = ("t2".into(), "a".into());
-    other.updated_at = Some("2026-12-14T10:00:00+03:00".into());
-    after.transitions[0].updated_at = Some("2026-12-14T08:00:00Z".into());
-    let mut was = before.transitions[0].clone();
-    was.id = "t2".into();
-    let mut both = before.clone();
-    both.transitions.push(was);
-    after.transitions.push(other);
-    assert_eq!(moved(&both, &after).unwrap().transition, "t1");
-    after.transitions.pop();
-    // None restarted, or a move never seen under way: nothing to say.
-    after.transitions[0].restarted_count = 0;
-    assert_eq!(moved(&before, &after), None);
-    after.transitions[0].restarted_count = 1;
-    assert_eq!(moved(&after, &after), None);
-    let mut unseen = before.clone();
-    unseen.transitions.clear();
-    assert_eq!(moved(&unseen, &after), None);
-}
-
-#[test]
 fn an_offline_machine_says_when_it_was_seen_in_the_local_day() {
     let now = chrono::FixedOffset::east_opt(3600)
         .unwrap()
@@ -1678,15 +1485,6 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         assert!(!pane.writable(devbox));
         assert!(!pane.pinnable(devbox, "r1", "codex"));
     });
-    // A move notice's account is this machine's, whichever was shown.
-    harness.update(|_, _, cx| {
-        accounts.update(cx, |pane, cx| {
-            pane.choose_machine(devbox.into(), cx);
-            pane.select_here("b".into(), cx);
-            assert_eq!(pane.chosen, local);
-            assert_eq!(pane.selected.as_deref(), Some("b"));
-        })
-    });
     harness.finish();
 }
 
@@ -1694,23 +1492,17 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
 fn the_default_badge_survives_low_quota_and_temporary_coverage() {
     let mut snapshot = snapshot();
     let tag = |snapshot: &Snapshot, id: &str| {
-        words::row_tag(
-            snapshot.account(id).unwrap(),
-            &snapshot.runtimes[0],
-            snapshot,
-        )
+        words::row_tag(snapshot.account(id).unwrap(), &snapshot.runtimes[0])
     };
-    // Personal is in use and under 20% left; Work Max is its low target.
+    // Personal is in use and under 20% left.
     assert_eq!(tag(&snapshot, "a"), Some(("Default", true)));
     snapshot.runtimes[0].effective_default_account_id = Some("b".into());
     assert_eq!(tag(&snapshot, "a"), Some(("Default", true)));
     assert_eq!(tag(&snapshot, "b"), Some(("Covering", false)));
     snapshot.runtimes[0].effective_default_account_id = Some("a".into());
-    assert_eq!(tag(&snapshot, "b"), Some(("Next", false)));
+    assert_eq!(tag(&snapshot, "b"), None);
     snapshot.runtimes[0].items[0].quota.week_used_pct = Some(40.0);
     assert_eq!(tag(&snapshot, "a"), Some(("Default", false)));
-    snapshot.runtimes[0].items[0].low_policy.enabled = false;
-    assert_eq!(tag(&snapshot, "b"), None);
     snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
     assert_eq!(tag(&snapshot, "b"), Some(("Waiting for reset", true)));
     snapshot.runtimes[0].items[1].quota.state = QuotaState::SignedOut;

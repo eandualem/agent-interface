@@ -159,33 +159,6 @@
     }
   },
   {
-    "method": "PUT",
-    "path": "/a/low-policy",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "enabled": true,
-      "target_account_id": "b"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "PUT",
-    "path": "/a/low-policy",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "enabled": false
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
     "method": "DELETE",
     "path": "/b?expected_revision=42",
     "status": 204
@@ -212,32 +185,6 @@
       "expected_revision": 42,
       "runtime": "codex",
       "pinned_account_id": null
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "POST",
-    "path": "/transitions/t1/restart-now",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "registration_id": "r1"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "POST",
-    "path": "/transitions/t1/keep",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "registration_id": "r1"
     },
     "response": {
       "revision": 105,

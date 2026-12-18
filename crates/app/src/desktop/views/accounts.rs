@@ -1,9 +1,9 @@
 //! The Usage view's Accounts and Agents tabs: each CLI's accounts on this
-//! machine, what is left on each and who uses it, what happens when one
-//! runs low, and which account every agent starts on. It reads Agent
-//! Interface Core's runtime-accounts snapshot live; every change goes to
-//! Core with the configuration revision it was drawn up against, and the
-//! pane shows what Core returns, a refusal and its reason included.
+//! machine, what is left on each and who uses it, and which account every
+//! agent starts on. It reads Agent Interface Core's runtime-accounts
+//! snapshot live; every change goes to Core with the configuration revision
+//! it was drawn up against, and the pane shows what Core returns, a refusal
+//! and its reason included.
 use crate::desktop::name::{NameEvent, NameField};
 use agent_interface_roster::{
     MachineState, ProfileMachine,
@@ -19,7 +19,6 @@ use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, EventEmitter, Task};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
-pub(in crate::desktop) mod low;
 mod render;
 mod sign_in;
 #[cfg(test)]
@@ -66,11 +65,6 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
     MakeDefault(String),
-    LowPolicy {
-        account: String,
-        enabled: bool,
-        target: Option<String>,
-    },
     Remove(String),
     /// Pin the agent's registration on its CLI to an account, or let it
     /// follow the default.
@@ -1276,14 +1270,6 @@ impl Pane {
         !self.offline(machine) && self.held_of(machine).current() && self.sending.is_none()
     }
 
-    /// Show this machine's account `id` on the Accounts tab, whichever
-    /// machine was shown.
-    pub(in crate::desktop) fn select_here(&mut self, id: String, cx: &mut Context<Self>) {
-        let local = self.local().to_owned();
-        self.choose_machine(local, cx);
-        self.select(id, cx);
-    }
-
     /// Show the account `id` on the Accounts tab; the first stands in once
     /// a read lacks it.
     pub(in crate::desktop) fn select(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1331,13 +1317,6 @@ impl Pane {
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
-                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::LowPolicy {
-                    account,
-                    enabled,
-                    target,
-                } => connection
-                    .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)

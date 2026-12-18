@@ -892,7 +892,7 @@ impl Pane {
             _ => track(t.space.s4),
         };
         let caption = words::caption(account, snapshot, chrono::Utc::now());
-        let tag = words::row_tag(account, pool, snapshot).map(|(tag, attention)| {
+        let tag = words::row_tag(account, pool).map(|(tag, attention)| {
             ui::tag(
                 tag,
                 if attention {
@@ -1335,55 +1335,6 @@ impl Pane {
             )
             .mb(px(t.space.s10))
         });
-        let policy = words::policy(account, snapshot, now);
-        let switch = policy.switch.map(|on| {
-            let id = account.id.clone();
-            let target = account.low_policy.target_account_id.clone();
-            ui::switch("account-low-policy", on)
-                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                .when(writable, |el| {
-                    el.on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.send(
-                            pane.machine(),
-                            Change::LowPolicy {
-                                account: id.clone(),
-                                enabled: !on,
-                                target: target.clone(),
-                            },
-                            cx,
-                        )
-                    }))
-                })
-        });
-        let low =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(t.space.s14))
-                .px(px(t.space.s14))
-                .py(px(t.space.s12))
-                .rounded(px(t.radius.card))
-                .bg(c.panel)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(t.space.s2))
-                        .child(
-                            ui::text(div().text_color(c.text), &t.text.row).child(selection::text(
-                                self,
-                                &policy.title,
-                                cx,
-                            )),
-                        )
-                        .child(
-                            ui::text(div().text_color(c.muted), &t.text.meta)
-                                .child(selection::text(self, &policy.meta, cx)),
-                        ),
-                )
-                .children(switch);
         div()
             .id(SharedString::from(format!("account-detail-{}", account.id)))
             .when(self.narrow, |el| el.w_full())
@@ -1418,8 +1369,6 @@ impl Pane {
                     ),
             )
             .child(self.used_by(account, cx))
-            .child(heading("WHEN IT RUNS LOW").mt(px(t.space.s18)))
-            .child(low)
             .child(div().flex_1().min_h(px(t.space.s18)))
             .child(self.footer(account, snapshot, cx))
     }

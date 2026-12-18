@@ -1,9 +1,0 @@
-{
-  "available": true,
-  "enabled": true,
-  "trigger_mode": "on_limit",
-  "threshold_pct": null,
-  "target_account_id": "b",
-  "last_fired_at": null,
-  "reason": null
-}

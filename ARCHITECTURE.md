@@ -3109,10 +3109,9 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 `roster::profiles::runtime_accounts` reads one machine's runtime accounts
 (`GET /api/runtime-accounts?machine=`): each CLI's subscription logins,
-what is left of their session and weekly quota, which account every agent
-uses, and the moves between accounts. Core owns all of it, including quota
-measurement, low-account policy and restarts; the app keeps no copy beyond
-the last snapshot it shows. Every change names the snapshot's
+what is left of their session and weekly quota, and which account every
+agent uses. Core owns all of it, including quota measurement and restarts;
+the app keeps no copy beyond the last snapshot it shows. Every change names the snapshot's
 `config_revision`, so Core refuses one drawn up against an older state,
 and carries a fresh request ID so a retry is not applied twice.
 
@@ -3121,8 +3120,9 @@ for the bound profile. The connection carries its entry’s display name for
 the header. Settings → Profiles opens Accounts through Open Usage or
 Agents through Assign accounts. Both preserve the requested tab while
 waiting for a workspace to save or connect. Each machine and runtime has
-one configured default. Temporary low-quota coverage changes the effective
-account without transferring the default badge. The binding write names
+one configured default. Where Core reports another account as the effective
+default, that changes the account new followers start on without
+transferring the default badge. The binding write names
 a registration and runtime. A null account follows the default, while an
 explicit ID stays fixed even if it currently matches the default. That both
 execution modes share the same list is a claim the Agents tab makes only on
@@ -3240,7 +3240,6 @@ Hiding the window drops every reader and snapshot; hiding the last pane for a
 host drops its reader unless the machine is listed online. A machine in a
 state not known, or no longer listed, is not counted either: only one listed
 online is.
-Only local readings drive transition actions.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
@@ -3248,33 +3247,6 @@ account), or "Host login" for a `host` binding. An agent Core has no
 account for shows none. A failed read hides that machine's badges because
 the agents may have moved, and drops that machine's count from the dot until
 it is read again. A failed read of this machine keeps its last count.
-
-While a transition in `handoff` or `restarting` lists an agent on this
-machine as `notified` or `saving`, a card over its pane (below the header,
-over the terminal, so the agent's rows do not change) says where it is
-restarting and what is left on the account it leaves, in the window that
-ran low (a figure only for a window Core names). **Restart now** and
-**Keep it here** send
-`POST /transitions/{id}/restart-now` or `/keep` once, with the registration
-and the `config_revision` of the snapshot the card was drawn from (nothing
-unless the latest read still draws that card with its buttons ready); the
-buttons wait until a read shows the revision Core returned, which is read
-for again as an announced one is, and every card waits for a read of the
-owner's choices' revision Core said it has (after an answer or in a
-refusal) and of any revision Core announced, both kept by profile
-connection until its last workspace goes and read for the same quick way; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
-its way or refused survives a switch to another profile and back, and one
-taken is read for again on the way back. The card
-keeps to the pane, scrolling when the pane is too short, and is not drawn
-while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
-agents. A transition the reads saw under way that a later read shows
-`covering`, `partial` or `done` with agents restarted (the latest by time,
-if several) raises a notice at
-the top right of the panes ("N agents restarted on …", what is left on the
-account left and when it resets), cut out of a native page under it like
-a quick view; **See usage** opens Usage on its Accounts
-tab with the account they moved to. A move never seen under way, as at
-launch, raises none.
 
 ### Pro
 

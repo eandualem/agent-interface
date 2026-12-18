@@ -3,8 +3,8 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Phase, Pool, Quota,
-        QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger, Window,
+        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Pool, Quota,
+        QuotaState, SignIn, SignInState, Snapshot, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -457,16 +457,12 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
 }
 
 /// A temporary substitute never inherits the default badge.
-fn role(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<&'static str> {
+fn role(account: &Account, pool: &Pool) -> Option<&'static str> {
     let default = pool.default_account_id.as_deref()?;
     if default == account.id {
         return Some("Default");
     }
-    if pool.effective_default_account_id.as_deref() == Some(&account.id) {
-        return Some("Covering");
-    }
-    let policy = &snapshot.account(default)?.low_policy;
-    (policy.enabled && policy.target_account_id.as_deref() == Some(&account.id)).then_some("Next")
+    (pool.effective_default_account_id.as_deref() == Some(&account.id)).then_some("Covering")
 }
 
 /// Where an account stands, when the person should know: "Signed out",
@@ -484,12 +480,8 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
 }
 
 /// Keep the default visible even when its quota needs attention.
-pub(super) fn row_tag(
-    account: &Account,
-    pool: &Pool,
-    snapshot: &Snapshot,
-) -> Option<(&'static str, bool)> {
-    let role = role(account, pool, snapshot);
+pub(super) fn row_tag(account: &Account, pool: &Pool) -> Option<(&'static str, bool)> {
+    let role = role(account, pool);
     let state = state_tag(&account.quota);
     if role == Some("Default") {
         return Some(("Default", state.is_some()));
@@ -500,7 +492,7 @@ pub(super) fn row_tag(
 }
 
 pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<String> {
-    let role = role(account, pool, snapshot);
+    let role = role(account, pool);
     if role != Some("Default") && !account.covering_for.is_empty() {
         let names: Vec<_> = account
             .covering_for
@@ -741,137 +733,6 @@ pub(super) fn label<'a>(snapshot: &'a Snapshot, id: &str) -> &'a str {
         .map_or("another account", |account| account.label.as_str())
 }
 
-/// What the "When it runs low" card says and offers.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Policy {
-    pub title: String,
-    pub meta: String,
-    /// The switch, on or off, when the owner can turn it.
-    pub switch: Option<bool>,
-}
-
-/// The "When it runs low" card for `account`.
-pub(super) fn policy(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Policy {
-    let cli = runtime_label(&account.runtime);
-    let policy = &account.low_policy;
-    let pool = snapshot
-        .runtimes
-        .iter()
-        .find(|pool| pool.runtime == account.runtime);
-    let others = pool.map_or(0, |pool| {
-        pool.items.iter().filter(|a| a.id != account.id).count()
-    });
-    // Only a CLI Core can restart on another account by itself.
-    let restarts = pool.is_some_and(|pool| pool.capabilities.auto_restart);
-    // A move from it that went wrong says so, whatever can be set up now.
-    let troubled = troubled_move(account, snapshot);
-    let target = policy.target_account_id.as_deref();
-    // Only a trigger this version can describe is offered.
-    let known = matches!(
-        policy.trigger_mode,
-        Some(Trigger::Threshold | Trigger::OnLimit)
-    );
-    let Some(target) = target.filter(|_| known && restarts && policy.available && others > 0)
-    else {
-        let meta = if let Some(troubled) = troubled {
-            troubled
-        } else if !restarts {
-            format!("{cli} agents can't restart on another account by themselves yet.")
-        } else if others == 0 {
-            format!(
-                "Add a second {cli} account and they restart on it instead of waiting for the reset."
-            )
-        } else {
-            policy_reason(policy.reason.as_deref()).into()
-        };
-        return Policy {
-            title: "Its agents stop when it runs out".into(),
-            meta,
-            // A policy still saved can be turned off.
-            switch: policy.enabled.then_some(true),
-        };
-    };
-    let name = label(snapshot, target);
-    let restart = "A CLI session cannot change accounts, so it is a restart, not a resume. \
-                   Agents pinned to it stay.";
-    // Only the agents following the default move.
-    let title = match policy.trigger_mode {
-        Some(Trigger::OnLimit) => {
-            format!("When it runs out, agents following the default restart on {name}")
-        }
-        _ => format!("Agents following the default restart on {name}"),
-    };
-    // "Done" only while the target covers for it now.
-    let covered = snapshot
-        .account(target)
-        .is_some_and(|to| to.covering_for.contains(&account.id));
-    let meta = if let Some(troubled) = troubled {
-        troubled
-    } else if let Some(at) = policy
-        .last_fired_at
-        .as_deref()
-        .and_then(parse)
-        .filter(|_| policy.enabled && covered)
-    {
-        let when = if at.date_naive() == now.date_naive() {
-            format!("today at {}", at.format("%H:%M"))
-        } else {
-            format!("on {}", at.format("%a %-d %b at %H:%M"))
-        };
-        format!("Done {when}. Agents following the default stay on {name} until it resets.")
-    } else if let Some(covered) = account.covering_for.first() {
-        format!(
-            "Only once {} has reset. Until then they stop and wait for you.",
-            label(snapshot, covered)
-        )
-    } else {
-        match policy.trigger_mode {
-            Some(Trigger::OnLimit) => restart.into(),
-            _ => {
-                let at = policy.threshold_pct.unwrap_or(10.0).round() as i64;
-                format!(
-                    "At {at}% left they are told to save their place, then start again there. \
-                     {restart}"
-                )
-            }
-        }
-    };
-    Policy {
-        title,
-        meta,
-        switch: Some(policy.enabled),
-    }
-}
-
-/// What a failed or partial move from `account` says, naming the agents it
-/// did not move.
-fn troubled_move(account: &Account, snapshot: &Snapshot) -> Option<String> {
-    let move_ = snapshot.transitions.iter().find(|move_| {
-        move_.from_account_id == account.id
-            && matches!(
-                move_.state,
-                TransitionState::Partial | TransitionState::Failed
-            )
-    })?;
-    let to = label(snapshot, &move_.to_account_id);
-    let failed: Vec<&str> = move_
-        .agents
-        .iter()
-        .filter(|moved| moved.phase == Phase::Failed)
-        .map(|moved| moved.agent.as_str())
-        .collect();
-    let who = if failed.is_empty() {
-        String::new()
-    } else {
-        format!(" Not moved: {}.", failed.join(", "))
-    };
-    Some(if move_.state == TransitionState::Partial {
-        format!("Only some of its agents moved to {to}.{who}")
-    } else {
-        format!("Its agents couldn't move to {to}.{who}")
-    })
-}
-
 /// Where the login is kept, for the shown account's footer.
 pub(super) fn kept_on(snapshot: &Snapshot, local: bool) -> String {
     match (local, snapshot.machine_name.as_deref()) {
@@ -1033,16 +894,6 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
             format!("{cli} on {on} keeps using the account it started with.")
         }
         _ => format!("Some account features are unavailable for {cli} on {on}."),
-    }
-}
-
-/// Why agents can't restart on another account, from Core's reason code.
-fn policy_reason(code: Option<&str>) -> &'static str {
-    match code {
-        Some("no_alternative") => "Add another account first.",
-        Some("quota_unavailable") => "No verified usage limit is available.",
-        Some("target_unavailable") => "The replacement account isn't ready.",
-        _ => "They can't restart on another account yet.",
     }
 }
 
@@ -1375,16 +1226,7 @@ pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
             label(snapshot, default),
             label(snapshot, covering)
         ),
-        (Some(id), _) => {
-            let next = snapshot
-                .account(id)
-                .map(|account| &account.low_policy)
-                .filter(|policy| policy.enabled)
-                .and_then(|policy| policy.target_account_id.as_deref())
-                .map(|next| format!(" · If low, {}", label(snapshot, next)))
-                .unwrap_or_default();
-            format!("Default · {}{next}", label(snapshot, id))
-        }
+        (Some(id), _) => format!("Default · {}", label(snapshot, id)),
         (None, _) if pool.items.is_empty() => "No managed accounts".into(),
         (None, _) => "No default set".into(),
     }
