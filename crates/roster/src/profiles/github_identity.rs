@@ -1,9 +1,10 @@
 //! Who agents act as on GitHub through Core's credential gate:
-//! `GET` and `PUT /api/github/identity` for the profile's default, an
-//! agent's `github` field in `GET /api/agents`, `PUT` and
-//! `DELETE /api/agents/{name}/github-identity` for one agent set apart from
-//! the default, and `github.identity.changed` and `github.bot_setup.changed`
-//! on the push stream.
+//! `GET` and `PUT /api/github/identity` for the profile's default, `PUT`
+//! and `DELETE /api/github/identity/author` and `/pat` for the Git author
+//! and the owner's token, an agent's `github` field in `GET /api/agents`,
+//! `PUT` and `DELETE /api/agents/{name}/github-identity` for one agent set
+//! apart from the default, and `github.identity.changed` and
+//! `github.bot_setup.changed` on the push stream.
 //!
 //! In bot mode an agent acts as the profile's GitHub App, whose tokens GitHub
 //! narrows to the agent's repositories. In personal mode it acts as the
@@ -14,10 +15,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Connection, Error, access::Failure, successful};
+use super::{Connection, Error, access::Failure, github_setup, successful};
 use crate::{RESPONSE_LIMIT, views::encode};
 
 const IDENTITY: &str = "/api/github/identity";
+const AUTHOR: &str = "/api/github/identity/author";
+const PAT: &str = "/api/github/identity/pat";
 
 /// Who an agent's requests act as on GitHub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,6 +91,52 @@ pub struct Identity {
     pub problem: Option<super::github_setup::Problem>,
     /// Whether the caller may change the default: the owner alone.
     pub can_change_default: bool,
+    /// The name and email agents' commits carry; none while unset.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub author: Option<Author>,
+    /// The owner's token, as far as it can be told without serving it; none
+    /// from a service before it was reported.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub pat: Option<Pat>,
+    /// Whether GitHub can be changed on this machine, which is the
+    /// profile's home alone; none from a service before it said so.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub editable_here: Option<bool>,
+    /// The profile's home machine, where GitHub is changed.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub home: Option<Home>,
+}
+
+/// The name and email agents' commits carry.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Author {
+    /// The author's name.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub name: String,
+    /// The author's email.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub email: String,
+}
+
+/// What can be told of the owner's token; never what it is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Pat {
+    /// Whether one is stored.
+    pub present: bool,
+    /// When it was stored, as RFC 3339.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub set_at: Option<String>,
+}
+
+/// The profile's home machine, as another machine is told of it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Home {
+    /// Its name, as shown.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub name: Option<String>,
+    /// Whether it is reachable now.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub online: Option<bool>,
 }
 
 /// What GitHub last said of the profile's App as a whole. Each of its
@@ -152,6 +201,43 @@ impl Connection {
         }
         let response = self.send_change("PUT", IDENTITY, Some(json!({ "default": choice })))?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+
+    /// Set the name and email agents' commits carry, on the profile's home
+    /// alone. What Core holds afterwards is read again rather than taken
+    /// from the reply. Runs on an I/O worker.
+    pub fn set_github_author(&self, name: &str, email: &str) -> Result<(), github_setup::Failure> {
+        let (name, email) = (name.trim(), email.trim());
+        if [name, email]
+            .iter()
+            .any(|text| text.is_empty() || text.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid.into());
+        }
+        self.setup_change("PUT", AUTHOR, Some(json!({ "name": name, "email": email })))?;
+        Ok(())
+    }
+
+    /// Forget the Git author. Runs on an I/O worker.
+    pub fn clear_github_author(&self) -> Result<(), github_setup::Failure> {
+        self.setup_change("DELETE", AUTHOR, None)?;
+        Ok(())
+    }
+
+    /// Store `token` as the owner's own, on the profile's home alone. Runs
+    /// on an I/O worker.
+    pub fn set_github_pat(&self, token: &str) -> Result<(), github_setup::Failure> {
+        if !super::secrets::is_value(token) {
+            return Err(Error::Invalid.into());
+        }
+        self.setup_change("PUT", PAT, Some(json!({ "token": token.trim() })))?;
+        Ok(())
+    }
+
+    /// Remove the owner's token. Runs on an I/O worker.
+    pub fn clear_github_pat(&self) -> Result<(), github_setup::Failure> {
+        self.setup_change("DELETE", PAT, None)?;
+        Ok(())
     }
 
     /// Set the agent `name` apart from the profile's default with `mode`, or

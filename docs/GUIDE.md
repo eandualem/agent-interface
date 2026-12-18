@@ -1230,9 +1230,10 @@ status without locking the record).
 ### The GitHub tab
 
 **GitHub** is where you choose who the profile's agents act as, where its
-GitHub App is set up and checked, and where you sign in with your own GitHub
-account. Setup and sign-in happen only on the profile's home machine; on
-another machine the tab names the machine to open instead.
+GitHub App is set up and checked, where you sign in with your own GitHub
+account, and where you set the Git author of agents' commits. All of it is
+changed only on the profile's home machine; on another machine the tab shows
+the same state without its buttons and names the machine to open instead.
 
 **Agents act as**, shown to the profile's owner, sets the profile's default:
 **Automatic**, **Bot** or **You**. With **Automatic** the row says which one
@@ -1266,6 +1267,12 @@ GitHub**) and which agents act as you once you do; the tab follows it until
 you are signed in, then shows your account and its scopes, or why the sign-in
 didn't finish, until you leave the tab. When the profile already has a GitHub
 credential, signing in asks first and says what Agent Interface Core changes.
+**Paste a token** stores a token you created on GitHub yourself instead; it
+replaces the one stored and is never shown again. **Remove** asks first:
+agents acting as you are refused on GitHub until another token is stored.
+
+**GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
+author** or **Change** takes both; **Remove** clears it.
 
 ## Pro
 

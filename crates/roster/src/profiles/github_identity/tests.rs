@@ -44,6 +44,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             bot_login: None,
             problem: None,
             can_change_default: true,
+            author: None,
+            pat: None,
+            editable_here: None,
+            home: None,
         })
     );
     // Personal chosen with no token: the choice stands without its
@@ -59,6 +63,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             bot_login: None,
             problem: None,
             can_change_default: true,
+            author: None,
+            pat: None,
+            editable_here: None,
+            home: None,
         })
     );
     // Neither credential, as an agent sees it: no mode, and no change.
@@ -73,6 +81,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             bot_login: None,
             problem: None,
             can_change_default: false,
+            author: None,
+            pat: None,
+            editable_here: None,
+            home: None,
         })
     );
     let requests = server.join().unwrap();
@@ -136,4 +148,73 @@ fn the_apps_state_reads_beside_whether_it_is_ready() {
         ),
         Some(Changed::Setup)
     );
+}
+
+/// The request's body, as JSON.
+fn body(request: &str) -> Json {
+    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+#[test]
+fn the_author_and_token_are_read_and_changed_on_the_identity_routes() {
+    // Core's fixture for the wider read is not vendored yet: the fields
+    // are added to the one there is.
+    let mut wider = json("github-identity");
+    wider["author"] = serde_json::json!({"name": "Example Person", "email": "person@example.com"});
+    wider["pat"] = serde_json::json!({"present": true, "set_at": "2026-12-18T20:00:00Z"});
+    wider["editable_here"] = false.into();
+    wider["home"] = serde_json::json!({"name": "laptop", "online": true});
+    let (connection, server) = served(vec![
+        (200, wider),
+        (200, serde_json::json!({})),
+        (200, serde_json::json!({})),
+        (200, serde_json::json!({})),
+        (200, serde_json::json!({})),
+    ]);
+    let identity = connection.github_identity().unwrap();
+    assert_eq!(
+        identity.author,
+        Some(Author {
+            name: "Example Person".into(),
+            email: "person@example.com".into(),
+        })
+    );
+    assert_eq!(
+        identity.pat,
+        Some(Pat {
+            present: true,
+            set_at: Some("2026-12-18T20:00:00Z".into()),
+        })
+    );
+    assert_eq!(identity.editable_here, Some(false));
+    assert_eq!(
+        identity.home,
+        Some(Home {
+            name: Some("laptop".into()),
+            online: Some(true),
+        })
+    );
+    // Neither half of an author, nor a token, is sent empty.
+    assert!(connection.set_github_author("Example Person", " ").is_err());
+    assert!(connection.set_github_pat(" ").is_err());
+    connection
+        .set_github_author(" Example Person ", "person@example.com")
+        .unwrap();
+    connection.clear_github_author().unwrap();
+    connection.set_github_pat("example-token\n").unwrap();
+    connection.clear_github_pat().unwrap();
+    let requests = server.join().unwrap();
+    let sent = &requests[requests.len() - 4..];
+    assert!(sent[0].starts_with("PUT /api/github/identity/author HTTP/1.1\r\n"));
+    assert_eq!(
+        body(&sent[0]),
+        serde_json::json!({"name": "Example Person", "email": "person@example.com"})
+    );
+    assert!(sent[1].starts_with("DELETE /api/github/identity/author HTTP/1.1\r\n"));
+    assert!(sent[2].starts_with("PUT /api/github/identity/pat HTTP/1.1\r\n"));
+    assert_eq!(
+        body(&sent[2]),
+        serde_json::json!({"token": "example-token"})
+    );
+    assert!(sent[3].starts_with("DELETE /api/github/identity/pat HTTP/1.1\r\n"));
 }

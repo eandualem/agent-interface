@@ -675,7 +675,7 @@ impl Connection {
         Ok(decode_sign_in(&response.body, Some(id))?)
     }
 
-    fn setup_change(
+    pub(super) fn setup_change(
         &self,
         method: &'static str,
         path: &str,

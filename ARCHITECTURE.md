@@ -3541,7 +3541,15 @@ is followed without a stream. Changes go one at a time, and a read that started 
 a change's reply is dropped rather than shown over it. A start opens Core's page
 itself; `credential_exists` turns into a replace confirmation naming the existing App
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
-and `home_only` hides every action and names the home machine. Below the rows, Open shell opens a profile shell
+and `home_only` hides every action and names the home machine. The same read carries
+`author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
+set_at}`, `editable_here` and `home` `{name, online}`; `PUT` and `DELETE
+/api/github/identity/author` `{name, email}` and `/api/github/identity/pat` `{token}`
+change the author and the owner's token on the home alone, and the tab reads the
+identity again rather than trusting a reply. A pasted token is typed into the masked
+secret field and overwritten once sent. With `editable_here` false the tab draws the
+App, token and author as status rows without actions and names the home machine, and
+says so when it is offline. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's

@@ -2849,6 +2849,64 @@ fn replacing_the_configured_app_asks_first_then_sends_replace(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-author", FakeReply::raw(404, ""));
+    let author = "/api/github/identity/author";
+    let pat = "/api/github/identity/pat";
+    h.core.enqueue("PUT", author, FakeReply::raw(200, "{}"));
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| {
+        github.send_author("Example Person".into(), "person@example.com".into(), cx)
+    });
+    let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", author, TEST_TIMEOUT);
+    assert_eq!(
+        req.json(),
+        json!({"name": "Example Person", "email": "person@example.com"})
+    );
+    h.wait_github(|github| github.read.is_some());
+    h.github(|github, _| assert!(github.note.is_none()));
+    h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| github.send_token("example-token".into(), cx));
+    let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", pat, TEST_TIMEOUT);
+    assert_eq!(req.json(), json!({"token": "example-token"}));
+    h.wait_github(|github| github.read.is_some());
+    // Core's refusal is what the person reads.
+    h.core.enqueue(
+        "DELETE",
+        pat,
+        FakeReply::raw(403, github_fixture!("github-bot-setup-home-only.json")),
+    );
+    h.github(|github, cx| github.remove_token(cx));
+    h.wait_github(|github| github.note.is_some());
+    h.github(|github, _| {
+        let (note, warning) = github.note.clone().unwrap();
+        assert!(warning && note.contains("home machine"), "{note}");
+    });
+    h.finish();
+}
+
+#[gpui::test]
+fn a_member_machine_reads_github_without_changing_it(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_github(cx, "github-member", FakeReply::raw(404, ""));
+    // Core's fixture for the wider read is not vendored yet: the fields
+    // are added to the one there is.
+    let mut identity: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+    ))
+    .unwrap();
+    identity["editable_here"] = json!(false);
+    identity["home"] = json!({"name": "laptop", "online": false});
+    identity["author"] = json!({"name": "Example Person", "email": "person@example.com"});
+    identity["pat"] = json!({"present": true, "set_at": "2026-12-18T20:00:00Z"});
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::ok(&identity));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::member));
+    h.finish();
+}
+
+#[gpui::test]
 fn a_member_machine_is_sent_to_the_home(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(
         cx,
