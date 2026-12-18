@@ -3178,10 +3178,11 @@ starts at `cursor=start`, follows older pages until it finds or passes the
 ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
-`capabilities.sign_in` is set, and signing in to a kept account again only
-locally where `capabilities.renew` is set too. Remote enrollment also
-requires the target runtime's explicit `remote_sign_in` capability. Older
-or malformed replies leave it disabled. Each operation uses the bound
+`capabilities.sign_in` is set, and signing in to a kept account again
+where `capabilities.renew` is set too. On another machine, both enrollment
+and renewal also require the target runtime's explicit `remote_sign_in`
+capability; a peer without it renews only on its own machine. Older or
+malformed replies leave it disabled. Each operation uses the bound
 profile connection and selected machine ID. Remote replies must confirm
 that machine, CLI, sign-in ID and deadline. Only Codex and OpenCode device
 codes and Claude's code with state are supported remotely. Clipboard
