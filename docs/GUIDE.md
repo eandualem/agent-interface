@@ -301,7 +301,7 @@ In **Settings → Profiles**, choose **New profile** (or **New Profile…** in t
 application menu) to create a profile, or open a profile to manage it. A
 profile's page shows its **Connection identity** (when supported), **CLI accounts**
 (**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
-root and, for a Flexible profile, the folder a new profile terminal starts in:
+root on this machine and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
 the folder of the pane it splits), **Secrets**

@@ -3391,10 +3391,19 @@ code approves the join, so it has no fingerprint to check.
 A served profile's page in Settings › Profiles has a Terminals section
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
-/api/profile/workspace-root` (`{mode, machine, root}`): a Dedicated profile's
-new terminals start in its root on the root's machine (the home folder while
-the root is missing) and in the home folder on others; the app only shows the root (changing it is the root owner's,
-through Core's CLI). For a Flexible profile it reads and sets the
+/api/profile/workspace-roots` (`{revision, workspace_mode, roots}`, one entry
+per machine with its `root`, whether one is required and why, and a folder
+Core suggests): a Dedicated profile's new terminals start in the root of the
+machine they are on (the home folder while it has none or its folder is
+missing), and the section shows this machine's root. The module also checks a
+root before it is set (`POST /api/profile/workspace-roots/preflight` with
+`{machine_id, root}`: whether the folder exists or can be made, the agents,
+grants and settings it would leave outside with the answers Core takes for
+each, and other profiles' roots it overlaps) and sets it (`POST
+/api/profile/workspace-roots` with the checked `revision` and one answer per
+conflict; `preflight_stale` means check again, as does any failure, since
+Core applies the answers one by one). Choosing a different root is an answer
+made in the app, never sent. For a Flexible profile it reads and sets the
 `shells.default_directory` setting: `PUT /api/config/shells.default_directory`
 with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
 path's form when it is saved (absolute or `~/`); a folder missing on a machine

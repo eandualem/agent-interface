@@ -1,0 +1,1 @@
+{"revision":2,"workspace_mode":"dedicated","roots":[{"machine_id":"machine-1","root":"/Users/owner/ws","updated_at":"2026-12-18T20:00:00Z","root_required":true,"reason":"second_profile","suggested_root":"/Users/owner/agent-interface/work"},{"machine_id":"machine-2","root":null,"updated_at":null,"root_required":true,"reason":"second_machine","suggested_root":null}]}

@@ -10,7 +10,7 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error, Profile,
     access::Failure,
-    workspace::{Mode, Root},
+    workspace::{Mode, Roots},
 };
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -23,7 +23,7 @@ const PATH_LIMIT: usize = 1024;
 enum Read {
     Loading,
     Unavailable(String),
-    Shown(Root, Folder),
+    Shown(Roots, Folder),
 }
 
 /// The starting folder setting.
@@ -51,7 +51,7 @@ impl Section {
         super::connect_and_load(
             profile,
             |connection| {
-                let root = connection.workspace_root()?;
+                let root = connection.workspace_roots()?;
                 let folder = match connection.terminal_directory() {
                     Ok(directory) => Folder::Set(directory),
                     Err(Error::Unsupported) => Folder::Unsupported,
@@ -210,10 +210,6 @@ fn unsaved(failure: Failure) -> String {
 /// Why the root couldn't be read.
 fn unread(error: Error) -> String {
     match error {
-        Error::Unsupported => {
-            "This Agent Interface Core is older and doesn\u{2019}t say where terminals start."
-                .into()
-        }
         Error::BindingRequired | Error::BindingMismatch => super::secrets::CHANGED.into(),
         _ => "Agent Interface Core didn\u{2019}t say where terminals start. Try again.".into(),
     }
@@ -252,11 +248,20 @@ impl Render for Section {
         let (root, folder) = match &self.read {
             Read::Loading => return body.child(ui::group_note("Reading where terminals start…")),
             Read::Unavailable(why) => return body.child(ui::group_note(why.clone())),
-            Read::Shown(root, folder) => (root, folder),
+            Read::Shown(roots, folder) => (roots, folder),
         };
+        // The root shown is this machine's: each machine has its own.
+        let (mode, here) = (
+            root.workspace_mode,
+            self.connection
+                .as_ref()
+                .and_then(|connection| root.on(&connection.identity().installation_id))
+                .and_then(|here| here.root.as_deref()),
+        );
         let mut card = ui::group_card();
-        let (kind, said): (&str, SharedString) = match (root.mode, root.root.as_deref()) {
+        let (kind, said): (&str, SharedString) = match (mode, here) {
             (Mode::Dedicated, Some(folder)) => ("Dedicated", folder.to_owned().into()),
+            (Mode::Dedicated, None) => ("Dedicated", "No root on this machine yet.".into()),
             (Mode::Flexible, _) => ("Flexible", "Agents work wherever you grant them.".into()),
             (_, folder) => (
                 "Unknown",
@@ -271,7 +276,7 @@ impl Render for Section {
                         .text_color(c.text)
                         .child(format!("Workspace root: {kind}")),
                 )
-                .child(if root.mode == Mode::Dedicated {
+                .child(if mode == Mode::Dedicated && here.is_some() {
                     // A long root is cut short: Copy gives all of it.
                     let path = said.clone();
                     div()
@@ -291,13 +296,13 @@ impl Render for Section {
                     meta(said)
                 }),
         );
-        // Core starts terminals in a Dedicated root only on the root's own
-        // machine, and an older Core in the home folder everywhere.
-        let starts = match (root.mode, folder) {
+        // Core starts terminals in a machine's own Dedicated root, and an
+        // older Core in the home folder everywhere.
+        let starts = match (mode, folder) {
             (_, Folder::Unsupported) | (Mode::Unknown, _) => None,
             (Mode::Dedicated, Folder::Set(_)) => Some(
                 note(
-                    "New terminals start in the workspace root on its machine, and in your home folder on others or while the root is missing.",
+                    "New terminals start in this machine\u{2019}s workspace root, and in your home folder while it has none or its folder is missing.",
                 )
                 .into_any_element(),
             ),
@@ -381,7 +386,7 @@ impl Render for Section {
             );
         }
         // Core checks only the form of the path when it is saved.
-        if let (Mode::Flexible, Folder::Set(directory)) = (root.mode, folder)
+        if let (Mode::Flexible, Folder::Set(directory)) = (mode, folder)
             && !directory.is_empty()
         {
             card = card.child(note(

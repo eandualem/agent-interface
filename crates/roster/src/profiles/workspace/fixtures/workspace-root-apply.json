@@ -1,0 +1,1 @@
+{"machine_id":"machine-1","root":"/Users/owner/ws","revision":2,"resolutions":{"agent:scout":"forget","grant:gr_01a2620fe55577a3a8d427f8dd16e05f":"upgrade_external_read_only","setting:agents.writable_dirs:~/.cache/uv":"omit_setting"}}
