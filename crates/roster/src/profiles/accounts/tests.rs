@@ -56,6 +56,47 @@ fn stored_logins_decode_from_the_services_fixtures() {
     }
 }
 
+/// OpenCode's own sign-in, stored login and check, as the service answers
+/// them: its logins are the machine user's, which the message says.
+#[test]
+fn opencode_signs_in_and_is_read_and_checked_like_the_others() {
+    let about = |mut answer: Json| {
+        answer["schema_version"] = json!(1);
+        answer["profile_id"] = fixture("account-status")["profile_id"].clone();
+        answer["instance_id"] = fixture("account-status")["instance_id"].clone();
+        answer["runtime"] = json!("opencode");
+        answer
+    };
+    let shared = "OpenCode keeps its logins in the machine user's home, \
+                  so every profile on this machine shares them";
+    let (connection, server) = served(vec![
+        (
+            200,
+            about(json!({"session": "sign-in-opencode", "created": true})),
+        ),
+        (200, about(json!({"storage": "missing", "message": shared}))),
+        (
+            200,
+            about(json!({"result": "signed_out", "checked_at": "2026-12-18T12:00:00Z"})),
+        ),
+    ]);
+    let started = connection.start_sign_in("opencode", false, false).unwrap();
+    assert_eq!(started.session, "sign-in-opencode");
+    assert_eq!(
+        connection.stored_login("opencode", false),
+        Ok(Stored {
+            storage: Storage::Missing,
+            message: Some(shared.to_owned()),
+            replace_available: false,
+        })
+    );
+    assert_eq!(
+        connection.check_sign_in("opencode").unwrap().answer,
+        Answer::SignedOut
+    );
+    server.join().unwrap();
+}
+
 #[test]
 fn an_answer_about_another_profile_cli_or_session_is_refused() {
     let mut foreign = fixture("account-status");
