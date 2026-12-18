@@ -1191,6 +1191,14 @@ impl Pane {
                     make_default,
                     agents,
                 } => {
+                    if !pane.writable(&machine) {
+                        dialog.update(cx, |dialog, cx| dialog.apply_waits(cx));
+                        if !pane.offline(&machine) {
+                            pane.read(machine, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
                     pane.sign_in = None;
                     let mut changes: Vec<Change> = agents
                         .iter()

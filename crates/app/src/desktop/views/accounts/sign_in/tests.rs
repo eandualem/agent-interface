@@ -1769,6 +1769,178 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
 }
 
 #[gpui::test]
+fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui::TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let send_sse = Arc::new(AtomicBool::new(false));
+
+    let mut local_snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    local_snapshot["machine"] = MACHINE.into();
+    let remote_v1 = json!({
+        "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
+        "runtimes": [{
+            "runtime": "claude",
+            "default_account_id": "old",
+            "effective_default_account_id": "old",
+            "capabilities": {"sign_in": true, "remote_sign_in": true, "pin": true},
+            "items": [{"id": "old", "runtime": "claude", "label": "Old", "is_default": true}]
+        }]
+    });
+    let remote_v2 = json!({
+        "schema_version": 1, "machine": PEER, "revision": 2, "config_revision": 2,
+        "runtimes": [{
+            "runtime": "claude",
+            "default_account_id": "old",
+            "effective_default_account_id": "old",
+            "capabilities": {"sign_in": true, "remote_sign_in": true, "pin": true},
+            "items": [
+                {"id": "old", "runtime": "claude", "label": "Old", "is_default": true},
+                {"id": "new", "runtime": "claude", "label": "New", "is_default": false}
+            ]
+        }]
+    });
+    let mut signed_in = sign_in("u1", "signed_in", "none", None);
+    signed_in["runtime"] = "claude".into();
+    signed_in["machine"] = PEER.into();
+    signed_in["account_id"] = "new".into();
+
+    let send_sse_srv = Arc::clone(&send_sse);
+    let mut harness = BoundViewHarness::open(
+        "usage-sign-in",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route("GET", &path(""), FakeReply::ok(&local_snapshot));
+            core.route("GET", &remote_path(""), FakeReply::ok(&remote_v1));
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(json!({"machines":[
+                    {"id": MACHINE, "name": "laptop", "state": "online"},
+                    {"id": PEER, "name": "Linux", "state": "online"}
+                ]})),
+            );
+            core.route(
+                "POST",
+                &remote_path("/sign-ins"),
+                FakeReply::json(201, &signed_in),
+            );
+            core.route_fn(
+                "GET",
+                "/api/stream?kinds=account.changed,resync",
+                move |_| {
+                    if send_sse_srv.swap(false, Ordering::AcqRel) {
+                        FakeReply::raw(
+                            200,
+                            format!(
+                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"revision\":3,\"kind\":\"updated\"}}\n\n"
+                            ),
+                        )
+                    } else {
+                        FakeReply::raw(503, "")
+                    }
+                },
+            );
+        },
+        cx,
+    );
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            accounts.read(cx).snapshot().is_some() && accounts.read(cx).signs_in(PEER, "claude")
+        })
+    });
+    harness.draw();
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.choose_machine(PEER.into(), cx);
+            pane.add_account(Some("claude".into()), window, cx);
+        })
+    });
+    let login = dialog(&harness, &accounts);
+    // Return revision 2 once signed in so Stage::Users verifies `new`.
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::ok(&remote_v2));
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| {
+        matches!(&login.read(cx).stage, super::Stage::Users(users)
+            if users.account == "new" && users.seen.is_some())
+    });
+
+    // 1) Delayed GET race: SSE raised `wanted` to 3 (so `PEER` is not writable),
+    // while `dialog.held` is still false because `Dialog::hold` is Choose-only.
+    // Clicking Make default must NOT queue pinning or send POST/PUT, and must
+    // keep the dialog open with a visible retry message.
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::raw(503, ""));
+    let apply_since = harness.core.request_cursor();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, _| {
+            pane.held.entry(PEER.into()).or_default().wanted = 3;
+        });
+        login.update(cx, |d, cx| {
+            assert!(!d.held, "Stage::Users is not held by Choose-only hold()");
+            d.set_use(super::Use::Default, cx);
+            d.done(cx);
+        })
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(
+            pane.sign_in.is_some(),
+            "dialog stays open for retry or close"
+        );
+        assert!(pane.pinning.is_none(), "pane.pinning must not be stranded");
+        let note = login
+            .read(cx)
+            .note
+            .as_deref()
+            .expect("visible retry message in dialog");
+        assert!(note.contains("Try again"));
+    });
+    assert!(
+        !harness.core.requests()[apply_since..]
+            .iter()
+            .any(|r| r.method == "POST" || r.method == "PUT"),
+        "stale Apply must not send POST/PUT"
+    );
+
+    // 2) Real SSE `account.changed` (revision 3) whose GET fails with 503 also
+    // leaves `pane.pinning` clear, and closing unblocks Add account on another machine.
+    let sse_since = harness.core.request_cursor();
+    send_sse.store(true, Ordering::Release);
+    harness.drive_until_request(sse_since, "GET", &remote_path(""));
+    harness.wait_until(|_, cx| !accounts.read(cx).held_of(PEER).reading);
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.choose_machine(MACHINE.into(), cx);
+            pane.add_account(None, window, cx);
+        })
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(pane.pinning.is_none());
+        let reopened = pane
+            .sign_in
+            .as_ref()
+            .expect("Add account must open on local machine after closing")
+            .0
+            .read(cx);
+        assert_eq!(reopened.machine(), MACHINE);
+    });
+    harness.finish();
+}
+
+#[gpui::test]
 fn remote_503_runtime_unsupported_returns_to_choose_and_paste_503_keeps_following(
     cx: &mut gpui::TestAppContext,
 ) {

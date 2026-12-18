@@ -471,6 +471,9 @@ impl Dialog {
             return;
         }
         self.held = !writable;
+        if writable && matches!(self.stage, Stage::Users(_)) {
+            self.note = None;
+        }
         self.users(snapshot);
         self.choices = choices(snapshot, self.here());
         // A scoped request stays on that CLI even if the new target lacks it.
@@ -553,6 +556,15 @@ impl Dialog {
             self.held = true;
             cx.notify();
         }
+    }
+
+    /// Applying post-sign-in default/pins could not be sent because the
+    /// machine's accounts are still updating or couldn't be read.
+    pub(super) fn apply_waits(&mut self, cx: &mut Context<Self>) {
+        self.note = Some(
+            "Accounts on this machine are still updating. Try again in a moment, or close.".into(),
+        );
+        cx.notify();
     }
 
     /// The sign-in's deadline passed: its page and code are no longer
@@ -1857,10 +1869,17 @@ impl Dialog {
         };
         card.children(self.note.clone().map(|text| warning(self, cx, text)))
             .child(
-                buttons().child(
-                    ui::button("sign-in-done", label, Button::Primary)
-                        .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
-                ),
+                buttons()
+                    .child(
+                        ui::button("sign-in-done", label, Button::Primary)
+                            .on_click(cx.listener(|dialog, _, _, cx| dialog.done(cx))),
+                    )
+                    .when(self.note.is_some(), |el| {
+                        el.child(
+                            ui::button("sign-in-close", "Close", Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                        )
+                    }),
             )
     }
 
