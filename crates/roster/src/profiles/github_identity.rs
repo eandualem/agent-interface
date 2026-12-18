@@ -229,10 +229,12 @@ impl Connection {
     /// Store `token` as the owner's own, on the profile's home alone. Runs
     /// on an I/O worker.
     pub fn set_github_pat(&self, token: &str) -> Result<(), github_setup::Failure> {
+        // A copied token often ends with a line break.
+        let token = token.trim();
         if !super::secrets::is_value(token) {
             return Err(Error::Invalid.into());
         }
-        self.setup_change("PUT", PAT, Some(json!({ "token": token.trim() })))?;
+        self.setup_change("PUT", PAT, Some(json!({ "token": token })))?;
         Ok(())
     }
 
