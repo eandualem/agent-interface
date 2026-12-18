@@ -3447,16 +3447,23 @@ Each machine row of the Machines section opens that machine's settings
 `toolchains.custom`, `writable_dirs` (each with the `validation` its machine
 gave: `ok`, `refused` or `unverified`, with a reason) and `shell_directory`
 (null when Core picks), with a `revision` and whether this caller may change
-them (`editable`). A machine never changed answers with empty settings; a
+them (`editable`). They are read only whole, as those of the machine asked
+for, with `scope` `machine` and `contract_version` 1: a change is drawn up
+from them, so a part left out is never filled in. A machine never changed answers with empty settings; a
 `404` coded `not_found` is a machine that is not the profile's, and any other
 `404` a Core without machine settings, and each is said as that. A change is one `PUT` of all of them with
-`expected_revision`, so adding or removing one folder sends the rest as read.
+`expected_revision`, so adding a folder sends the rest as read. Core refuses
+a whole change for one folder it doesn't take, so removals are marked in the
+card and sent together, and every other change carries the marks too. An
+answer is taken only by the opening of the card that asked, one field is open
+at a time, and nothing is sent of settings shown as not `editable`.
 `409 stale_revision` carries `current_settings`, which replace what is shown
-and nothing is sent again; when it carries none that can be read, or the
-answer was lost, the settings are read again. Any other refusal
+beside any folder still typed, and nothing is sent again; when it carries
+none that can be read, or the answer was lost, the settings are read again,
+and stale settings that can't be read again are no longer shown. Any other refusal
 (`invalid_request` for a folder, `machine_unreachable`) shows Core's message
-and leaves the field open. A state or reason this version does not know reads
-as unknown and is shown without words. The module adds no dependency.
+and leaves the field open. A state this version does not know, or none, is said as not known, and a
+reason it does not know is left out. The module adds no dependency.
 
 ### Adding a machine
 

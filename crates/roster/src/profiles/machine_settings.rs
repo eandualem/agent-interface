@@ -3,7 +3,10 @@
 //! write, and where its new terminals start. `GET` and `PUT
 //! /api/config/machines/{machine_id}` read and replace them. A change names
 //! the revision it was drawn up at, and one made against a revision that has
-//! since moved is refused with the settings Core holds now.
+//! since moved is refused with the settings Core holds now. Since a change
+//! replaces all of them, settings are read only whole, as those of the
+//! machine asked for and in the form this version knows: anything else is
+//! not something to draw a change up from.
 
 use std::time::Duration;
 
@@ -24,14 +27,37 @@ pub struct Settings {
     #[serde(default, deserialize_with = "super::access::or_default")]
     pub editable: bool,
     /// Where its launches look for commands.
-    #[serde(default)]
     pub toolchains: Toolchains,
     /// The folders outside their workspaces its agents may write.
-    #[serde(default)]
     pub writable_dirs: Vec<WritableDir>,
     /// Where its new terminals start; none when Core picks.
-    #[serde(default)]
+    #[serde(deserialize_with = "stated")]
     pub shell_directory: Option<String>,
+}
+
+/// A value that may be `null` but must be given: one left out is not read
+/// as none, which a change would then send as the person's own.
+fn stated<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+/// The settings in `body`, when they are all there, those of `machine_id`,
+/// and in the form this version reads.
+fn whole(body: &[u8], machine_id: &str) -> Result<Settings, Error> {
+    #[derive(Deserialize)]
+    struct Form {
+        scope: String,
+        contract_version: u64,
+    }
+    let form: Form = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
+    let held: Settings = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
+    if form.scope != "machine" || form.contract_version != 1 || held.machine_id != machine_id {
+        return Err(Error::Invalid);
+    }
+    Ok(held)
 }
 
 impl Settings {
@@ -54,7 +80,6 @@ impl Settings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Toolchains {
     /// The ones added by hand, as written.
-    #[serde(default)]
     pub custom: Vec<String>,
 }
 
@@ -166,7 +191,7 @@ impl From<Error> for Unread {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The settings changed since they were read: what Core holds now, when
-    /// the refusal carried them readably.
+    /// the refusal carried them whole.
     Stale(Option<Box<Settings>>),
     /// Core refused it and said why, for the person.
     Refused(Refusal),
@@ -197,20 +222,24 @@ fn detail(response: &local::Response) -> &str {
         .unwrap_or_default()
 }
 
-/// Why Core did not make a change, from its reply.
-fn refused(response: &local::Response) -> Failure {
+/// Why Core did not make a change to the machine `machine_id`, from its
+/// reply.
+fn refused(response: &local::Response, machine_id: &str) -> Failure {
     #[derive(Deserialize)]
     struct Stale {
         #[serde(default, deserialize_with = "crate::lenient_string")]
         code: String,
-        #[serde(default, deserialize_with = "crate::lenient")]
-        current_settings: Option<Settings>,
+        #[serde(default)]
+        current_settings: Option<Box<RawValue>>,
     }
     let detail = detail(response);
     if let Ok(stale) = serde_json::from_str::<Stale>(detail)
         && stale.code == "stale_revision"
     {
-        return Failure::Stale(stale.current_settings.map(Box::new));
+        let current = stale
+            .current_settings
+            .and_then(|held| whole(held.get().as_bytes(), machine_id).ok());
+        return Failure::Stale(current.map(Box::new));
     }
     match serde_json::from_str::<Refusal>(detail) {
         Ok(refusal) if !refusal.message.trim().is_empty() => Failure::Refused(refusal),
@@ -239,7 +268,7 @@ impl Connection {
             });
         }
         successful(&response)?;
-        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+        Ok(whole(&response.body, machine_id)?)
     }
 
     /// Replace the settings of the machine `machine_id` with `change`, and
@@ -260,9 +289,9 @@ impl Connection {
             Duration::from_secs(15),
         )?;
         if !(200..300).contains(&response.status) {
-            return Err(refused(&response));
+            return Err(refused(&response, machine_id));
         }
-        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+        Ok(whole(&response.body, machine_id)?)
     }
 }
 

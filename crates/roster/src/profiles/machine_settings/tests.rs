@@ -8,12 +8,16 @@ fn fixture(text: &str) -> serde_json::Value {
 
 #[test]
 fn a_machines_settings_read_with_what_it_said_of_each_folder() {
+    let mut partial = fixture(include_str!("fixtures/machine-settings.json"));
+    partial.as_object_mut().unwrap().remove("writable_dirs");
     let (connection, server) = served(vec![
         (200, fixture(include_str!("fixtures/machine-settings.json"))),
         (
             200,
             fixture(include_str!("fixtures/machine-settings-unverified.json")),
         ),
+        (200, fixture(include_str!("fixtures/machine-settings.json"))),
+        (200, partial),
         (404, json!({"detail": "Not Found"})),
         (
             404,
@@ -52,6 +56,15 @@ fn a_machines_settings_read_with_what_it_said_of_each_folder() {
             reason: Some(Reason::MachineOffline),
         }
     );
+    // Another machine's settings, or ones with a part left out, are not
+    // settings to draw a change up from.
+    for asked in ["machine-2", "machine-1"] {
+        assert_eq!(
+            connection.machine_settings(asked),
+            Err(Unread::Connection(Error::Invalid)),
+            "{asked}"
+        );
+    }
     // An older Core has no such route; this one knows no such machine.
     assert_eq!(
         connection.machine_settings("machine-1"),

@@ -62,6 +62,8 @@ pub(super) struct Section {
     pro: Option<(Entity<NameField>, Subscription)>,
     /// The machine whose own settings are open.
     settings: Option<settings::Open>,
+    /// How many times a machine's settings were opened.
+    settings_opened: u64,
     /// Redraw once the window, and the code, lapse.
     _window_expiry: Option<gpui::Task<()>>,
     _code_expiry: Option<gpui::Task<()>>,
@@ -103,6 +105,7 @@ impl Section {
             held: None,
             pro: None,
             settings: None,
+            settings_opened: 0,
             _window_expiry: None,
             _code_expiry: None,
             _released: cx.on_release({

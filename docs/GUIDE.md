@@ -870,8 +870,8 @@ the profile's machines, which is home and whether each is online;
 **Settings** on a machine's row opens that machine's own settings, which the
 other machines of the profile don't share:
 
-- **Command folders**: extra folders where its agents and terminals look for
-  commands.
+- **Command folders**: folders of tools that its sandboxed agents may read and
+  run. They don't change where a terminal looks for commands.
 - **Writable folders**: folders outside their workspaces that its agents may
   write. A folder the machine doesn't take says why, such as **Refused: outside
   the profile's workspace root**; one it couldn't be asked about says **Not
@@ -880,12 +880,16 @@ other machines of the profile don't share:
   the machine's agents share. It is used while the profile is Flexible: a
   Dedicated profile's terminals start in its workspace root.
 
-**Add a folder**, **Remove**, **Change** and **Use automatic** each save at
-once. Agent Interface Core checks a folder on the machine it belongs to and
-refuses one it can't use, in its own words. If the settings were changed
-somewhere else meanwhile, nothing is changed from here and they are shown as
-they are now. Only the profile's owner changes them; anyone else sees them
-shown only.
+**Add a folder** and **Change** open a field, and **Save** sends what it
+holds; one field is open at a time, and what it holds stays until you save or
+cancel it. **Remove** marks a folder as **To be removed**, and **Remove
+marked** takes every marked folder off together, which is how to clear several
+folders the machine refuses. **Use automatic** saves at once. Agent Interface
+Core checks a folder on the machine it belongs to and refuses one it can't
+use, in its own words. If the settings were changed somewhere else meanwhile,
+nothing is changed from here and they are shown as they are now, beside
+anything you had typed. Only the profile's owner changes them; anyone else
+sees them shown only.
 
 ## Watch and use an agent's browser
 
