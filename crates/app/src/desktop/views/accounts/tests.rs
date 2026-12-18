@@ -2211,4 +2211,33 @@ fn a_reading_that_could_not_be_had_says_why() {
     );
     account.quota.unavailable_reason = Some("signed_out".into());
     assert_eq!(words::unavailable(account), None);
+    // With no window to show, the row and the account say the read failed
+    // or is under way, not that the provider reports nothing.
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let mut row = |quota: serde_json::Value| {
+        let account = &mut snapshot.runtimes[0].items[0];
+        account.quota = serde_json::from_value(quota).unwrap();
+        let account = account.clone();
+        (
+            words::row_figure(&account.quota),
+            words::caption(&account, &snapshot, now).text,
+            words::nothing_reported(&account),
+        )
+    };
+    assert_eq!(
+        row(
+            serde_json::json!({"state": "unknown", "observed_at": "2026-12-14T09:59:00Z",
+            "unavailable_reason": "provider_error"})
+        ),
+        (
+            "Not read".into(),
+            "couldn’t be read".into(),
+            "Codex didn’t answer when asked what is left.".into()
+        )
+    );
+    let (figure, caption, _) = row(serde_json::json!({"state": "unknown", "checking": true}));
+    assert_eq!(
+        (figure.as_str(), caption.as_str()),
+        ("Not read yet", "checking what is left…")
+    );
 }

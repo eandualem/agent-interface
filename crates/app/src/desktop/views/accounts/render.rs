@@ -1262,11 +1262,23 @@ impl Pane {
                 .bg(c.panel)
                 .child(
                     ui::text(
-                        div().flex().gap(px(t.space.s8)).text_color(c.muted),
+                        // The reset goes under the label where a tile is
+                        // too narrow for both; the figures of a row stay
+                        // level whichever of its tiles do that.
+                        div()
+                            .flex()
+                            .flex_grow(1.)
+                            .flex_wrap()
+                            .content_start()
+                            .gap_x(px(t.space.s8))
+                            .text_color(c.muted),
                         &t.text.status,
                     )
-                    .child(div().flex_1().child(label))
-                    .child(ui::text(div(), &t.text.meta).child(selection::text(self, &reset, cx))),
+                    .child(div().flex_1().whitespace_nowrap().child(label))
+                    .child(
+                        ui::text(div().max_w_full(), &t.text.meta)
+                            .child(selection::text(self, &reset, cx)),
+                    ),
                 )
                 .child(
                     ui::text(div().text_color(figure), &t.text.figure)
@@ -1366,7 +1378,8 @@ impl Pane {
             Some("Nothing can be read while it is signed out.".to_owned())
         } else if quota.checking {
             Some("Checking what is left…".to_owned())
-        } else if let Some(why) = words::unavailable(account) {
+        } else if let Some(why) = words::unavailable(account).filter(|_| reported) {
+            // With nothing reported the line above says why.
             Some(match &checked {
                 Some(checked) => format!("{why} {checked}"),
                 None => why,

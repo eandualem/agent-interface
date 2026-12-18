@@ -337,6 +337,15 @@ pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> 
     role.map(|role| format!("{role} for {}", runtime_label(&account.runtime)))
 }
 
+/// Core asked the provider and got no reading, which is not the provider
+/// having none to give.
+fn failed(quota: &Quota) -> bool {
+    !matches!(
+        quota.unavailable_reason.as_deref(),
+        None | Some("signed_out" | "provider_unsupported")
+    )
+}
+
 /// The session window is drawn: it has a reading or a reset.
 pub(super) fn has_session(quota: &Quota) -> bool {
     quota.session_left().is_some() || quota.session_resets_at.is_some()
@@ -357,7 +366,9 @@ pub(super) fn week_only_reported(quota: &Quota) -> bool {
 /// What is left on an account whose provider reports no window, said once
 /// instead of an empty tile.
 pub(super) fn nothing_reported(account: &Account) -> String {
-    if account.quota.observed_at.is_none() {
+    if let Some(why) = unavailable(account) {
+        why
+    } else if account.quota.observed_at.is_none() {
         "What is left on this account hasn't been read yet.".into()
     } else {
         format!(
@@ -377,6 +388,8 @@ pub(super) fn row_figure(quota: &Quota) -> String {
     if !has_week(quota) && !has_session(quota) {
         return if quota.observed_at.is_none() {
             "Not read yet".into()
+        } else if failed(quota) {
+            "Not read".into()
         } else {
             "Not reported".into()
         };
@@ -413,7 +426,11 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
         return plain("login ended".into());
     }
     if !has_week(quota) && !has_session(quota) {
-        return plain(if quota.observed_at.is_none() {
+        return plain(if account.quota.checking {
+            "checking what is left…".into()
+        } else if failed(&account.quota) {
+            "couldn’t be read".into()
+        } else if quota.observed_at.is_none() {
             "not read yet".into()
         } else {
             format!(
