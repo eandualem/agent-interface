@@ -1500,6 +1500,23 @@ fn remote_antigravity_callback_url_and_failure_reason_are_preserved(cx: &mut gpu
     let since = harness.core.request_cursor();
     harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
     harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    // Text that is neither is held back, and says what is wanted.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            d.send_code("Meeting notes for Monday".into(), cx)
+        })
+    });
+    harness.read(|_, cx| {
+        let dialog = dialog.read(cx);
+        assert_eq!(
+            dialog.note.as_deref(),
+            Some("Paste the code or the full callback URL from your browser.")
+        );
+        assert!(
+            words::sign_in_body(dialog.action().unwrap(), "Antigravity")
+                .contains("or the whole address the browser ends on")
+        );
+    });
     let callback = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y";
     harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.send_code(callback.into(), cx)));
     let posted =
