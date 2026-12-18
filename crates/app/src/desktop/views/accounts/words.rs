@@ -325,6 +325,41 @@ pub(super) fn unavailable(account: &Account) -> Option<String> {
     })
 }
 
+/// The quiet line under an account's windows: a read under way or failed,
+/// then when a reading that is no longer fresh was taken. `reported` says
+/// a window is drawn; with none, the line in their place says why.
+pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
+    let quota = &account.quota;
+    if quota.state == QuotaState::SignedOut {
+        return Some("Nothing can be read while it is signed out.".into());
+    }
+    let checked = quota
+        .observed_at
+        .as_deref()
+        .filter(|_| !quota.fresh)
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| {
+            format!(
+                "Last checked {}.",
+                at.with_timezone(&Utc).format("%a %-d %b, %H:%M UTC")
+            )
+        });
+    let lead = if quota.checking {
+        // What is drawn meanwhile is the reading before it.
+        Some("Checking what is left…".to_owned())
+    } else if let Some(why) = unavailable(account).filter(|_| reported) {
+        Some(why)
+    } else if quota.groups.is_none() && week_only_reported(quota) {
+        return Some("Only weekly data is reported.".into());
+    } else {
+        None
+    };
+    match (lead, checked) {
+        (Some(lead), Some(checked)) => Some(format!("{lead} {checked}")),
+        (lead, checked) => lead.or(checked),
+    }
+}
+
 /// When the week resets: "resets Wed 16 Dec, 16:00 UTC", or nothing when
 /// not known.
 pub(super) fn week_reset(quota: &Quota) -> String {
@@ -779,39 +814,56 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
         .and_then(|share| share.share_pct)
 }
 
-/// The machine `snapshot` is of, as a sentence names it: "this Mac", or
-/// another machine's name.
-fn machine_words(snapshot: &Snapshot, local: bool) -> String {
-    match (local, snapshot.machine_name.as_deref()) {
-        (true, _) if cfg!(target_os = "macos") => "this Mac".into(),
-        (true, _) => "this machine".into(),
-        (false, Some(name)) => name.into(),
-        (false, None) => "that machine".into(),
-    }
+/// Why a CLI's accounts are limited on a machine, from Core's reason code
+/// and what it read of the CLI there. On another machine with no such
+/// reason, why an account can't be added from here; nothing when Core
+/// gives neither. `name` is the machine as the person knows it.
+pub(super) fn pool_reason(pool: &Pool, name: &str, local: bool) -> Option<String> {
+    let caps = &pool.capabilities;
+    let code = caps.reason.as_deref().or_else(|| {
+        caps.remote_sign_in_reason
+            .as_deref()
+            .filter(|_| !local && !pool.can_sign_in(false))
+    })?;
+    Some(reason_words(code, pool, &on_machine(name, local)))
 }
 
-/// Why a CLI's accounts can't be used on the snapshot's machine, from
-/// Core's reason code and what it read of the CLI there; nothing when Core
-/// gives no reason.
-pub(super) fn pool_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
-    let code = pool.capabilities.reason.as_deref()?;
-    Some(reason_words(code, pool, snapshot, local))
-}
-
-/// Why an account of a CLI can't be added from the app on the snapshot's
-/// machine: on another machine, Core's reason for that alone.
-pub(super) fn sign_in_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
+/// Why an account of a CLI can't be added from the app on a machine: on
+/// another machine, Core's reason for that alone.
+pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<String> {
     let caps = &pool.capabilities;
     let code = if local {
         caps.reason.as_deref()
     } else {
         caps.remote_sign_in_reason.as_deref()
     }?;
-    Some(reason_words(code, pool, snapshot, local))
+    Some(reason_words(code, pool, &on_machine(name, local)))
 }
 
-fn reason_words(code: &str, pool: &Pool, snapshot: &Snapshot, local: bool) -> String {
-    let (cli, on) = (runtime_label(&pool.runtime), machine_words(snapshot, local));
+/// What the Add dialog says of a CLI it can't sign in to on a machine:
+/// Core's reason, or the CLI and the machine alone when a Core too old to
+/// give one is asked.
+pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
+    sign_in_reason(pool, name, local)
+        .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
+}
+
+/// An account of `runtime`, or of any CLI, can't be added on a machine,
+/// and Core gives no reason.
+pub(super) fn no_sign_in(runtime: Option<&str>, name: &str, local: bool) -> String {
+    let what = runtime.map_or_else(
+        || "Accounts".to_owned(),
+        |runtime| format!("{} accounts", runtime_label(runtime)),
+    );
+    if local {
+        format!("{what} can’t be added from the app yet.")
+    } else {
+        format!("{what} can’t be added on {name} from another machine.")
+    }
+}
+
+fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
+    let cli = runtime_label(&pool.runtime);
     let caps = &pool.capabilities;
     match code {
         "not_installed" => format!("{cli} isn’t installed on {on}."),
@@ -839,10 +891,12 @@ fn reason_words(code: &str, pool: &Pool, snapshot: &Snapshot, local: bool) -> St
                 "{cli} accounts can’t be added from another machine yet. Sign in on {on} itself."
             )
         }
-        "runtime_unsupported" => "This CLI can’t launch with a managed account here.".into(),
-        "file_store_required" => "This CLI needs file storage for managed accounts.".into(),
-        "account_switch_unavailable" => "This CLI keeps using the account it started with.".into(),
-        _ => "Some account features are unavailable for this CLI.".into(),
+        "runtime_unsupported" => format!("{cli} can’t launch with a managed account on {on}."),
+        "file_store_required" => {
+            format!("{cli} needs file storage for managed accounts on {on}.")
+        }
+        "account_switch_unavailable" => format!("{cli} keeps using the account it started with."),
+        _ => format!("Some account features are unavailable for {cli} on {on}."),
     }
 }
 
@@ -1097,11 +1151,6 @@ pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     format!(
         "{name} is the {runtime} default on {on}. Agents following the default use it at their next start."
     )
-}
-
-/// The selected machine or CLI does not offer remote sign-in.
-pub(super) fn elsewhere(name: &str) -> String {
-    format!("Remote sign-in isn't available for this selection on {name}.")
 }
 
 /// The question over a login made in an agent's terminal.

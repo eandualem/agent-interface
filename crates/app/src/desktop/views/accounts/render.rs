@@ -1362,39 +1362,7 @@ impl Pane {
         } else {
             tiles
         };
-        let checked = quota
-            .observed_at
-            .as_deref()
-            .filter(|_| !quota.fresh && !signed_out)
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map(|at| {
-                format!(
-                    "Last checked {}.",
-                    at.with_timezone(&chrono::Utc)
-                        .format("%a %-d %b, %H:%M UTC")
-                )
-            });
-        let under = if signed_out {
-            Some("Nothing can be read while it is signed out.".to_owned())
-        } else if quota.checking {
-            // What is drawn meanwhile is the reading before it.
-            Some(match &checked {
-                Some(checked) => format!("Checking what is left… {checked}"),
-                None => "Checking what is left…".to_owned(),
-            })
-        } else if let Some(why) = words::unavailable(account).filter(|_| reported) {
-            // With nothing reported the line above says why.
-            Some(match &checked {
-                Some(checked) => format!("{why} {checked}"),
-                None => why,
-            })
-        } else if quota.groups.is_some() {
-            checked
-        } else if words::week_only_reported(quota) {
-            Some("Only weekly data is reported.".to_owned())
-        } else {
-            checked
-        };
+        let under = words::under(account, reported);
         let under = under.map(|text| note(self, cx, &text));
         let callout = signed_out.then(|| {
             let renewable = snapshot.renewable(&account.runtime, local);
@@ -2341,7 +2309,7 @@ fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
 fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let local = pane.chosen == pane.local();
-    let reason = words::pool_reason(pool, pane.snapshot()?, local)?;
+    let reason = words::pool_reason(pool, &pane.machine_name(&pane.chosen), local)?;
     Some(
         ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(pane, &reason, cx)),
     )

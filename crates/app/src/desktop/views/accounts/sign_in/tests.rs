@@ -1197,6 +1197,31 @@ fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppC
                     .all(|choice| choice.unavailable.is_some())
         );
         assert_eq!(dialog.stage, super::Stage::Choose);
+        // Each CLI's row says so by name; the list isn't replaced by one
+        // line about the selection.
+        let codex = dialog
+            .choices
+            .iter()
+            .find(|choice| choice.runtime == "codex")
+            .unwrap();
+        assert_eq!(
+            codex.unavailable.as_deref(),
+            Some("Codex accounts can’t be added on devbox from another machine.")
+        );
+        assert_eq!(dialog.blocked(), None);
+    });
+    // Opened for one CLI, the dialog says that CLI's reason in the list's place.
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, _| {
+            dialog.scoped = true;
+            dialog.runtime = Some("codex".into());
+            assert_eq!(
+                dialog.blocked().as_deref(),
+                Some("Codex accounts can’t be added on devbox from another machine.")
+            );
+            dialog.scoped = false;
+            dialog.runtime = None;
+        })
     });
     assert!(
         !harness.core.requests()[since..]
@@ -1600,7 +1625,7 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
         dialog.update(cx, |d, cx| {
             assert!(d.held);
             assert!(!d.can_continue(cx));
-            assert!(d.remote_unavailable().is_none());
+            assert!(d.blocked().is_none());
             assert_eq!(d.machine(), PEER);
             assert_eq!(d.runtime.as_deref(), Some("claude"));
             assert_eq!(d.label.read(cx).value(), "My Linux Claude");

@@ -305,8 +305,7 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
 #[test]
 fn a_missing_or_old_cli_is_said_by_name_and_machine() {
     let mut snapshot = snapshot();
-    snapshot.machine_name = Some("srv1".into());
-    let said = |snapshot: &Snapshot| words::pool_reason(&snapshot.runtimes[0], snapshot, false);
+    let said = |snapshot: &Snapshot| words::pool_reason(&snapshot.runtimes[0], "srv1", false);
     snapshot.runtimes[0].capabilities.reason = Some("not_installed".into());
     assert_eq!(said(&snapshot).unwrap(), "Codex isn’t installed on srv1.");
     let caps = &mut snapshot.runtimes[0].capabilities;
@@ -323,21 +322,73 @@ fn a_missing_or_old_cli_is_said_by_name_and_machine() {
         "Codex 0.176.0 is installed on srv1. Managed accounts need 0.177.4 or later."
     );
     // From another machine only Core's reason for that counts; an older
-    // Core gives none.
+    // Core gives none, and the CLI and the machine are still named.
     let pool = &snapshot.runtimes[0];
-    assert_eq!(words::sign_in_reason(pool, &snapshot, false), None);
+    assert_eq!(words::sign_in_reason(pool, "srv1", false), None);
+    assert_eq!(
+        words::sign_in_blocked(pool, "srv1", false),
+        "Codex accounts can’t be added on srv1 from another machine."
+    );
     assert!(
-        words::sign_in_reason(pool, &snapshot, true)
+        words::sign_in_reason(pool, "srv1", true)
             .unwrap()
             .starts_with("Codex 0.176.0 is installed on this ")
     );
+    let too_old =
+        "Agent Interface Core on srv1 is too old to add Codex accounts from another machine.";
     snapshot.runtimes[0].capabilities.remote_sign_in_reason = Some("peer_too_old".into());
     assert_eq!(
-        words::sign_in_reason(&snapshot.runtimes[0], &snapshot, false).unwrap(),
-        "Agent Interface Core on srv1 is too old to add Codex accounts from another machine."
+        words::sign_in_blocked(&snapshot.runtimes[0], "srv1", false),
+        too_old
     );
-    snapshot.runtimes[0].capabilities.reason = None;
+    // With nothing else wrong there, the CLI's accounts say it too, though
+    // not on the machine itself, nor once Core can add from here.
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.reason = None;
+    caps.sign_in = true;
+    caps.remote_sign_in = Some(false);
+    assert_eq!(said(&snapshot).unwrap(), too_old);
+    assert_eq!(
+        words::pool_reason(&snapshot.runtimes[0], "srv1", true),
+        None
+    );
+    snapshot.runtimes[0].capabilities.remote_sign_in = Some(true);
     assert_eq!(said(&snapshot), None);
+}
+
+/// A read under way or failed is said under the windows still drawn, with
+/// when they were read once they are no longer fresh.
+#[test]
+fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are() {
+    let mut snapshot = snapshot();
+    let account = &mut snapshot.runtimes[0].items[0];
+    account.quota.fresh = false;
+    account.quota.checking = true;
+    account.quota.observed_at = None;
+    assert_eq!(
+        words::under(account, true).unwrap(),
+        "Checking what is left…"
+    );
+    account.quota.observed_at = Some("2026-12-14T09:59:00Z".into());
+    assert_eq!(
+        words::under(account, true).unwrap(),
+        "Checking what is left… Last checked Mon 14 Dec, 09:59 UTC."
+    );
+    account.quota.checking = false;
+    account.quota.unavailable_reason = Some("provider_error".into());
+    assert_eq!(
+        words::under(account, true).unwrap(),
+        "Codex didn’t answer when asked what is left. Last checked Mon 14 Dec, 09:59 UTC."
+    );
+    // With no window drawn the line in their place says why.
+    assert_eq!(
+        words::under(account, false).unwrap(),
+        "Last checked Mon 14 Dec, 09:59 UTC."
+    );
+    account.quota.unavailable_reason = None;
+    account.quota.fresh = true;
+    account.quota.groups = Some(Vec::new());
+    assert_eq!(words::under(account, true), None);
 }
 
 #[test]
@@ -345,15 +396,15 @@ fn core_reason_codes_read_as_words() {
     let mut coded = snapshot();
     let mut reason = |code: &str, local: bool| {
         coded.runtimes[0].capabilities.reason = Some(code.into());
-        words::pool_reason(&coded.runtimes[0], &coded, local).unwrap()
+        words::pool_reason(&coded.runtimes[0], "srv1", local).unwrap()
     };
     assert_eq!(
-        reason("runtime_unsupported", true),
-        "This CLI can’t launch with a managed account here."
+        reason("runtime_unsupported", false),
+        "Codex can’t launch with a managed account on srv1."
     );
     assert_eq!(
-        reason("a_code_from_a_newer_core", true),
-        "Some account features are unavailable for this CLI."
+        reason("a_code_from_a_newer_core", false),
+        "Some account features are unavailable for Codex on srv1."
     );
     let mut snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();

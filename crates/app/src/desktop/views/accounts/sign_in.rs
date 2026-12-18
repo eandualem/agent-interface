@@ -475,7 +475,7 @@ impl Dialog {
             self.note = None;
         }
         self.users(snapshot);
-        self.choices = choices(snapshot, self.here());
+        self.choices = choices(snapshot, &self.place.name, self.here());
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {
             self.runtime = self
@@ -597,21 +597,32 @@ impl Dialog {
         self.runtime_supported() && !self.held
     }
 
-    fn remote_unavailable(&self) -> Option<String> {
-        if self.here() {
-            return None;
-        }
+    /// Why nothing can be added as the dialog stands: the machine can't be
+    /// asked, or the CLI it was opened for can't be signed in to there.
+    /// With every CLI listed, each row says its own reason.
+    fn blocked(&self) -> Option<String> {
         if !self.target_available() {
             return Some(format!(
                 "Can't confirm sign-in support on {}. Check the machine and try again.",
                 self.place.name
             ));
         }
-        let offered = self.choices.iter().any(|choice| {
-            (!self.scoped || self.runtime.as_ref() == Some(&choice.runtime))
-                && choice.unavailable.is_none()
-        });
-        (self.read && !offered).then(|| words::elsewhere(&self.place.name))
+        if !self.read {
+            return None;
+        }
+        let none = |runtime| words::no_sign_in(runtime, &self.place.name, self.here());
+        if !self.scoped {
+            return self.choices.is_empty().then(|| none(None));
+        }
+        let runtime = self.runtime.as_deref();
+        match self
+            .choices
+            .iter()
+            .find(|choice| Some(choice.runtime.as_str()) == runtime)
+        {
+            Some(choice) => choice.unavailable.clone(),
+            None => Some(none(runtime)),
+        }
     }
 
     fn can_continue(&self, cx: &Context<Self>) -> bool {
@@ -1357,22 +1368,15 @@ fn missing(failure: &Failure) -> bool {
     }
 }
 
-/// The CLIs a dialog offers, as `snapshot` shows them.
-fn choices(snapshot: &Snapshot, local: bool) -> Vec<Choice> {
+/// The CLIs a dialog offers, as `snapshot` shows them on the machine the
+/// person knows as `name`.
+fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
     words::ordered(snapshot)
         .map(|pool| Choice {
             runtime: pool.runtime.clone(),
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
-            unavailable: (!pool.can_sign_in(local)).then(|| {
-                words::sign_in_reason(pool, snapshot, local).unwrap_or_else(|| {
-                    if local {
-                        "Signing in from the app isn't available for it yet."
-                    } else {
-                        "Remote sign-in isn't available for this CLI on this machine."
-                    }
-                    .into()
-                })
-            }),
+            unavailable: (!pool.can_sign_in(local))
+                .then(|| words::sign_in_blocked(pool, name, local)),
         })
         .collect()
 }
@@ -1524,7 +1528,7 @@ impl Dialog {
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));
         }
-        if let Some(why) = self.remote_unavailable() {
+        if let Some(why) = self.blocked() {
             let card = card.children(self.note.clone().map(|text| warning(self, cx, text)));
             return card.child(warning(self, cx, why)).child(
                 buttons()
