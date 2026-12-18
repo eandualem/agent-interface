@@ -3093,6 +3093,38 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
 }
 
 #[test]
+fn a_list_row_says_the_mode_that_runs_apart_from_the_one_set() {
+    use agent_interface_roster::profiles::access::{Confinement, Mode};
+    let of = |next, live, pending| {
+        agents::row_mode(Confinement {
+            next: Some(next),
+            live,
+            pending,
+        })
+    };
+    let (sandboxed, unsandboxed) = (Mode::Sandboxed, Mode::Unsandboxed);
+    assert_eq!(of(sandboxed, Some(sandboxed), false), None);
+    assert_eq!(of(unsandboxed, None, false), Some("unsandboxed"));
+    // A switch that waits: the session that runs is not the mode set.
+    assert_eq!(
+        of(unsandboxed, Some(sandboxed), true),
+        Some("unsandboxed from next start")
+    );
+    assert_eq!(
+        of(sandboxed, Some(unsandboxed), true),
+        Some("unsandboxed, sandboxed from next start")
+    );
+    // What runs is not named, or not known.
+    for live in [None, Some(Mode::Unknown)] {
+        assert_eq!(
+            of(unsandboxed, live, true),
+            Some("unsandboxed from next start")
+        );
+        assert_eq!(of(sandboxed, live, true), Some("sandboxed from next start"));
+    }
+}
+
+#[test]
 fn a_refusal_without_words_says_what_its_reason_and_field_tell() {
     use agent_interface_roster::profiles::github_setup::Refusal;
     let words = |detail: Value| {

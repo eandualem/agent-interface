@@ -69,11 +69,20 @@ pub enum Mode {
     Unknown,
 }
 
-/// A running session's mode as Core gave it: none for `null`, and a mode not
-/// known for anything else this version can't read as one, so a value it
-/// can't read is never taken for a session that does not run.
+/// A running session's mode as Core gave it: none for `null`, the mode a
+/// string names, and a mode not known for anything else, so a value this
+/// version can't read is never taken for a session that does not run, nor
+/// an object that happens to name a mode for that mode.
 pub(crate) fn live_mode(raw: &str) -> Option<Mode> {
-    serde_json::from_str::<Option<Mode>>(raw).unwrap_or(Some(Mode::Unknown))
+    use serde::de::{IntoDeserializer, value};
+    match serde_json::from_str::<Option<String>>(raw) {
+        Ok(None) => None,
+        Ok(Some(named)) => {
+            let named: value::StrDeserializer<value::Error> = named.as_str().into_deserializer();
+            Some(Mode::deserialize(named).unwrap_or(Mode::Unknown))
+        }
+        Err(_) => Some(Mode::Unknown),
+    }
 }
 
 pub(crate) fn lenient_live_mode<'de, D>(deserializer: D) -> Result<Option<Mode>, D::Error>

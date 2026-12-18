@@ -898,11 +898,16 @@ pub(super) fn unmanaged_start(pool: Option<&Pool>) -> Option<&'static str> {
 }
 
 /// An agent's mode, for its row: the one it starts in, after the one its
-/// running session keeps while a change waits for its restart.
+/// running session keeps while a change waits for its restart. A change
+/// that waits with no running mode named is said as that, not as the mode
+/// set being the one that runs.
 pub(super) fn agent_mode(binding: &Binding) -> String {
     match binding.live_mode.as_deref() {
         Some(live) if binding.mode_pending_until_restart && live != binding.mode => {
             format!("{live} now, {} from next start", binding.mode)
+        }
+        None if binding.mode_pending_until_restart => {
+            format!("running mode not known, {} from next start", binding.mode)
         }
         _ => binding.mode.clone(),
     }

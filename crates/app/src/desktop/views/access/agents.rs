@@ -354,11 +354,8 @@ impl Pane {
             .text_color(if selected { c.text } else { c.text_2 })
             .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
         )
-        .when(agent.access.mode == Mode::Unsandboxed, |row| {
-            row.child(
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                    .child("unsandboxed"),
-            )
+        .when_some(row_mode(agent.access.confinement()), |row, mode| {
+            row.child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(mode))
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
@@ -2601,6 +2598,26 @@ pub(super) enum Summary {
     Plain,
     Quiet,
     Warm,
+}
+
+/// The words an agent's row in the list gives its mode; none for one that is
+/// sandboxed now and from its next start. A session that runs unsandboxed
+/// says so whatever is set, and a mode set that waits for a restart is said
+/// as that, not as the one that runs.
+pub(super) fn row_mode(
+    confinement: agent_interface_roster::profiles::access::Confinement,
+) -> Option<&'static str> {
+    match (
+        confinement.waiting(),
+        confinement.waiting_unseen(),
+        confinement.next,
+    ) {
+        (Some((Mode::Unsandboxed, _)), _, _) => Some("unsandboxed, sandboxed from next start"),
+        (Some(_), _, _) | (None, Some(Mode::Unsandboxed), _) => Some("unsandboxed from next start"),
+        (None, Some(_), _) => Some("sandboxed from next start"),
+        (None, None, Some(Mode::Unsandboxed)) => Some("unsandboxed"),
+        _ => None,
+    }
 }
 
 /// What a closed row says the agent holds, in one line; none for a row

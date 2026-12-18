@@ -850,6 +850,8 @@ mod tests {
              "mode_pending_until_restart":true},
             {"name":"garbled","mode":"unsandboxed","live_mode":[],
              "mode_pending_until_restart":false},
+            {"name":"tagged","mode":"unsandboxed","live_mode":{"unsandboxed":null},
+             "mode_pending_until_restart":false},
             {"name":"older","mode":"sandboxed"}
         ]}"#,
         )
@@ -891,8 +893,11 @@ mod tests {
         assert_eq!(of("stopped").for_files(), Some(Mode::Unsandboxed));
         // A running mode that can't be read is one not known, not a session
         // that does not run.
-        assert_eq!(details["garbled"].live_mode, Some(Mode::Unknown));
-        assert_eq!(of("garbled").for_files(), Some(Mode::Sandboxed));
+        // Nor is an object that names a mode read as that mode.
+        for name in ["garbled", "tagged"] {
+            assert_eq!(details[name].live_mode, Some(Mode::Unknown), "{name}");
+            assert_eq!(of(name).for_files(), Some(Mode::Sandboxed), "{name}");
+        }
         // A change that waits is said even when what runs is not known.
         assert_eq!(of("newer").waiting_unseen(), Some(Mode::Sandboxed));
         assert_eq!(unnamed.waiting_unseen(), Some(Mode::Unsandboxed));

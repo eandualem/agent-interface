@@ -204,6 +204,12 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         words::agent_mode(&switched),
         "unsandboxed now, sandboxed from next start"
     );
+    // A change that waits with no running mode named is not the mode set.
+    switched.live_mode = None;
+    assert_eq!(
+        words::agent_mode(&switched),
+        "running mode not known, sandboxed from next start"
+    );
     // What it starts with next only as Core reports it for unsandboxed
     // agents; unreported is unknown.
     let mut guest = guest.clone();
