@@ -718,7 +718,7 @@ impl GitHub {
         // other reads were missed, it may name what changed.
         self.replacing = None;
         self.replacing_token = None;
-        self.removing_token = false;
+        self.removing_token = None;
         self.author_form = None;
         self.token_form = None;
         self.visit += 1;
