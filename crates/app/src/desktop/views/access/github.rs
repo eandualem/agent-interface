@@ -652,7 +652,7 @@ impl GitHub {
     /// remove confirm ends unless the token it was asked of is still the
     /// one stored and can still be removed from here, and a connected
     /// sign-in ends once the token stored is not the one it was first read
-    /// with.
+    /// with, or when no token could be read with it.
     fn settle(&mut self) {
         let identity = self.read.as_ref().and_then(|read| read.identity.as_ref());
         let editable = self.editable();
@@ -687,8 +687,11 @@ impl GitHub {
             return;
         }
         match (token, self.connected_token.clone()) {
-            // Unread: what is stored now is not known, and nothing is shown.
-            (None, _) => {}
+            // Unread before its token was: one stored by the next read may
+            // be another, which its account and scopes are not told of.
+            (None, None) => self.sign_in = None,
+            // Unread since: nothing is shown, and the next read tells.
+            (None, Some(_)) => {}
             (Some(Some(now)), None) => self.connected_token = Some(now),
             (Some(Some(now)), Some(first)) if now == first => {}
             // Removed, or another token since.

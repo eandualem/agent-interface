@@ -947,7 +947,7 @@ impl Pane {
         // The setting is the mode of its next start: while a session started
         // in the other mode still runs, the row says so rather than describe
         // the setting as what runs now.
-        let waiting = access.confinement().waiting().is_some();
+        let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
         let reaches = match (mode, waiting) {
             (Mode::Sandboxed, false) => {
                 "OS-confined to its workspace and the grants below.".to_owned()

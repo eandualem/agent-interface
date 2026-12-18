@@ -959,7 +959,7 @@ pub struct Agent {
     #[serde(deserialize_with = "crate::lenient")]
     pub mode: Option<crate::profiles::access::Mode>,
     /// How its running session is confined; none while it does not run.
-    #[serde(deserialize_with = "crate::lenient")]
+    #[serde(deserialize_with = "crate::profiles::access::lenient_live_mode")]
     pub live_mode: Option<crate::profiles::access::Mode>,
     /// Whether `mode` applies only once it restarts.
     #[serde(deserialize_with = "crate::profiles::access::or_default")]

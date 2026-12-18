@@ -3130,8 +3130,11 @@ evidence: every listed machine has a snapshot, and on each every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next; `live_mode` is its running
-session's (null while it does not run), and `mode_pending_until_restart` says
-the two differ. Core carries the same three on each `GET /api/agents` item,
+session's (null while it does not run; any other value this version can't
+read is a mode not known, never a session that does not run), and
+`mode_pending_until_restart` says the two differ. A pending change whose
+running mode is not known is shown as that, with a plain shield, rather than
+as the mode set. Core carries the same three on each `GET /api/agents` item,
 the agent's card and its access record, and `profiles::access::Confinement`
 reads them one way for the pane header's shield, the card's Mode fact, the
 Runs row and the Agents tab's MODE column. What an agent's running session

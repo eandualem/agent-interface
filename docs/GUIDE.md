@@ -280,7 +280,9 @@ cross when it is not; for an agent that is not running, it shows how it is set
 to start. A change to that setting applies from the agent's next start, and so
 does a change of account. Until then the shield stays with the running
 session and its hover says both, such as **Running sandboxed, unsandboxed from
-next start**. The agent's card says the same under **Mode**, as do its
+next start**. Where Agent Interface Core doesn't say which mode the session
+runs in, the shield is plain and says **Running mode not known** with the mode
+of the next start. The agent's card says the same under **Mode**, as do its
 **Runs** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
@@ -1106,7 +1108,8 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
   A switch takes effect when the agent next starts: while a session started
   in the other mode still runs, the setting is labelled **Next start** and the
-  row says which mode it runs in and which it starts in next.
+  row says which mode it runs in and which it starts in next, or that the
+  running mode is not known.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
   Agent Interface Core), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,

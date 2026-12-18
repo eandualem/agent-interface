@@ -380,17 +380,23 @@ pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
 }
 
 /// What a pane header, an agent's card and its access say while its mode
-/// waits for a restart; nothing while it runs as it will start.
+/// waits for a restart; nothing while it runs as it will start. Where the
+/// mode that runs is not known, that is said rather than the mode
+/// configured being shown as the one that runs.
 pub(super) fn waiting_mode(
     confinement: agent_interface_roster::profiles::access::Confinement,
 ) -> Option<&'static str> {
     use agent_interface_roster::profiles::access::Mode;
-    match confinement.waiting()? {
-        (Mode::Sandboxed, Mode::Unsandboxed) => {
+    match (confinement.waiting(), confinement.waiting_unseen()) {
+        (Some((Mode::Sandboxed, Mode::Unsandboxed)), _) => {
             Some("Running sandboxed, unsandboxed from next start")
         }
-        (Mode::Unsandboxed, Mode::Sandboxed) => {
+        (Some((Mode::Unsandboxed, Mode::Sandboxed)), _) => {
             Some("Running unsandboxed, sandboxed from next start")
+        }
+        (None, Some(Mode::Sandboxed)) => Some("Running mode not known, sandboxed from next start"),
+        (None, Some(Mode::Unsandboxed)) => {
+            Some("Running mode not known, unsandboxed from next start")
         }
         _ => None,
     }

@@ -2978,6 +2978,15 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
     h.github(|github, cx| github.send_token("another-token".into(), cx));
     h.wait_github(|github| !github.reading() && github.removing_token.is_none());
     h.github(|github, _| assert!(github.sign_in.is_none()));
+    // One whose token couldn't be read with it is dropped: a token stored
+    // before the next read would be shown with its account and scopes.
+    h.core.route("GET", identity, FakeReply::raw(500, ""));
+    h.github(|github, cx| {
+        github.sign_in = Some(connected());
+        github.read(cx);
+    });
+    h.wait_github(|github| !github.reading());
+    h.github(|github, _| assert!(github.sign_in.is_none()));
     h.finish();
 }
 

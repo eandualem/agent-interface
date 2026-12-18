@@ -69,6 +69,21 @@ pub enum Mode {
     Unknown,
 }
 
+/// A running session's mode as Core gave it: none for `null`, and a mode not
+/// known for anything else this version can't read as one, so a value it
+/// can't read is never taken for a session that does not run.
+pub(crate) fn live_mode(raw: &str) -> Option<Mode> {
+    serde_json::from_str::<Option<Mode>>(raw).unwrap_or(Some(Mode::Unknown))
+}
+
+pub(crate) fn lenient_live_mode<'de, D>(deserializer: D) -> Result<Option<Mode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = <Box<serde_json::value::RawValue> as Deserialize>::deserialize(deserializer)?;
+    Ok(live_mode(raw.get()))
+}
+
 /// How an agent is confined while it runs and from its next start: the two
 /// differ after a change that waits for its restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,6 +127,14 @@ impl Confinement {
     pub fn waiting(self) -> Option<(Mode, Mode)> {
         let (live, next) = (self.running()?, self.next?);
         (self.pending && next != Mode::Unknown && live != next).then_some((live, next))
+    }
+
+    /// The mode it starts in next, while Core says a change waits for its
+    /// restart without naming a running mode this version knows: what runs
+    /// now is then not known, and is not the mode configured.
+    pub fn waiting_unseen(self) -> Option<Mode> {
+        let next = self.next.filter(|next| *next != Mode::Unknown)?;
+        (self.pending && self.running().is_none()).then_some(next)
     }
 }
 
@@ -478,7 +501,7 @@ pub struct AgentAccess {
     #[serde(deserialize_with = "or_default")]
     pub mode: Mode,
     /// How its running session is confined; none while it does not run.
-    #[serde(deserialize_with = "crate::lenient")]
+    #[serde(deserialize_with = "lenient_live_mode")]
     pub live_mode: Option<Mode>,
     /// Whether `mode` applies only once it restarts.
     #[serde(deserialize_with = "or_default")]

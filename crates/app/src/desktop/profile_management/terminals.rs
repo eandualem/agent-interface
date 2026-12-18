@@ -226,7 +226,7 @@ impl Section {
             let result = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                if let Some(why) = section.checked(root, result, cx) {
+                if let Err(why) = section.checked(root, result, cx) {
                     section.note = Some(why);
                 }
                 cx.notify();
@@ -236,25 +236,29 @@ impl Section {
     }
 
     /// Take what Core said of `root`, unless the field has since moved on
-    /// from it. Gives why the folder couldn't be checked, when it couldn't.
+    /// from it. Gives whether its answers are now shown, which they are not
+    /// for a folder the field has left, or why it couldn't be checked.
     fn checked(
         &mut self,
         root: String,
         result: Result<Preflight, Failure>,
         cx: &Context<Self>,
-    ) -> Option<String> {
-        let rooting = self
+    ) -> Result<bool, String> {
+        let Some(rooting) = self
             .rooting
             .as_mut()
-            .filter(|rooting| rooting.field.read(cx).value().trim() == root)?;
+            .filter(|rooting| rooting.field.read(cx).value().trim() == root)
+        else {
+            return Ok(false);
+        };
         match result {
             Ok(preflight) => {
                 rooting.checked = Some(Checked::new(root, preflight, rooting.checked.take()));
-                None
+                Ok(true)
             }
             Err(failure) => {
                 rooting.checked = None;
-                Some(unsaved(failure))
+                Err(unsaved(failure))
             }
         }
     }
@@ -330,14 +334,14 @@ impl Section {
                         }
                     }
                     Err(failure) => {
-                        let mut unchecked = None;
+                        let mut shown = Ok(false);
                         if let Some((again, now)) = after {
                             if let (Some(now), Read::Shown(held, _)) = (now, &mut section.read) {
                                 *held = now;
                             }
-                            unchecked = section.checked(root, again, cx);
+                            shown = section.checked(root, again, cx);
                         }
-                        section.note = Some(unset(failure, unchecked));
+                        section.note = Some(unset(failure, shown));
                     }
                 }
                 cx.notify();
@@ -510,21 +514,23 @@ fn unsaved(failure: Failure) -> String {
 }
 
 /// Why the root may not have been set. The folder is checked again after,
-/// so the person looks its answers over before setting it; `unchecked` is
-/// why that check failed too, which leaves only checking it again.
-fn unset(failure: Failure, unchecked: Option<String>) -> String {
+/// so the person looks its answers over before setting it. `shown` is
+/// whether those answers are shown: not for a folder the field has since
+/// left, which there is nothing to set again of, and its error is why that
+/// check failed too, which leaves only checking it again.
+fn unset(failure: Failure, shown: Result<bool, String>) -> String {
     let stale = matches!(&failure, Failure::Refused(refused) if refused.code == PREFLIGHT_STALE);
     let why = if stale {
         "The profile changed after this folder was checked.".to_owned()
     } else {
         unsaved(failure)
     };
-    match unchecked {
-        Some(unchecked) => {
+    match shown {
+        Err(unchecked) => {
             format!("{why} Checking the folder again failed too: {unchecked} Check it again.")
         }
-        None if stale => format!("{why} Look over what it leaves outside, then set it again."),
-        None => why,
+        Ok(true) if stale => format!("{why} Look over what it leaves outside, then set it again."),
+        Ok(_) => why,
     }
 }
 
@@ -1002,11 +1008,13 @@ mod tests {
         );
         let both = unset(
             stale.clone(),
-            Some("Couldn't reach the profile's service.".into()),
+            Err("Couldn't reach the profile's service.".into()),
         );
         assert!(both.contains("changed after") && both.contains("Couldn't reach"));
         assert!(!both.contains("set it again") && both.ends_with("Check it again."));
-        assert!(unset(stale, None).ends_with("then set it again."));
+        assert!(unset(stale.clone(), Ok(true)).ends_with("then set it again."));
+        // A folder the field has left is not said to be set again.
+        assert!(unset(stale, Ok(false)).ends_with("after this folder was checked."));
 
         // Another profile's root in the way has no answer but another folder.
         let overlapping = checked(

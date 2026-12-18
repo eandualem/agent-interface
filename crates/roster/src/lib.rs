@@ -550,7 +550,7 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                 online: field("online").and_then(|value| serde_json::from_str(value).ok()),
                 runtime: field("runtime").and_then(|value| serde_json::from_str(value).ok()),
                 mode: field("mode").and_then(|value| serde_json::from_str(value).ok()),
-                live_mode: field("live_mode").and_then(|value| serde_json::from_str(value).ok()),
+                live_mode: field("live_mode").and_then(profiles::access::live_mode),
                 mode_pending_until_restart: field("mode_pending_until_restart")
                     .and_then(|value| serde_json::from_str(value).ok())
                     .unwrap_or(false),
@@ -848,6 +848,8 @@ mod tests {
              "mode_pending_until_restart":false},
             {"name":"newer","mode":"sandboxed","live_mode":"jailed",
              "mode_pending_until_restart":true},
+            {"name":"garbled","mode":"unsandboxed","live_mode":[],
+             "mode_pending_until_restart":false},
             {"name":"older","mode":"sandboxed"}
         ]}"#,
         )
@@ -887,6 +889,15 @@ mod tests {
         assert_eq!(unnamed.for_files(), Some(Mode::Sandboxed));
         assert_eq!(of("switched").for_files(), Some(Mode::Sandboxed));
         assert_eq!(of("stopped").for_files(), Some(Mode::Unsandboxed));
+        // A running mode that can't be read is one not known, not a session
+        // that does not run.
+        assert_eq!(details["garbled"].live_mode, Some(Mode::Unknown));
+        assert_eq!(of("garbled").for_files(), Some(Mode::Sandboxed));
+        // A change that waits is said even when what runs is not known.
+        assert_eq!(of("newer").waiting_unseen(), Some(Mode::Sandboxed));
+        assert_eq!(unnamed.waiting_unseen(), Some(Mode::Unsandboxed));
+        assert_eq!(of("switched").waiting_unseen(), None);
+        assert_eq!(of("stopped").waiting_unseen(), None);
 
         // An access record carries the same three, read as leniently.
         let record: AgentAccess = serde_json::from_str(
@@ -901,6 +912,7 @@ mod tests {
             r#"{"mode":"sandboxed","live_mode":7,"mode_pending_until_restart":"yes"}"#,
         )
         .unwrap();
+        assert_eq!(record.live_mode, Some(Mode::Unknown));
         assert_eq!(record.confinement().now(), Some(Mode::Sandboxed));
         assert_eq!(record.confinement().waiting(), None);
     }

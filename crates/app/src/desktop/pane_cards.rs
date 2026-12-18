@@ -895,10 +895,12 @@ const ACCOUNT_SHRINK: f32 = 1000.0;
 /// applies from the agent's next start, and a session already running keeps
 /// how it started. An agent that is not running shows how it starts.
 fn mode_shield(confinement: Confinement) -> Option<(&'static str, &'static str)> {
-    let icon = match confinement.now()? {
-        Mode::Sandboxed => "shield-check",
-        Mode::Unsandboxed => "shield-x",
-        Mode::Unknown => return None,
+    let icon = match (confinement.waiting_unseen(), confinement.now()?) {
+        // A change waits and what runs is not known: neither is claimed.
+        (Some(_), _) => "shield",
+        (None, Mode::Sandboxed) => "shield-check",
+        (None, Mode::Unsandboxed) => "shield-x",
+        (None, Mode::Unknown) => return None,
     };
     let says = match (
         super::agent_status::waiting_mode(confinement),
@@ -956,15 +958,22 @@ mod tests {
             of(sandboxed, sandboxed, false),
             Some(("shield-check", "Running sandboxed"))
         );
-        // Not running, or Core does not say how it runs: how it starts.
+        // Not running: how it starts.
         assert_eq!(
             of(unsandboxed, None, false),
             Some(("shield-x", "Starts unsandboxed"))
         );
-        assert_eq!(
-            of(sandboxed, Some(Mode::Unknown), true),
-            Some(("shield-check", "Starts sandboxed"))
-        );
+        // A change waits and Core does not say how it runs: the mode set is
+        // not shown as the one that runs.
+        for live in [Some(Mode::Unknown), None] {
+            assert_eq!(
+                of(sandboxed, live, true),
+                Some((
+                    "shield",
+                    "Running mode not known, sandboxed from next start"
+                ))
+            );
+        }
         assert_eq!(of(None, None, false), None);
     }
 }
