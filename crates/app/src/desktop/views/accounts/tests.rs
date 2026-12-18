@@ -74,6 +74,34 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
         account(&snapshot, "r2").unwrap().tip,
         "Runs on Work Max · 5% left this session"
     );
+    // Its row reads the same window beside the warning, the week after it.
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let work = snapshot.account("b").unwrap();
+    let caption = words::caption(work, &snapshot, now);
+    assert_eq!(
+        (
+            words::state_tag(&work.quota),
+            words::row_figure(&work.quota).as_str(),
+            caption.session.as_deref(),
+        ),
+        (Some("Low"), "5% left", Some("week 78% left"))
+    );
+    assert!(caption.text.starts_with("session resets "), "{caption:?}");
+    // A session alone is still a reading.
+    let mut alone = work.quota.clone();
+    (alone.week_used_pct, alone.week_resets_at) = (None, None);
+    assert_eq!(words::row_figure(&alone), "5% left");
+    // Nothing low: the pane reads the week as the row does, not whichever
+    // window has less left.
+    snapshot.runtimes[0].items[1].quota.session_used_pct = Some(40.0);
+    assert_eq!(
+        account(&snapshot, "r2").unwrap().tip,
+        "Runs on Work Max · 78% left this week"
+    );
+    assert_eq!(
+        words::row_figure(&snapshot.account("b").unwrap().quota),
+        "78% left"
+    );
     // Limited marks both windows low: the one used up is named.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (quota.state, quota.session_used_pct) = (QuotaState::Limited, Some(100.0));
@@ -365,8 +393,16 @@ fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are
     account.quota.fresh = false;
     account.quota.checking = true;
     account.quota.observed_at = None;
+    // Without a usable time the figures are still said to be old.
+    for undated in [None, Some("yesterday".to_owned())] {
+        account.quota.observed_at = undated;
+        assert_eq!(
+            words::under(account, true).unwrap(),
+            "Checking what is left… What is shown is the last known."
+        );
+    }
     assert_eq!(
-        words::under(account, true).unwrap(),
+        words::under(account, false).unwrap(),
         "Checking what is left…"
     );
     account.quota.observed_at = Some("2026-12-14T09:59:00Z".into());
@@ -401,6 +437,14 @@ fn core_reason_codes_read_as_words() {
     assert_eq!(
         reason("runtime_unsupported", false),
         "Codex can’t launch with a managed account on srv1."
+    );
+    assert_eq!(
+        reason("confinement_unavailable", false),
+        "Codex accounts can’t be added on srv1 because sandboxing isn’t available there."
+    );
+    assert_eq!(
+        reason("account_switch_unavailable", false),
+        "Codex on srv1 keeps using the account it started with."
     );
     assert_eq!(
         reason("a_code_from_a_newer_core", false),
@@ -2300,8 +2344,12 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     // no warning.
     let off = windows(serde_json::json!([
         {"id": "week", "minutes": 10080, "used_pct": 99.0, "disabled": true}]));
+    assert_eq!(said(&off), "- | Switched off | no limit in force");
+    // Which is not a provider that reports no window at all.
+    let mut none = off.clone();
+    none.groups = Some(Vec::new());
     assert_eq!(
-        said(&off),
+        said(&none),
         "- | Not reported | Codex doesn't say what is left"
     );
     // Low is Core's line: 90 used or more, in a window just read.
@@ -2334,7 +2382,20 @@ fn a_reading_that_could_not_be_had_says_why() {
         words::unavailable(account).unwrap(),
         "Codex didn’t answer when asked what is left."
     );
+    // A wait before Core asks again is said, without promising when.
+    account.quota.next_check_after = Some("2026-12-14T10:12:00.500Z".into());
+    assert_eq!(
+        words::unavailable(account).unwrap(),
+        "Codex didn’t answer when asked what is left. It isn’t asked again before Mon 14 Dec, 10:12 UTC."
+    );
+    // Signed out by the reason alone is said; with the state too, the
+    // tag and the callout say it.
     account.quota.unavailable_reason = Some("signed_out".into());
+    assert_eq!(
+        words::unavailable(account).unwrap(),
+        "This account is signed out of Codex, so what is left can’t be read."
+    );
+    account.quota.state = QuotaState::SignedOut;
     assert_eq!(words::unavailable(account), None);
     // With no window to show, the row and the account say the read failed
     // or is under way, not that the provider reports nothing.
@@ -2473,6 +2534,61 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     });
     settled(&mut harness, local, 105);
     assert_eq!(asked(&harness, local), 2);
+    // An Add dialog open when Core's answer announces a newer revision
+    // starts nothing until a read reaches it, which the pane makes itself.
+    harness.core.route(
+        "POST",
+        &ask(local),
+        FakeReply::json(202, serde_json::json!({"revision": 106, "checking": ["a"]})),
+    );
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.add_account(None, window, cx);
+            pane.refresh(cx);
+        })
+    });
+    let dialog = harness.read(|_, cx| accounts.read(cx).sign_in.as_ref().unwrap().0.clone());
+    harness.wait_until(|_, cx| accounts.read(cx).held_of(local).wanted == 106);
+    harness.wait_until(|_, cx| !accounts.read(cx).held_of(local).reading);
+    harness.read(|_, cx| {
+        assert!(dialog.read(cx).held);
+        assert_eq!(accounts.read(cx).held_of(local).behind, 1);
+    });
+    harness
+        .core
+        .route("GET", &read(local), at(&mut fixture, local, 106));
+    harness
+        .visual
+        .executor()
+        .advance_clock(super::super::BEHIND_EVERY);
+    settled(&mut harness, local, 106);
+    harness.read(|_, cx| assert!(!dialog.read(cx).held));
+    harness.update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.close(cx)));
+    // A machine that left the profile and is listed again is asked again.
+    let machines = |devbox_listed: bool| {
+        let mut list = vec![
+            serde_json::json!({"id": local, "name": "macbook", "home": true, "state": "online"}),
+        ];
+        if devbox_listed {
+            list.push(serde_json::json!(
+                {"id": devbox, "name": "devbox", "home": false, "state": "online"}
+            ));
+        }
+        FakeReply::ok(serde_json::json!({ "machines": list }))
+    };
+    for listed in [false, true] {
+        harness
+            .core
+            .route("GET", "/api/profile/machines", machines(listed));
+        harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+        let accounts = accounts.clone();
+        harness.wait_until(move |_, cx| {
+            let pane = accounts.read(cx);
+            !pane.machines.reading && (pane.machines.list.len() == 2) == listed
+        });
+    }
+    settled(&mut harness, devbox, 105);
+    assert_eq!(asked(&harness, devbox), 2);
     harness.finish();
 }
 
@@ -2520,7 +2636,8 @@ fn cores_readings_on_demand_read_as_they_should() {
     assert_eq!(
         said("claude", failed),
         "- | 29% left | last known just now | \
-         Claude Code didn’t answer when asked what is left."
+         Claude Code didn’t answer when asked what is left. \
+         It isn’t asked again before Fri 18 Dec, 15:12 UTC."
     );
     // Being checked, with a window that has no figure yet.
     assert_eq!(
@@ -2542,7 +2659,7 @@ fn cores_readings_on_demand_read_as_they_should() {
         ),
         "- | 45% left | week resets Thu 24 Dec | "
     );
-    // Never read: no figure is made of nothing.
+    // Signed out, never read: no figure is made of nothing, and why.
     assert_eq!(
         said(
             "codex",
@@ -2552,6 +2669,7 @@ fn cores_readings_on_demand_read_as_they_should() {
             "week_used_pct":null,"week_resets_at":null,
             "session_used_pct":null,"session_resets_at":null})
         ),
-        "- | Not read yet | not read yet | "
+        "- | Not read | signed out | \
+         This account is signed out of Codex, so what is left can’t be read."
     );
 }

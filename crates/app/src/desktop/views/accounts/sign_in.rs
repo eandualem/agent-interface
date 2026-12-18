@@ -208,7 +208,7 @@ pub(super) struct Dialog {
     /// its outcome is read, and closing leaves it.
     finished: bool,
     /// The pane can't send changes now: nothing new starts.
-    held: bool,
+    pub(super) held: bool,
     /// The last read of the sign-in failed.
     unreachable: bool,
     /// What went wrong, in the person's words.

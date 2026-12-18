@@ -3,7 +3,7 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, NextAction, Phase, Pool, Quota,
+        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Phase, Pool, Quota,
         QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger, Window,
     },
 };
@@ -219,10 +219,12 @@ fn period(window: &Window) -> Cow<'_, str> {
 /// The one window an account's row, its tag and a pane's badge all read,
 /// so a warning never stands beside another window's figure.
 pub(super) struct Tight<'a> {
-    /// That window as the week's fields, with its group's session beside
-    /// it when it is not the session itself. Core's own fields when it
-    /// sends no groups.
+    /// That window as the week's fields, with one more of its group as
+    /// the session's: `beside` names it.
     pub quota: Cow<'a, Quota>,
+    /// What the session's fields hold: the group's session, or its week
+    /// when the session itself is the window read.
+    pub beside: &'static str,
     /// The provider's name for the window's group, when it has one.
     pub group: Option<&'a str>,
     /// What the window is called: "week", "session", "14 days".
@@ -241,68 +243,113 @@ impl Tight<'_> {
     }
 }
 
-/// The window an account is read by. With groups, the open window with
-/// the least left once it is low or the provider has stopped work, since
-/// that is what the warning is about; otherwise the account's own week,
-/// or its longest open window without one. A window the provider has
-/// switched off is never read: nothing in it counts.
+/// The window an account is read by: the open window with the least left
+/// once it is low or the provider has stopped work, since that is what
+/// the warning is about; otherwise the account's own week, or its longest
+/// open window without one. A window the provider has switched off is
+/// never read: nothing in it counts. A Core that sends the week and the
+/// session alone is read the same way, as one group of the two.
 pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     fn own(quota: Cow<'_, Quota>) -> Tight<'_> {
         Tight {
             quota,
+            beside: "session",
             group: None,
             period: "week".into(),
             short: false,
         }
     }
-    let Some(groups) = &quota.groups else {
-        return own(Cow::Borrowed(quota));
+    let alone;
+    let groups = match &quota.groups {
+        Some(groups) => groups.as_slice(),
+        None => {
+            alone = [Group {
+                windows: vec![
+                    Window {
+                        id: "session".into(),
+                        used_pct: quota.session_used_pct,
+                        resets_at: quota.session_resets_at.clone(),
+                        ..Window::default()
+                    },
+                    Window {
+                        id: "week".into(),
+                        minutes: Some(10080),
+                        used_pct: quota.week_used_pct,
+                        resets_at: quota.week_resets_at.clone(),
+                        ..Window::default()
+                    },
+                ],
+                ..Group::default()
+            }];
+            alone.as_slice()
+        }
     };
     let open = |window: &&Window| !window.disabled && window.used_pct.is_some();
     let left = |window: &Window| window.left().unwrap_or(100.0);
     let worst = groups
         .iter()
-        .flat_map(|group| group.windows.iter().filter(open).map(move |w| (group, w)))
+        .enumerate()
+        .flat_map(|(at, group)| group.windows.iter().filter(open).map(move |w| (at, w)))
         // The first of equals: the account's own group wins a tie.
         .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
         .filter(|(_, window)| {
             quota.state == QuotaState::Limited || (quota.fresh && left(window) <= LOW_LEFT)
         });
     let usual = || {
-        let group = groups
+        let (at, group) = groups
             .iter()
-            .find(|group| group.windows.iter().any(|window| open(&window)))?;
+            .enumerate()
+            .find(|(_, group)| group.windows.iter().any(|window| open(&window)))?;
         let windows = || group.windows.iter().filter(open);
         let window = windows()
             .find(|window| window.id == "week")
             .or_else(|| windows().max_by_key(|window| window.minutes))?;
-        Some((group, window))
+        Some((at, window))
     };
-    let mut read = quota.clone();
-    read.week_used_pct = None;
-    read.week_resets_at = None;
-    read.session_used_pct = None;
-    read.session_resets_at = None;
-    let Some((group, window)) = worst.or_else(usual) else {
+    let Some((at, window)) = worst.or_else(usual) else {
+        // No window with a figure: a week or a session alone keeps its reset.
+        if quota.groups.is_none() {
+            return own(Cow::Borrowed(quota));
+        }
+        let mut read = quota.clone();
+        (read.week_used_pct, read.week_resets_at) = (None, None);
+        (read.session_used_pct, read.session_resets_at) = (None, None);
         return own(Cow::Owned(read));
     };
+    let mut read = quota.clone();
     read.week_used_pct = window.used_pct;
     read.week_resets_at = window.resets_at.clone();
-    let session = group
+    let beside = if window.id == "session" {
+        "week"
+    } else {
+        "session"
+    };
+    let other = groups[at]
         .windows
         .iter()
         .filter(open)
-        .find(|other| other.id == "session" && window.id != "session");
-    if let Some(session) = session {
-        read.session_used_pct = session.used_pct;
-        read.session_resets_at = session.resets_at.clone();
-    }
+        .find(|other| other.id == beside);
+    read.session_used_pct = other.and_then(|other| other.used_pct);
+    read.session_resets_at = other.and_then(|other| other.resets_at.clone());
     Tight {
         quota: Cow::Owned(read),
-        group: group.label.as_deref(),
-        period: period(window),
+        beside,
+        group: quota
+            .groups
+            .as_ref()
+            .and_then(|groups| groups[at].label.as_deref()),
+        period: period(window).into_owned().into(),
         short: window.minutes.is_some_and(|minutes| minutes < 1440) || window.id == "session",
     }
+}
+
+/// Every window the provider reports is switched off for the account:
+/// there is no figure to read, which is not the provider reporting none.
+fn all_off(quota: &Quota) -> bool {
+    quota.groups.as_ref().is_some_and(|groups| {
+        let mut windows = groups.iter().flat_map(|group| &group.windows).peekable();
+        windows.peek().is_some() && windows.all(|window| window.disabled)
+    })
 }
 
 /// Why the provider gave no reading, from Core's reason code; nothing
@@ -311,7 +358,10 @@ pub(super) fn unavailable(account: &Account) -> Option<String> {
     let cli = runtime_label(&account.runtime);
     Some(match account.quota.unavailable_reason.as_deref()? {
         // The tag and the callout say it.
-        "signed_out" => return None,
+        "signed_out" if account.quota.state == QuotaState::SignedOut => return None,
+        "signed_out" => {
+            format!("This account is signed out of {cli}, so what is left can’t be read.")
+        }
         "provider_unsupported" => format!("{cli} doesn’t say what is left on this account."),
         "rate_limited" => match reset_at(account.quota.next_check_after.as_deref()) {
             Some(at) => format!("{cli} was asked too often. It is asked again after {at}."),
@@ -321,7 +371,13 @@ pub(super) fn unavailable(account: &Account) -> Option<String> {
         "unsupported_version" => {
             format!("The {cli} there is too old to say what is left.")
         }
-        _ => format!("{cli} didn’t answer when asked what is left."),
+        // Core waits before it asks again; when it then does is its call.
+        _ => match reset_at(account.quota.next_check_after.as_deref()) {
+            Some(at) => format!(
+                "{cli} didn’t answer when asked what is left. It isn’t asked again before {at}."
+            ),
+            None => format!("{cli} didn’t answer when asked what is left."),
+        },
     })
 }
 
@@ -343,7 +399,9 @@ pub(super) fn under(account: &Account, reported: bool) -> Option<String> {
                 "Last checked {}.",
                 at.with_timezone(&Utc).format("%a %-d %b, %H:%M UTC")
             )
-        });
+        })
+        // Figures no longer fresh are said to be, with or without a time.
+        .or_else(|| (!quota.fresh && reported).then(|| "What is shown is the last known.".into()));
     let lead = if quota.checking {
         // What is drawn meanwhile is the reading before it.
         Some("Checking what is left…".to_owned())
@@ -433,7 +491,7 @@ pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> 
 fn failed(quota: &Quota) -> bool {
     !matches!(
         quota.unavailable_reason.as_deref(),
-        None | Some("signed_out" | "provider_unsupported")
+        None | Some("provider_unsupported")
     )
 }
 
@@ -479,10 +537,12 @@ pub(super) fn row_figure(quota: &Quota) -> String {
     let read = tightest(quota);
     let quota = &*read.quota;
     if !has_week(quota) && !has_session(quota) {
-        return if quota.observed_at.is_none() {
-            "Not read yet".into()
+        return if all_off(quota) {
+            "Switched off".into()
         } else if failed(quota) {
             "Not read".into()
+        } else if quota.observed_at.is_none() {
+            "Not read yet".into()
         } else {
             "Not reported".into()
         };
@@ -521,6 +581,10 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
     if !has_week(quota) && !has_session(quota) {
         return plain(if account.quota.checking {
             "checking what is left…".into()
+        } else if all_off(quota) {
+            "no limit in force".into()
+        } else if quota.unavailable_reason.as_deref() == Some("signed_out") {
+            "signed out".into()
         } else if failed(&account.quota) {
             "couldn’t be read".into()
         } else if quota.observed_at.is_none() {
@@ -571,11 +635,12 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
     // Last known, the week's words say so once.
     let left = session_left(quota);
     let (session, session_low) = match (left.fraction, quota.session_left()) {
-        (Some(_), Some(pct)) if !quota.fresh && quota.state != QuotaState::Limited => {
-            (Some(format!("session {}% left", pct.round() as i64)), false)
-        }
+        (Some(_), Some(pct)) if !quota.fresh && quota.state != QuotaState::Limited => (
+            Some(format!("{} {}% left", read.beside, pct.round() as i64)),
+            false,
+        ),
         (Some(_), _) => (
-            Some(format!("session {}", left.text.to_lowercase())),
+            Some(format!("{} {}", read.beside, left.text.to_lowercase())),
             left.low,
         ),
         _ => (None, false),
@@ -880,9 +945,9 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
             _ => format!("The {cli} on {on} is too old for managed accounts."),
         },
         "platform_unsupported" => format!("{cli} accounts aren’t supported on {on} yet."),
-        "confinement_unavailable" => {
-            format!("Accounts can’t be added on {on} because sandboxing isn’t available there.")
-        }
+        "confinement_unavailable" => format!(
+            "{cli} accounts can’t be added on {on} because sandboxing isn’t available there."
+        ),
         "peer_too_old" => format!(
             "Agent Interface Core on {on} is too old to add {cli} accounts from another machine."
         ),
@@ -895,7 +960,9 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
         "file_store_required" => {
             format!("{cli} needs file storage for managed accounts on {on}.")
         }
-        "account_switch_unavailable" => format!("{cli} keeps using the account it started with."),
+        "account_switch_unavailable" => {
+            format!("{cli} on {on} keeps using the account it started with.")
+        }
         _ => format!("Some account features are unavailable for {cli} on {on}."),
     }
 }

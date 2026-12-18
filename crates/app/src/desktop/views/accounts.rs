@@ -460,6 +460,7 @@ impl Pane {
                     .snapshot
                     .as_ref()
                     .and_then(|snapshot| snapshot.machine_name.clone())
+                    .filter(|name| !name.trim().is_empty())
             })
             .unwrap_or_else(|| words::short_id(id))
     }
@@ -596,12 +597,14 @@ impl Pane {
                     }
                     Ok(list) => {
                         pane.machines.error = None;
-                        // Machines first seen, or back online: their
-                        // accounts are as old as their last reading.
+                        // Machines first seen, listed again or back online:
+                        // their accounts are as old as their last reading.
+                        // The one the app runs on is asked as the view shows.
                         let new: Vec<String> = list
                             .iter()
                             .filter(|machine| {
-                                !pane.held.contains_key(&machine.id) || pane.offline(&machine.id)
+                                let was = pane.machines.list.iter().any(|m| m.id == machine.id);
+                                machine.id != pane.local() && (!was || pane.offline(&machine.id))
                             })
                             .map(|machine| machine.id.clone())
                             .collect();
@@ -705,7 +708,7 @@ impl Pane {
                 held.asking = false;
                 // A read behind what Core said it is checking reads again.
                 if let Ok(asked) = asked {
-                    held.wanted = held.wanted.max(asked.revision);
+                    pane.announced(&machine, asked.revision, cx);
                 }
                 cx.notify();
                 // Not a machine that left or went offline meanwhile.
@@ -716,6 +719,29 @@ impl Pane {
             });
         })
         .detach();
+    }
+
+    /// Core said `machine`'s accounts are at `revision`, in a change or in
+    /// its answer to being asked. Returns whether that is newer than what
+    /// is shown: the controls wait for a read that reaches it, with tries
+    /// of its own, and an Add dialog on the machine starts nothing new
+    /// meanwhile.
+    fn announced(&mut self, machine: &str, revision: u64, cx: &mut Context<Self>) -> bool {
+        let held = self.held.entry(machine.to_owned()).or_default();
+        let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
+        if revision <= shown {
+            return false;
+        }
+        if revision > held.wanted {
+            held.behind = 0;
+        }
+        held.wanted = held.wanted.max(revision);
+        if let Some((dialog, _)) = &self.sign_in
+            && dialog.read(cx).machine() == machine
+        {
+            dialog.update(cx, |dialog, cx| dialog.hold(cx));
+        }
+        true
     }
 
     /// Ask for every machine that isn't offline, as the view is shown.
@@ -1668,29 +1694,9 @@ pub(in crate::desktop) fn pane_account(
         return None;
     }
     let account = snapshot.account(id)?;
-    // The one window the account's row reads, and its session.
+    // The one window the account's row reads.
     let read = words::tightest(&account.quota);
-    let (week, session) = (
-        words::week_left(&read.quota),
-        words::session_left(&read.quota),
-    );
-    // The window that is low, the one with less left when both are (a
-    // limited account marks both), else the week; the session when only
-    // its reading is known.
-    let less = match (session.fraction, week.fraction) {
-        (Some(session), Some(week)) => session < week,
-        (session, week) => session.is_some() && week.is_none(),
-    };
-    let by_session = match (session.low, week.low) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => less,
-    };
-    let (left, window) = if by_session {
-        (session, "this session".to_owned())
-    } else {
-        (week, read.this())
-    };
+    let (left, window) = (words::week_left(&read.quota), read.this());
     let group = read
         .group
         .map(|group| format!("{group}: "))
@@ -1777,19 +1783,7 @@ impl Stream {
                             if machine != pane.local() && pane.listed_machine(&machine).is_none() {
                                 return;
                             }
-                            let held = pane.held.entry(machine.clone()).or_default();
-                            let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
-                            if change.revision > shown {
-                                if change.revision > held.wanted {
-                                    // A newer revision earns its own tries.
-                                    held.behind = 0;
-                                }
-                                held.wanted = held.wanted.max(change.revision);
-                                if let Some((dialog, _)) = &pane.sign_in
-                                    && dialog.read(cx).machine() == machine
-                                {
-                                    dialog.update(cx, |dialog, cx| dialog.hold(cx));
-                                }
+                            if pane.announced(&machine, change.revision, cx) {
                                 pane.read(machine, cx);
                             }
                         }
