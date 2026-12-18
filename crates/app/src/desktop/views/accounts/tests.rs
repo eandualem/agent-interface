@@ -2654,8 +2654,8 @@ fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value)
 fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
     let said = |runtime: &str, quota| row_said(now, runtime, quota);
-    // Core sends `unknown` for every account's state today.
-    let antigravity = serde_json::json!({"state":"unknown","fresh":true,
+    // One group spent beside one that isn't: still usable.
+    let antigravity = serde_json::json!({"state":"healthy","fresh":true,
         "observed_at":"2026-12-18T12:00:00Z","checking":false,"unavailable_reason":null,
         "next_check_after":"2026-12-18T12:01:00Z","source":"provider",
         "groups":[
@@ -2676,8 +2676,18 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     );
     // With its other models' week not spent, the switched-off session
     // beside it counts for nothing.
+    // Every group spent: the account waits for a reset.
+    let mut spent = antigravity.clone();
+    spent["state"] = "limited".into();
+    spent["groups"][0]["windows"][1]["used_pct"] = 100.0.into();
+    assert_eq!(
+        said("antigravity", spent),
+        "Waiting for reset | Used up | Gemini Models · week resets Sat 19 Dec, 21:51 UTC | "
+    );
     let mut eased = antigravity;
     eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();
+    let read: Quota = serde_json::from_value(eased.clone()).unwrap();
+    assert_eq!(read.state, QuotaState::Healthy);
     assert_eq!(
         said("antigravity", eased),
         "- | 50% left | Gemini Models · week resets Sat 19 Dec | "
@@ -2685,13 +2695,12 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     assert_eq!(
         said(
             "antigravity",
-            serde_json::json!({"state":"unknown","fresh":false,"observed_at":null,
+            serde_json::json!({"state":"signed_out","fresh":false,"observed_at":null,
             "checking":false,"unavailable_reason":"signed_out","next_check_after":null,
             "source":null,"groups":[],"week_used_pct":null,"week_resets_at":null,
             "session_used_pct":null,"session_resets_at":null})
         ),
-        "- | Not read | signed out | \
-         This account is signed out of Antigravity, so what is left can’t be read."
+        "Signed out |  | login ended | "
     );
     // OpenCode reports nothing, on any machine: no reading is still to come.
     assert_eq!(
@@ -2712,7 +2721,7 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
 fn cores_readings_on_demand_read_as_they_should() {
     let now = Utc.with_ymd_and_hms(2026, 12, 18, 15, 0, 30).unwrap();
     let said = |runtime: &str, quota| row_said(now, runtime, quota);
-    let claude = serde_json::json!({"state":"unknown","fresh":true,
+    let claude = serde_json::json!({"state":"healthy","fresh":true,
         "observed_at":"2026-12-18T15:00:00.120Z","checking":false,"unavailable_reason":null,
         "next_check_after":"2026-12-18T15:01:00.120Z","source":"provider",
         "groups":[{"id":"default","label":null,"windows":[
@@ -2733,6 +2742,7 @@ fn cores_readings_on_demand_read_as_they_should() {
     // The reading kept when a later one fails: not acted on, and why.
     let mut failed = claude;
     failed["fresh"] = false.into();
+    failed["state"] = "unknown".into();
     failed["unavailable_reason"] = "provider_error".into();
     failed["next_check_after"] = "2026-12-18T15:12:00.500Z".into();
     assert_eq!(
@@ -2745,7 +2755,7 @@ fn cores_readings_on_demand_read_as_they_should() {
     assert_eq!(
         said(
             "codex",
-            serde_json::json!({"state":"unknown","fresh":true,
+            serde_json::json!({"state":"healthy","fresh":true,
             "observed_at":"2026-12-18T15:00:00.120Z","checking":true,
             "unavailable_reason":null,"next_check_after":null,"source":"provider",
             "groups":[{"id":"default","label":null,"windows":[
@@ -2761,7 +2771,15 @@ fn cores_readings_on_demand_read_as_they_should() {
         ),
         "- | 45% left | week resets Thu 24 Dec | "
     );
-    // Signed out, never read: no figure is made of nothing, and why.
+    // Signed out, never read: the tag says it.
+    let signed_out = serde_json::json!({"state":"signed_out","fresh":false,"observed_at":null,
+        "checking":false,"unavailable_reason":"signed_out",
+        "next_check_after":"2026-12-18T15:01:00.120Z","source":null,"groups":[],
+        "week_used_pct":null,"week_resets_at":null,
+        "session_used_pct":null,"session_resets_at":null});
+    assert_eq!(said("codex", signed_out), "Signed out |  | login ended | ");
+    // From a Core that gives the reason alone: no figure is made of
+    // nothing, and why.
     assert_eq!(
         said(
             "codex",
