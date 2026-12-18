@@ -1,0 +1,241 @@
+//! One machine's own settings of a profile: the folders its launches look
+//! for commands in, the folders outside their workspaces its agents may
+//! write, and where its new terminals start. `GET` and `PUT
+//! /api/config/machines/{machine_id}` read and replace them. A change names
+//! the revision it was drawn up at, and one made against a revision that has
+//! since moved is refused with the settings Core holds now.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use super::{Connection, Error, successful};
+use crate::{RESPONSE_LIMIT, transport::local, views::encode};
+
+/// What Core holds for one machine.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Settings {
+    /// The machine they are of.
+    pub machine_id: String,
+    /// Raised by every change; a change is made against the one it read.
+    pub revision: u64,
+    /// Whether this caller may change them.
+    #[serde(default, deserialize_with = "super::access::or_default")]
+    pub editable: bool,
+    /// Where its launches look for commands.
+    #[serde(default)]
+    pub toolchains: Toolchains,
+    /// The folders outside their workspaces its agents may write.
+    #[serde(default)]
+    pub writable_dirs: Vec<WritableDir>,
+    /// Where its new terminals start; none when Core picks.
+    #[serde(default)]
+    pub shell_directory: Option<String>,
+}
+
+impl Settings {
+    /// The change that leaves them as they are, to alter before it is sent.
+    pub fn change(&self) -> Change {
+        Change {
+            expected_revision: self.revision,
+            toolchains: self.toolchains.clone(),
+            writable_dirs: self
+                .writable_dirs
+                .iter()
+                .map(|folder| folder.path.clone())
+                .collect(),
+            shell_directory: self.shell_directory.clone(),
+        }
+    }
+}
+
+/// The folders a machine's launches look for commands in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Toolchains {
+    /// The ones added by hand, as written.
+    #[serde(default)]
+    pub custom: Vec<String>,
+}
+
+/// A folder agents may write, and what its machine said of it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WritableDir {
+    /// As written.
+    pub path: String,
+    /// Whether its machine takes it.
+    #[serde(default)]
+    pub validation: Validation,
+}
+
+/// What a machine said of a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Validation {
+    /// Taken, refused, or not checked.
+    #[serde(default)]
+    pub state: Checked,
+    /// Why it was refused or not checked.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub reason: Option<Reason>,
+}
+
+/// Whether a machine takes a folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checked {
+    /// Its machine takes it.
+    Ok,
+    /// Its machine does not: its agents can't write it.
+    Refused,
+    /// Its machine could not be asked.
+    Unverified,
+    /// A state this version does not know, or none was given.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a folder is refused or unchecked, or a change not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Outside the profile's workspace root on that machine.
+    OutsideRoot,
+    /// Inside Core's own storage.
+    InsideCoreStorage,
+    /// Inside another profile's workspace root.
+    InsideOtherProfileRoot,
+    /// Not a path the machine can use.
+    InvalidPath,
+    /// The machine is offline.
+    MachineOffline,
+    /// The machine's Core is too old to check folders.
+    PeerTooOld,
+    /// A reason this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A machine's settings as they are to be: all of them, each time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Change {
+    /// The revision it was drawn up at.
+    pub expected_revision: u64,
+    /// Where its launches look for commands.
+    pub toolchains: Toolchains,
+    /// The folders its agents may write, as written.
+    pub writable_dirs: Vec<String>,
+    /// Where its new terminals start; none to let Core pick.
+    pub shell_directory: Option<String>,
+}
+
+/// Core's refusal of a change, with the fields its code carries.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Refusal {
+    /// Such as `invalid_request` or `machine_unreachable`.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub code: String,
+    /// Written for the person.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub message: String,
+    /// The folder refused, as it was written.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub path: Option<String>,
+    /// Why the folder was refused, or the machine not reached.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub reason: Option<Reason>,
+}
+
+/// A change Core did not make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The settings changed since they were read: what Core holds now, when
+    /// the refusal carried them readably.
+    Stale(Option<Box<Settings>>),
+    /// Core refused it and said why, for the person.
+    Refused(Refusal),
+    /// The connection failed, or Core gave no reason; a refusal without one
+    /// keeps its status.
+    Connection(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Connection(error)
+    }
+}
+
+fn path(machine_id: &str) -> String {
+    format!("/api/config/machines/{}", encode(machine_id))
+}
+
+/// Why Core did not make a change, from its reply.
+fn refused(response: &local::Response) -> Failure {
+    #[derive(Deserialize)]
+    struct Body<'a> {
+        #[serde(borrow)]
+        detail: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Stale {
+        #[serde(default, deserialize_with = "crate::lenient_string")]
+        code: String,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        current_settings: Option<Settings>,
+    }
+    let detail = serde_json::from_slice::<Body>(&response.body)
+        .map(|body| body.detail.get())
+        .unwrap_or_default();
+    if let Ok(stale) = serde_json::from_str::<Stale>(detail)
+        && stale.code == "stale_revision"
+    {
+        return Failure::Stale(stale.current_settings.map(Box::new));
+    }
+    match serde_json::from_str::<Refusal>(detail) {
+        Ok(refusal) if !refusal.message.trim().is_empty() => Failure::Refused(refusal),
+        _ => match successful(response) {
+            Err(error) => error.into(),
+            Ok(()) => Error::Invalid.into(),
+        },
+    }
+}
+
+impl Connection {
+    /// The settings of the machine `machine_id`. Core answers for a machine
+    /// it can't reach too, with its folders unchecked. A service without
+    /// machine settings is `Unsupported`. Runs on an I/O worker.
+    pub fn machine_settings(&self, machine_id: &str) -> Result<Settings, Error> {
+        let response = self.response(&path(machine_id), None, RESPONSE_LIMIT)?;
+        if response.status == 404 {
+            return Err(Error::Unsupported);
+        }
+        successful(&response)?;
+        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
+    }
+
+    /// Replace the settings of the machine `machine_id` with `change`, and
+    /// read back what Core holds. Core refuses a folder its machine does not
+    /// take, and a machine it can't reach, with a message for the person.
+    /// Runs on an I/O worker.
+    pub fn set_machine_settings(
+        &self,
+        machine_id: &str,
+        change: &Change,
+    ) -> Result<Settings, Failure> {
+        let body = serde_json::to_vec(change).map_err(|_| Error::Invalid)?;
+        let response = self.write_within(
+            "PUT",
+            &path(machine_id),
+            Some(body),
+            None,
+            Duration::from_secs(15),
+        )?;
+        if !(200..300).contains(&response.status) {
+            return Err(refused(&response));
+        }
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

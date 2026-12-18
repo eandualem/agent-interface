@@ -1,0 +1,28 @@
+{
+  "detail": {
+    "code": "stale_revision",
+    "message": "the settings of machine \"machine-1\" are at revision 4; reload and retry",
+    "current_revision": 4,
+    "current_settings": {
+      "machine_id": "machine-1",
+      "revision": 4,
+      "contract_version": 1,
+      "scope": "machine",
+      "editable": true,
+      "toolchains": {
+        "custom": [
+          "/opt/homebrew/bin"
+        ]
+      },
+      "writable_dirs": [
+        {
+          "path": "/Users/owner/ws/shared-cache",
+          "validation": {
+            "state": "ok"
+          }
+        }
+      ],
+      "shell_directory": null
+    }
+  }
+}

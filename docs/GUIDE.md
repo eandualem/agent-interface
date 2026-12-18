@@ -868,6 +868,24 @@ join, so there is no fingerprint to compare. The **Machines** section also lists
 the profile's machines, which is home and whether each is online;
 **Refresh** reads them again.
 
+**Settings** on a machine's row opens that machine's own settings, which the
+other machines of the profile don't share:
+
+- **Command folders**: extra folders where its agents and terminals look for
+  commands.
+- **Writable folders**: folders outside their workspaces that its agents may
+  write. A folder the machine doesn't take says why, such as **Refused: outside
+  the profile's workspace root**; one it couldn't be asked about says **Not
+  checked**, as while the machine is offline.
+- **New terminals start in**: a folder, or **Automatic**.
+
+**Add a folder**, **Remove**, **Change** and **Use automatic** each save at
+once. Agent Interface Core checks a folder on the machine it belongs to and
+refuses one it can't use, in its own words. If the settings were changed
+somewhere else meanwhile, nothing is changed from here and they are shown as
+they are now. Only the profile's owner changes them; anyone else sees them
+shown only.
+
 ## Watch and use an agent's browser
 
 An agent that drives a browser with

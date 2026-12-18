@@ -3442,6 +3442,23 @@ order applies; a split passes its pane's folder, which wins, unless that folder
 is `/` (the placeholder a new pane saves), so the section says a split
 usually keeps it. The pane header shows where each started.
 
+### A machine's own settings
+
+Each machine row of the Machines section opens that machine's settings
+(`profile_management/machines/settings.rs`, over the roster crate's
+`profiles::machine_settings`): `GET /api/config/machines/{machine_id}` reads
+`toolchains.custom`, `writable_dirs` (each with the `validation` its machine
+gave: `ok`, `refused` or `unverified`, with a reason) and `shell_directory`
+(null when Core picks), with a `revision` and whether this caller may change
+them (`editable`). A change is one `PUT` of all of them with
+`expected_revision`, so adding or removing one folder sends the rest as read.
+`409 stale_revision` carries `current_settings`, which replace what is shown
+and nothing is sent again; when it carries none that can be read, or the
+answer was lost, the settings are read again. Any other refusal
+(`invalid_request` for a folder, `machine_unreachable`) shows Core's message
+and leaves the field open. A state or reason this version does not know reads
+as unknown and is shown without words. The module adds no dependency.
+
 ### Adding a machine
 
 A served profile's page in Settings › Profiles has a Machines section

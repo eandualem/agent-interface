@@ -1178,6 +1178,16 @@ impl Render for Management {
                 // not, before it leaves the page; the page then takes focus
                 // back, so the next Escape leaves.
                 let detail = matches!(pane.page, Page::Detail(_));
+                if detail
+                    && let Some(section) = pane
+                        .machines
+                        .clone()
+                        .filter(|section| section.read(cx).editing())
+                {
+                    section.update(cx, |section, cx| section.close(cx));
+                    window.focus(&pane.focus, cx);
+                    return;
+                }
                 let closed = match (pane.terminals.clone(), pane.secrets.clone()) {
                     (Some(section), _) if detail && section.read(cx).editing() => {
                         section.update(cx, |section, cx| section.close(cx));

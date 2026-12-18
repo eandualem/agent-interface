@@ -18,6 +18,8 @@ use gpui::{
     ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
+mod settings;
+
 const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
 
 enum List {
@@ -58,6 +60,8 @@ pub(super) struct Section {
     /// The Pro card's code field and its word that Pro is on, made the
     /// first time the card shows.
     pro: Option<(Entity<NameField>, Subscription)>,
+    /// The machine whose own settings are open.
+    settings: Option<settings::Open>,
     /// Redraw once the window, and the code, lapse.
     _window_expiry: Option<gpui::Task<()>>,
     _code_expiry: Option<gpui::Task<()>>,
@@ -98,6 +102,7 @@ impl Section {
             unshown: None,
             held: None,
             pro: None,
+            settings: None,
             _window_expiry: None,
             _code_expiry: None,
             _released: cx.on_release({
@@ -470,12 +475,27 @@ impl Render for Section {
                                 &machine.id,
                             )),
                     )
-                    .child(meta(standing(machine).into()).flex_shrink_0()),
+                    .child(meta(standing(machine).into()).flex_shrink_0())
+                    .child({
+                        let (id, name) = (
+                            machine.id.clone(),
+                            crate::desktop::agent_groups::machine_display_name(
+                                &machine.name,
+                                &machine.id,
+                            ),
+                        );
+                        ui::text_action(format!("machine-settings-{index}"), "Settings").on_click(
+                            cx.listener(move |section, _, _, cx| {
+                                section.open_settings(id.clone(), name.clone(), cx)
+                            }),
+                        )
+                    }),
             );
         }
         if !machines.is_empty() {
             body = body.child(card);
         }
+        body = body.children(self.settings_card(window, cx));
         let button = |id: &'static str, label: &'static str, way: Way| {
             ui::button(id, label, ui::Button::Secondary)
                 .when(self.busy, |el| el.opacity(0.5))

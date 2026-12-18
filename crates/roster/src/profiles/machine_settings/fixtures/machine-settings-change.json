@@ -1,0 +1,12 @@
+{
+  "expected_revision": 3,
+  "toolchains": {
+    "custom": [
+      "/opt/homebrew/bin"
+    ]
+  },
+  "writable_dirs": [
+    "/Users/owner/ws/shared-cache"
+  ],
+  "shell_directory": "~/projects"
+}
