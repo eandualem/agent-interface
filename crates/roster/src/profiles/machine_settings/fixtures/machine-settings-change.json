@@ -3,6 +3,9 @@
   "toolchains": {
     "custom": [
       "/opt/homebrew/bin"
+    ],
+    "disabled": [
+      "/opt/tools/bin"
     ]
   },
   "writable_dirs": [

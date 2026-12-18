@@ -3444,7 +3444,10 @@ usually keeps it. The pane header shows where each started.
 Each machine row of the Machines section opens that machine's settings
 (`profile_management/machines/settings.rs`, over the roster crate's
 `profiles::machine_settings`): `GET /api/config/machines/{machine_id}` reads
-`toolchains.custom`, `writable_dirs` (each with the `validation` its machine
+`toolchains` (`detected`, the folders the machine found with a `label` and
+whether each is `enabled`; `custom`; `disabled`, the found ones turned off,
+kept when no longer found; and `unverified` with a reason when the machine
+could not be asked, `detected` then being empty), `writable_dirs` (each with the `validation` its machine
 gave: `ok`, `refused` or `unverified`, with a reason) and `shell_directory`
 (null when Core picks), with a `revision` and whether this caller may change
 them (`editable`). They are read only whole, as those of the machine asked
@@ -3452,7 +3455,9 @@ for, with `scope` `machine` and `contract_version` 1: a change is drawn up
 from them, so a part left out is never filled in. A machine never changed answers with empty settings; a
 `404` coded `not_found` is a machine that is not the profile's, and any other
 `404` a Core without machine settings, and each is said as that. A change is one `PUT` of all of them with
-`expected_revision`, so adding a folder sends the rest as read. Core refuses
+`expected_revision`, its `toolchains` holding only `custom` and `disabled`
+(Core refuses `detected` there; a found folder is turned off or on by its
+path in `disabled`), so adding a folder sends the rest as read. Core refuses
 a whole change for one folder it doesn't take, so removals are marked in the
 card and sent together, and every other change carries the marks too. An
 answer is taken only by the opening of the card that asked, one field is open

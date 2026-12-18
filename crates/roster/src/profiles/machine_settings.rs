@@ -1,5 +1,5 @@
 //! One machine's own settings of a profile: the folders its launches look
-//! for commands in, the folders outside their workspaces its agents may
+//! for commands in (the ones it found, each on or off, and ones added), the folders outside their workspaces its agents may
 //! write, and where its new terminals start. `GET` and `PUT
 //! /api/config/machines/{machine_id}` read and replace them. A change names
 //! the revision it was drawn up at, and one made against a revision that has
@@ -65,7 +65,10 @@ impl Settings {
     pub fn change(&self) -> Change {
         Change {
             expected_revision: self.revision,
-            toolchains: self.toolchains.clone(),
+            toolchains: ChosenToolchains {
+                custom: self.toolchains.custom.clone(),
+                disabled: self.toolchains.disabled.clone(),
+            },
             writable_dirs: self
                 .writable_dirs
                 .iter()
@@ -77,10 +80,40 @@ impl Settings {
 }
 
 /// The folders a machine's launches look for commands in.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Toolchains {
+    /// The ones its machine found; none while it could not be asked.
+    pub detected: Vec<Detected>,
     /// The ones added by hand, as written.
     pub custom: Vec<String>,
+    /// The found ones turned off. One its machine no longer finds stays.
+    pub disabled: Vec<String>,
+    /// Why its machine could not be asked what it finds; none when it
+    /// answered.
+    #[serde(default)]
+    pub unverified: Option<Reason>,
+}
+
+/// A folder of tools a machine found.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Detected {
+    /// The folder.
+    pub path: String,
+    /// The tools in it, by name.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub label: String,
+    /// Whether it is on: not among the ones turned off.
+    pub enabled: bool,
+}
+
+/// The command folders of a change. The found ones are not sent, only which
+/// of them are off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChosenToolchains {
+    /// The ones added by hand, as written.
+    pub custom: Vec<String>,
+    /// The found ones to turn off, each a full path.
+    pub disabled: Vec<String>,
 }
 
 /// A folder agents may write, and what its machine said of it.
@@ -147,7 +180,7 @@ pub struct Change {
     /// The revision it was drawn up at.
     pub expected_revision: u64,
     /// Where its launches look for commands.
-    pub toolchains: Toolchains,
+    pub toolchains: ChosenToolchains,
     /// The folders its agents may write, as written.
     pub writable_dirs: Vec<String>,
     /// Where its new terminals start; none to let Core pick.

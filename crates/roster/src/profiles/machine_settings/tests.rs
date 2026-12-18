@@ -30,6 +30,20 @@ fn a_machines_settings_read_with_what_it_said_of_each_folder() {
         here.toolchains.custom,
         ["/opt/homebrew/bin", "~/.cargo/bin"]
     );
+    // The folders the machine found, and which of them are off.
+    assert_eq!(
+        here.toolchains
+            .detected
+            .iter()
+            .map(|folder| (folder.path.as_str(), folder.label.as_str(), folder.enabled))
+            .collect::<Vec<_>>(),
+        [
+            ("/opt/homebrew/Cellar/gh/2.102.0", "gh", true),
+            ("/opt/tools/bin", "git, git-lfs", false),
+        ]
+    );
+    assert_eq!(here.toolchains.disabled, ["/opt/tools/bin"]);
+    assert_eq!(here.toolchains.unverified, None);
     assert_eq!(here.shell_directory, None);
     assert_eq!(
         here.writable_dirs
@@ -48,6 +62,10 @@ fn a_machines_settings_read_with_what_it_said_of_each_folder() {
     // A machine Core can't reach still answers, its folders unchecked.
     let away = connection.machine_settings("machine-2").unwrap();
     assert!(!away.editable && away.toolchains.custom.is_empty());
+    // What it finds is not known, and what was turned off is kept.
+    assert!(away.toolchains.detected.is_empty());
+    assert_eq!(away.toolchains.unverified, Some(Reason::MachineOffline));
+    assert_eq!(away.toolchains.disabled, ["/opt/tools/bin"]);
     assert_eq!(away.shell_directory.as_deref(), Some("~/projects"));
     assert_eq!(
         away.writable_dirs[0].validation,

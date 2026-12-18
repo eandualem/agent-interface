@@ -872,6 +872,11 @@ other machines of the profile don't share:
 
 - **Command folders**: folders of tools that its sandboxed agents may read and
   run. They don't change where a terminal looks for commands.
+- **Found command folders**: the tool folders the machine found itself, each
+  with the tools in it. **Turn off** keeps one from its agents and **Turn on**
+  gives it back, each saved at once. One turned off that the machine no longer
+  finds stays listed as **Not found now**; while the machine can't be asked,
+  the list says **Not checked**.
 - **Writable folders**: folders outside their workspaces that its agents may
   write. A folder the machine doesn't take says why, such as **Refused: outside
   the profile's workspace root**; one it couldn't be asked about says **Not

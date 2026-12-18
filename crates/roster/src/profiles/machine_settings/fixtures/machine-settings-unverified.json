@@ -5,7 +5,12 @@
   "scope": "machine",
   "editable": false,
   "toolchains": {
-    "custom": []
+    "detected": [],
+    "unverified": "machine_offline",
+    "custom": [],
+    "disabled": [
+      "/opt/tools/bin"
+    ]
   },
   "writable_dirs": [
     {

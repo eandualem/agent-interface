@@ -281,6 +281,21 @@ impl Section {
         }
     }
 
+    /// Turn the found command folder `path` off, or on again, with the
+    /// folders marked taken off.
+    fn toggle_found(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(mut change) = self.settings.as_ref().and_then(Open::change) {
+            let off = &mut change.toolchains.disabled;
+            match off.iter().position(|held| *held == path) {
+                Some(at) => {
+                    off.remove(at);
+                }
+                None => off.push(path),
+            }
+            self.send_settings(change, None, cx);
+        }
+    }
+
     /// Let Core pick again where new terminals start.
     fn automatic_shell(&mut self, cx: &mut Context<Self>) {
         if let Some(mut change) = self.settings.as_ref().and_then(Open::change) {
@@ -530,6 +545,67 @@ impl Section {
                 .map(|path| (path.clone(), ""))
                 .collect(),
         );
+        // The folders the machine found itself, each on or off, and the ones
+        // turned off that it no longer finds.
+        let found = &settings.toolchains;
+        let mut card = card.child(
+            ruled()
+                .justify_between()
+                .child(div().text_color(c.text).child("Found command folders"))
+                .child(div().flex_1().min_w(px(200.)).child(meta(
+                    "Folders of tools this machine found. One turned off is not given to its agents.".into(),
+                ))),
+        );
+        let mut rows: Vec<(String, SharedString, bool)> = found
+            .detected
+            .iter()
+            .map(|folder| {
+                (
+                    folder.path.clone(),
+                    folder.label.clone().into(),
+                    folder.enabled,
+                )
+            })
+            .collect();
+        for path in &found.disabled {
+            if !found.detected.iter().any(|folder| folder.path == *path) {
+                rows.push((path.clone(), "Not found now".into(), false));
+            }
+        }
+        if let Some(why) = found.unverified {
+            card = card.child(
+                row().child(meta(
+                    match why {
+                        Reason::MachineOffline => "Not checked: the machine is offline",
+                        Reason::PeerTooOld => "Not checked: its Agent Interface Core is older",
+                        _ => "Not checked",
+                    }
+                    .into(),
+                )),
+            );
+        } else if rows.is_empty() {
+            card = card.child(row().child(meta("None.".into())));
+        }
+        for (index, (path, label, on)) in rows.into_iter().enumerate() {
+            let toggled = path.clone();
+            card = card.child(
+                row()
+                    .child(div().flex_1().min_w_0().child(ui::mono(path)))
+                    .when(!label.is_empty(), |el| el.child(meta(label)))
+                    .child(meta(if on { "On" } else { "Off" }.into()))
+                    .when(can, |el| {
+                        el.child(
+                            ui::text_action(
+                                format!("machine-found-{index}"),
+                                if on { "Turn off" } else { "Turn on" },
+                            )
+                            .on_click(cx.listener(
+                                move |section, _, _, cx| section.toggle_found(toggled.clone(), cx),
+                            )),
+                        )
+                    }),
+            );
+        }
         let card = folders(
             card,
             What::Writable,
@@ -773,7 +849,7 @@ mod tests {
             puts()[0],
             json!({
                 "expected_revision": 3,
-                "toolchains": {"custom": ["/opt/homebrew/bin"]},
+                "toolchains": {"custom": ["/opt/homebrew/bin"], "disabled": ["/opt/tools/bin"]},
                 "writable_dirs": ["/Users/owner/ws/shared-cache"],
                 "shell_directory": null,
             })
@@ -829,6 +905,23 @@ mod tests {
             assert_eq!(field.read(cx).value(), "~/projects");
         });
 
+        // A found folder is turned off by naming it among the ones off; the
+        // found ones themselves are never sent.
+        after["revision"] = json!(5);
+        server.enqueue("PUT", one, FakeReply::ok(&after));
+        section.update(cx, |section, cx| {
+            section.close(cx);
+            section.toggle_found("/opt/homebrew/Cellar/gh/2.102.0".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            puts()[3]["toolchains"],
+            json!({
+                "custom": ["/opt/homebrew/bin"],
+                "disabled": ["/opt/tools/bin", "/opt/homebrew/Cellar/gh/2.102.0"],
+            })
+        );
+
         // A machine this caller may not change is shown, and nothing of it
         // is sent.
         section.update(cx, |section, cx| {
@@ -845,6 +938,6 @@ mod tests {
                 "Not checked: the machine is offline"
             );
         });
-        assert_eq!(puts().len(), 3);
+        assert_eq!(puts().len(), 4);
     }
 }
