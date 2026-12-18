@@ -2595,6 +2595,89 @@ fn github_shows_a_shared_verification_failure_once_and_keeps_distinct_guidance()
     );
 }
 
+#[test]
+fn github_says_what_github_last_said_of_the_app() {
+    use agent_interface_roster::profiles::github_identity::Identity;
+    let fixtures = [
+        (
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+            ),
+            "connected, as example-helper[bot]",
+            None,
+        ),
+        (
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-suspended.json"
+            ),
+            "suspended by GitHub, as example-helper[bot]",
+            Some("GitHub suspended this App."),
+        ),
+        // A service from before the App's state was reported.
+        (
+            include_str!(
+                "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+            ),
+            "ready",
+            None,
+        ),
+    ];
+    for (text, status, problem) in fixtures {
+        let identity: Identity = serde_json::from_str(text).unwrap();
+        assert_eq!(github::app_words(&identity), status);
+        assert_eq!(
+            identity
+                .problem
+                .as_ref()
+                .and_then(github::problem_words)
+                .as_deref(),
+            problem
+        );
+    }
+    // A code the app doesn't know shows Core's own message.
+    let unknown = agent_interface_roster::profiles::github_setup::Problem {
+        code: "rate_limited".into(),
+        message: "GitHub is rate limiting. Try later.".into(),
+    };
+    assert_eq!(
+        github::problem_words(&unknown).as_deref(),
+        Some("GitHub is rate limiting. Try later.")
+    );
+}
+
+#[gpui::test]
+fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppContext) {
+    use agent_interface_roster::profiles::github_identity::Choice;
+    let mut h = AccessHarness::open_github(cx, "github-default", FakeReply::raw(404, ""));
+    let personal = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-personal.json"
+    );
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, personal));
+    h.core
+        .enqueue("PUT", "/api/github/identity", FakeReply::raw(200, personal));
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| github.choose(Choice::Personal, cx));
+    let req = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "PUT",
+        "/api/github/identity",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json(), json!({"default": "personal"}));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|read| read.identity.as_ref())
+            .is_some_and(|identity| identity.default_choice == Choice::Personal)
+    });
+    h.github(|github, _| assert!(github.note.is_none()));
+    h.finish();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui::TestAppContext) {

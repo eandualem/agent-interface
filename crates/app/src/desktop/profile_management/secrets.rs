@@ -19,12 +19,6 @@ use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*,
 
 pub(in crate::desktop) mod field;
 
-/// GitHub's token, which agents use for GitHub. Its row is always first,
-/// set or not.
-const GITHUB: &str = "GITHUB_TOKEN";
-/// Where a person makes a GitHub token.
-const GITHUB_TOKENS: &str = "https://github.com/settings/tokens";
-
 /// What a refusal because the profile's service changed says: the service
 /// answered, but no longer as the profile this page opened.
 pub(super) const CHANGED: &str =
@@ -278,24 +272,6 @@ impl Section {
     }
 }
 
-/// The secrets in the order they're shown: GitHub's token first, set or
-/// not, then the rest as the service lists them.
-fn ordered(secrets: &[Secret]) -> Vec<Secret> {
-    let github = secrets.iter().find(|secret| secret.name == GITHUB);
-    let mut shown = vec![Secret {
-        name: GITHUB.into(),
-        set: github.is_some_and(|secret| secret.set),
-        problem: github.and_then(|secret| secret.problem.clone()),
-    }];
-    shown.extend(
-        secrets
-            .iter()
-            .filter(|secret| secret.name != GITHUB)
-            .cloned(),
-    );
-    shown
-}
-
 fn listed(list: Result<Vec<Secret>, AddError>) -> List {
     match list {
         Ok(secrets) => List::Shown(secrets),
@@ -482,7 +458,7 @@ impl Render for Section {
                 )
         };
         let mut card = ui::group_card();
-        for (index, secret) in ordered(rows).iter().enumerate() {
+        for (index, secret) in rows.iter().enumerate() {
             let name = secret.name.clone();
             let confirming = self.removing.as_deref() == Some(name.as_str());
             let mut row = div()
@@ -491,27 +467,14 @@ impl Render for Section {
                 .gap(px(t.space.s10))
                 .h(px(t.size.group_row))
                 .px(px(t.space.s14))
-                .child(if name == GITHUB {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .child(div().text_color(c.text).child("GitHub"))
-                        .child(meta(GITHUB.into()).font_family(t.font.mono.clone()))
-                        .child(
-                            ui::text_action("secret-github-tokens", "Make a token")
-                                .on_click(|_, _, cx| cx.open_url(GITHUB_TOKENS)),
-                        )
-                } else {
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .font_family(t.font.mono.clone())
                         .text_color(c.text)
-                        .child(name.clone())
-                });
+                        .child(name.clone()),
+                );
             if confirming {
                 let removed = name.clone();
                 row =
@@ -585,12 +548,15 @@ impl Render for Section {
         if editing == Some(None) {
             card = card.child(
                 div()
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line)
+                    .when(!rows.is_empty(), |el| {
+                        el.border_t(px(t.size.hairline)).border_color(c.line)
+                    })
                     .children(self.edit.as_ref().map(|edit| value_row(edit, cx))),
             );
         }
-        body = body.child(card);
+        if !rows.is_empty() || editing == Some(None) {
+            body = body.child(card);
+        }
         if let Some(note) = &self.note {
             body = body.child(ui::group_note(note.clone()));
         }

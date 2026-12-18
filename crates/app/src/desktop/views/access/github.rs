@@ -1,24 +1,83 @@
 //! Access's GitHub view: the profile's GitHub App, set up or connected
 //! through each of Core's setup states, and the owner's own GitHub
-//! sign-in. All of it runs on the profile's home machine; a member machine
-//! is told which machine to open instead. The pane reads it again while the
-//! view is shown, which also follows a pending sign-in.
+//! sign-in, under the owner's choice of who agents act as. Setup and sign-in
+//! run on the profile's home machine; a member machine is told which machine
+//! to open instead. The pane reads it again while the view is shown, which
+//! also follows a pending sign-in.
 use super::super::selection;
 use super::{inline_error, section};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
-    profile_management::github::{VERIFICATION_FAILED, app_words, problem_words},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    github_identity::{Identity, Mode},
+    github_identity::{AppState, Choice, Identity, Mode},
     github_setup::{
-        Acting, Affected, Existing, Failure, Installation, Permission, Refusal, Setup, SetupState,
-        SignIn, SignInState, Source, Start,
+        Acting, Affected, Existing, Failure, Installation, Permission, Problem, Refusal, Setup,
+        SetupState, SignIn, SignInState, Source, Start,
     },
 };
 use gpui::{ClipboardItem, Context, Div, SharedString, Window, div, prelude::*, px};
+
+/// What acting as the owner's account means, before the owner chooses it
+/// and while it is chosen.
+pub(super) const PERSONAL: [&str; 4] = [
+    "What agents write on GitHub appears as yours.",
+    "Their searches, notifications and granted repositories read with your token, so they read what it reads.",
+    "Agent Interface Core refuses writes to repositories granted Read or not granted, pushes to those granted Read + issues, and writes naming no repository.",
+    "Other writes carry your token, so Read + issues doesn't stop code changes through GitHub's API: your token's own scope is the only limit there.",
+];
+
+pub(super) const VERIFICATION_FAILED: &str = "Verification could not finish. Try again.";
+
+/// What GitHub last said of the App; a service from before it said so
+/// tells only whether the App is ready.
+pub(super) fn app_words(identity: &Identity) -> String {
+    let state = match identity.app_state {
+        None if identity.app_ready => "ready",
+        None | Some(AppState::None) => "not set up",
+        Some(AppState::Connected) => "connected",
+        Some(AppState::Refused) => "refused by GitHub",
+        Some(AppState::Uninstalled) => "uninstalled on GitHub",
+        Some(AppState::Suspended) => "suspended by GitHub",
+        Some(AppState::Unknown) => "state unknown",
+    };
+    match identity
+        .bot_login
+        .as_deref()
+        .filter(|login| !login.is_empty())
+    {
+        Some(login) if identity.app_state.is_some_and(|s| s != AppState::None) => {
+            format!("{state}, as {login}")
+        }
+        _ => state.to_owned(),
+    }
+}
+
+/// Core can give a more specific cause for a failed verification.
+pub(super) fn problem_words(problem: &Problem) -> Option<String> {
+    let words = match problem.code.as_str() {
+        "restart_expired" => "The home restarted. Start registration again.",
+        "browser_expired" => "The browser step expired. Start again.",
+        "manifest_rejected" => "GitHub declined registration. Review the request.",
+        "installation_unverified" => "We couldn't confirm installation yet.",
+        "check_failed" => "The installation lookup failed. Try again.",
+        "installation_missing" => "No installation covers this repository.",
+        "installation_suspended" => "GitHub suspended this installation.",
+        "app_suspended" => "GitHub suspended this App.",
+        "app_uninstalled" => "The App was uninstalled.",
+        "access_denied" => "GitHub denied access.",
+        "activation_failed" => "The home could not activate this App.",
+        "verification_failed" if problem.message.trim().is_empty() => VERIFICATION_FAILED,
+        "expired" => "The code ran out before it was entered. Nothing was saved.",
+        "credential_changed" => {
+            "Who agents act as changed while you signed in. Nothing was saved: start again."
+        }
+        _ => return Some(problem.message.trim().to_owned()).filter(|m| !m.is_empty()),
+    };
+    Some(words.to_owned())
+}
 
 /// What one read of the view returned.
 #[derive(Default)]
@@ -330,6 +389,21 @@ impl GitHub {
         );
     }
 
+    /// Choose who the profile's agents act as unless set apart, then show
+    /// what Core holds now.
+    pub(super) fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.send(
+            move |connection| connection.set_github_default(choice),
+            |view, result, _| match result {
+                Ok(identity) => {
+                    view.read.get_or_insert_with(Read::default).identity = Some(identity);
+                }
+                Err(failure) => view.note = Some((super::refusal(failure), true)),
+            },
+            cx,
+        );
+    }
+
     fn resume_sign_in(&mut self, id: String, cx: &mut Context<Self>) {
         self.send(
             move |connection| connection.github_sign_in(&id),
@@ -348,7 +422,7 @@ impl GitHub {
 
     /// Entering or leaving the tab ends a visit: as `stale`, and it also
     /// forgets the notes and a finished sign-in, since the token may be
-    /// replaced elsewhere, such as in Settings, before it is shown again.
+    /// replaced elsewhere before it is shown again.
     pub(super) fn leave(&mut self) {
         self.stale();
         self.note = None;
@@ -491,10 +565,22 @@ fn under_way(state: SetupState) -> bool {
 
 /// Whether an App is configured, as far as the identity tells.
 fn app_configured(identity: Option<&Identity>) -> bool {
-    use agent_interface_roster::profiles::github_identity::AppState;
     identity.is_some_and(|identity| match identity.app_state {
         None => identity.app_ready,
         Some(state) => state != AppState::None,
+    })
+}
+
+/// What Automatic comes to now; nothing for a choice that says so itself.
+fn automatic_words(identity: &Identity) -> Option<&'static str> {
+    if identity.default_choice != Choice::Auto {
+        return None;
+    }
+    Some(match identity.default_mode {
+        Some(Mode::Bot) => "Now the bot",
+        Some(Mode::Personal) => "Now you",
+        Some(Mode::Unknown) => return None,
+        None => "No GitHub credential yet",
     })
 }
 
@@ -635,6 +721,7 @@ impl GitHub {
                 meta(text)
             }
         }));
+        body = body.children(self.acts_as(read.identity.as_ref(), cx));
         if let Some(blocked) = &read.blocked {
             let place = match (&blocked.home_machine, blocked.reason.as_deref()) {
                 (Some(home), Some("home_only")) => format!(
@@ -669,9 +756,39 @@ impl GitHub {
 }
 
 impl GitHub {
+    /// Who the profile's agents act as unless set apart, for whoever Core
+    /// lets choose.
+    fn acts_as(&self, identity: Option<&Identity>, cx: &mut Context<Self>) -> Option<Div> {
+        let identity = identity.filter(|identity| identity.can_change_default)?;
+        let segment = |choice: Choice, label: &'static str| {
+            let on = identity.default_choice == choice;
+            ui::segment(
+                SharedString::from(format!("access-github-default-{label}")),
+                label,
+                on,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if !on {
+                    view.choose(choice, cx);
+                }
+            }))
+        };
+        let choices = ui::segments()
+            .child(segment(Choice::Auto, "Automatic"))
+            .child(segment(Choice::Bot, "Bot"))
+            .child(segment(Choice::Personal, "You"));
+        let mut line = row(true)
+            .child(div().text_color(colors().text).child("Agents act as"))
+            .child(choices.when(self.sending, |el| el.opacity(colors().pane_dim)))
+            .child(div().flex_1());
+        if let Some(now) = automatic_words(identity) {
+            line = line.child(meta(now));
+        }
+        Some(section("ON GITHUB", None, card().child(line)))
+    }
+
     /// The App's line: its bot and what GitHub last said of it.
     fn summary(&self, identity: Option<&Identity>, first: bool, cx: &Context<Self>) -> Div {
-        use agent_interface_roster::profiles::github_identity::AppState;
         let (t, c) = (tokens(), colors());
         let Some(identity) = identity else {
             return row(first)
@@ -1077,11 +1194,9 @@ impl GitHub {
             lines = sign_in_lines(self, cx, sign_in, lines);
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
-        // What signing in turns on, as Settings and each agent's row say it:
-        // the first line is the card's own.
-        column = column.child(meta(
-            crate::desktop::profile_management::github::PERSONAL[1..].join(" "),
-        ));
+        // What signing in turns on, as each agent's row says it: the first
+        // line is the card's own.
+        column = column.child(meta(PERSONAL[1..].join(" ")));
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
         }

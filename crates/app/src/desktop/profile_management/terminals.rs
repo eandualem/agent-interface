@@ -190,7 +190,20 @@ fn unsaved(failure: Failure) -> String {
         Failure::Connection(Error::Invalid) => {
             "Agent Interface Core\u{2019}s answer couldn\u{2019}t be read, so the folder may not have changed.".into()
         }
-        failure => super::github::failed(failure),
+        Failure::Refused(refused) => refused.message,
+        Failure::Stale(_) | Failure::StalePolicies(_) | Failure::StaleSites => {
+            "The record changed before this change was made.".into()
+        }
+        Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => {
+            super::secrets::CHANGED.into()
+        }
+        Failure::Connection(Error::Refused(status)) => {
+            format!("Agent Interface Core did not make the change (HTTP {status}).")
+        }
+        Failure::Connection(Error::Unavailable) => {
+            "Agent Interface Core did not answer, so the change may not have been made.".into()
+        }
+        Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
     }
 }
 

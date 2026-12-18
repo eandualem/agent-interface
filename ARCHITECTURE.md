@@ -3506,8 +3506,8 @@ context cannot reach the shell. A profile itself
 is selected by its workspace. The CLI accounts section routes to Usage
 over that profile’s workspace. It does not read, replace or delete the
 separate sandbox login store. Open shell remains a separate command.
-The GitHub row
-(`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
+Access's GitHub tab
+(`views/access/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Interface Core's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
 `GITHUB_TOKEN` is stored (never its value), whether the GitHub App is ready, and,
@@ -3515,13 +3515,9 @@ from services that report them, the App-wide `app_state` (`none`, `connected`,
 `refused`, `uninstalled`, `suspended`, `unknown`), its verified `bot_login` and a
 `problem` `{code, message}` shown in the app's words for known codes, else Core's. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
-whole read; anyone else sees it without the choice. While shown, the row follows
-`github.identity.changed` and `github.bot_setup.changed` on its own stream worker
-(`kinds=github.identity.changed,github.bot_setup.changed,resync`) and reads again on a
-profile-wide frame, a setup change or a reopened stream; each change it sees or
-makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
-credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
-`rejected`), shown in Agent Interface Core's words under its row. One agent is set apart in Access:
+whole read; anyone else sees the tab without the choice. Settings has no GitHub row and
+its Secrets list pins none for `GITHUB_TOKEN`: a secret the gate reports a `problem`
+on still shows it in Agent Interface Core's words under its row. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential (a present malformed field fails closed to `Unknown` and renders
 read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
@@ -3542,7 +3538,7 @@ doesn't take. Pages it may open are offered only as Core's own on loopback with 
 or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
 Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
 Access's GitHub tab (`views/access/github.rs`, one home for setting the App up and
-signing in; the Settings row keeps its one-line state and points there): while the tab is shown the pane's three-second poll
+signing in): while the tab is shown the pane's three-second poll
 reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
 is followed without a stream. Changes go one at a time, and a read that started before
 a change's reply is dropped rather than shown over it. A start opens Core's page

@@ -24,7 +24,6 @@ use std::{
 
 mod choices;
 pub(super) mod flow;
-pub(in crate::desktop) mod github;
 mod machines;
 pub(super) mod secrets;
 mod setup;
@@ -214,8 +213,6 @@ pub(super) struct Management {
     secrets: Option<gpui::Entity<secrets::Section>>,
     /// The profile's machines, and adding one.
     machines: Option<gpui::Entity<machines::Section>>,
-    /// Who the profile's agents act as on GitHub.
-    github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
     /// The profile's workspace root, and where its new terminals start.
     terminals: Option<gpui::Entity<terminals::Section>>,
     controller: Option<Arc<Controller>>,
@@ -249,7 +246,6 @@ impl Management {
             sign_in: None,
             secrets: None,
             machines: None,
-            github: None,
             terminals: None,
             controller: None,
             page: Page::Loading,
@@ -335,15 +331,6 @@ impl Management {
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
         self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
-        let github = profile.clone();
-        let github = cx.new(|cx| github::Section::new(github, cx));
-        // The gate reports a mode's missing credential on its secret.
-        let subscription = cx.subscribe(&github, |pane, _, _: &github::IdentityChanged, cx| {
-            if let Some(secrets) = &pane.secrets {
-                secrets.update(cx, |section, cx| section.refresh(cx));
-            }
-        });
-        self.github = Some((github, subscription));
         let terminals = profile.clone();
         self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
         let profile = profile.clone();
@@ -1034,9 +1021,6 @@ impl Render for Management {
                                 .child(actions),
                         ),
                     );
-                }
-                if let Some((section, _)) = &self.github {
-                    body = body.child(ui::group_card().child(section.clone()));
                 }
                 if let Some((pane, _)) = &self.sign_in {
                     body = body.child(pane.clone());

@@ -301,7 +301,7 @@ root and, for a Flexible profile, the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
 the folder of the pane it splits), **Secrets**
-(`GITHUB_TOKEN` and custom secrets, whose values are never shown back),
+(whose values are never shown back),
 **Machines**, and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
@@ -312,8 +312,7 @@ closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
 original request ID.
 
-**Who agents act as on GitHub.** A profile's page in **Settings → Profiles**
-has a **GitHub** row below **CLI accounts**. Agents reach GitHub through Agent
+**Who agents act as on GitHub.** Agents reach GitHub through Agent
 Interface Core, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
@@ -325,13 +324,8 @@ writes carry your token, so **Read + issues** doesn't stop code changes through
 GitHub's API: your token's own scope is the only limit there, and a
 fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
-token is stored. The row says which one agents act as now and whether that
-credential is missing. It also says what GitHub last said of the App:
-connected (with its bot account), suspended, uninstalled, refused, or that
-its state couldn't be told, and why. Only the profile's owner can change it. When a
-credential an agent needs is missing or GitHub refused it, the **Secrets** list
-shows why under that secret. Set up the App, or sign in with your own account,
-in **Access → GitHub**.
+token is stored. Only the profile's owner can change it. Choose it, set up the
+App, or sign in with your own account, in **Access → GitHub**.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
@@ -1238,9 +1232,14 @@ status without locking the record).
 
 ### The GitHub tab
 
-**GitHub** is where the profile's GitHub App is set up and checked, and where
-you sign in with your own GitHub account. Both happen only on the profile's
-home machine; on another machine the tab names the machine to open instead.
+**GitHub** is where you choose who the profile's agents act as, where its
+GitHub App is set up and checked, and where you sign in with your own GitHub
+account. Setup and sign-in happen only on the profile's home machine; on
+another machine the tab names the machine to open instead.
+
+**Agents act as**, shown to the profile's owner, sets the profile's default:
+**Automatic**, **Bot** or **You**. With **Automatic** the row says which one
+it comes to now. An agent set apart in its own **Acts as** row keeps its own.
 
 **GITHUB APP** shows the App's bot, what GitHub last said of it (**Connected**,
 **Suspended**, **Uninstalled** and so on) and any problem. Without an App,

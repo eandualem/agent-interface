@@ -2331,7 +2331,7 @@ pub(super) fn labelled(first: bool, label: &'static str) -> Div {
 /// What acting as the owner's account means for the agent: in full while
 /// it does, and as one line while You can still be chosen.
 fn personal_note(github: AgentGitHub) -> Div {
-    use crate::desktop::profile_management::github::PERSONAL;
+    use super::github::PERSONAL;
     let (t, c) = (tokens(), colors());
     let text = if github.mode == identity::Mode::Personal {
         PERSONAL.join(" ")
