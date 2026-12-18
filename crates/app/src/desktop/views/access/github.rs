@@ -1254,7 +1254,7 @@ impl GitHub {
                 .child(div().text_color(colors().text).child("Agents act as"))
                 .child(ui::tag(chosen, Tone::Quiet))
                 .child(div().flex_1())
-                .children(automatic_words(identity).map(|now| meta(now)));
+                .children(automatic_words(identity).map(meta));
             return Some(section("ON GITHUB", None, card().child(line)));
         }
         if !default_choosable(read) {

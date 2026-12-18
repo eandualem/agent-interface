@@ -839,6 +839,16 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_actions(cx: &mut TestAppC
     agents["items"][0]["machine"]["id"] = "member".into();
     let mut snapshot = agent_interface_roster::Snapshot::default();
     snapshot.update(&serde_json::to_vec(&agents).unwrap());
+    // The status row counts only machines listed online.
+    snapshot.machines = vec![agent_interface_roster::ProfileMachine {
+        id: "member".into(),
+        name: "Member".into(),
+        home: false,
+        state: agent_interface_roster::MachineState::Online,
+        joined_at: None,
+        last_seen: None,
+    }];
+    snapshot.machines_read = true;
     agent
         .window
         .update(&mut agent.vcx, |browser, _, cx| {
@@ -926,9 +936,13 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_actions(cx: &mut TestAppC
     wait_until(&mut agent.vcx, agent.window, |browser, _| {
         browser.remote_accounts("member").is_some()
     });
+    // No longer listed online, the member is read only for its pane.
+    let mut unlisted = agent_interface_roster::Snapshot::default();
+    unlisted.update(&serde_json::to_vec(&agents).unwrap());
     agent
         .window
         .update(&mut agent.vcx, |browser, _, cx| {
+            browser.active_agents().unwrap().update(unlisted);
             let drawn = browser.drawn_leaves();
             browser.follow_remote_accounts(&drawn, Some("another-pane"), cx);
             assert!(browser.remote_accounts("member").is_none());
