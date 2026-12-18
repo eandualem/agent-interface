@@ -155,8 +155,11 @@ pub(super) struct GitHub {
     visit: u64,
     pub(super) author_form: Option<AuthorForm>,
     pub(super) token_form: Option<TokenForm>,
-    /// Removing the stored token: waiting for the confirm.
-    pub(super) removing_token: bool,
+    /// Removing the stored token: waiting for the confirm, with when the
+    /// token it was asked of was stored. Another token since, none, or one
+    /// that can't be read ends the confirm, so it never removes a token
+    /// the person didn't see.
+    pub(super) removing_token: Option<Option<String>>,
     /// What had the keys before a form's field took them.
     return_focus: Option<FocusHandle>,
 }
@@ -182,7 +185,7 @@ impl GitHub {
             visit: 0,
             author_form: None,
             token_form: None,
-            removing_token: false,
+            removing_token: None,
             return_focus: None,
         }
     }
@@ -266,6 +269,14 @@ impl GitHub {
                             .is_some_and(|r| r.attempt.as_deref() != attempt)
                     {
                         view.replacing = None;
+                    }
+                    // The remove confirm names the token it was asked of.
+                    if view
+                        .removing_token
+                        .as_ref()
+                        .is_some_and(|asked| stored_at(read.identity.as_ref()) != Some(asked))
+                    {
+                        view.removing_token = None;
                     }
                     // Neither a token nor an App left: no credential to replace.
                     if read.identity.as_ref().is_some_and(|identity| {
@@ -421,6 +432,9 @@ impl GitHub {
     /// Choose who the profile's agents act as unless set apart, then show
     /// what Core holds now.
     pub(super) fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if !self.read.as_ref().is_some_and(default_choosable) {
+            return;
+        }
         self.send(
             move |connection| connection.set_github_default(choice),
             |view, result, _| match result {
@@ -438,6 +452,9 @@ impl GitHub {
 
     /// Type the Git author, starting from the one there is.
     pub(super) fn open_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.close_forms(window, cx);
         let author = self
             .read
@@ -473,6 +490,11 @@ impl GitHub {
 
     /// Send the author typed. The form stays until Core has taken it.
     fn save_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One change at a time: a Save while another is on its way keeps
+        // what was typed for the next press.
+        if self.sending {
+            return;
+        }
         let Some(form) = &self.author_form else {
             return;
         };
@@ -489,10 +511,17 @@ impl GitHub {
     }
 
     pub(super) fn send_author(&mut self, name: String, email: String, cx: &mut Context<Self>) {
+        // The form this was typed in: one opened since stays open.
+        let sent = self.author_form.as_ref().map(|form| form.name.entity_id());
         self.send(
             move |connection| connection.set_github_author(&name, &email),
-            |view, result, _| match result {
-                Ok(()) => view.author_form = None,
+            move |view, result, _| match result {
+                Ok(()) => {
+                    let open = view.author_form.as_ref().map(|form| form.name.entity_id());
+                    if open == sent {
+                        view.author_form = None;
+                    }
+                }
                 Err(failure) => view.note = Some((unsent(failure), true)),
             },
             cx,
@@ -500,6 +529,9 @@ impl GitHub {
     }
 
     pub(super) fn remove_author(&mut self, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.send(
             |connection| connection.clear_github_author(),
             |view, result, _| {
@@ -513,6 +545,9 @@ impl GitHub {
 
     /// Paste a token of the owner's own instead of signing in.
     pub(super) fn open_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.close_forms(window, cx);
         self.return_focus = window.focused(cx);
         let value = cx.new(|cx| Masked::new(window, cx));
@@ -532,6 +567,11 @@ impl GitHub {
     }
 
     fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The token leaves its field when it is sent, so it is not taken
+        // while another change is on its way and this one would not go.
+        if self.sending {
+            return;
+        }
         let Some(value) = self.token_form.as_ref().map(|form| form.value.clone()) else {
             return;
         };
@@ -549,22 +589,56 @@ impl GitHub {
     }
 
     pub(super) fn send_token(&mut self, token: String, cx: &mut Context<Self>) {
+        // The form this was pasted in: one opened since stays open.
+        let sent = self.token_form.as_ref().map(|form| form.value.entity_id());
         self.send(
             move |connection| {
                 let result = connection.set_github_pat(&token);
                 masked::wipe(token);
                 result
             },
-            |view, result, _| match result {
-                Ok(()) => view.token_form = None,
+            move |view, result, _| match result {
+                Ok(()) => {
+                    let open = view.token_form.as_ref().map(|form| form.value.entity_id());
+                    if open == sent {
+                        view.token_form = None;
+                    }
+                    // The token stored is no longer the one a sign-in here
+                    // stored: its account and scopes are not this token's.
+                    if view
+                        .sign_in
+                        .as_ref()
+                        .is_some_and(|sign_in| sign_in.state == SignInState::Connected)
+                    {
+                        view.sign_in = None;
+                    }
+                }
                 Err(failure) => view.note = Some((unsent(failure), true)),
             },
             cx,
         );
     }
 
+    /// Ask before removing the token stored now.
+    pub(super) fn ask_remove_token(&mut self, cx: &mut Context<Self>) {
+        let identity = self.read.as_ref().and_then(|read| read.identity.as_ref());
+        self.removing_token = stored_at(identity).filter(|_| self.editable()).cloned();
+        cx.notify();
+    }
+
+    /// Whether GitHub can be changed from here: what there is was read, and
+    /// this machine is not a member that only shows it.
+    pub(super) fn editable(&self) -> bool {
+        self.read
+            .as_ref()
+            .is_some_and(|read| read.identity.is_some() && !member(read))
+    }
+
     pub(super) fn remove_token(&mut self, cx: &mut Context<Self>) {
-        self.removing_token = false;
+        // Only the token the confirm was asked of.
+        if self.removing_token.take().is_none() {
+            return;
+        }
         self.send(
             |connection| connection.clear_github_pat(),
             |view, result, _| {
@@ -708,7 +782,7 @@ impl GitHub {
                 ));
             }
             (Some("home_only"), _) => self.block(*refusal),
-            _ => self.note = Some((refusal.message, true)),
+            _ => self.note = Some((unsent(Failure::Refused(refusal)), true)),
         }
     }
 
@@ -739,6 +813,24 @@ fn read_of(identity: Result<Identity, Error>, setup: Result<Option<Setup>, Failu
 /// Why a call didn't come through, for the person.
 fn unsent(failure: Failure) -> String {
     match failure {
+        // Core's own words; without them, what its reason and field tell.
+        Failure::Refused(refusal) if refusal.message.trim().is_empty() => {
+            match (refusal.reason.as_deref(), refusal.field.as_deref()) {
+                (Some("home_only"), _) => format!(
+                    "GitHub is changed on the profile's home machine. Open Agent Interface on {} to change it.",
+                    refusal
+                        .home_machine
+                        .as_ref()
+                        .and_then(|home| home.name.as_deref())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("that machine")
+                ),
+                (_, Some(field)) => {
+                    format!("Agent Interface Core didn't take the {field} as it was sent.")
+                }
+                _ => format!("Agent Interface Core refused it (HTTP {}).", refusal.status),
+            }
+        }
         Failure::Refused(refusal) => refusal.message,
         Failure::Connection(Error::Refused(status)) => {
             format!("Agent Interface Core refused it (HTTP {status}).")
@@ -771,6 +863,25 @@ pub(super) fn member(read: &Read) -> bool {
     read.identity
         .as_ref()
         .is_some_and(|identity| identity.editable_here == Some(false))
+}
+
+/// Whether who agents act as can be chosen here: Core lets this caller,
+/// and this machine is not a member that only shows it.
+pub(super) fn default_choosable(read: &Read) -> bool {
+    !member(read)
+        && read
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.can_change_default)
+}
+
+/// When the token stored now was stored; none while none is, or while
+/// that can't be told.
+fn stored_at(identity: Option<&Identity>) -> Option<&Option<String>> {
+    identity
+        .and_then(|identity| identity.pat.as_ref())
+        .filter(|pat| pat.present)
+        .map(|pat| &pat.set_at)
 }
 
 /// Where to go to change GitHub, for a member machine.
@@ -955,7 +1066,7 @@ impl GitHub {
                 meta(text)
             }
         }));
-        body = body.children(self.acts_as(read.identity.as_ref(), cx));
+        body = body.children(self.acts_as(read, cx));
         if member(read) {
             let identity = read.identity.as_ref();
             return body
@@ -1052,13 +1163,20 @@ impl GitHub {
                     ui::mono_with(selection::text(self, author, cx)).text_color(c.text),
                     &t.text.status,
                 ),
+                None if identity.is_none() => div().text_color(c.text).child("Git author"),
                 None => div().text_color(c.text).child("No Git author"),
             })
+            .children(
+                identity
+                    .is_none()
+                    .then(|| ui::tag("Couldn't read", Tone::Quiet)),
+            )
             .child(div().flex_1())
-            .child(meta(if author.is_some() {
-                "Agents' commits carry this name and email."
-            } else {
-                "Set the name and email agents' commits carry."
+            .child(meta(match (&author, identity) {
+                (Some(_), _) => "Agents' commits carry this name and email.",
+                // Not read is not unset: nothing is offered over it.
+                (None, None) => "The name and email agents' commits carry.",
+                (None, Some(_)) => "Set the name and email agents' commits carry.",
             }))
     }
 
@@ -1098,6 +1216,9 @@ impl GitHub {
                 .child(fields)
                 .child(buttons.when(self.sending, |el| el.opacity(c.pane_dim)));
         }
+        if identity.is_none() {
+            return column;
+        }
         let mut buttons = actions().child(
             ui::button(
                 "access-github-author-change",
@@ -1119,8 +1240,26 @@ impl GitHub {
 impl GitHub {
     /// Who the profile's agents act as unless set apart, for whoever Core
     /// lets choose.
-    fn acts_as(&self, identity: Option<&Identity>, cx: &mut Context<Self>) -> Option<Div> {
-        let identity = identity.filter(|identity| identity.can_change_default)?;
+    fn acts_as(&self, read: &Read, cx: &mut Context<Self>) -> Option<Div> {
+        let identity = read.identity.as_ref()?;
+        // A member machine shows the choice, which is made on the home.
+        if member(read) {
+            let chosen = match identity.default_choice {
+                Choice::Auto => "Automatic",
+                Choice::Bot => "Bot",
+                Choice::Personal => "You",
+                Choice::Unknown => return None,
+            };
+            let line = row(true)
+                .child(div().text_color(colors().text).child("Agents act as"))
+                .child(ui::tag(chosen, Tone::Quiet))
+                .child(div().flex_1())
+                .children(automatic_words(identity).map(|now| meta(now)));
+            return Some(section("ON GITHUB", None, card().child(line)));
+        }
+        if !default_choosable(read) {
+            return None;
+        }
         let segment = |choice: Choice, label: &'static str| {
             let on = identity.default_choice == choice;
             ui::segment(
@@ -1607,7 +1746,7 @@ impl GitHub {
                         .when(self.sending, |el| el.opacity(c.pane_dim)),
                 );
         }
-        if self.removing_token {
+        if self.removing_token.is_some() {
             return column.child(
                 div()
                     .flex()
@@ -1635,7 +1774,7 @@ impl GitHub {
                                 )
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
-                                        view.removing_token = false;
+                                        view.removing_token = None;
                                         cx.notify();
                                     },
                                 )),
@@ -1659,18 +1798,19 @@ impl GitHub {
             },
         )
         .on_click(cx.listener(move |view, _, _, cx| view.sign_in(false, cx)));
-        let mut buttons = actions().child(button).child(
-            ui::button("access-github-token-paste", "Paste a token", Button::Quiet)
-                .on_click(cx.listener(|view, _, window, cx| view.open_token(window, cx))),
-        );
-        if stored {
+        let mut buttons = actions().child(button);
+        // A token is pasted over, or removed, only where what is stored
+        // was read.
+        if read.identity.is_some() {
             buttons = buttons.child(
-                ui::button("access-github-token-remove", "Remove", Button::Quiet).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.removing_token = true;
-                        cx.notify();
-                    }),
-                ),
+                ui::button("access-github-token-paste", "Paste a token", Button::Quiet)
+                    .on_click(cx.listener(|view, _, window, cx| view.open_token(window, cx))),
+            );
+        }
+        if stored_at(read.identity.as_ref()).is_some() {
+            buttons = buttons.child(
+                ui::button("access-github-token-remove", "Remove", Button::Quiet)
+                    .on_click(cx.listener(|view, _, _, cx| view.ask_remove_token(cx))),
             );
         }
         column.child(buttons.when(self.sending, |el| el.opacity(c.pane_dim)))

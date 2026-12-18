@@ -281,6 +281,13 @@ fn refusals_carry_what_to_do_next() {
         (409, json(fixture!("github-bot-setup-credential-exists"))),
         (409, json(fixture!("github-bot-setup-preview-changed"))),
         (403, json(fixture!("github-bot-setup-home-only"))),
+        (
+            403,
+            json(
+                r#"{"detail":{"code":"forbidden","reason":"home_only","home_machine":{"name":"laptop"}}}"#,
+            ),
+        ),
+        (403, json(r#"{"detail":{"code":"forbidden"}}"#)),
     ]);
     let start = Start {
         source: Source::Existing,
@@ -324,6 +331,18 @@ fn refusals_carry_what_to_do_next() {
         Err(Failure::Refused(refusal)) => assert!(refusal.home_machine.is_some()),
         other => panic!("{other:?}"),
     }
+    // A refusal without words still says where to go; one that says
+    // nothing is only its status.
+    let wordless = refused(connection.start_bot_setup(&start));
+    assert_eq!(wordless.reason.as_deref(), Some("home_only"));
+    assert_eq!(
+        wordless.home_machine.unwrap().name.as_deref(),
+        Some("laptop")
+    );
+    assert_eq!(
+        connection.start_bot_setup(&start),
+        Err(Failure::Connection(Error::Refused(403)))
+    );
     // An existing App's request leaves the write switches out.
     let requests = server.join().unwrap();
     let body: Json = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();

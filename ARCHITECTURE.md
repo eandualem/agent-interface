@@ -3230,14 +3230,18 @@ pane's badge alone, and is left out of the sum. A reader reads on
 first display, every 30 seconds and on changes from the same stream.
 An announced newer revision hides the old badge while the reader catches
 up with the same five short retries. An older reply cannot replace a newer one.
-Hiding the window or the last pane for a host drops its reader and snapshot.
+Hiding the window drops every reader and snapshot; hiding the last pane for a
+host drops its reader unless the machine is listed online. A machine in a
+state not known, or no longer listed, is not counted either: only one listed
+online is.
 Only local readings drive transition actions.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
 account), or "Host login" for a `host` binding. An agent Core has no
 account for shows none. A failed read hides that machine's badges because
-the agents may have moved. The dot keeps its last count.
+the agents may have moved, and drops that machine's count from the dot until
+it is read again. A failed read of this machine keeps its last count.
 
 While a transition in `handoff` or `restarting` lists an agent on this
 machine as `notified` or `saving`, a card over its pane (below the header,

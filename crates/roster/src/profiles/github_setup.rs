@@ -806,7 +806,13 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
         .ok()
         .and_then(|body| crate::object::<Refusal>(body.detail.get()));
     match refused {
-        Some(mut refusal) if !refusal.message.trim().is_empty() => {
+        // One without a message still says where to go or which field: it
+        // is kept for those, and worded by whoever shows it.
+        Some(mut refusal)
+            if !refusal.message.trim().is_empty()
+                || refusal.reason.is_some()
+                || refusal.field.is_some() =>
+        {
             refusal.status = response.status;
             Err(Failure::Refused(Box::new(refusal)))
         }

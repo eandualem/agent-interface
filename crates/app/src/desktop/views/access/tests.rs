@@ -2656,6 +2656,9 @@ fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppCo
         .route("GET", "/api/github/identity", FakeReply::raw(200, personal));
     h.core
         .enqueue("PUT", "/api/github/identity", FakeReply::raw(200, personal));
+    // The choice is offered once a read says this caller may make it.
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.read.as_ref().is_some_and(github::default_choosable));
     let cursor = h.core.request_cursor();
     h.github(|github, cx| github.choose(Choice::Personal, cx));
     let req = drive_until_request(
@@ -2899,12 +2902,50 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         pat,
         FakeReply::raw(403, github_fixture!("github-bot-setup-home-only.json")),
     );
-    h.github(|github, cx| github.remove_token(cx));
+    h.github(|github, cx| {
+        // Without a confirm asked of the token stored now, nothing is sent.
+        github.remove_token(cx);
+        assert!(!github.sending);
+        github.removing_token = Some(None);
+        github.remove_token(cx);
+    });
     h.wait_github(|github| github.note.is_some());
     h.github(|github, _| {
         let (note, warning) = github.note.clone().unwrap();
         assert!(warning && note.contains("home machine"), "{note}");
     });
+
+    // A confirm is for the token it was asked of: another one stored since
+    // ends it, and so does a token signed in here being pasted over.
+    let stored = |set_at: &str| {
+        let mut identity: Value = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+        ))
+        .unwrap();
+        identity["editable_here"] = json!(true);
+        identity["pat"] = json!({"present": true, "set_at": set_at});
+        FakeReply::ok(&identity)
+    };
+    let identity = "/api/github/identity";
+    h.core
+        .route("GET", identity, stored("2026-12-18T20:00:00Z"));
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.editable());
+    h.github(|github, cx| {
+        github.ask_remove_token(cx);
+        assert_eq!(
+            github.removing_token,
+            Some(Some("2026-12-18T20:00:00Z".into()))
+        );
+        github.sign_in =
+            Some(serde_json::from_str(github_fixture!("github-signin-connected.json")).unwrap());
+    });
+    h.core
+        .route("GET", identity, stored("2026-12-18T21:00:00Z"));
+    h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
+    h.github(|github, cx| github.send_token("another-token".into(), cx));
+    h.wait_github(|github| github.removing_token.is_none());
+    h.github(|github, _| assert!(github.sign_in.is_none()));
     h.finish();
 }
 
@@ -2925,6 +2966,17 @@ fn a_member_machine_reads_github_without_changing_it(cx: &mut gpui::TestAppConte
         .route("GET", "/api/github/identity", FakeReply::ok(&identity));
     h.github(|github, cx| github.read(cx));
     h.wait_github(|github| github.read.as_ref().is_some_and(github::member));
+    // The fixture says this caller may choose the default, yet nothing is
+    // changed from a member: no choice, no form, no removal.
+    h.github(|github, cx| {
+        use agent_interface_roster::profiles::github_identity::Choice;
+        assert!(!github.editable());
+        assert!(!github::default_choosable(github.read.as_ref().unwrap()));
+        github.choose(Choice::Personal, cx);
+        github.remove_author(cx);
+        github.ask_remove_token(cx);
+        assert!(!github.sending && github.removing_token.is_none());
+    });
     h.finish();
 }
 

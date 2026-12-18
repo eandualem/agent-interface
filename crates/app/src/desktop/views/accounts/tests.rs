@@ -227,15 +227,25 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         reported.runtimes[0].capabilities.unmanaged_unsandboxed = Some(value.into());
         assert_eq!(words::agent_cell(&guest, &reported).secondary, said);
     }
-    // A share is the running account's, in the mode it runs in: none while
-    // stopped, whatever it starts on next.
+    // A share is the running account's: none while stopped, whatever it
+    // starts on next.
     let mut stopped = writer.clone();
     stopped.effective_account_id = None;
     stopped.binding = BindingKind::Stopped;
     assert_eq!(words::agent_share(&stopped, &snapshot), None);
-    let mut other_mode = writer.clone();
-    other_mode.mode = "unsandboxed".into();
-    assert_eq!(words::agent_share(&other_mode, &snapshot), None);
+    // Core counts each mode an agent ran in apart: after a switch in the
+    // week its share is both, and unknown when either can't be told.
+    let mut switched = snapshot.clone();
+    let mut earlier = switched.runtimes[0].items[0].usage_by_agent[0].clone();
+    (earlier.mode, earlier.share_pct) = ("unsandboxed".into(), Some(5.0));
+    switched.runtimes[0].items[0].usage_by_agent.push(earlier);
+    assert_eq!(words::agent_share(writer, &switched), Some(80.0));
+    switched.runtimes[0].items[0]
+        .usage_by_agent
+        .last_mut()
+        .unwrap()
+        .share_pct = None;
+    assert_eq!(words::agent_share(writer, &switched), None);
     // Running on a login Core hasn't verified: never named by its next.
     let mut unknown = writer.clone();
     (unknown.binding, unknown.effective_account_id) = (BindingKind::Unknown, None);

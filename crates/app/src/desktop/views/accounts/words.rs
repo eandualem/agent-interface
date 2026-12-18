@@ -909,17 +909,19 @@ pub(super) fn agent_mode(binding: &Binding) -> String {
 }
 
 /// The agent's share this week of the account it is verified running on,
-/// in the mode it runs in, if measured.
+/// if measured. Core counts each mode it ran in apart, so an agent whose
+/// mode changed in the week has a share for each: they are summed, and one
+/// that can't be told leaves the whole unknown.
 pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
     let account = snapshot.account(binding.effective_account_id.as_deref()?)?;
-    account
+    let mut shares = account
         .usage_by_agent
         .iter()
-        .find(|share| {
-            share.registration_id == binding.registration_id
-                && share.mode == binding.live_mode.as_deref().unwrap_or(&binding.mode)
-        })
-        .and_then(|share| share.share_pct)
+        .filter(|share| share.registration_id == binding.registration_id)
+        .map(|share| share.share_pct)
+        .peekable();
+    shares.peek()?;
+    shares.sum()
 }
 
 /// Why a CLI's accounts are limited on a machine, from Core's reason code
