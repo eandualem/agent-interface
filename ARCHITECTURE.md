@@ -3407,7 +3407,14 @@ each, and other profiles' roots it overlaps) and sets it (`POST
 /api/profile/workspace-roots` with the checked `revision` and one answer per
 conflict; `preflight_stale` means check again, as does any failure, since
 Core applies the answers one by one). Choosing a different root is an answer
-made in the app, never sent. For a Flexible profile it reads and sets the
+made in the app, never sent. The section's **Set a root** or **Change** opens
+a field holding this machine's root, or the folder Core suggests; what Core
+said of a folder stands until the field holds another, and a reply for a
+folder the field has left is dropped. No answer is picked for the person, and
+the root can be set once Core said `ok`, or the folder exists or can be made,
+nothing overlaps and every conflict has an answer Core takes. After a failed
+set the section checks the folder and reads the roots again, keeping each
+answer Core still offers for the same conflict. For a Flexible profile it reads and sets the
 `shells.default_directory` setting: `PUT /api/config/shells.default_directory`
 with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
 path's form when it is saved (absolute or `~/`); a folder missing on a machine

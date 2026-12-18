@@ -1,6 +1,7 @@
-//! Where a profile's work and new terminals live: its workspace root, and
-//! for a Flexible profile the folder a new terminal starts in, which the
-//! owner may set or leave to Core.
+//! Where a profile's work and new terminals live: its workspace root on this
+//! machine, which the owner may set once Core has said what the folder would
+//! leave outside it, and for a Flexible profile the folder a new terminal
+//! starts in, which the owner may set or leave to Core.
 
 use super::ui;
 use crate::desktop::{
@@ -10,9 +11,12 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error, Profile,
     access::Failure,
-    workspace::{Mode, Roots},
+    workspace::{
+        Conflict, ConflictKind, Mode, PREFLIGHT_STALE, Preflight, Required, Resolution, Roots,
+    },
 };
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use std::collections::BTreeMap;
 
 const AUTOMATIC: &str =
     "Automatic: the common agent folder in your home folder, else your home folder";
@@ -36,10 +40,67 @@ enum Folder {
     Set(String),
 }
 
+/// A root being chosen for this machine.
+struct Rooting {
+    machine_id: String,
+    field: Entity<NameField>,
+    _events: Subscription,
+    /// What Core said of the folder last checked, until the field moves on
+    /// from it.
+    checked: Option<Checked>,
+}
+
+/// A folder Core has checked as a root, and the answers picked so far.
+struct Checked {
+    root: String,
+    preflight: Preflight,
+    answers: BTreeMap<String, Resolution>,
+}
+
+impl Checked {
+    /// An answer picked `before` stays while Core still offers it for the
+    /// same conflict of the same folder. None is picked for the person: most
+    /// of them remove something.
+    fn new(root: String, preflight: Preflight, before: Option<Self>) -> Self {
+        let mut answers = before
+            .filter(|before| before.root == root)
+            .map(|before| before.answers)
+            .unwrap_or_default();
+        answers.retain(|id, answer| {
+            preflight
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.id == *id && conflict.resolutions.contains(answer))
+        });
+        Self {
+            root,
+            preflight,
+            answers,
+        }
+    }
+
+    /// Whether the root can be set: Core said so, or the folder is there or
+    /// can be made, no other profile's root overlaps it, and every conflict
+    /// has an answer.
+    fn ready(&self) -> bool {
+        let said = &self.preflight;
+        said.ok
+            || (said
+                .directory
+                .is_none_or(|folder| folder.exists || folder.creatable)
+                && said.overlaps.is_empty()
+                && said
+                    .conflicts
+                    .iter()
+                    .all(|conflict| self.answers.contains_key(&conflict.id)))
+    }
+}
+
 pub(super) struct Section {
     connection: Option<Connection>,
     read: Read,
     editing: Option<(Entity<NameField>, Subscription)>,
+    rooting: Option<Rooting>,
     busy: bool,
     note: Option<String>,
 }
@@ -78,9 +139,198 @@ impl Section {
             connection: None,
             read: Read::Loading,
             editing: None,
+            rooting: None,
             busy: false,
             note: None,
         }
+    }
+
+    /// Open a field for the root of this machine, `machine_id`, holding
+    /// `current`.
+    fn choose_root(
+        &mut self,
+        machine_id: String,
+        current: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = cx.new(|cx| {
+            NameField::bare(current, window, cx)
+                .without_cancel_on_blur()
+                .with_limit(PATH_LIMIT)
+        });
+        window.focus(&field.read(cx).focus.clone(), cx);
+        let events = cx.subscribe_in(&field, window, |section, _, event, _, cx| match event {
+            NameEvent::Save => section.check(cx),
+            NameEvent::Cancel => section.close(cx),
+            // Another folder is another question: what Core said of the last
+            // one checked no longer stands.
+            NameEvent::Changed(typed) => {
+                if let Some(rooting) = &mut section.rooting
+                    && rooting
+                        .checked
+                        .as_ref()
+                        .is_some_and(|checked| checked.root != typed.trim())
+                {
+                    rooting.checked = None;
+                    cx.notify();
+                }
+            }
+        });
+        self.editing = None;
+        self.rooting = Some(Rooting {
+            machine_id,
+            field,
+            _events: events,
+            checked: None,
+        });
+        self.note = None;
+        cx.notify();
+    }
+
+    /// Ask Core what the folder in the field would leave outside it as this
+    /// machine's root. Nothing is changed.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(rooting)) = (
+            self.connection.clone().filter(|_| !self.busy),
+            &self.rooting,
+        ) else {
+            return;
+        };
+        // An input method's unfinished text is not yet the folder.
+        if rooting.field.read(cx).composing() {
+            return;
+        }
+        let root = rooting.field.read(cx).value().trim().to_owned();
+        if root.is_empty() {
+            self.note = Some("Type a full folder path.".into());
+            cx.notify();
+            return;
+        }
+        let machine_id = rooting.machine_id.clone();
+        self.busy = true;
+        self.note = None;
+        cx.notify();
+        let work = cx.background_executor().spawn({
+            let root = root.clone();
+            async move { connection.check_workspace_root(&machine_id, &root) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.busy = false;
+                section.checked(root, result, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Take what Core said of `root`, unless the field has since moved on
+    /// from it.
+    fn checked(&mut self, root: String, result: Result<Preflight, Failure>, cx: &Context<Self>) {
+        let Some(rooting) = self
+            .rooting
+            .as_mut()
+            .filter(|rooting| rooting.field.read(cx).value().trim() == root)
+        else {
+            return;
+        };
+        match result {
+            Ok(preflight) => {
+                rooting.checked = Some(Checked::new(root, preflight, rooting.checked.take()));
+            }
+            Err(failure) => {
+                rooting.checked = None;
+                self.note = Some(unsaved(failure));
+            }
+        }
+    }
+
+    /// Pick `answer` for the conflict `id` of the folder last checked.
+    fn answer(&mut self, id: String, answer: Resolution, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some(checked) = self
+            .rooting
+            .as_mut()
+            .and_then(|rooting| rooting.checked.as_mut())
+        {
+            checked.answers.insert(id, answer);
+            cx.notify();
+        }
+    }
+
+    /// Set this machine's root to the folder last checked, with the answers
+    /// picked, and show the roots Core holds after.
+    fn set_root(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(rooting)) = (
+            self.connection.clone().filter(|_| !self.busy),
+            &self.rooting,
+        ) else {
+            return;
+        };
+        let Some(checked) = rooting.checked.as_ref().filter(|checked| checked.ready()) else {
+            return;
+        };
+        let (machine_id, root, revision, answers) = (
+            rooting.machine_id.clone(),
+            checked.root.clone(),
+            checked.preflight.revision,
+            checked.answers.clone(),
+        );
+        self.busy = true;
+        self.note = None;
+        cx.notify();
+        let work = cx.background_executor().spawn({
+            let root = root.clone();
+            async move {
+                let result = connection.set_workspace_root(&machine_id, &root, revision, &answers);
+                // Core applies the answers one by one, so after a failure
+                // some may be done: it is asked again what is left, and what
+                // the roots are now.
+                let after = result.is_err().then(|| {
+                    (
+                        connection.check_workspace_root(&machine_id, &root),
+                        connection.workspace_roots().ok(),
+                    )
+                });
+                (result, after)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, after) = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.busy = false;
+                match result {
+                    Ok(roots) => {
+                        if let Read::Shown(held, _) = &mut section.read {
+                            *held = roots;
+                        }
+                        // A folder typed while it was sent stays to be checked.
+                        if section
+                            .rooting
+                            .as_ref()
+                            .is_none_or(|rooting| rooting.field.read(cx).value().trim() == root)
+                        {
+                            section.rooting = None;
+                        }
+                    }
+                    Err(failure) => {
+                        if let Some((again, now)) = after {
+                            if let (Some(now), Read::Shown(held, _)) = (now, &mut section.read) {
+                                *held = now;
+                            }
+                            section.checked(root, again, cx);
+                        }
+                        section.note = Some(unset(failure));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn edit(&mut self, current: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,13 +346,14 @@ impl Section {
             NameEvent::Changed(_) => {}
         });
         self.editing = Some((field, events));
+        self.rooting = None;
         self.note = None;
         cx.notify();
     }
 
-    /// The folder field is open, so Escape is its own.
+    /// A folder field is open, so Escape is its own.
     pub(super) fn editing(&self) -> bool {
-        self.editing.is_some()
+        self.editing.is_some() || self.rooting.is_some()
     }
 
     /// Send what the field holds. An empty field, which an oversized paste
@@ -124,12 +375,13 @@ impl Section {
         self.save(typed, cx);
     }
 
-    /// Close the field, unless a save from it is under way.
+    /// Close the open field, unless something sent from it is under way.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.editing = None;
+        self.rooting = None;
         self.note = None;
         cx.notify();
     }
@@ -207,6 +459,39 @@ fn unsaved(failure: Failure) -> String {
     }
 }
 
+/// Why the root may not have been set. After a stale check the answers are
+/// asked again, so the person looks them over before setting it.
+fn unset(failure: Failure) -> String {
+    match failure {
+        Failure::Refused(refused) if refused.code == PREFLIGHT_STALE => {
+            "The profile changed after this folder was checked. Look over what it leaves outside, then set it again.".into()
+        }
+        failure => unsaved(failure),
+    }
+}
+
+/// What a root would leave outside it, in words.
+fn conflict_words(conflict: &Conflict) -> String {
+    let Conflict { name, path, .. } = conflict;
+    match conflict.kind {
+        ConflictKind::Agent => format!("Agent {name} works in {path}, outside this root."),
+        ConflictKind::Grant => format!("Agent {name} is granted {path}, outside this root."),
+        ConflictKind::Setting => format!("The setting {name} lists {path}, outside this root."),
+        ConflictKind::Unknown => format!("{name}: {path} is outside this root."),
+    }
+}
+
+/// An answer Core takes, as a choice; none for one made by editing the
+/// folder or one this version does not know.
+fn answer_words(answer: Resolution) -> Option<&'static str> {
+    match answer {
+        Resolution::Forget => Some("Forget"),
+        Resolution::UpgradeExternalReadOnly => Some("Keep read-only"),
+        Resolution::OmitSetting => Some("Leave out"),
+        Resolution::AdjustRoot | Resolution::Unknown => None,
+    }
+}
+
 /// Why the root couldn't be read.
 fn unread(error: Error) -> String {
     match error {
@@ -231,12 +516,13 @@ impl Render for Section {
         };
         // A sentence on its own line: a block, so it wraps at the card's edge
         // where a flex row would let it run past.
-        let note = |text: &'static str| {
+        let line = |text: SharedString| {
             div()
                 .px(px(t.space.s14))
                 .py(px(t.space.s8))
-                .child(meta(text.into()))
+                .child(meta(text))
         };
+        let note = |text: &'static str| line(text.into());
         let mut body = div()
             .flex()
             .flex_col()
@@ -251,12 +537,13 @@ impl Render for Section {
             Read::Shown(roots, folder) => (roots, folder),
         };
         // The root shown is this machine's: each machine has its own.
+        let entry = self
+            .connection
+            .as_ref()
+            .and_then(|connection| root.on(&connection.identity().installation_id));
         let (mode, here) = (
             root.workspace_mode,
-            self.connection
-                .as_ref()
-                .and_then(|connection| root.on(&connection.identity().installation_id))
-                .and_then(|here| here.root.as_deref()),
+            entry.and_then(|here| here.root.as_deref()),
         );
         let mut card = ui::group_card();
         let (kind, said): (&str, SharedString) = match (mode, here) {
@@ -276,26 +563,171 @@ impl Render for Section {
                         .text_color(c.text)
                         .child(format!("Workspace root: {kind}")),
                 )
-                .child(if mode == Mode::Dedicated && here.is_some() {
-                    // A long root is cut short: Copy gives all of it.
-                    let path = said.clone();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s8))
-                        .min_w_0()
-                        .child(ui::mono(said))
-                        .child(ui::text_action("terminal-root-copy", "Copy").on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    path.to_string(),
-                                ))
-                            },
-                        ))
-                } else {
-                    meta(said)
+                .child({
+                    let shown = div().flex().items_center().gap(px(t.space.s8)).min_w_0();
+                    let shown = if mode == Mode::Dedicated && here.is_some() {
+                        // A long root is cut short: Copy gives all of it.
+                        let path = said.clone();
+                        shown.child(ui::mono(said)).child(
+                            ui::text_action("terminal-root-copy", "Copy").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        path.to_string(),
+                                    ))
+                                },
+                            ),
+                        )
+                    } else {
+                        shown.child(meta(said))
+                    };
+                    // Core proposes a folder for a machine that has no root.
+                    let offered = entry
+                        .filter(|_| mode != Mode::Unknown && !self.busy && self.rooting.is_none());
+                    shown.when_some(offered, |shown, entry| {
+                        let machine_id = entry.machine_id.clone();
+                        let current = here
+                            .or(entry.suggested_root.as_deref())
+                            .unwrap_or_default()
+                            .to_owned();
+                        shown.child(
+                            ui::text_action(
+                                "terminal-root-change",
+                                if here.is_some() {
+                                    "Change"
+                                } else {
+                                    "Set a root"
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |section, _, window, cx| {
+                                    section.choose_root(machine_id.clone(), &current, window, cx)
+                                },
+                            )),
+                        )
+                    })
                 }),
         );
+        if let Some(entry) = entry.filter(|entry| entry.root_required && here.is_none()) {
+            card = card.child(note(match entry.reason {
+                Some(Required::SecondProfile) => {
+                    "This machine serves another profile too, so this profile needs a workspace root here."
+                }
+                Some(Required::SecondMachine) => {
+                    "The profile runs on more than one machine, so it needs a workspace root on this one."
+                }
+                _ => "This machine needs a workspace root.",
+            }));
+        }
+        if let Some(rooting) = &self.rooting {
+            let mut choosing = div()
+                .flex()
+                .flex_col()
+                .border_t(px(t.size.hairline))
+                .border_color(c.line)
+                .child(
+                    row()
+                        .child(div().text_color(c.text).child("Root on this machine"))
+                        .child(
+                            div().flex_1().min_w(px(200.)).child(
+                                ui::setup_field(rooting.field.read(cx).focus.is_focused(window))
+                                    .child(rooting.field.clone()),
+                            ),
+                        )
+                        .when(!self.busy, |el| {
+                            el.when(rooting.checked.is_none(), |el| {
+                                el.child(
+                                    ui::button("terminal-root-check", "Check", ui::Button::Primary)
+                                        .on_click(
+                                            cx.listener(|section, _, _, cx| section.check(cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                ui::button("terminal-root-cancel", "Cancel", ui::Button::Secondary)
+                                    .on_click(cx.listener(|section, _, _, cx| section.close(cx))),
+                            )
+                        }),
+                );
+            if let Some(checked) = &rooting.checked {
+                let said = &checked.preflight;
+                choosing = choosing.child(note(match said.directory {
+                    Some(folder) if folder.exists => "The folder exists.",
+                    Some(folder) if folder.creatable => {
+                        "The folder isn\u{2019}t there yet: Agent Interface Core makes it."
+                    }
+                    Some(_) => {
+                        "The folder isn\u{2019}t there and can\u{2019}t be made. Type another."
+                    }
+                    None => "Agent Interface Core can\u{2019}t look at this folder from here.",
+                }));
+                for overlap in &said.overlaps {
+                    choosing = choosing.child(line(
+                        match &overlap.root {
+                            Some(root) => format!(
+                                "It overlaps {root}, the root of another profile ({}). Type a folder apart from it.",
+                                overlap.profile_id
+                            ),
+                            None => format!(
+                                "It overlaps the root of another profile ({}). Type a folder apart from it.",
+                                overlap.profile_id
+                            ),
+                        }
+                        .into(),
+                    ));
+                }
+                for (index, conflict) in said.conflicts.iter().enumerate() {
+                    let picked = checked.answers.get(&conflict.id).copied();
+                    let mut choices = ui::pill_group();
+                    let mut offered = false;
+                    for (nth, answer) in conflict.resolutions.iter().copied().enumerate() {
+                        let Some(words) = answer_words(answer) else {
+                            continue;
+                        };
+                        offered = true;
+                        let id = conflict.id.clone();
+                        choices = choices.child(
+                            ui::choice_pill(
+                                format!("terminal-root-answer-{index}-{nth}"),
+                                words,
+                                picked == Some(answer),
+                            )
+                            .on_click(cx.listener(
+                                move |section, _, _, cx| section.answer(id.clone(), answer, cx),
+                            )),
+                        );
+                    }
+                    choosing = choosing.child(
+                        row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .child(meta(conflict_words(conflict).into())),
+                            )
+                            .child(if offered {
+                                choices
+                            } else {
+                                meta("Type a root that holds it.".into())
+                            }),
+                    );
+                }
+                if !said.conflicts.is_empty() {
+                    choosing = choosing.child(note(
+                        "Choose what happens to each, or type a folder that holds them and check again. Forget removes the agent or the grant from the profile.",
+                    ));
+                }
+                if checked.ready() && !self.busy {
+                    choosing = choosing.child(
+                        row().child(
+                            ui::button("terminal-root-set", "Set root", ui::Button::Primary)
+                                .on_click(cx.listener(|section, _, _, cx| section.set_root(cx))),
+                        ),
+                    );
+                }
+            }
+            card = card.child(choosing);
+        }
         // Core starts terminals in a machine's own Dedicated root, and an
         // older Core in the home folder everywhere.
         let starts = match (mode, folder) {
@@ -401,5 +833,68 @@ impl Render for Section {
             body = body.child(ui::group_note(note.clone()));
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(preflight: serde_json::Value, before: Option<Checked>) -> Checked {
+        Checked::new(
+            "/ws".into(),
+            serde_json::from_value(preflight).unwrap(),
+            before,
+        )
+    }
+
+    #[test]
+    fn a_root_is_set_only_once_every_conflict_has_an_answer_core_still_takes() {
+        let conflict = |resolutions: &[&str]| {
+            serde_json::json!({
+                "id": "grant:1", "kind": "grant", "name": "worker", "path": "/out",
+                "reason": "outside_root", "resolutions": resolutions,
+            })
+        };
+        let said = |conflicts: Vec<serde_json::Value>, overlaps: serde_json::Value| {
+            serde_json::json!({
+                "ok": false, "revision": 2,
+                "directory": {"exists": false, "creatable": true},
+                "conflicts": conflicts, "overlaps": overlaps,
+            })
+        };
+        let both = conflict(&["upgrade_external_read_only", "forget", "adjust_root"]);
+        let mut first = checked(said(vec![both.clone()], serde_json::json!([])), None);
+        assert!(!first.ready());
+        first
+            .answers
+            .insert("grant:1".into(), Resolution::UpgradeExternalReadOnly);
+        first
+            .answers
+            .insert("agent:gone".into(), Resolution::Forget);
+        assert!(first.ready());
+
+        // Checked again, the answer stays while Core still offers it, and an
+        // answer to a conflict that is gone is dropped.
+        let again = checked(said(vec![both], serde_json::json!([])), Some(first));
+        assert_eq!(
+            again.answers,
+            BTreeMap::from([("grant:1".to_owned(), Resolution::UpgradeExternalReadOnly)])
+        );
+        let narrowed = checked(
+            said(vec![conflict(&["forget"])], serde_json::json!([])),
+            Some(again),
+        );
+        assert!(narrowed.answers.is_empty() && !narrowed.ready());
+
+        // Another profile's root in the way has no answer but another folder.
+        let overlapping = checked(
+            said(
+                vec![],
+                serde_json::json!([{"profile_id": "p", "root": "/ws/other"}]),
+            ),
+            None,
+        );
+        assert!(!overlapping.ready());
     }
 }
