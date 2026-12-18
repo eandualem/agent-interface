@@ -2182,21 +2182,88 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             ("14 days", "12% left", ""),
         ]
     );
-    // The week by the older fields is fine; a window of another group is
-    // low, and the row reads that group's week and session.
-    assert_eq!(words::state_tag(&quota), Some("Low"));
-    let (row, group) = words::tightest(&quota);
-    assert_eq!(group, Some("Claude and GPT models"));
-    assert_eq!(words::row_figure(&row), "0% left");
-    assert_eq!(words::session_left(&row).text, "95% left");
+    // A window of another group is low: the row, its tag and its caption
+    // all read that window, never the closed one beside it.
+    let account = |quota: &Quota| {
+        let mut snapshot = snapshot();
+        snapshot.runtimes[0].items[1].quota = quota.clone();
+        let account = snapshot.runtimes[0].items[1].clone();
+        (
+            words::state_tag(quota),
+            words::row_figure(quota),
+            words::caption(&account, &snapshot, now).text,
+        )
+    };
+    let said = |quota: &Quota| {
+        let (tag, figure, caption) = account(quota);
+        format!("{} | {figure} | {caption}", tag.unwrap_or("-"))
+    };
+    assert_eq!(
+        said(&quota),
+        "Low | 12% left | Claude and GPT models · 14 days"
+    );
+    // Nothing low: the first group's week, its session beside it.
     quota.groups.as_mut().unwrap()[1].windows.truncate(1);
-    assert_eq!(words::state_tag(&quota), None);
-    // The account's own group is the tightest again: Core's own fields.
-    assert_eq!(words::tightest(&quota).1, None);
-    assert_eq!(words::row_figure(&words::tightest(&quota).0), "78% left");
-    // An older Core sends no groups: the week and the session as before.
+    assert_eq!(
+        said(&quota),
+        "- | 78% left | Gemini Models · week resets Wed 16 Dec"
+    );
+    let read = words::tightest(&quota);
+    assert_eq!(read.group, Some("Gemini Models"));
+    assert_eq!(words::session_left(&read.quota).text, "60% left");
+    // The session is the low one: it is what the row reads.
+    let windows = |windows: serde_json::Value| -> Quota {
+        serde_json::from_value(serde_json::json!({
+            "state": "healthy", "fresh": true, "observed_at": "2026-12-14T09:59:00Z",
+            // The older fields say something else, and are not read.
+            "week_used_pct": 1.0, "session_used_pct": 1.0,
+            "groups": [{"id": "default", "windows": windows}]
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        said(&windows(serde_json::json!([
+            {"id": "session", "minutes": 300, "used_pct": 95.0,
+             "resets_at": "2026-12-14T11:40:00Z"},
+            {"id": "week", "minutes": 10080, "used_pct": 22.0}]))),
+        "Low | 5% left | session resets in 1 h 40 min"
+    );
+    // A month alone, and a length with no name.
+    assert_eq!(
+        said(&windows(serde_json::json!([
+            {"id": "month", "minutes": 43200, "used_pct": 95.0}]))),
+        "Low | 5% left | this month"
+    );
+    let odd = windows(serde_json::json!([
+        {"id": "burst", "minutes": 90, "used_pct": 10.0},
+        {"id": "long", "minutes": 2160, "used_pct": 10.0},
+        {"id": "day", "minutes": 1440, "used_pct": 10.0}]));
+    let labels: Vec<_> = words::groups(&odd, now).unwrap()[0]
+        .tiles
+        .iter()
+        .map(|tile| tile.label.clone())
+        .collect();
+    assert_eq!(labels, ["90 minutes", "36 hours", "1 day"]);
+    assert_eq!(said(&odd), "- | 90% left | 36 hours");
+    // Every window closed: said so, with no figure made up and no warning.
+    let closed = windows(serde_json::json!([
+        {"id": "week", "minutes": 10080, "used_pct": 40.0, "disabled": true}]));
+    assert_eq!(
+        said(&closed),
+        "- | Used up | every window is closed until it resets"
+    );
+    // A stale reading warns of nothing.
+    let mut stale = windows(serde_json::json!([
+        {"id": "week", "minutes": 10080, "used_pct": 95.0}]));
+    stale.fresh = false;
+    assert_eq!(words::state_tag(&stale), None);
+    // An older Core sends no groups: the week and the session as before,
+    // and a session running low alone is said too.
     quota.groups = None;
     assert_eq!(words::groups(&quota, now), None);
+    assert_eq!(words::state_tag(&quota), None);
+    quota.session_used_pct = Some(95.0);
+    assert_eq!(words::state_tag(&quota), Some("Low"));
 }
 
 #[test]

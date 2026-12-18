@@ -212,6 +212,8 @@ pub struct Quota {
     pub checking: bool,
     /// Why the provider gave no reading, such as `provider_error`.
     pub unavailable_reason: Option<String>,
+    /// When Core asks the provider again, in RFC 3339, when it is waiting.
+    pub next_check_after: Option<String>,
     /// Every window the provider reports, by the groups it reports them
     /// in. None from a Core that sends the week and the session alone;
     /// empty when the provider was read and reported no window.

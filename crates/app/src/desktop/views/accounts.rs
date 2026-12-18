@@ -1640,9 +1640,11 @@ pub(in crate::desktop) fn pane_account(
         return None;
     }
     let account = snapshot.account(id)?;
+    // The one window the account's row reads, and its session.
+    let read = words::tightest(&account.quota);
     let (week, session) = (
-        words::week_left(&account.quota),
-        words::session_left(&account.quota),
+        words::week_left(&read.quota),
+        words::session_left(&read.quota),
     );
     // The window that is low, the one with less left when both are (a
     // limited account marks both), else the week; the session when only
@@ -1657,12 +1659,16 @@ pub(in crate::desktop) fn pane_account(
         _ => less,
     };
     let (left, window) = if by_session {
-        (session, "this session")
+        (session, "this session".to_owned())
     } else {
-        (week, "this week")
+        (week, read.this())
     };
+    let group = read
+        .group
+        .map(|group| format!("{group}: "))
+        .unwrap_or_default();
     let tip = match left.fraction {
-        Some(_) => format!("Runs on {} · {} {window}", account.label, left.text),
+        Some(_) => format!("Runs on {} · {group}{} {window}", account.label, left.text),
         None => format!("Runs on {} · {}", account.label, left.text),
     };
     Some(PaneAccount {

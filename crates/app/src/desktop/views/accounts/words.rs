@@ -3,7 +3,7 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Phase, Pool, Quota,
+        Account, Binding, BindingKind, CodeFormat, Failure, NextAction, Phase, Pool, Quota,
         QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger, Window,
     },
 };
@@ -106,7 +106,7 @@ pub(super) fn session_left(quota: &Quota) -> Left {
 
 /// Whether the account needs the owner: signed out, used up or low.
 pub(super) fn needs_attention(quota: &Quota) -> bool {
-    week_left(quota).low || session_left(quota).low || state_tag(quota).is_some()
+    state_tag(quota).is_some()
 }
 
 pub(super) fn parse(at: &str) -> Option<DateTime<Utc>> {
@@ -159,21 +159,17 @@ pub(super) struct Tiles {
 pub(super) fn groups(quota: &Quota, now: DateTime<Utc>) -> Option<Vec<Tiles>> {
     let groups = quota.groups.as_ref()?;
     let tile = |window: &Window| {
-        let label = match (window.id.as_str(), window.minutes) {
-            ("session", _) => "This session".into(),
-            ("week", _) => "This week".into(),
-            ("month", _) => "This month".into(),
-            (_, Some(minutes)) if minutes >= 1440 => format!("{} days", minutes / 1440),
-            (_, Some(minutes)) if minutes >= 60 => format!("{} hours", minutes / 60),
-            (_, Some(minutes)) => format!("{minutes} minutes"),
-            (id, None) => id.to_owned(),
+        let label = match &*period(window) {
+            named @ ("session" | "week" | "month") => format!("This {named}"),
+            other => other.to_owned(),
         };
         // Closed by the provider until it resets, whatever figure it gave.
+        // Not a warning: the account is low by the windows still open.
         let left = if window.disabled && quota.state != QuotaState::SignedOut {
             Left {
                 text: "Used up".into(),
                 fraction: Some(0.0),
-                low: true,
+                low: false,
             }
         } else {
             left(quota, window.left())
@@ -197,61 +193,121 @@ pub(super) fn groups(quota: &Quota, now: DateTime<Utc>) -> Option<Vec<Tiles>> {
     )
 }
 
-/// The least left in any window the provider keeps open, which is what
-/// Core counts an account low by; none without a reading.
-fn least_left(quota: &Quota) -> Option<f64> {
-    quota
-        .groups
-        .iter()
-        .flatten()
-        .flat_map(|group| &group.windows)
-        .filter(|window| !window.disabled)
-        .filter_map(Window::left)
-        .min_by(f64::total_cmp)
+/// What a window is called by its length: "week", "14 days", "90 minutes".
+fn period(window: &Window) -> Cow<'_, str> {
+    let count = |n: u32, unit: &str| {
+        if n == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{n} {unit}s")
+        }
+    };
+    match (window.id.as_str(), window.minutes) {
+        (id @ ("session" | "week" | "month"), _) => id.into(),
+        (_, Some(minutes)) if minutes >= 1440 && minutes % 1440 == 0 => {
+            count(minutes / 1440, "day").into()
+        }
+        (_, Some(minutes)) if minutes >= 60 && minutes % 60 == 0 => {
+            count(minutes / 60, "hour").into()
+        }
+        (_, Some(minutes)) => count(minutes, "minute").into(),
+        (id, None) => id.into(),
+    }
 }
 
-/// The quota as an account's row reads it: the week and the session of
-/// the group with the least left, and that group's name when it isn't the
-/// account's own. Core's own week and session when it sends no groups, or
-/// when the first group is the tightest.
-pub(super) fn tightest(quota: &Quota) -> (Cow<'_, Quota>, Option<&str>) {
-    let left = |window: &Window| {
-        if window.disabled {
-            Some(0.0)
-        } else {
-            window.left()
+/// The one window an account's row, its tag and a pane's badge all read,
+/// so a warning never stands beside another window's figure.
+pub(super) struct Tight<'a> {
+    /// That window as the week's fields, with its group's session beside
+    /// it when it is not the session itself. Core's own fields when it
+    /// sends no groups.
+    pub quota: Cow<'a, Quota>,
+    /// The provider's name for the window's group, when it has one.
+    pub group: Option<&'a str>,
+    /// What the window is called: "week", "session", "14 days".
+    pub period: Cow<'a, str>,
+    /// Under a day long, so its reset is said from now.
+    short: bool,
+    /// The provider reports windows and has closed every one of them.
+    pub closed: bool,
+}
+
+impl Tight<'_> {
+    /// "this week", or the window's length when it has no such name.
+    pub(super) fn this(&self) -> String {
+        match &*self.period {
+            named @ ("session" | "week" | "month") => format!("this {named}"),
+            other => format!("of {other}"),
         }
-    };
-    let least = |group: &Group| group.windows.iter().filter_map(left).min_by(f64::total_cmp);
-    let tight = quota
-        .groups
-        .iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(at, group)| Some((at, group, least(group)?)))
-        // The first of equals, so the account's own group wins a tie.
-        .min_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
-    let Some((_, group, _)) = tight.filter(|(at, ..)| *at > 0) else {
-        return (Cow::Borrowed(quota), None);
-    };
-    let window = |id: &str| group.windows.iter().find(|window| window.id == id);
-    let used = |window: &Window| {
-        if window.disabled {
-            Some(100.0)
-        } else {
-            window.used_pct
-        }
-    };
-    let (week, session) = (window("week"), window("session"));
-    if week.is_none() && session.is_none() {
-        return (Cow::Borrowed(quota), None);
     }
+}
+
+/// The window an account is read by. With groups, the open window with
+/// the least left once it is low or the provider has stopped work, since
+/// that is what the warning is about; otherwise the account's own week,
+/// or its longest open window without one. A closed window is never read:
+/// Core does not count an account low by it.
+pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
+    fn own(quota: Cow<'_, Quota>, closed: bool) -> Tight<'_> {
+        Tight {
+            quota,
+            group: None,
+            period: "week".into(),
+            short: false,
+            closed,
+        }
+    }
+    let Some(groups) = &quota.groups else {
+        return own(Cow::Borrowed(quota), false);
+    };
+    let open = |window: &&Window| !window.disabled && window.used_pct.is_some();
+    let left = |window: &Window| window.left().unwrap_or(100.0);
+    let worst = groups
+        .iter()
+        .flat_map(|group| group.windows.iter().filter(open).map(move |w| (group, w)))
+        // The first of equals: the account's own group wins a tie.
+        .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
+        .filter(|(_, window)| {
+            quota.state == QuotaState::Limited || (quota.fresh && left(window) < LOW_LEFT)
+        });
+    let usual = || {
+        let group = groups
+            .iter()
+            .find(|group| group.windows.iter().any(|window| open(&window)))?;
+        let windows = || group.windows.iter().filter(open);
+        let window = windows()
+            .find(|window| window.id == "week")
+            .or_else(|| windows().max_by_key(|window| window.minutes))?;
+        Some((group, window))
+    };
     let mut read = quota.clone();
-    read.week_used_pct = week.and_then(used);
-    read.week_resets_at = week.and_then(|window| window.resets_at.clone());
-    read.session_used_pct = session.and_then(used);
-    read.session_resets_at = session.and_then(|window| window.resets_at.clone());
-    (Cow::Owned(read), group.label.as_deref())
+    read.week_used_pct = None;
+    read.week_resets_at = None;
+    read.session_used_pct = None;
+    read.session_resets_at = None;
+    let Some((group, window)) = worst.or_else(usual) else {
+        let mut windows = groups.iter().flat_map(|group| &group.windows).peekable();
+        let closed = windows.peek().is_some() && windows.all(|window| window.disabled);
+        return own(Cow::Owned(read), closed);
+    };
+    read.week_used_pct = window.used_pct;
+    read.week_resets_at = window.resets_at.clone();
+    let session = group
+        .windows
+        .iter()
+        .filter(open)
+        .find(|other| other.id == "session" && window.id != "session");
+    if let Some(session) = session {
+        read.session_used_pct = session.used_pct;
+        read.session_resets_at = session.resets_at.clone();
+    }
+    Tight {
+        quota: Cow::Owned(read),
+        group: group.label.as_deref(),
+        period: period(window),
+        short: window.minutes.is_some_and(|minutes| minutes < 1440) || window.id == "session",
+        closed: false,
+    }
 }
 
 /// Why the provider gave no reading, from Core's reason code; nothing
@@ -262,7 +318,10 @@ pub(super) fn unavailable(account: &Account) -> Option<String> {
         // The tag and the callout say it.
         "signed_out" => return None,
         "provider_unsupported" => format!("{cli} doesn’t say what is left on this account."),
-        "rate_limited" => format!("{cli} was asked too often. It will be asked again shortly."),
+        "rate_limited" => match reset_at(account.quota.next_check_after.as_deref()) {
+            Some(at) => format!("{cli} was asked too often. It is asked again after {at}."),
+            None => format!("{cli} was asked too often. It will be asked again later."),
+        },
         "cli_missing" => format!("{cli} isn’t installed there, so what is left can’t be read."),
         "unsupported_version" => {
             format!("The {cli} there is too old to say what is left.")
@@ -302,9 +361,11 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
     match quota.state {
         QuotaState::SignedOut => Some("Signed out"),
         QuotaState::Limited => Some("Waiting for reset"),
-        _ if week_left(quota).low => Some("Low"),
-        _ if quota.fresh && least_left(quota).is_some_and(|left| left < LOW_LEFT) => Some("Low"),
-        _ => None,
+        _ => {
+            // The window the row reads, or its session.
+            let read = tightest(quota).quota;
+            (week_left(&read).low || session_left(&read).low).then_some("Low")
+        }
     }
 }
 
@@ -385,6 +446,11 @@ pub(super) fn row_figure(quota: &Quota) -> String {
     if quota.state == QuotaState::SignedOut {
         return String::new();
     }
+    let read = tightest(quota);
+    if read.closed {
+        return "Used up".into();
+    }
+    let quota = &*read.quota;
     if !has_week(quota) && !has_session(quota) {
         return if quota.observed_at.is_none() {
             "Not read yet".into()
@@ -415,8 +481,8 @@ pub(super) struct Caption {
 }
 
 pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Caption {
-    let (quota, group) = tightest(&account.quota);
-    let quota = &*quota;
+    let read = tightest(&account.quota);
+    let (quota, group, period) = (&*read.quota, read.group, &*read.period);
     let plain = |text: String| Caption {
         text,
         session: None,
@@ -424,6 +490,9 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
     };
     if quota.state == QuotaState::SignedOut {
         return plain("login ended".into());
+    }
+    if read.closed {
+        return plain("every window is closed until it resets".into());
     }
     if !has_week(quota) && !has_session(quota) {
         return plain(if account.quota.checking {
@@ -462,13 +531,16 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
     } else if !quota.fresh {
         last_known()
     } else if let Some(at) = week_reset {
-        if quota.state == QuotaState::Limited {
-            format!("week resets {}", at.format("%a %-d %b, %H:%M UTC"))
+        let soon = reset_in(quota.week_resets_at.as_deref(), now);
+        if read.short && !soon.is_empty() {
+            format!("{period} {soon}")
+        } else if quota.state == QuotaState::Limited {
+            format!("{period} resets {}", at.format("%a %-d %b, %H:%M UTC"))
         } else {
-            format!("week resets {}", at.format("%a %-d %b"))
+            format!("{period} resets {}", at.format("%a %-d %b"))
         }
     } else if quota.week_left().is_some() {
-        "this week".into()
+        read.this().trim_start_matches("of ").to_owned()
     } else {
         String::new()
     };

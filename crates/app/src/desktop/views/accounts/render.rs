@@ -937,11 +937,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        // The group with the least left, as Core counts an account low.
-        let (tight, _) = words::tightest(&account.quota);
-        let quota = &*tight;
+        // The one window the row reads, which its warning is about.
+        let tight = words::tightest(&account.quota);
+        let quota = &*tight.quota;
         let left = words::week_left(quota);
-        let reported = words::has_week(quota) || words::has_session(quota);
+        let reported = tight.closed || words::has_week(quota) || words::has_session(quota);
         let selected = self.selected.as_deref() == Some(account.id.as_str());
         let id = account.id.clone();
         let glyph = if words::needs_attention(quota) {
@@ -1069,7 +1069,7 @@ impl Pane {
                                 .text_color(figure),
                             &t.text.meta,
                         )
-                        .child(words::row_figure(quota)),
+                        .child(words::row_figure(&account.quota)),
                     ),
             )
             .child(meter)
@@ -1377,7 +1377,11 @@ impl Pane {
         let under = if signed_out {
             Some("Nothing can be read while it is signed out.".to_owned())
         } else if quota.checking {
-            Some("Checking what is left…".to_owned())
+            // What is drawn meanwhile is the reading before it.
+            Some(match &checked {
+                Some(checked) => format!("Checking what is left… {checked}"),
+                None => "Checking what is left…".to_owned(),
+            })
         } else if let Some(why) = words::unavailable(account).filter(|_| reported) {
             // With nothing reported the line above says why.
             Some(match &checked {
@@ -1999,7 +2003,7 @@ impl Pane {
         // What is left this week on the account it runs on, else the one
         // it starts on next.
         let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
-        let left = on.map(|account| words::week_left(&words::tightest(&account.quota).0));
+        let left = on.map(|account| words::week_left(&words::tightest(&account.quota).quota));
         let left = div()
             .flex()
             .items_center()
