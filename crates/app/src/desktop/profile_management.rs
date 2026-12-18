@@ -74,17 +74,54 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
     }
 }
 
-/// Each CLI's sign-in, one request each. An unanswered read can't be told from
-/// a signed-out CLI, so it's reported as unavailable. Runs on an I/O worker.
+/// Each CLI's sign-in readiness on the profile's local machine. Reads
+/// `/api/runtime-accounts` first so Setup and Onboarding reflect managed Usage
+/// accounts, falling back to `/api/profile/accounts/status` only when an older
+/// Core does not serve `/api/runtime-accounts`. Runs on an I/O worker.
 fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Authentication)> {
-    ids.into_iter()
-        .map(|id| {
-            let status = connection
-                .account_status(&id)
-                .unwrap_or(Authentication::Unavailable);
-            (id, status)
-        })
-        .collect()
+    use agent_interface_roster::profiles::runtime_accounts::{Failure, QuotaState};
+    let machine = &connection.identity().installation_id;
+    match connection.runtime_accounts(machine, None) {
+        Ok(snapshot) => ids
+            .into_iter()
+            .map(|id| {
+                let status = match snapshot.runtimes.iter().find(|pool| pool.runtime == id) {
+                    Some(pool)
+                        if pool
+                            .items
+                            .iter()
+                            .any(|account| account.quota.state != QuotaState::SignedOut) =>
+                    {
+                        Authentication::Authenticated
+                    }
+                    Some(pool) if !pool.items.is_empty() || pool.capabilities.sign_in => {
+                        Authentication::NotAuthenticated
+                    }
+                    _ => Authentication::Unavailable,
+                };
+                (id, status)
+            })
+            .collect(),
+        Err(failure)
+            if matches!(
+                failure,
+                Failure::Connection(ProfileError::Unsupported | ProfileError::Refused(404))
+            ) || matches!(&failure, Failure::Refused(refusal) if refusal.status == 404) =>
+        {
+            ids.into_iter()
+                .map(|id| {
+                    let status = connection
+                        .account_status(&id)
+                        .unwrap_or(Authentication::Unavailable);
+                    (id, status)
+                })
+                .collect()
+        }
+        Err(_) => ids
+            .into_iter()
+            .map(|id| (id, Authentication::Unavailable))
+            .collect(),
+    }
 }
 
 pub(super) struct Back;
@@ -98,7 +135,6 @@ pub(super) enum Open {
     },
     SignIn {
         profile_id: String,
-        runtime: String,
     },
     /// A profile shell to show, by its session on the profile's tmux server.
     Shell {

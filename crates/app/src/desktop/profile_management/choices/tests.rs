@@ -688,24 +688,34 @@ fn setup_guide_fixture(
     .unwrap();
     server.route(
         "GET",
-        "/api/profile/accounts/status?runtime=codex",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::ok(json!({
             "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "codex",
-            "storage": "missing"
-        })),
-    );
-    server.route(
-        "GET",
-        "/api/profile/accounts/status?runtime=claude",
-        crate::desktop::tests::FakeReply::ok(json!({
-            "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "claude",
-            "storage": "present"
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [
+                {
+                    "runtime": "codex",
+                    "capabilities": {"sign_in": true},
+                    "items": [{
+                        "id": "codex-expired",
+                        "runtime": "codex",
+                        "label": "Expired Codex",
+                        "quota": {"state": "signed_out"}
+                    }]
+                },
+                {
+                    "runtime": "claude",
+                    "capabilities": {"sign_in": true},
+                    "items": [{
+                        "id": "claude-active",
+                        "runtime": "claude",
+                        "label": "Personal",
+                        "quota": {"state": "ok"}
+                    }]
+                }
+            ]
         })),
     );
     let wire = json!({
@@ -815,4 +825,49 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
 
     assert_eq!(*opened.borrow(), Some((profile_id, "orchestrator".into())));
+}
+
+#[test]
+fn read_accounts_falls_back_to_legacy_status_when_runtime_accounts_is_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, _client) =
+        setup_guide_fixture("choices-legacy-fallback", &root, None);
+    let profile_id = profile.item().profile_id.as_str();
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
+    );
+    server.route(
+        "GET",
+        "/api/profile/accounts/status?runtime=codex",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "profile_id": profile_id,
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "runtime": "codex",
+            "storage": "missing"
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/accounts/status?runtime=claude",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "profile_id": profile_id,
+            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+            "runtime": "claude",
+            "storage": "present"
+        })),
+    );
+
+    let read = super::super::read_accounts(&connection, vec!["codex".into(), "claude".into()]);
+    assert_eq!(
+        read,
+        vec![
+            ("codex".into(), Authentication::NotAuthenticated),
+            ("claude".into(), Authentication::Authenticated),
+        ]
+    );
 }

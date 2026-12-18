@@ -1125,6 +1125,65 @@ fn open_usage_during_a_save_opens_once_it_ends(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+#[gpui::test]
+fn open_sign_in_from_setup_opens_usage_accounts_instead_of_legacy_session(cx: &mut TestAppContext) {
+    use crate::desktop::{profile_management::Open, quick::Quick, views::UsageTab};
+    let core = FakeCore::start("setup-sign-in-usage");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
+    let show_path = cli_dir.path().join(format!("{profile}.json"));
+    let show = json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "profile_id": profile,
+        "display_name": "Work",
+        "instance_id": core.identity_json()["instance_id"],
+        "machine": {"id": core.connection().identity().installation_id},
+        "socket": core.socket_path(),
+        "tmux_socket": cli_dir.path().join("tmux.sock"),
+        "credential_reference": {"type": "socket"},
+    });
+    std::fs::write(&show_path, show.to_string()).unwrap();
+    let cli_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ] && [ \"$3\" = \"--json\" ] && [ \"$4\" = \"--\" ]; then\n  /bin/cat \"{base}/$5.json\"\n  exit 0\nfi\nexit 9\n",
+        base = cli_dir.path().display()
+    );
+    let cli_exec = crate::desktop::tests::write_test_script(cli_dir.path(), "core", &cli_script);
+    let profile_client = crate::profiles::Client::new(cli_exec, "/usr/bin:/bin".into())
+        .expect("profile discovery client");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.profile_client = Some(Ok(profile_client));
+            browser.open_from_setup(
+                Open::SignIn {
+                    profile_id: profile.clone(),
+                },
+                Some("Work".into()),
+                window,
+                cx,
+            );
+        })
+        .expect("open sign-in from setup");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab() == UsageTab::Accounts
+    });
+    assert!(
+        !core
+            .requests()
+            .iter()
+            .any(|request| request.path.contains("/api/profile/accounts/sign-in")),
+        "Setup Sign in opens Usage Accounts rather than starting a legacy tmux sign-in session"
+    );
+    close_browser(window, &mut vcx);
+}
+
 /// Settings opened over a quick view leaves what had the keys before the
 /// quick view saved: closing both gives the keys back to it.
 #[gpui::test]

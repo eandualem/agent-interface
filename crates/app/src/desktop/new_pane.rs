@@ -11,7 +11,7 @@ use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 use agent_interface_model::View;
 use agent_interface_roster::{
-    profiles::{Connection, Error as ProfileError},
+    profiles::Connection,
     sheets,
     views::{Data, Member, Team, decisions::Link},
 };
@@ -95,15 +95,6 @@ impl Purpose {
     /// Whether Escape with nothing typed dismisses this draft.
     fn dismissable(&self) -> bool {
         matches!(self, Self::NewTab | Self::NewPane)
-    }
-}
-
-pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
-    match error {
-        ProfileError::Refused(422) => "This CLI is not available in this profile.",
-        ProfileError::Refused(503) => "The profile could not start the sign-in session.",
-        ProfileError::Refused(_) => "The profile refused the sign-in.",
-        _ => "The workspace profile connection is unavailable.",
     }
 }
 
