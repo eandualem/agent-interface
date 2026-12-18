@@ -2308,3 +2308,112 @@ fn a_reading_that_could_not_be_had_says_why() {
         ("Not read yet", "checking what is left…")
     );
 }
+
+/// Showing Usage has Core read every online machine's accounts from their
+/// providers once each, a machine found later included; asking again while
+/// Core is asked adds no request, and a read behind the revision Core
+/// answered with is followed by another.
+#[gpui::test]
+fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let (local, devbox) = ("machine-usage-asked", "devbox-asked");
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+    ))
+    .unwrap();
+    let read = |machine: &str| format!("/api/runtime-accounts?machine={machine}");
+    let ask = |machine: &str| format!("/api/runtime-accounts/refresh?machine={machine}");
+    let at = |fixture: &mut serde_json::Value, machine: &str, revision: u64| {
+        fixture["machine"] = machine.into();
+        fixture["revision"] = revision.into();
+        FakeReply::ok(&*fixture)
+    };
+    let mut harness = BoundViewHarness::open(
+        "usage-asked",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(serde_json::json!({"machines": [
+                    {"id": local, "name": "macbook", "home": true, "state": "online"},
+                    {"id": devbox, "name": "devbox", "home": false, "state": "online"},
+                ]})),
+            );
+            core.route("GET", &read(local), at(&mut fixture, local, 104));
+            core.route("GET", &read(devbox), at(&mut fixture, devbox, 104));
+            for machine in [local, devbox] {
+                // Core is checking as of a revision the reads lag behind.
+                core.route(
+                    "POST",
+                    &ask(machine),
+                    FakeReply::json(202, serde_json::json!({"revision": 105, "checking": ["a"]})),
+                );
+            }
+        },
+        cx,
+    );
+    let settled = |harness: &mut BoundViewHarness, machine: &'static str, revision: u64| {
+        harness.wait_until(move |pane, cx| {
+            pane.accounts.as_ref().is_some_and(|accounts| {
+                let held = accounts.read(cx).held_of(machine);
+                !held.asking
+                    && !held.reading
+                    && held.wanted == 0
+                    && held
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.revision == revision)
+            })
+        })
+    };
+    // Each read is behind the answer until Core's snapshot reaches it.
+    harness.wait_until(|pane, cx| {
+        pane.accounts.as_ref().is_some_and(|accounts| {
+            [local, devbox]
+                .iter()
+                .all(|machine| accounts.read(cx).held_of(machine).wanted == 105)
+        })
+    });
+    for machine in [local, devbox] {
+        harness
+            .core
+            .route("GET", &read(machine), at(&mut fixture, machine, 105));
+    }
+    // The quick tries spent, the next read (the stream's or the poll's)
+    // finds Core's snapshot there.
+    let accounts = harness.read(|pane, _| pane.accounts.clone()).unwrap();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.read(local.into(), cx);
+            pane.read(devbox.into(), cx);
+        })
+    });
+    settled(&mut harness, local, 105);
+    settled(&mut harness, devbox, 105);
+    let asked = |harness: &BoundViewHarness, machine: &str| {
+        let path = ask(machine);
+        harness
+            .core
+            .requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path == path)
+            .count()
+    };
+    assert_eq!((asked(&harness, local), asked(&harness, devbox)), (1, 1));
+    // Refresh, pressed again before Core answers, asks once.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.refresh(cx);
+            pane.refresh(cx);
+            assert!(pane.held_of(local).asking);
+        })
+    });
+    settled(&mut harness, local, 105);
+    assert_eq!(asked(&harness, local), 2);
+    harness.finish();
+}

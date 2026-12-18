@@ -179,6 +179,9 @@ struct Held {
     unreadable: bool,
     reading: bool,
     again: bool,
+    /// Core is being asked to read its accounts from their providers;
+    /// asking again meanwhile would add nothing.
+    asking: bool,
     /// The newest revision an event announced: a read behind it reads again,
     /// and the controls wait.
     wanted: u64,
@@ -593,15 +596,20 @@ impl Pane {
                     }
                     Ok(list) => {
                         pane.machines.error = None;
+                        // Machines first seen, or back online: their
+                        // accounts are as old as their last reading.
                         let new: Vec<String> = list
                             .iter()
-                            .filter(|machine| !pane.held.contains_key(&machine.id))
+                            .filter(|machine| {
+                                !pane.held.contains_key(&machine.id) || pane.offline(&machine.id)
+                            })
                             .map(|machine| machine.id.clone())
                             .collect();
                         pane.machines.list = list;
                         for machine in new {
                             if !pane.offline(&machine) {
-                                pane.read(machine, cx);
+                                pane.read(machine.clone(), cx);
+                                pane.ask(machine, cx);
                             }
                         }
                         // A chosen machine that left the profile gives way.
@@ -678,14 +686,34 @@ impl Pane {
     /// recent reading and sends the new ones as changes, so asking is
     /// cheap; one that keeps no route for it is only read.
     fn ask(&mut self, machine: String, cx: &mut Context<Self>) {
+        let held = self.held.entry(machine.clone()).or_default();
+        if held.asking {
+            return;
+        }
+        held.asking = true;
         let connection = self.connection.clone();
         let of = machine.clone();
         let asked = cx
             .background_executor()
             .spawn(async move { connection.refresh_accounts(&of) });
         cx.spawn(async move |this, cx| {
-            let _ = asked.await;
-            let _ = this.update(cx, |pane, cx| pane.read(machine, cx));
+            let asked = asked.await;
+            let _ = this.update(cx, |pane, cx| {
+                let Some(held) = pane.held.get_mut(&machine) else {
+                    return;
+                };
+                held.asking = false;
+                // A read behind what Core said it is checking reads again.
+                if let Ok(asked) = asked {
+                    held.wanted = held.wanted.max(asked.revision);
+                }
+                cx.notify();
+                // Not a machine that left or went offline meanwhile.
+                let listed = pane.listed().iter().any(|listed| listed.id == machine);
+                if listed && !pane.offline(&machine) {
+                    pane.read(machine, cx);
+                }
+            });
         })
         .detach();
     }

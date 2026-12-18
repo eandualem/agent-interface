@@ -220,6 +220,14 @@ pub struct Quota {
     pub groups: Option<Vec<Group>>,
 }
 
+/// Core's answer to being asked to read a machine's accounts again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Refreshing {
+    /// The snapshot revision that shows the accounts being checked.
+    pub revision: u64,
+}
+
 /// The windows a provider reports together, such as one family of models'.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -852,13 +860,15 @@ impl Connection {
     }
 
     /// Ask Core to read every account of `machine` from its provider now,
-    /// and what CLIs the machine has. Core answers at once and reuses a
-    /// recent reading; the readings arrive as changes. A Core without the
-    /// route refuses. Runs on an I/O worker.
-    pub fn refresh_accounts(&self, machine: &str) -> Result<(), Failure> {
+    /// and what CLIs the machine has. Core answers at once, with the
+    /// revision that shows what it is checking, and reuses a recent
+    /// reading; the readings arrive as changes. A Core without the route
+    /// refuses. Runs on an I/O worker.
+    pub fn refresh_accounts(&self, machine: &str) -> Result<Refreshing, Failure> {
         let path = accounts_path(machine, "/refresh")?;
-        self.account_send("POST", &path, Some(serde_json::json!({})), None)
-            .map(|_| ())
+        let response = self.account_send("POST", &path, Some(serde_json::json!({})), None)?;
+        // An answer without a revision asks for no later read.
+        Ok(serde_json::from_slice(&response.body).unwrap_or_default())
     }
 
     /// Check the account `id` with its provider now. Runs on an I/O worker.

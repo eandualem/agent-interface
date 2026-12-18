@@ -1111,7 +1111,7 @@ impl Pane {
             .as_ref()
             .filter(|renaming| renaming.account == account.id)
             .map(|renaming| renaming.field.clone());
-        let refreshing = self.shown().reading;
+        let refreshing = self.shown().reading || self.shown().asking;
         let name = match field {
             Some(field) => div()
                 .flex()
