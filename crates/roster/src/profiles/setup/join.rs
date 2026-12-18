@@ -97,7 +97,21 @@ impl Request {
     /// Join the profile `start` names, starting this machine's service if
     /// it isn't running.
     pub fn join(request_id: &str, start: &Start) -> Result<Self, Error> {
-        let join = match start {
+        Self::join_in(request_id, start, None)
+    }
+
+    /// As [`Self::join`], with `root` the folder the profile's work lives in
+    /// on this machine, which Core requires of a machine that serves another
+    /// profile too. Core judges the folder itself. Every send of the request
+    /// carries the same root.
+    pub fn join_in(request_id: &str, start: &Start, root: Option<&str>) -> Result<Self, Error> {
+        let root = root.map(str::trim);
+        if root.is_some_and(|root| {
+            root.is_empty() || root.len() > 1024 || root.chars().any(char::is_control)
+        }) {
+            return Err(Error::Invalid);
+        }
+        let mut join = match start {
             Start::Headless {
                 profile_id,
                 home,
@@ -113,6 +127,9 @@ impl Request {
             }
             _ => return Err(Error::Invalid),
         };
+        if let Some(root) = root {
+            join["root"] = json!(root);
+        }
         if !request_id_form(request_id) {
             return Err(Error::Invalid);
         }
@@ -212,8 +229,29 @@ pub enum Outcome {
         /// What needed Pro.
         feature: String,
     },
+    /// Core refused the join over a workspace root; nothing was joined.
+    Root(RootRefusal),
     /// Any other result: its status, code and retry say what follows.
     Other,
+}
+
+/// Why a join was refused over a workspace root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootRefusal {
+    /// A profile has no root on a machine, which each needs before the
+    /// machine takes another profile or the profile another machine.
+    Required {
+        /// The profile that lacks it; none when it is the one being joined,
+        /// on this machine: the join is sent again with a root.
+        profile: Option<String>,
+        /// The machine it lacks it on, by name.
+        machine: String,
+    },
+    /// The root sent can't be used, such as one that overlaps another
+    /// profile's folder.
+    Invalid,
+    /// The root sent is inside Core's own storage.
+    Internal,
 }
 
 /// A validated progress step or result.
@@ -280,6 +318,14 @@ struct ProData {
 #[derive(Deserialize)]
 struct FailedData {
     reason: String,
+}
+
+/// What a join refused for want of a workspace root names.
+#[derive(Deserialize)]
+struct RootRequiredData {
+    profile: Option<String>,
+    #[serde(default)]
+    machine_name: String,
 }
 
 /// What a join's success reports: the Core folder and the profile it
@@ -397,6 +443,10 @@ impl Decoder {
                 Some(("failed", "new_request"))
             }
             (Action::Join, "join_cancelled") => Some(("failed", "new_request")),
+            (
+                Action::Join,
+                "dedicated_root_required" | "workspace_root_invalid" | "core_internal_path",
+            ) => Some(("failed", "new_request")),
             (Action::Cancel, "join_cancelled") => Some(("completed", "new_request")),
             // `machines` takes a new request, `second_profile` none.
             (Action::Join, "pro_required") if retry == "new_request" => {
@@ -496,6 +546,18 @@ impl Decoder {
                     Outcome::Expired
                 }
             }
+            "dedicated_root_required" => {
+                let required: RootRequiredData = data(bytes)?;
+                if required.profile.as_deref().is_some_and(|id| !valid_id(id)) {
+                    return Err(Error::Invalid);
+                }
+                Outcome::Root(RootRefusal::Required {
+                    profile: required.profile,
+                    machine: one_line(&required.machine_name),
+                })
+            }
+            "workspace_root_invalid" => Outcome::Root(RootRefusal::Invalid),
+            "core_internal_path" => Outcome::Root(RootRefusal::Internal),
             "join_failed" => {
                 let failed: FailedData = data(bytes)?;
                 if !token(&failed.reason) {

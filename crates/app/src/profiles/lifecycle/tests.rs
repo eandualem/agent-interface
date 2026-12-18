@@ -83,3 +83,46 @@ FIXTURE
     assert_eq!(result.unwrap().status, Status::Succeeded);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn a_create_sends_its_root_and_keeps_why_core_refused_over_one() {
+    let refused = |detail: Value, prepared: Prepared| {
+        let (dir, client) = stub(&format!(
+            r#"
+printf '%s\n' "$*" >> "$CAPTURE"
+/bin/cat <<'FIXTURE'
+{}
+FIXTURE
+exit 1
+"#,
+            serde_json::json!({ "detail": detail })
+        ));
+        let receipt = Operation::new(&client, prepared)
+            .submit(&|| true, Duration::from_secs(5), false)
+            .unwrap();
+        assert_eq!(receipt.status, Status::Failed);
+        (
+            receipt.error_code.unwrap(),
+            fs::read_to_string(dir.path().join("calls")).unwrap(),
+        )
+    };
+    let required = |profile: Value| {
+        serde_json::json!({
+            "code": "dedicated_root_required", "message": "words", "profile": profile,
+            "machine_id": "07", "machine_name": "studio",
+        })
+    };
+    let (code, calls) = refused(required(Value::Null), create());
+    assert_eq!(code, ROOT_REQUIRED);
+    assert!(!calls.contains("--root"));
+    assert_eq!(
+        refused(required("0f3c9a1e77b2".into()), create()).0,
+        OTHER_ROOT_REQUIRED
+    );
+    let (code, calls) = refused(
+        serde_json::json!({"code": "workspace_root_invalid", "message": "words", "field": "root"}),
+        create().with_root("/ws/new").unwrap(),
+    );
+    assert_eq!(code, ROOT_INVALID);
+    assert!(calls.contains("--request-id operation-create-a --root /ws/new --json -- Work"));
+}

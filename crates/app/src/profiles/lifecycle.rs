@@ -126,18 +126,24 @@ impl Operation {
             .prepared
             .display_name()
             .ok_or(Error::Profile(profiles::Error::Invalid))?;
-        let args: Vec<OsString> = vec![
+        let mut args: Vec<OsString> = vec![
             "profiles".into(),
             "create".into(),
             "--starter".into(),
             "core-v1".into(),
             "--request-id".into(),
             self.request_id().into(),
+        ];
+        // The folder its work lives in, which a machine's second profile needs.
+        if let Some(root) = self.prepared.root() {
+            args.extend(["--root".into(), root.into()]);
+        }
+        args.extend([
             "--json".into(),
             // A name beginning with '-' is still the name.
             "--".into(),
             name.as_str().into(),
-        ];
+        ]);
         let (status, bytes) = self.run(&args, live, timeout)?;
         // On a first send, 1 is a refusal and 3 a service it could not reach:
         // nothing was made. 2 is a request it could not read, refused before
@@ -159,7 +165,7 @@ impl Operation {
                 if pro::Refusal::parse(&bytes).is_some_and(|r| r.pro_required().is_some()) {
                     "pro_required"
                 } else {
-                    "refused"
+                    root_refusal(&bytes).unwrap_or("refused")
                 }
             }
             Some(2) => "refused",
@@ -275,6 +281,32 @@ fn drain(output: &std::fs::File, bytes: &mut Vec<u8>) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// The category of a create Core refused over a workspace root, from its
+/// `{"detail": {...}}` body: [`ROOT_REQUIRED`] when the new profile needs one,
+/// [`OTHER_ROOT_REQUIRED`] when a profile already on the machine has none,
+/// and Core's own code for a root it can't take.
+fn root_refusal(bytes: &[u8]) -> Option<&'static str> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let detail = &body["detail"];
+    match detail["code"].as_str()? {
+        "dedicated_root_required" if detail["profile"].is_null() => Some(ROOT_REQUIRED),
+        "dedicated_root_required" => Some(OTHER_ROOT_REQUIRED),
+        "workspace_root_invalid" => Some(ROOT_INVALID),
+        "core_internal_path" => Some(ROOT_INTERNAL),
+        _ => None,
+    }
+}
+
+/// A receipt's category: the new profile needs a workspace root.
+pub const ROOT_REQUIRED: &str = "dedicated_root_required";
+/// A receipt's category: a profile already on the machine has no workspace
+/// root, which each needs before the machine takes another.
+pub const OTHER_ROOT_REQUIRED: &str = "profile_root_required";
+/// A receipt's category: the root sent can't be used.
+pub const ROOT_INVALID: &str = "workspace_root_invalid";
+/// A receipt's category: the root sent is inside Core's own storage.
+pub const ROOT_INTERNAL: &str = "core_internal_path";
 
 #[cfg(test)]
 mod tests;

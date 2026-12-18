@@ -298,7 +298,11 @@ Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
 
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
-application menu) to create a profile, or open a profile to manage it. A
+application menu) to create a profile, or open a profile to manage it. Every
+profile after a computer's first keeps its work in a folder of its own: type
+its full path under **Workspace root**. Agent Interface Core says when one is
+needed, when the folder can't be used, or when another profile on the computer
+still lacks one, which you set on that profile's page under **Terminals**. A
 profile's page shows its **Connection identity** (when supported), **CLI accounts**
 (**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
 root on this machine: **Set a root** or **Change** takes a folder, **Check** asks
@@ -826,7 +830,12 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in.
+the join goes on once you are signed in. A machine that serves another profile
+keeps each profile's work in a folder of its own: when Agent Interface Core
+asks for one, the page takes a full folder path and **Join with this folder**
+starts the join again with it. When a profile lacks a workspace root on a
+machine, the page names the profile and the machine; set one there under
+**Terminals**, then choose **Check again**. A join code you used is kept.
 
 ### Approve a machine that asks to join
 

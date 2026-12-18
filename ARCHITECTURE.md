@@ -3346,7 +3346,14 @@ discovery listed (`"by": "headless"`), or by a join code, and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine: retries repeat the join request
 under the same ID, while cancellation reuses that ID and fields with action
-`cancel_join_profile`. Each result is read by its code, and its
+`cancel_join_profile`. A join may carry `join.root`, the folder the profile's
+work lives in on this machine, which every send of the request repeats. Core
+refuses a join over a root with the result codes `dedicated_root_required`
+(`data.profile` is the profile that lacks one on `data.machine_name`, or null
+when it is the joined profile here), `workspace_root_invalid` and
+`core_internal_path`, each failed with `new_request`: the page asks for a
+folder, or says where a root is missing, and starts the join anew under a new
+ID with what was typed. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -3754,7 +3761,13 @@ cancellable, and retained catalogs carry their full origin for deferred consumer
 
 Local lifecycle `Operation` owns a prepared create request together with the
 discovery client's captured executable and caller environment. It runs
-`profiles create --starter core-v1 --request-id ID --json -- NAME`; asking again
+`profiles create --starter core-v1 --request-id ID --json -- NAME`, with
+`--root DIR` before `--json` when the request names the new profile's workspace
+root (saved in the request, so a restored one sends it again). A refusal over
+a root is kept as the receipt's category: `dedicated_root_required` when the
+new profile needs one, `profile_root_required` (the app's own word) when a
+profile already on the machine lacks one, and Core's `workspace_root_invalid`
+or `core_internal_path` for a folder it can't take. Asking again
 resends that request under the same ID, which the service answers with its first
 result and never a second profile. Exit 0 with the new profile's entry is
 success. On a first send, exit 1 is a refusal and 3 a service it could not

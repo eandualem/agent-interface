@@ -393,3 +393,62 @@ fn stream_rejects_approval_required_with_foreign_profile_or_bad_fingerprint() {
     );
     assert!(outcome(&request, Action::Join, &bad_fp).is_err());
 }
+
+#[test]
+fn a_join_carries_its_root_and_reads_cores_refusals_over_one() {
+    let start = Start::Code {
+        code: "eyJ2IjoxLCJwcm9maWxlX2lkIjoiYzBmZmVlIn0".into(),
+    };
+    let rooted = Request::join_in(JOIN, &start, Some(" /Users/sam/team ")).unwrap();
+    assert_eq!(
+        value(rooted.bytes(Action::Join).unwrap())["join"],
+        value(include_bytes!("../fixtures/join-start-code-root.json"))
+    );
+    assert!(Request::join_in(JOIN, &start, Some(" ")).is_err());
+    assert!(
+        value(
+            Request::join(JOIN, &start)
+                .unwrap()
+                .bytes(Action::Join)
+                .unwrap()
+        )["join"]
+            .get("root")
+            .is_none()
+    );
+
+    let outcome = |code: &str, data: Value| {
+        let mut stream = rooted.stream(Action::Join);
+        stream
+            .push(&result("join_profile", "failed", code, "new_request", data))
+            .unwrap();
+        stream.finish().unwrap().outcome
+    };
+    assert_eq!(
+        outcome(
+            "dedicated_root_required",
+            json!({"profile": null, "machine_id": HOME, "machine_name": "studio"})
+        ),
+        Some(Outcome::Root(RootRefusal::Required {
+            profile: None,
+            machine: "studio".into()
+        }))
+    );
+    assert_eq!(
+        outcome(
+            "dedicated_root_required",
+            json!({"profile": "0f3c9a1e77b2", "machine_id": HOME, "machine_name": "studio"})
+        ),
+        Some(Outcome::Root(RootRefusal::Required {
+            profile: Some("0f3c9a1e77b2".into()),
+            machine: "studio".into()
+        }))
+    );
+    assert_eq!(
+        outcome("workspace_root_invalid", json!({"field": "root"})),
+        Some(Outcome::Root(RootRefusal::Invalid))
+    );
+    assert_eq!(
+        outcome("core_internal_path", json!({"field": "root"})),
+        Some(Outcome::Root(RootRefusal::Internal))
+    );
+}
