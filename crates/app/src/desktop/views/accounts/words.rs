@@ -73,7 +73,8 @@ fn left(quota: &Quota, left: Option<f64>) -> Left {
                 format!("{}% left", pct.round() as i64)
             },
             fraction: Some((pct / 100.0) as f32),
-            low: true,
+            // By its own level: the row's tag says the account waits.
+            low: pct <= LOW_LEFT,
         },
         // Never 0%: an unknown figure is said to be unknown. A reading
         // stands even while the account's state is not known.
@@ -245,7 +246,8 @@ impl Tight<'_> {
 
 /// The window an account is read by: the open window with the least left
 /// once it is low or the provider has stopped work, since that is what
-/// the warning is about; otherwise the account's own week, or its longest
+/// the warning is about, and of spent windows the one whose reset frees
+/// the account first; otherwise the account's own week, or its longest
 /// open window without one. A window the provider has switched off is
 /// never read: nothing in it counts. A Core that sends the week and the
 /// session alone is read the same way, as one group of the two.
@@ -295,6 +297,24 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
         .filter(|(_, window)| {
             quota.state == QuotaState::Limited || (quota.fresh && left(window) <= LOW_LEFT)
         });
+    // Waiting for a reset: a group works again when the last of its spent
+    // windows resets, and the account when the first such group does.
+    let freed = || {
+        let reset = |window: &Window| window.resets_at.as_deref().and_then(parse);
+        groups
+            .iter()
+            .enumerate()
+            .filter_map(|(at, group)| {
+                let spent = group.windows.iter().filter(open).filter(|w| left(w) <= 0.0);
+                spent.max_by_key(|w| reset(w)).map(|w| (at, w))
+            })
+            .filter(|(_, window)| reset(window).is_some())
+            .min_by_key(|(_, window)| reset(window))
+    };
+    let worst = (quota.state == QuotaState::Limited)
+        .then(freed)
+        .flatten()
+        .or(worst);
     let usual = || {
         let (at, group) = groups
             .iter()

@@ -276,7 +276,8 @@ fn a_limited_account_keeps_each_windows_reading_and_unknown_resets_say_nothing()
     quota.session_used_pct = Some(100.0);
     let (session, week) = (words::session_left(quota), words::week_left(quota));
     assert_eq!((session.text.as_str(), session.low), ("Used up", true));
-    assert_eq!((week.text.as_str(), week.low), ("78% left", true));
+    // Each window by its own level: the tag says the account waits.
+    assert_eq!((week.text.as_str(), week.low), ("78% left", false));
     quota.week_used_pct = None;
     assert_eq!(
         (
@@ -2676,13 +2677,13 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
     );
     // With its other models' week not spent, the switched-off session
     // beside it counts for nothing.
-    // Every group spent: the account waits for a reset.
+    // Every group spent: the account waits for the reset that comes first.
     let mut spent = antigravity.clone();
     spent["state"] = "limited".into();
     spent["groups"][0]["windows"][1]["used_pct"] = 100.0.into();
     assert_eq!(
         said("antigravity", spent),
-        "Waiting for reset | Used up | Gemini Models · week resets Sat 19 Dec, 21:51 UTC | "
+        "Waiting for reset | Used up | Claude and GPT models · week resets Sat 19 Dec, 04:20 UTC | "
     );
     let mut eased = antigravity;
     eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();
