@@ -10,12 +10,17 @@ use crate::desktop::{
     design::{colors, tokens},
     name::{NameEvent, NameField},
 };
-use agent_interface_roster::profiles::{
-    AddError, Connection, Error, Profile,
-    secrets::{self as service, Change, Secret},
+use agent_interface_roster::{
+    StreamCancel,
+    profiles::{
+        AddError, Connection, Error, Profile,
+        secrets::{self as service, Change, Secret},
+    },
 };
 use field::{Event, Masked, wipe};
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use futures::StreamExt;
+use gpui::{Context, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px};
+use std::time::Duration;
 
 pub(in crate::desktop) mod field;
 
@@ -64,9 +69,71 @@ pub(super) struct Section {
     /// A refresh was asked for while a change was being sent, whose own read
     /// may be older than what asked: refresh once it is answered.
     again: bool,
+    /// Whether to follow GitHub's changes once connected, and the worker
+    /// that does.
+    follows: bool,
+    following: Option<Following>,
+}
+
+/// The worker that follows `github.identity.changed` while the list lives.
+/// Core's gate reports a missing credential on its secret, and who agents
+/// act as is changed in Access, which this list would otherwise not see.
+struct Following {
+    live: StreamCancel,
+    _changes: Task<()>,
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.live.stop();
+    }
+}
+
+impl Following {
+    fn start(connection: Connection, cx: &mut Context<Section>) -> Self {
+        let live = StreamCancel::new();
+        let (sender, mut changes) = futures::channel::mpsc::unbounded();
+        let following = live.clone();
+        let started = std::thread::Builder::new()
+            .name("github identity stream".into())
+            .spawn(move || {
+                while following.is_live() {
+                    let ended =
+                        connection.watch_github_identity_with_cancel(&following, &mut |_| {
+                            let _ = sender.unbounded_send(());
+                        });
+                    if ended == Err(Error::Unsupported) {
+                        break;
+                    }
+                    if following.is_live() {
+                        std::thread::park_timeout(Duration::from_secs(2));
+                    }
+                }
+            });
+        if let Err(error) = started {
+            tracing::debug!(event = "github_identity_stream", %error, "GitHub identity stream did not start");
+        }
+        let task = cx.spawn(async move |this, cx| {
+            while changes.next().await.is_some() {
+                if this.update(cx, |section, cx| section.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            live,
+            _changes: task,
+        }
+    }
 }
 
 impl Section {
+    /// Read the list again whenever who agents act as on GitHub changes.
+    pub(super) fn following_github(mut self) -> Self {
+        self.follows = true;
+        self
+    }
+
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
         super::connect_and_load(
@@ -75,6 +142,9 @@ impl Section {
             |section, read, cx| match read {
                 Ok((connection, list)) => {
                     section.list = listed(list);
+                    if section.follows {
+                        section.following = Some(Following::start(connection.clone(), cx));
+                    }
                     section.connection = Some(connection);
                     // Asked for while opening: the first list may be older.
                     if std::mem::take(&mut section.again) {
@@ -98,6 +168,8 @@ impl Section {
             refresh: None,
             reads: 0,
             again: false,
+            follows: false,
+            following: None,
         }
     }
 

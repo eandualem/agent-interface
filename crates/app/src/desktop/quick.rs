@@ -359,6 +359,9 @@ struct Counts {
     /// The profile's other online machines and any hosting a visible pane:
     /// counted in the status row, never used for actions.
     remote: HashMap<String, RemoteAccounts>,
+    /// The machines listed offline. One hosting a visible pane keeps its
+    /// reader for the pane, and is not counted in the status row.
+    offline: HashSet<String>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
@@ -524,6 +527,7 @@ impl Counts {
             accounts,
             accounts_failed,
             remote: HashMap::new(),
+            offline: HashSet::new(),
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
@@ -1163,6 +1167,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let mut hosts = HashSet::new();
+        let mut offline = HashSet::new();
         if !self.window_hidden
             && let Some(agents) = self.active_agents()
         {
@@ -1182,19 +1187,23 @@ impl Browser {
                 }
             }
             let local = agents.local_machine_id();
-            hosts.extend(
-                agents
-                    .machines()
-                    .0
-                    .into_iter()
-                    .filter(|machine| {
-                        machine.state == agent_interface_roster::MachineState::Online
-                            && Some(&machine.id) != local.as_ref()
-                    })
-                    .map(|machine| machine.id),
-            );
+            for machine in agents.machines().0 {
+                if Some(&machine.id) == local.as_ref() {
+                    continue;
+                }
+                match machine.state {
+                    agent_interface_roster::MachineState::Online => {
+                        hosts.insert(machine.id);
+                    }
+                    agent_interface_roster::MachineState::Offline => {
+                        offline.insert(machine.id);
+                    }
+                    agent_interface_roster::MachineState::Unknown => {}
+                }
+            }
         }
         if let Some(counts) = &mut self.quick.counts {
+            counts.offline = offline;
             counts.remote.retain(|machine, _| hosts.contains(machine));
             for machine in hosts {
                 counts.remote.entry(machine.clone()).or_insert_with(|| {
@@ -1275,10 +1284,13 @@ impl Browser {
             Quick::Responses => counts.unread(),
             Quick::Usage => {
                 let local = counts.accounts.borrow();
+                // A machine listed offline may still hold a pane's reader:
+                // what it last said is the pane's, not the row's.
                 let remote = counts
                     .remote
-                    .values()
-                    .filter_map(|remote| remote.shown.as_deref());
+                    .iter()
+                    .filter(|(machine, _)| !counts.offline.contains(*machine))
+                    .filter_map(|(_, remote)| remote.shown.as_deref());
                 local
                     .as_deref()
                     .into_iter()

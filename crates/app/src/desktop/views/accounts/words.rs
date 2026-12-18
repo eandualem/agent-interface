@@ -1264,14 +1264,21 @@ pub(super) fn new_default(name: &str, runtime: &str, on: &str) -> String {
     )
 }
 
-/// What the Agents tab says over its table. That both modes share accounts
-/// is said only when every CLI with agents starts with a managed account in
-/// both; otherwise each agent's mode line says what holds for it.
+/// What the Agents tab says over its table, from what each listed machine
+/// last answered, none for one that never did. That both modes share
+/// accounts is said only when every machine answered and every CLI with
+/// agents starts with a managed account in both; otherwise each agent's mode
+/// line says what holds for it.
 pub(super) fn agents_lead<'a>(
-    snapshots: impl IntoIterator<Item = &'a Snapshot>,
+    snapshots: impl IntoIterator<Item = Option<&'a Snapshot>>,
     several: bool,
 ) -> String {
+    let mut answered = false;
     let shared = snapshots.into_iter().all(|snapshot| {
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
+        answered = true;
         snapshot
             .runtimes
             .iter()
@@ -1289,7 +1296,7 @@ pub(super) fn agents_lead<'a>(
                         .all(|mode| caps.managed_modes.iter().any(|m| m == mode))
             })
     });
-    let modes = match (shared, several) {
+    let modes = match (shared && answered, several) {
         (false, _) => "",
         (true, false) => "Both modes use the same accounts. ",
         (true, true) => "On each machine, both modes use the same accounts. ",

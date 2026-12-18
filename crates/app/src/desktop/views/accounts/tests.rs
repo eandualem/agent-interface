@@ -447,15 +447,21 @@ fn shared_modes_claim_no_more_than_holds() {
         pool.capabilities.managed_modes = vec!["sandboxed".into(), "unsandboxed".into()];
     }
     assert_eq!(
-        words::agents_lead([&snapshot], false),
+        words::agents_lead([Some(&snapshot)], false),
         format!("Both modes use the same accounts. {REST}")
     );
     assert_eq!(
-        words::agents_lead([&snapshot], true),
+        words::agents_lead([Some(&snapshot)], true),
         format!("On each machine, both modes use the same accounts. {REST}")
     );
+    // A machine that never answered, or none at all, is no evidence.
+    assert_eq!(words::agents_lead([Some(&snapshot), None], true), REST);
+    assert_eq!(
+        words::agents_lead([Some(&snapshot)].into_iter().take(0), false),
+        REST
+    );
     snapshot.runtimes[with_agents].capabilities.managed_modes = vec!["sandboxed".into()];
-    assert_eq!(words::agents_lead([&snapshot], true), REST);
+    assert_eq!(words::agents_lead([Some(&snapshot)], true), REST);
 }
 
 /// A read under way or failed is said under the windows still drawn, with

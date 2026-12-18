@@ -3124,8 +3124,11 @@ waiting for a workspace to save or connect. Each machine and runtime has
 one configured default. Temporary low-quota coverage changes the effective
 account without transferring the default badge. The binding write names
 a registration and runtime. A null account follows the default, while an
-explicit ID stays fixed even if it currently matches the default. Both
-execution modes share the same list. Assignment follows `capabilities.pin`
+explicit ID stays fixed even if it currently matches the default. That both
+execution modes share the same list is a claim the Agents tab makes only on
+evidence: every listed machine has a snapshot, and on each every runtime with
+agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
+in `managed_modes`; a machine that never answered withholds it. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
@@ -3208,15 +3211,19 @@ the announced revision is made again up to five times a second apart
 (while the window shows), and
 one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
-account follows a restart onto another account within a read. Its Usage dot shows Core's
-`attention_count` for the whole machine; opening Usage does not clear it.
+account follows a restart onto another account within a read. Its Usage dot sums Core's
+`attention_count` over this machine and every other machine the profile lists
+online; opening Usage does not clear it.
 Local panes use that read for their account badges. For other machines the
-window keeps one reader per host with a visible agent pane. It reads on
+window keeps one reader per machine listed online and per host with a visible
+agent pane. Being counted and being read are separate: a machine listed offline
+keeps its reader and cached snapshot while one of its panes is shown, for that
+pane's badge alone, and is left out of the sum. A reader reads on
 first display, every 30 seconds and on changes from the same stream.
 An announced newer revision hides the old badge while the reader catches
 up with the same five short retries. An older reply cannot replace a newer one.
 Hiding the window or the last pane for a host drops its reader and snapshot.
-Only local readings drive the Usage dot and transition actions.
+Only local readings drive transition actions.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
@@ -3514,7 +3521,9 @@ from services that report them, the App-wide `app_state` (`none`, `connected`,
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
 whole read; anyone else sees the tab without the choice. Settings has no GitHub row and
 its Secrets list pins none for `GITHUB_TOKEN`: a secret the gate reports a `problem`
-on still shows it in Agent Interface Core's words under its row. One agent is set apart in Access:
+on still shows it in Agent Interface Core's words under its row. The list follows
+`github.identity.changed` on the push stream while Settings is open and reads the
+secrets again on each, so a change made in Access is not left stale there. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential (a present malformed field fails closed to `Unknown` and renders
 read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,

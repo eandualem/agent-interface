@@ -2675,6 +2675,28 @@ fn choosing_who_agents_act_as_sets_the_profiles_default(cx: &mut gpui::TestAppCo
             .is_some_and(|identity| identity.default_choice == Choice::Personal)
     });
     h.github(|github, _| assert!(github.note.is_none()));
+    // Core made the change but its reply can't be read: nothing is said to
+    // have failed, and the read that follows shows what Core holds.
+    let bot = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+    )
+    .replace(r#""default_choice": "auto""#, r#""default_choice": "bot""#);
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::raw(200, bot));
+    h.core.enqueue(
+        "PUT",
+        "/api/github/identity",
+        FakeReply::raw(200, "not json"),
+    );
+    h.github(|github, cx| github.choose(Choice::Bot, cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|read| read.identity.as_ref())
+            .is_some_and(|identity| identity.default_choice == Choice::Bot)
+    });
+    h.github(|github, _| assert!(github.note.is_none()));
     h.finish();
 }
 

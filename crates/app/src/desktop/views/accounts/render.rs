@@ -1570,6 +1570,11 @@ impl Pane {
     fn agents_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let several = self.several();
+        let machines: Vec<ProfileMachine> = if several {
+            self.listed()
+        } else {
+            self.listed().into_iter().take(1).collect()
+        };
         let mut table = div()
             .id("accounts-agents")
             .flex_1()
@@ -1582,7 +1587,9 @@ impl Pane {
             .child(
                 ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
                     words::agents_lead(
-                        self.held.values().filter_map(|held| held.snapshot.as_ref()),
+                        machines
+                            .iter()
+                            .map(|machine| self.held_of(&machine.id).snapshot.as_ref()),
                         several,
                     ),
                 ),
@@ -1600,11 +1607,6 @@ impl Pane {
                     .mt(px(t.space.s10)),
                 )
             });
-        let machines: Vec<ProfileMachine> = if several {
-            self.listed()
-        } else {
-            self.listed().into_iter().take(1).collect()
-        };
         let mut any = false;
         for machine in machines {
             let held = self.held_of(&machine.id);

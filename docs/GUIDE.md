@@ -461,7 +461,9 @@ schedule. **Rename** changes the account's name. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
 An agent's pane header shows the account it runs on, even on another
-machine. The Usage dot still reports only this machine's accounts.
+machine. The Usage dot counts what needs attention on this machine and on
+every other machine of the profile that is online; a machine listed offline
+is left out, even while one of its agents' panes is still shown.
 An agent outside managed accounts shows **Not managed**. For an unsandboxed
 agent, the Agents tab says what its next start uses when Core reports it.
 
@@ -471,8 +473,11 @@ add becomes the default. On **Accounts**, choose another account and
 remove the account. A temporary substitute leaves the default in place.
 
 To reuse a login, open **Agents** or choose **Assign accounts** in the
-profile’s settings. Find the agent under its machine and CLI. Sandboxed
-and unsandboxed agents choose from the same list.
+profile’s settings. Find the agent under its machine and CLI. Where Core
+manages a CLI's accounts in both modes, sandboxed and unsandboxed agents
+choose from the same list; the tab says so only once every listed machine
+has answered and that holds on each, and otherwise each agent's own line
+says what applies to it.
 
 - **Use default** shows the default’s name. Choose it to clear an assignment
   and follow future changes.

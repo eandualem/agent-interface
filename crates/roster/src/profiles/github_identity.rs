@@ -193,14 +193,16 @@ impl Connection {
         serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
 
-    /// Set the profile's default, the owner's alone, and read it back as
-    /// Core holds it now. Runs on an I/O worker.
-    pub fn set_github_default(&self, choice: Choice) -> Result<Identity, Failure> {
+    /// Set the profile's default, the owner's alone, and say what Core
+    /// holds now. A change Core made whose reply can't be read is still
+    /// made: it answers none, and the caller reads the default again. Runs
+    /// on an I/O worker.
+    pub fn set_github_default(&self, choice: Choice) -> Result<Option<Identity>, Failure> {
         if choice == Choice::Unknown {
             return Err(Error::Invalid.into());
         }
         let response = self.send_change("PUT", IDENTITY, Some(json!({ "default": choice })))?;
-        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+        Ok(serde_json::from_slice(&response.body).ok())
     }
 
     /// Set the name and email agents' commits carry, on the profile's home

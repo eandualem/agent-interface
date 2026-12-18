@@ -989,6 +989,57 @@ fn the_status_row_counts_what_accounts_need_on_every_online_machine(cx: &mut Tes
     agent.close();
 }
 
+#[gpui::test]
+fn an_offline_machine_is_not_counted_while_its_pane_keeps_its_account(cx: &mut TestAppContext) {
+    let mut agent = AgentPane::open("acc-offline", ACCOUNTS_FIXTURE, cx);
+    let mut remote = agent.accounts.clone();
+    remote["machine"] = "member".into();
+    remote["attention_count"] = 9.into();
+    let path = "/api/runtime-accounts?machine=member";
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    // The pane's agent runs on the member, whatever the machines list says.
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    agents["items"][0]["machine"]["id"] = "member".into();
+    let agents = serde_json::to_vec(&agents).unwrap();
+    let list = |agent: &mut AgentPane, state| {
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update(&agents);
+        snapshot.machines = vec![agent_interface_roster::ProfileMachine {
+            id: "member".into(),
+            name: "Member".into(),
+            home: false,
+            state,
+            joined_at: None,
+            last_seen: None,
+        }];
+        snapshot.machines_read = true;
+        agent
+            .window
+            .update(&mut agent.vcx, |browser, _, cx| {
+                let live = browser.active_agents().unwrap();
+                live.stop_updates();
+                live.update(snapshot);
+                cx.notify();
+            })
+            .unwrap();
+    };
+    list(&mut agent, agent_interface_roster::MachineState::Online);
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 10
+    });
+    list(&mut agent, agent_interface_roster::MachineState::Offline);
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 1
+    });
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, _| {
+            assert!(browser.remote_accounts("member").is_some());
+        })
+        .unwrap();
+    agent.close();
+}
+
 /// While Core moves an agent off an account that runs low, a card over its
 /// pane offers Restart now and Keep it here. Each answer goes to Core once,
 /// against the owner's choices as read, and a refusal is said, never sent

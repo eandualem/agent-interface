@@ -424,9 +424,12 @@ impl GitHub {
         self.send(
             move |connection| connection.set_github_default(choice),
             |view, result, _| match result {
-                Ok(identity) => {
+                // A reply that couldn't be read leaves what is shown to the
+                // read that follows every change.
+                Ok(Some(identity)) => {
                     view.read.get_or_insert_with(Read::default).identity = Some(identity);
                 }
+                Ok(None) => {}
                 Err(failure) => view.note = Some((super::refusal(failure), true)),
             },
             cx,

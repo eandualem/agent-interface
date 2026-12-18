@@ -320,7 +320,9 @@ impl Management {
         let terminals = profile.clone();
         self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
         let profile = profile.clone();
-        self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
+        // The gate reports a mode's missing credential on its secret, and
+        // who agents act as is changed in Access.
+        self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx).following_github()));
     }
 
     fn complete(&mut self, result: Result<Page, controller::Error>) {
