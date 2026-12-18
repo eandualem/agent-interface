@@ -2632,24 +2632,85 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     harness.finish();
 }
 
+/// An account's tag, figure, caption and why it has no reading, as its
+/// row says them of `quota` at `now`.
+fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value) -> String {
+    let mut snapshot = snapshot();
+    let account = &mut snapshot.runtimes[0].items[1];
+    account.runtime = runtime.into();
+    account.quota = serde_json::from_value(quota).unwrap();
+    let account = account.clone();
+    format!(
+        "{} | {} | {} | {}",
+        words::state_tag(&account.quota).unwrap_or("-"),
+        words::row_figure(&account.quota),
+        words::caption(&account, &snapshot, now).text,
+        words::unavailable(&account).unwrap_or_default()
+    )
+}
+
+/// Core's own examples of what it sends for Antigravity and OpenCode.
+#[test]
+fn cores_antigravity_and_opencode_readings_read_as_they_should() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
+    let said = |runtime: &str, quota| row_said(now, runtime, quota);
+    let antigravity = serde_json::json!({"state":"ok","fresh":true,
+        "observed_at":"2026-12-18T12:00:00Z","checking":false,"unavailable_reason":null,
+        "next_check_after":"2026-12-18T12:01:00Z","source":"provider",
+        "groups":[
+          {"id":"gemini","label":"Gemini Models","windows":[
+            {"id":"session","minutes":300,"used_pct":25.0,
+             "resets_at":"2026-12-18T14:05:02Z","disabled":false},
+            {"id":"week","minutes":10080,"used_pct":50.0,
+             "resets_at":"2026-12-19T21:51:46Z","disabled":false}]},
+          {"id":"3p","label":"Claude and GPT models","windows":[
+            {"id":"session","minutes":300,"used_pct":0.0,"resets_at":null,"disabled":true},
+            {"id":"week","minutes":10080,"used_pct":100.0,
+             "resets_at":"2026-12-19T04:20:37Z","disabled":false}]}],
+        "week_used_pct":50.0,"week_resets_at":"2026-12-19T21:51:46Z",
+        "session_used_pct":25.0,"session_resets_at":"2026-12-18T14:05:02Z"});
+    assert_eq!(
+        said("antigravity", antigravity.clone()),
+        "Low | 0% left | Claude and GPT models · week resets Sat 19 Dec | "
+    );
+    // With its other models' week not spent, the switched-off session
+    // beside it counts for nothing.
+    let mut eased = antigravity;
+    eased["groups"][1]["windows"][1]["used_pct"] = 10.0.into();
+    assert_eq!(
+        said("antigravity", eased),
+        "- | 50% left | Gemini Models · week resets Sat 19 Dec | "
+    );
+    assert_eq!(
+        said(
+            "antigravity",
+            serde_json::json!({"state":"unknown","fresh":false,"observed_at":null,
+            "checking":false,"unavailable_reason":"signed_out","next_check_after":null,
+            "source":null,"groups":[],"week_used_pct":null,"week_resets_at":null,
+            "session_used_pct":null,"session_resets_at":null})
+        ),
+        "- | Not read | signed out | \
+         This account is signed out of Antigravity, so what is left can’t be read."
+    );
+    // OpenCode reports nothing, on any machine: no reading is still to come.
+    assert_eq!(
+        said(
+            "opencode",
+            serde_json::json!({"state":"unknown","fresh":false,"observed_at":null,
+            "checking":false,"unavailable_reason":"provider_unsupported",
+            "next_check_after":null,"source":null,"groups":[],"week_used_pct":null,
+            "week_resets_at":null,"session_used_pct":null,"session_resets_at":null})
+        ),
+        "- | Not reported | OpenCode doesn't say what is left | \
+         OpenCode doesn’t say what is left on this account."
+    );
+}
+
 /// Core's own examples of what it sends for an account read on demand.
 #[test]
 fn cores_readings_on_demand_read_as_they_should() {
     let now = Utc.with_ymd_and_hms(2026, 12, 18, 15, 0, 30).unwrap();
-    let said = |runtime: &str, quota: serde_json::Value| {
-        let mut snapshot = snapshot();
-        let account = &mut snapshot.runtimes[0].items[1];
-        account.runtime = runtime.into();
-        account.quota = serde_json::from_value(quota).unwrap();
-        let account = account.clone();
-        format!(
-            "{} | {} | {} | {}",
-            words::state_tag(&account.quota).unwrap_or("-"),
-            words::row_figure(&account.quota),
-            words::caption(&account, &snapshot, now).text,
-            words::unavailable(&account).unwrap_or_default()
-        )
-    };
+    let said = |runtime: &str, quota| row_said(now, runtime, quota);
     let claude = serde_json::json!({"state":"unknown","fresh":true,
         "observed_at":"2026-12-18T15:00:00.120Z","checking":false,"unavailable_reason":null,
         "next_check_after":"2026-12-18T15:01:00.120Z","source":"provider",

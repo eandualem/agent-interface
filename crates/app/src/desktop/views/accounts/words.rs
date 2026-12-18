@@ -495,6 +495,11 @@ fn failed(quota: &Quota) -> bool {
     )
 }
 
+/// The provider has no reading to give, so none is still to come.
+fn unreported(quota: &Quota) -> bool {
+    quota.unavailable_reason.as_deref() == Some("provider_unsupported")
+}
+
 /// The session window is drawn: it has a reading or a reset.
 pub(super) fn has_session(quota: &Quota) -> bool {
     quota.session_left().is_some() || quota.session_resets_at.is_some()
@@ -541,7 +546,7 @@ pub(super) fn row_figure(quota: &Quota) -> String {
             "Switched off".into()
         } else if failed(quota) {
             "Not read".into()
-        } else if quota.observed_at.is_none() {
+        } else if quota.observed_at.is_none() && !unreported(quota) {
             "Not read yet".into()
         } else {
             "Not reported".into()
@@ -587,7 +592,7 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
             "signed out".into()
         } else if failed(&account.quota) {
             "couldn’t be read".into()
-        } else if quota.observed_at.is_none() {
+        } else if quota.observed_at.is_none() && !unreported(&account.quota) {
             "not read yet".into()
         } else {
             format!(
