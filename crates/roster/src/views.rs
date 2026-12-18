@@ -955,6 +955,15 @@ pub struct Agent {
     pub online: bool,
     /// The CLI.
     pub runtime: String,
+    /// The mode it starts in next, when the service says.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub mode: Option<crate::profiles::access::Mode>,
+    /// How its running session is confined; none while it does not run.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub live_mode: Option<crate::profiles::access::Mode>,
+    /// Whether `mode` applies only once it restarts.
+    #[serde(deserialize_with = "crate::profiles::access::or_default")]
+    pub mode_pending_until_restart: bool,
     /// The reported or configured model, when available.
     pub model: Option<String>,
     /// The service's source for that model.

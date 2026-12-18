@@ -897,6 +897,17 @@ pub(super) fn unmanaged_start(pool: Option<&Pool>) -> Option<&'static str> {
     }
 }
 
+/// An agent's mode, for its row: the one it starts in, after the one its
+/// running session keeps while a change waits for its restart.
+pub(super) fn agent_mode(binding: &Binding) -> String {
+    match binding.live_mode.as_deref() {
+        Some(live) if binding.mode_pending_until_restart && live != binding.mode => {
+            format!("{live} now, {} from next start", binding.mode)
+        }
+        _ => binding.mode.clone(),
+    }
+}
+
 /// The agent's share this week of the account it is verified running on,
 /// in the mode it runs in, if measured.
 pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
@@ -905,7 +916,8 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
         .usage_by_agent
         .iter()
         .find(|share| {
-            share.registration_id == binding.registration_id && share.mode == binding.mode
+            share.registration_id == binding.registration_id
+                && share.mode == binding.live_mode.as_deref().unwrap_or(&binding.mode)
         })
         .and_then(|share| share.share_pct)
 }

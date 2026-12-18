@@ -69,6 +69,39 @@ pub enum Mode {
     Unknown,
 }
 
+/// How an agent is confined while it runs and from its next start: the two
+/// differ after a change that waits for its restart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Confinement {
+    /// The mode it starts in next, as it is configured.
+    pub next: Option<Mode>,
+    /// The mode of its running session; none while it does not run.
+    pub live: Option<Mode>,
+    /// Whether Core says the configured mode waits for its restart.
+    pub pending: bool,
+}
+
+impl Confinement {
+    /// The mode of its running session, when Core names one this version
+    /// knows.
+    pub fn running(self) -> Option<Mode> {
+        self.live.filter(|mode| *mode != Mode::Unknown)
+    }
+
+    /// The mode that holds now: its running session's, else the one it
+    /// starts in.
+    pub fn now(self) -> Option<Mode> {
+        self.running().or(self.next)
+    }
+
+    /// The mode it runs in and the one it starts in next, while a change
+    /// waits for its restart and both are known.
+    pub fn waiting(self) -> Option<(Mode, Mode)> {
+        let (live, next) = (self.running()?, self.next?);
+        (self.pending && next != Mode::Unknown && live != next).then_some((live, next))
+    }
+}
+
 /// Reading, or reading and writing, a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -431,6 +464,12 @@ pub struct AgentAccess {
     /// How it is confined.
     #[serde(deserialize_with = "or_default")]
     pub mode: Mode,
+    /// How its running session is confined; none while it does not run.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub live_mode: Option<Mode>,
+    /// Whether `mode` applies only once it restarts.
+    #[serde(deserialize_with = "or_default")]
+    pub mode_pending_until_restart: bool,
     /// Whether its unsandboxed launches skip its CLI's permission prompts.
     #[serde(deserialize_with = "or_default")]
     pub unsandboxed_skip_prompts: bool,
@@ -514,6 +553,15 @@ impl AgentAccess {
             && Capability::ALL
                 .iter()
                 .all(|capability| self.capabilities.contains_key(capability.key()))
+    }
+
+    /// How it is confined now and from its next start.
+    pub fn confinement(&self) -> Confinement {
+        Confinement {
+            next: Some(self.mode),
+            live: self.live_mode,
+            pending: self.mode_pending_until_restart,
+        }
     }
 
     /// Whether the agent has `capability`.
@@ -1128,7 +1176,7 @@ fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
 
 /// A value read leniently: one that cannot be read is `T`'s default, which
 /// for every field it is used on is the value shown read-only.
-fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: DeserializeOwned + Default,

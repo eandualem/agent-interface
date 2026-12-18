@@ -275,9 +275,13 @@ A terminal pane's header shows who is in it on the left and, for an agent,
 what it runs on at the right: the account it runs on, for an agent on this
 machine whose account Agent Interface Core knows, with what is left on hover and in the attention colour while the
 account is low; the mark the agent's CLI shows in its own terminal, named on hover; and
-a shield, with a check when the agent is set to start sandboxed and a cross when
-it is not. A change to that setting applies from the agent's next start, and so
-does a change of account.
+a shield, with a check when the agent's running session is sandboxed and a
+cross when it is not; for an agent that is not running, it shows how it is set
+to start. A change to that setting applies from the agent's next start, and so
+does a change of account. Until then the shield stays with the running
+session and its hover says both, such as **Running sandboxed, unsandboxed from
+next start**. The agent's card says the same under **Mode**, as do its
+**Runs** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -1082,6 +1086,8 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
+  While a session started in the other mode still runs, the row says which
+  mode it runs in and which it starts in next.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
   Agent Interface Core), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,

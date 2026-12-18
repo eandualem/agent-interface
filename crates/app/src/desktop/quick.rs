@@ -2000,7 +2000,7 @@ impl Browser {
             .is_some_and(|current| current.connection_key() == connection.connection_key())
             && self.active_agents().is_some_and(|roster| {
                 roster.freshly_registered(agent)
-                    && roster.get(agent).mode == Some(Mode::Unsandboxed)
+                    && roster.get(agent).confinement.now() == Some(Mode::Unsandboxed)
                     && roster
                         .machine(agent)
                         .is_some_and(|m| m.id == connection.identity().installation_id)

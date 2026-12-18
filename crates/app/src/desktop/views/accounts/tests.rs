@@ -193,6 +193,17 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
             .unwrap()
             .contains("Running · Not managed")
     );
+    // Its mode is the one it starts in; a running session that keeps
+    // another until it restarts is named first.
+    assert_eq!(words::agent_mode(&guest), "sandboxed");
+    let mut switched = guest.clone();
+    switched.live_mode = Some("unsandboxed".into());
+    assert_eq!(words::agent_mode(&switched), "sandboxed");
+    switched.mode_pending_until_restart = true;
+    assert_eq!(
+        words::agent_mode(&switched),
+        "unsandboxed now, sandboxed from next start"
+    );
     // What it starts with next only as Core reports it for unsandboxed
     // agents; unreported is unknown.
     let mut guest = guest.clone();

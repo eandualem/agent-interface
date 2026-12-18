@@ -3128,7 +3128,15 @@ explicit ID stays fixed even if it currently matches the default. That both
 execution modes share the same list is a claim the Agents tab makes only on
 evidence: every listed machine has a snapshot, and on each every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
-in `managed_modes`; a machine that never answered withholds it. Assignment follows `capabilities.pin`
+in `managed_modes`; a machine that never answered withholds it. A binding's
+`mode` is the one its agent starts in next; `live_mode` is its running
+session's (null while it does not run), and `mode_pending_until_restart` says
+the two differ. Core carries the same three on each `GET /api/agents` item,
+the agent's card and its access record, and `profiles::access::Confinement`
+reads them one way for the pane header's shield, the card's Mode fact, the
+Runs row and the Agents tab's MODE column. What an agent's running session
+can reach, such as whether a dropped file is uploaded or read in place, goes
+by `Confinement::now()`, not by the mode it starts in next. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of

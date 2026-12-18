@@ -369,9 +369,15 @@ pub struct Binding {
     pub registration_id: String,
     /// Its CLI.
     pub runtime: String,
-    /// The mode it runs in.
+    /// The mode it starts in next.
     #[serde(default)]
     pub mode: String,
+    /// The mode of its running session; none while it does not run.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub live_mode: Option<String>,
+    /// Whether `mode` applies only once it restarts.
+    #[serde(default)]
+    pub mode_pending_until_restart: bool,
     /// The account it is pinned to; none when it follows the default.
     #[serde(default)]
     pub pinned_account_id: Option<String>,

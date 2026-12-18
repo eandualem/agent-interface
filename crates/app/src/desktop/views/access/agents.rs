@@ -1020,6 +1020,9 @@ impl Pane {
                         .to_owned(),
                 }));
         }
+        if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+            card = card.child(attention(format!("{waiting}.")));
+        }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
         }
@@ -2599,17 +2602,21 @@ pub(super) fn fold_summary(
         }
     };
     Some(match fold {
-        Fold::Runs => match access.mode {
-            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+        Fold::Runs => match (
+            crate::desktop::agent_status::waiting_mode(access.confinement()),
+            access.mode,
+        ) {
+            (Some(waiting), _) => (waiting.into(), Summary::Warm),
+            (None, Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
+            (None, Mode::Unsandboxed) if access.unsandboxed_skip_prompts => (
                 "Unsandboxed · runs commands without asking".into(),
                 Summary::Warm,
             ),
-            Mode::Unsandboxed => (
+            (None, Mode::Unsandboxed) => (
                 "Unsandboxed · asks before running commands".into(),
                 Summary::Warm,
             ),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            (None, Mode::Unknown) => ("Not known".into(), Summary::Quiet),
         },
         Fold::GitHub => {
             let (reach, tone) = match &access.execution_access.reach {

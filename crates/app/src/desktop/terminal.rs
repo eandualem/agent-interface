@@ -992,7 +992,9 @@ impl LiveTerminal {
                     return Route::Unavailable;
                 }
                 let machine = roster.machine(&name);
-                let mode = roster.get(&name).mode;
+                // What its running session can read decides, not the mode it
+                // starts in next.
+                let mode = roster.get(&name).confinement.now();
                 let elsewhere = machine
                     .as_ref()
                     .is_some_and(|m| m.is_remote(connection.identity()));

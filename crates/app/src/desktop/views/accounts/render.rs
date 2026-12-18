@@ -1940,7 +1940,7 @@ impl Pane {
             .child(ui::mono_with(selection::text(self, &binding.agent, cx)).text_color(c.text));
         let mode = ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
             self,
-            &binding.mode,
+            &words::agent_mode(binding),
             cx,
         ));
         let used = div()

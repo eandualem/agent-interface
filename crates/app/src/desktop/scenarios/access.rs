@@ -504,7 +504,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .active_agents()
-            .is_some_and(|agents| agents.get("worker").mode == Some(Mode::Unsandboxed))
+            .is_some_and(|agents| agents.get("worker").confinement.next == Some(Mode::Unsandboxed))
     });
 
     // Open worker's terminal in pane 1.

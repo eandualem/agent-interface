@@ -342,7 +342,7 @@ impl Browser {
             String,
             (
                 Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
+                agent_interface_roster::profiles::access::Confinement,
             ),
         >,
     ) {
@@ -381,7 +381,10 @@ impl Browser {
                     return None;
                 }
                 let status = self.active_agents()?.get(&attachment.session);
-                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
+                Some((
+                    leaf.id.clone(),
+                    (status.runtime.clone(), status.confinement),
+                ))
             })
             .collect();
         (leaf_states, leaf_agents)
@@ -397,7 +400,7 @@ impl Browser {
             String,
             (
                 Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
+                agent_interface_roster::profiles::access::Confinement,
             ),
         >,
     ) -> HashMap<String, super::views::PaneAccount> {
@@ -433,7 +436,7 @@ impl Browser {
             String,
             (
                 Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
+                agent_interface_roster::profiles::access::Confinement,
             ),
         >,
     ) -> HashMap<String, super::views::running_low::LowCard> {

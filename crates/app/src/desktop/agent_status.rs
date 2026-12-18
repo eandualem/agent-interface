@@ -96,8 +96,9 @@ pub(super) struct Status {
     pub restart: Option<agent_interface_roster::Restart>,
     /// The CLI it runs in, as the service names it.
     pub runtime: Option<String>,
-    /// How it is confined, when the service says.
-    pub mode: Option<agent_interface_roster::profiles::access::Mode>,
+    /// How it is confined now and from its next start, as far as the
+    /// service says.
+    pub confinement: agent_interface_roster::profiles::access::Confinement,
 }
 
 impl Status {
@@ -115,7 +116,7 @@ impl Status {
             held: None,
             restart: None,
             runtime: None,
-            mode: None,
+            confinement: Default::default(),
         }
     }
 
@@ -378,13 +379,30 @@ pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
     }
 }
 
+/// What a pane header, an agent's card and its access say while its mode
+/// waits for a restart; nothing while it runs as it will start.
+pub(super) fn waiting_mode(
+    confinement: agent_interface_roster::profiles::access::Confinement,
+) -> Option<&'static str> {
+    use agent_interface_roster::profiles::access::Mode;
+    match confinement.waiting()? {
+        (Mode::Sandboxed, Mode::Unsandboxed) => {
+            Some("Running sandboxed, unsandboxed from next start")
+        }
+        (Mode::Unsandboxed, Mode::Sandboxed) => {
+            Some("Running unsandboxed, sandboxed from next start")
+        }
+        _ => None,
+    }
+}
+
 /// Build one agent's drawn status from its runtime state and optional details.
 fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetails>) -> Status {
     let mut status = Status::new(AgentState::from_runtime(value));
     if let Some(details) = details {
         status.since = details.state_since;
         status.runtime = details.runtime.clone();
-        status.mode = details.mode;
+        status.confinement = details.confinement();
         if status.state == AgentState::Unknown {
             status.online = details.online.unwrap_or(false);
         }
@@ -1028,6 +1046,8 @@ fn drawn_details_alike(
         online: a_online,
         runtime: a_runtime,
         mode: a_mode,
+        live_mode: a_live_mode,
+        mode_pending_until_restart: a_mode_pending,
         model: a_model,
         model_source: a_model_source,
         reason: a_reason,
@@ -1049,6 +1069,8 @@ fn drawn_details_alike(
         online: b_online,
         runtime: b_runtime,
         mode: b_mode,
+        live_mode: b_live_mode,
+        mode_pending_until_restart: b_mode_pending,
         model: b_model,
         model_source: b_model_source,
         reason: b_reason,
@@ -1069,6 +1091,8 @@ fn drawn_details_alike(
         && a_online == b_online
         && a_runtime == b_runtime
         && a_mode == b_mode
+        && a_live_mode == b_live_mode
+        && a_mode_pending == b_mode_pending
         && a_model == b_model
         && a_model_source == b_model_source
         && a_reason == b_reason
