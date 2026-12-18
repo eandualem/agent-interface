@@ -2153,7 +2153,7 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             {"id": "3p", "label": "Claude and GPT models", "windows": [
                 {"id": "session", "minutes": 300, "used_pct": 5.0},
                 {"id": "week", "minutes": 10080, "used_pct": 91.0, "disabled": true},
-                {"id": "fortnight", "minutes": 20160, "used_pct": 88.0}]},
+                {"id": "fortnight", "minutes": 20160, "used_pct": 92.0}]},
             {"id": "empty", "label": "Nothing", "windows": []}
         ]
     }))
@@ -2178,12 +2178,12 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             ("This session", "60% left", "resets in 1 h 40 min"),
             ("This week", "78% left", "resets Wed 16 Dec, 16:00 UTC"),
             ("This session", "95% left", ""),
-            ("This week", "Used up", ""),
-            ("14 days", "12% left", ""),
+            ("This week", "Switched off", ""),
+            ("14 days", "8% left", ""),
         ]
     );
     // A window of another group is low: the row, its tag and its caption
-    // all read that window, never the closed one beside it.
+    // all read that window, never the one switched off beside it.
     let account = |quota: &Quota| {
         let mut snapshot = snapshot();
         snapshot.runtimes[0].items[1].quota = quota.clone();
@@ -2200,7 +2200,7 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     };
     assert_eq!(
         said(&quota),
-        "Low | 12% left | Claude and GPT models · 14 days"
+        "Low | 8% left | Claude and GPT models · 14 days"
     );
     // Nothing low: the first group's week, its session beside it.
     quota.groups.as_mut().unwrap()[1].windows.truncate(1);
@@ -2245,13 +2245,20 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
         .collect();
     assert_eq!(labels, ["90 minutes", "36 hours", "1 day"]);
     assert_eq!(said(&odd), "- | 90% left | 36 hours");
-    // Every window closed: said so, with no figure made up and no warning.
-    let closed = windows(serde_json::json!([
-        {"id": "week", "minutes": 10080, "used_pct": 40.0, "disabled": true}]));
+    // Every window switched off: nothing is in force, so no figure and
+    // no warning.
+    let off = windows(serde_json::json!([
+        {"id": "week", "minutes": 10080, "used_pct": 99.0, "disabled": true}]));
     assert_eq!(
-        said(&closed),
-        "- | Used up | every window is closed until it resets"
+        said(&off),
+        "- | Not reported | Codex doesn't say what is left"
     );
+    // Low is Core's line: 90 used or more, in a window just read.
+    let week = |used: f64| {
+        windows(serde_json::json!([{"id": "week", "minutes": 10080, "used_pct": used}]))
+    };
+    assert_eq!(words::state_tag(&week(89.99)), None);
+    assert_eq!(words::state_tag(&week(90.0)), Some("Low"));
     // A stale reading warns of nothing.
     let mut stale = windows(serde_json::json!([
         {"id": "week", "minutes": 10080, "used_pct": 95.0}]));
@@ -2416,4 +2423,84 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     settled(&mut harness, local, 105);
     assert_eq!(asked(&harness, local), 2);
     harness.finish();
+}
+
+/// Core's own examples of what it sends for an account read on demand.
+#[test]
+fn cores_readings_on_demand_read_as_they_should() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 18, 15, 0, 30).unwrap();
+    let said = |runtime: &str, quota: serde_json::Value| {
+        let mut snapshot = snapshot();
+        let account = &mut snapshot.runtimes[0].items[1];
+        account.runtime = runtime.into();
+        account.quota = serde_json::from_value(quota).unwrap();
+        let account = account.clone();
+        format!(
+            "{} | {} | {} | {}",
+            words::state_tag(&account.quota).unwrap_or("-"),
+            words::row_figure(&account.quota),
+            words::caption(&account, &snapshot, now).text,
+            words::unavailable(&account).unwrap_or_default()
+        )
+    };
+    let claude = serde_json::json!({"state":"unknown","fresh":true,
+        "observed_at":"2026-12-18T15:00:00.120Z","checking":false,"unavailable_reason":null,
+        "next_check_after":"2026-12-18T15:01:00.120Z","source":"provider",
+        "groups":[{"id":"default","label":null,"windows":[
+            {"id":"session","minutes":300,"used_pct":42.0,
+             "resets_at":"2026-12-18T18:00:00Z","disabled":false},
+            {"id":"week","minutes":10080,"used_pct":71.0,
+             "resets_at":"2026-12-23T16:00:00Z","disabled":false}]},
+          {"id":"opus","label":"Opus","windows":[
+            {"id":"week","minutes":10080,"used_pct":93.0,
+             "resets_at":"2026-12-23T16:00:00Z","disabled":false}]}],
+        "week_used_pct":71.0,"week_resets_at":"2026-12-23T16:00:00Z",
+        "session_used_pct":42.0,"session_resets_at":"2026-12-18T18:00:00Z"});
+    // Low by the Opus week, which is what the row then reads.
+    assert_eq!(
+        said("claude", claude.clone()),
+        "Low | 7% left | Opus · week resets Wed 23 Dec | "
+    );
+    // The reading kept when a later one fails: not acted on, and why.
+    let mut failed = claude;
+    failed["fresh"] = false.into();
+    failed["unavailable_reason"] = "provider_error".into();
+    failed["next_check_after"] = "2026-12-18T15:12:00.500Z".into();
+    assert_eq!(
+        said("claude", failed),
+        "- | 29% left | last known just now | \
+         Claude Code didn’t answer when asked what is left."
+    );
+    // Being checked, with a window that has no figure yet.
+    assert_eq!(
+        said(
+            "codex",
+            serde_json::json!({"state":"unknown","fresh":true,
+            "observed_at":"2026-12-18T15:00:00.120Z","checking":true,
+            "unavailable_reason":null,"next_check_after":null,"source":"provider",
+            "groups":[{"id":"default","label":null,"windows":[
+                {"id":"session","minutes":300,"used_pct":12.0,
+                 "resets_at":"2026-12-18T19:30:00Z","disabled":false},
+                {"id":"week","minutes":10080,"used_pct":55.0,
+                 "resets_at":"2026-12-24T00:00:00Z","disabled":false}]},
+              {"id":"codex_other","label":"Other model","windows":[
+                {"id":"month","minutes":43200,"used_pct":null,
+                 "resets_at":"2027-01-01T00:00:00Z","disabled":false}]}],
+            "week_used_pct":55.0,"week_resets_at":"2026-12-24T00:00:00Z",
+            "session_used_pct":12.0,"session_resets_at":"2026-12-18T19:30:00Z"})
+        ),
+        "- | 45% left | week resets Thu 24 Dec | "
+    );
+    // Never read: no figure is made of nothing.
+    assert_eq!(
+        said(
+            "codex",
+            serde_json::json!({"state":"unknown","fresh":false,"observed_at":null,
+            "checking":false,"unavailable_reason":"signed_out",
+            "next_check_after":"2026-12-18T15:01:00.120Z","source":null,"groups":[],
+            "week_used_pct":null,"week_resets_at":null,
+            "session_used_pct":null,"session_resets_at":null})
+        ),
+        "- | Not read yet | not read yet | "
+    );
 }

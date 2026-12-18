@@ -941,7 +941,7 @@ impl Pane {
         let tight = words::tightest(&account.quota);
         let quota = &*tight.quota;
         let left = words::week_left(quota);
-        let reported = tight.closed || words::has_week(quota) || words::has_session(quota);
+        let reported = words::has_week(quota) || words::has_session(quota);
         let selected = self.selected.as_deref() == Some(account.id.as_str());
         let id = account.id.clone();
         let glyph = if words::needs_attention(quota) {

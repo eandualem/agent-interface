@@ -252,7 +252,8 @@ pub struct Window {
     pub used_pct: Option<f64>,
     /// When it starts again, in RFC 3339.
     pub resets_at: Option<String>,
-    /// The provider has closed it until it resets.
+    /// The provider has switched it off for this account: it is not in
+    /// force and nothing in it counts.
     pub disabled: bool,
 }
 
