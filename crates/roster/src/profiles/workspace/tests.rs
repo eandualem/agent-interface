@@ -184,7 +184,10 @@ fn a_profile_goes_back_to_flexible_or_keeps_cores_refusal() {
         (
             409,
             json!({"detail": {"code": "dedicated_root_required",
-                "message": "this profile runs on more than one machine"}}),
+                "message": "machine studio requires the profile's Dedicated Workspace Root, so the profile cannot return to Flexible mode: nothing was changed",
+                "profile": "0f3c9a1e77b2",
+                "machine_id": "0707070707070707070707070707070707070707070707070707070707070707",
+                "machine_name": "studio"}}),
         ),
     ]);
     let roots = connection.use_flexible_workspaces().unwrap();
@@ -196,5 +199,10 @@ fn a_profile_goes_back_to_flexible_or_keeps_cores_refusal() {
     }
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("PUT /api/profile/workspace-roots HTTP/1.1\r\n"));
-    assert!(requests[1].ends_with(r#"{"machine":null,"mode":"flexible","root":null}"#));
+    let sent: serde_json::Value =
+        serde_json::from_str(requests[1].rsplit_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        sent,
+        fixture(include_str!("fixtures/profile-workspace-root.json"))
+    );
 }

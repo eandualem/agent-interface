@@ -317,8 +317,8 @@ Flexible profile it also shows the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
 the folder of the pane it splits), **Secrets**
-(kept on this machine only, each machine of the profile having its own, and
-whose values are never shown back),
+(one set for the profile, kept on its home machine only, and whose values are
+never shown back),
 **Machines** (shared by the whole profile: the same list on every machine), and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**

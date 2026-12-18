@@ -499,10 +499,10 @@ impl Render for Section {
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
-            // Core keeps these on each machine and answers for them there.
+            // One set for the profile, which its home machine keeps.
             .child(ui::group_title(
                 "Secrets",
-                "Kept on this machine only: each machine of the profile has its own. Values are never shown.",
+                "One set for the profile, kept on its home machine only. Values are never shown.",
             ));
         let rows = match &self.list {
             List::Loading => return body.child(ui::group_note("Reading secrets…")),
