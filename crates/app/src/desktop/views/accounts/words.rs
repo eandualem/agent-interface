@@ -893,6 +893,25 @@ pub(super) fn pool_reason(pool: &Pool, name: &str, local: bool) -> Option<String
     Some(reason_words(code, pool, &on_machine(name, local)))
 }
 
+/// Why an agent in `mode` can't start on an account Core keeps: the modes
+/// its CLI can on that machine, else Core's reason, else the CLI and the
+/// machine alone. Nothing when it can.
+pub(super) fn mode_reason(pool: &Pool, mode: &str, name: &str, local: bool) -> Option<String> {
+    let caps = &pool.capabilities;
+    if caps.managed && caps.managed_modes.iter().any(|m| m == mode) {
+        return None;
+    }
+    let (cli, on) = (runtime_label(&pool.runtime), on_machine(name, local));
+    Some(if caps.managed && !caps.managed_modes.is_empty() {
+        let modes = caps.managed_modes.join(" or ");
+        format!("{cli} starts with a managed account on {on} only when {modes}.")
+    } else if let Some(code) = caps.reason.as_deref() {
+        reason_words(code, pool, &on)
+    } else {
+        reason_words("runtime_unsupported", pool, &on)
+    })
+}
+
 /// Why an account of a CLI can't be added from the app on a machine: on
 /// another machine, Core's reason for that alone.
 pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<String> {

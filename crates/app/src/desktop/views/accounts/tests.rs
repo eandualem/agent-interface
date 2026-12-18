@@ -384,6 +384,38 @@ fn a_missing_or_old_cli_is_said_by_name_and_machine() {
     assert_eq!(said(&snapshot), None);
 }
 
+/// An agent whose mode can't start on a kept account is told which modes
+/// its CLI can there, else Core's reason, by CLI and machine.
+#[test]
+fn an_agents_mode_line_names_the_cli_the_machine_and_why() {
+    let mut snapshot = snapshot();
+    let said = |snapshot: &Snapshot, local| {
+        words::mode_reason(&snapshot.runtimes[0], "unsandboxed", "srv1", local)
+    };
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    (caps.managed, caps.managed_modes) = (true, vec!["unsandboxed".into()]);
+    assert_eq!(said(&snapshot, false), None);
+    snapshot.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
+    assert_eq!(
+        said(&snapshot, false).unwrap(),
+        "Codex starts with a managed account on srv1 only when sandboxed."
+    );
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.managed = false;
+    caps.reason = Some("not_installed".into());
+    assert_eq!(
+        said(&snapshot, false).unwrap(),
+        "Codex isn’t installed on srv1."
+    );
+    // A Core that gives no reason: the CLI and the machine still.
+    snapshot.runtimes[0].capabilities.reason = None;
+    assert_eq!(
+        said(&snapshot, false).unwrap(),
+        "Codex can’t launch with a managed account on srv1."
+    );
+    assert!(said(&snapshot, true).unwrap().contains(" on this "));
+}
+
 /// A read under way or failed is said under the windows still drawn, with
 /// when they were read once they are no longer fresh.
 #[test]

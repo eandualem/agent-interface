@@ -1956,16 +1956,18 @@ impl Pane {
             .min_w_0()
             .gap(px(t.space.s2))
             .child(trigger)
-            .when(
-                !pool.items.is_empty()
-                    && (!pool.capabilities.managed
-                        || !pool.capabilities.managed_modes.contains(&binding.mode)),
-                |el| {
-                    el.child(
-                        ui::text(div().text_color(c.muted), &t.text.meta)
-                            .child("This mode can’t start with a managed account here."),
-                    )
-                },
+            .children(
+                words::mode_reason(
+                    pool,
+                    &binding.mode,
+                    &self.machine_name(machine),
+                    machine == self.local(),
+                )
+                .filter(|_| !pool.items.is_empty())
+                .map(|why| {
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child(selection::text(self, &why, cx))
+                }),
             )
             .children(moves);
         // What is left this week on the account it runs on, else the one
