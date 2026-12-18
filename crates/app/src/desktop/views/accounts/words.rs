@@ -1265,7 +1265,7 @@ pub(super) fn this_machine() -> &'static str {
 /// "this Mac" or a machine's name, inside a sentence.
 pub(super) fn on_machine(name: &str, local: bool) -> String {
     if local {
-        this_machine().to_lowercase().replace("mac", "Mac")
+        this_machine().replacen("This", "this", 1)
     } else {
         name.to_owned()
     }

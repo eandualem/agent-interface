@@ -413,7 +413,15 @@ fn an_agents_mode_line_names_the_cli_the_machine_and_why() {
         said(&snapshot, false).unwrap(),
         "Codex can’t launch with a managed account on srv1."
     );
-    assert!(said(&snapshot, true).unwrap().contains(" on this "));
+    let here = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this machine"
+    };
+    assert_eq!(
+        said(&snapshot, true).unwrap(),
+        format!("Codex can’t launch with a managed account on {here}.")
+    );
 }
 
 /// A read under way or failed is said under the windows still drawn, with
