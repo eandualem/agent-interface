@@ -15,7 +15,7 @@ use gpui::{
 };
 
 impl Render for Pane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         if self.geometry.is_some() {
             // A new map per render. An older frame cannot populate this one.
