@@ -1126,7 +1126,7 @@ fn open_usage_during_a_save_opens_once_it_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn open_sign_in_from_setup_opens_usage_accounts_instead_of_legacy_session(cx: &mut TestAppContext) {
+fn open_sign_in_from_setup_opens_usage_accounts(cx: &mut TestAppContext) {
     use crate::desktop::{profile_management::Open, quick::Quick, views::UsageTab};
     let core = FakeCore::start("setup-sign-in-usage");
     route_default_core(&core);
@@ -1174,13 +1174,6 @@ fn open_sign_in_from_setup_opens_usage_accounts_instead_of_legacy_session(cx: &m
         browser.quick.open() == Some(Quick::Usage)
             && browser.quick.shown().unwrap().read(cx).selected_usage_tab() == UsageTab::Accounts
     });
-    assert!(
-        !core
-            .requests()
-            .iter()
-            .any(|request| request.path.contains("/api/profile/accounts/sign-in")),
-        "Setup Sign in opens Usage Accounts rather than starting a legacy tmux sign-in session"
-    );
     close_browser(window, &mut vcx);
 }
 

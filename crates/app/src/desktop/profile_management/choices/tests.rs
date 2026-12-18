@@ -832,7 +832,7 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
 }
 
 #[test]
-fn read_accounts_reads_no_other_store_when_runtime_accounts_is_absent() {
+fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, _profile, connection, _client) =
@@ -842,14 +842,8 @@ fn read_accounts_reads_no_other_store_when_runtime_accounts_is_absent() {
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
     );
-    let since = server.request_cursor();
     let read = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
-    assert!(
-        !server.requests()[since..]
-            .iter()
-            .any(|req| req.path.starts_with("/api/profile/accounts/status")),
-    );
 }
 
 #[test]

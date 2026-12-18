@@ -18,7 +18,6 @@ pub mod operations;
 
 use serde::Deserialize;
 
-pub mod accounts;
 pub mod join_requests;
 pub mod machine_settings;
 pub mod peers;
@@ -455,31 +454,6 @@ impl Connection {
         }
         let path = format!("/api/profile/shells/{shell_id}");
         successful(&self.write("DELETE", &path, None, None)?)
-    }
-
-    /// Ask the service for a session that signs a CLI account in for `runtime`
-    /// inside this profile, and return its name on this connection's tmux socket.
-    /// A repeat reuses the session while it is live; see
-    /// [`Connection::start_sign_in`]. A refusal keeps its status. Runs on an I/O
-    /// worker.
-    pub fn sign_in_session(&self, runtime: &str) -> Result<String, Error> {
-        self.start_sign_in(runtime, false, false)
-            .map(|started| started.session)
-            .map_err(accounts::Failure::error)
-    }
-
-    /// Read whether `runtime` holds a stored sign-in in this profile, as
-    /// [`Connection::stored_login`] reads it. A stored sign-in doesn't prove the
-    /// account works. Runs on an I/O worker.
-    pub fn account_status(&self, runtime: &str) -> Result<runtime_catalog::Authentication, Error> {
-        use runtime_catalog::Authentication;
-        self.stored_login(runtime, false)
-            .map(|stored| match stored.storage {
-                accounts::Storage::Present => Authentication::Authenticated,
-                accounts::Storage::Missing => Authentication::NotAuthenticated,
-                accounts::Storage::Unavailable => Authentication::Unavailable,
-            })
-            .map_err(accounts::Failure::error)
     }
 
     /// Start this stopped agent, continuing its saved conversation or opening a new

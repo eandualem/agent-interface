@@ -117,48 +117,6 @@
     }
   },
   {
-    "method": "POST",
-    "path": "/b/check",
-    "status": 200,
-    "body": {},
-    "response": {
-      "id": "b",
-      "runtime": "codex",
-      "label": "Work Max",
-      "hint": null,
-      "is_default": false,
-      "covering_for": [],
-      "quota": {
-        "state": "healthy",
-        "week_used_pct": 22,
-        "week_resets_at": "2026-12-21T00:00:00Z",
-        "session_used_pct": 12,
-        "session_resets_at": "2026-12-14T12:00:00Z",
-        "observed_at": "2026-12-14T09:00:00Z",
-        "fresh": true
-      },
-      "week_start": "2026-12-14T00:00:00Z",
-      "usage_coverage": "measured",
-      "usage_by_agent": [
-        {
-          "agent": "editor",
-          "registration_id": "r2",
-          "mode": "unsandboxed",
-          "share_pct": 100
-        }
-      ],
-      "low_policy": {
-        "available": true,
-        "enabled": false,
-        "trigger_mode": "threshold_10pct",
-        "threshold_pct": 10,
-        "target_account_id": "a",
-        "last_fired_at": null,
-        "reason": null
-      }
-    }
-  },
-  {
     "method": "DELETE",
     "path": "/b?expected_revision=42",
     "status": 204
@@ -190,24 +148,5 @@
       "revision": 105,
       "config_revision": 43
     }
-  },
-  {
-    "method": "POST",
-    "path": "/captures/k1/keep",
-    "status": 201,
-    "body": {
-      "expected_revision": 42,
-      "label": "Personal Max"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43,
-      "account_id": "c"
-    }
-  },
-  {
-    "method": "DELETE",
-    "path": "/captures/k1?expected_revision=42",
-    "status": 204
   }
 ]

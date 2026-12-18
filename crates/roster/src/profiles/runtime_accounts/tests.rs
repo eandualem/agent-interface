@@ -11,7 +11,6 @@ fn fixture(name: &str) -> Value {
         "sign-in-paste-into-app" => include_str!("fixtures/sign-in-paste-into-app.json"),
         "sign-in-signed-in" => include_str!("fixtures/sign-in-signed-in.json"),
         "sign-in-states" => include_str!("fixtures/sign-in-states.json"),
-        "capture" => include_str!("fixtures/capture.json"),
         "event-account-changed" => include_str!("fixtures/event-account-changed.json"),
         "agent-host-binding" => include_str!("fixtures/agent-host-binding.json"),
         "requests" => include_str!("fixtures/requests.json"),
@@ -36,7 +35,7 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert_eq!((snapshot.revision, snapshot.config_revision), (104, 42));
     assert_eq!(snapshot.machine_name.as_deref(), Some("laptop"));
     let pool = &snapshot.runtimes[0];
-    assert!(pool.capabilities.managed && !pool.capabilities.capture);
+    assert!(pool.capabilities.managed);
     let personal = snapshot.account("a").unwrap();
     assert!(personal.is_default);
     assert_eq!(personal.quota.week_left(), Some(9.0));
@@ -158,7 +157,7 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
 }
 
 #[test]
-fn sign_ins_captures_and_events_read() {
+fn sign_ins_and_events_read() {
     let device: SignIn = read("sign-in-enter-on-site");
     assert_eq!(
         (
@@ -200,11 +199,6 @@ fn sign_ins_captures_and_events_read() {
         ]
     );
 
-    let capture: Capture = read("capture");
-    assert_eq!(
-        capture.hint.as_deref(),
-        Some("w\u{2022}\u{2022}\u{2022}@example.org")
-    );
     let event: Changed = read("event-account-changed");
     assert_eq!(
         (event.machine.as_str(), event.revision, event.kind.as_str()),
@@ -299,22 +293,10 @@ fn changes_are_sent_as_the_contract_has_them() {
         written
     );
     assert_eq!(c.make_default_account("m1", "b", 42, id).unwrap(), written);
-    assert_eq!(c.check_account("m1", "b").unwrap().label, "Work Max");
     c.remove_account("m1", "b", 42, id).unwrap();
     c.pin_account("m1", "r1", "codex", Some("b"), 42, id)
         .unwrap();
     c.pin_account("m1", "r1", "codex", None, 42, id).unwrap();
-    assert_eq!(
-        c.keep_capture("m1", "k1", "Personal Max", 42, id).unwrap(),
-        (
-            "c".to_owned(),
-            Written {
-                revision: 105,
-                config_revision: 43
-            }
-        )
-    );
-    c.dismiss_capture("m1", "k1", 42, id).unwrap();
 
     // The connection reads its identity first.
     let requests = &server.join().unwrap()[1..];
@@ -337,13 +319,11 @@ fn changes_are_sent_as_the_contract_has_them() {
             case.get("body").cloned().unwrap_or(Value::Null),
             "{line}"
         );
-        // Only the owner's choices carry a request ID; a sign-in or check
-        // never does.
+        // Only the owner's choices carry a request ID; a sign-in never does.
         let keyed = head
             .to_ascii_lowercase()
             .contains("x-agent-interface-request-id: rq-1");
-        let unkeyed =
-            case["path"].as_str().unwrap().starts_with("/sign-ins") || line.contains("/check?");
+        let unkeyed = case["path"].as_str().unwrap().starts_with("/sign-ins");
         assert_eq!(keyed, !unkeyed, "{line}");
     }
 }
@@ -401,17 +381,12 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
         panic!("structured 500 refusal")
     };
     assert_eq!(internal.message, "Account store unreadable.");
-    // Only 204 confirms a removal, a cancel or a dismissal; another
-    // success is an unknown outcome.
-    let (c, _server) = served(vec![(202, json!({})), (200, json!({})), (202, json!({}))]);
+    // Only 204 confirms a removal or a cancel; another success is an
+    // unknown outcome.
+    let (c, _server) = served(vec![(202, json!({})), (200, json!({}))]);
     let unknown = Err(Failure::Connection(Error::Invalid));
     assert_eq!(c.remove_account("m1", "a", 42, "rq"), unknown);
     assert_eq!(c.cancel_account_sign_in("m1", "s1"), unknown);
-    assert_eq!(c.dismiss_capture("m1", "c1", 42, "rq"), unknown);
-    assert_eq!(
-        c.check_account("m1", ""),
-        Err(Failure::Connection(Error::Invalid))
-    );
 }
 
 #[test]

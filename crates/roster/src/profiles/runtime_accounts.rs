@@ -4,10 +4,8 @@
 //! One machine is read at a time with `GET /api/runtime-accounts?machine={id}`.
 //! The owner changes it with the routes under that prefix: renaming an
 //! account (`PATCH /{id}`), making it the default (`POST /{id}/make-default`),
-//! checking it (`POST /{id}/check`), pinning an agent to one
-//! (`PUT /bindings/{registration_id}`), removing it (`DELETE /{id}`), signing
-//! in (`/sign-ins`) and keeping a login made in an agent's terminal
-//! (`/captures`).
+//! pinning an agent to one (`PUT /bindings/{registration_id}`), removing it
+//! (`DELETE /{id}`) and signing in (`/sign-ins`).
 //!
 //! Every change but a sign-in names the `config_revision` it was drawn up
 //! against, and Core refuses it once that has moved on. The stream says only
@@ -37,9 +35,6 @@ pub struct Snapshot {
     /// Which account each agent uses now and next.
     #[serde(default)]
     pub agents: Vec<Binding>,
-    /// Logins made in an agent's terminal that can be kept.
-    #[serde(default)]
-    pub captures: Vec<Capture>,
     /// How many things need the owner, for the status bar's dot.
     #[serde(default)]
     pub attention_count: u32,
@@ -114,8 +109,6 @@ pub struct Capabilities {
     pub pin: bool,
     /// What is left can be read.
     pub quota: bool,
-    /// A login made in an agent's terminal can be kept.
-    pub capture: bool,
     /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
     /// `profile` or `account_required`. Missing means not known.
     pub unmanaged_unsandboxed: Option<String>,
@@ -349,29 +342,6 @@ pub struct Binding {
     /// How its launch is bound.
     #[serde(default)]
     pub binding: BindingKind,
-}
-
-/// A login made in an agent's terminal that the owner can keep as an
-/// account.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Capture {
-    /// Its ID.
-    pub id: String,
-    /// Its CLI.
-    pub runtime: String,
-    /// The agent it was made in.
-    pub agent: String,
-    /// That agent's registration.
-    #[serde(default)]
-    pub registration_id: Option<String>,
-    /// When, in RFC 3339.
-    pub at: String,
-    /// Who it is signed in as, masked.
-    #[serde(default)]
-    pub hint: Option<String>,
-    /// Until when it can be kept, in RFC 3339.
-    #[serde(default)]
-    pub expires_at: Option<String>,
 }
 
 /// What the owner does next in a sign-in.
@@ -715,12 +685,6 @@ impl Connection {
         Ok(serde_json::from_slice(&response.body).unwrap_or_default())
     }
 
-    /// Check the account `id` with its provider now. Runs on an I/O worker.
-    pub fn check_account(&self, machine: &str, id: &str) -> Result<Account, Failure> {
-        let path = accounts_path(machine, &format!("/{}/check", segment(id)?))?;
-        self.account_write("POST", &path, Some(serde_json::json!({})), None)
-    }
-
     /// Pin the agent registered as `registration_id` to the account
     /// `account`, or let it follow the default when none; it moves when it
     /// next starts. Runs on an I/O worker.
@@ -808,43 +772,6 @@ impl Connection {
     pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
         self.account_delete(&path, None)
-    }
-
-    /// Keep the login `id` made in an agent's terminal as an account named
-    /// `label`; returns the account and the revisions it moved to. Runs on
-    /// an I/O worker.
-    pub fn keep_capture(
-        &self,
-        machine: &str,
-        id: &str,
-        label: &str,
-        expected: u64,
-        request_id: &str,
-    ) -> Result<(String, Written), Failure> {
-        #[derive(Deserialize)]
-        struct Kept {
-            account_id: String,
-            #[serde(flatten)]
-            written: Written,
-        }
-        let body = serde_json::json!({ "label": label, "expected_revision": expected });
-        let path = accounts_path(machine, &format!("/captures/{}/keep", segment(id)?))?;
-        self.account_write::<Kept>("POST", &path, Some(body), Some(request_id))
-            .map(|kept| (kept.account_id, kept.written))
-    }
-
-    /// Dismiss the login `id` made in an agent's terminal. Runs on an I/O
-    /// worker.
-    pub fn dismiss_capture(
-        &self,
-        machine: &str,
-        id: &str,
-        expected: u64,
-        request_id: &str,
-    ) -> Result<(), Failure> {
-        let path = accounts_path(machine, &format!("/captures/{}", segment(id)?))?;
-        let path = format!("{path}&expected_revision={expected}");
-        self.account_delete(&path, Some(request_id))
     }
 
     /// Restart `agent` fresh on its next account, as `selection` shows it,

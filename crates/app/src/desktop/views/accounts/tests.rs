@@ -551,48 +551,6 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
     );
 }
 
-#[gpui::test]
-fn unreadable_accounts_do_not_offer_a_separate_sandbox_login(cx: &mut gpui::TestAppContext) {
-    use super::super::test_core::BoundViewHarness;
-    use crate::desktop::tests::FakeReply;
-    use agent_interface_model::{View, ViewKind};
-    let mut harness = BoundViewHarness::open(
-        "usage-unreadable",
-        View::of(ViewKind::Usage),
-        |core| {
-            let machine = core.connection().identity().installation_id.clone();
-            core.route(
-                "GET",
-                &format!("/api/runtime-accounts?machine={machine}"),
-                FakeReply::json(
-                    503,
-                    serde_json::json!({"detail": {
-                        "reason": "runtime_unsupported",
-                        "message": "Accounts aren't supported here."
-                    }}),
-                ),
-            );
-        },
-        cx,
-    );
-    harness.wait_until(|pane, cx| {
-        pane.accounts.as_ref().is_some_and(|accounts| {
-            let accounts = accounts.read(cx);
-            accounts.shown().error.is_some() && accounts.snapshot().is_none()
-        })
-    });
-    harness.draw();
-    assert!(harness.visual.debug_bounds("accounts-sandboxed").is_none());
-    assert!(
-        !harness
-            .core
-            .requests()
-            .iter()
-            .any(|request| request.path.starts_with("/api/profile/accounts/"))
-    );
-    harness.finish();
-}
-
 /// A name field opened before a rename made elsewhere sends its name against
 /// the revision it was opened on, so Core refuses rather than undoes the
 /// other; left as opened, it sends nothing.
