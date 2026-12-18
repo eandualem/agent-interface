@@ -937,7 +937,9 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let quota = &account.quota;
+        // The group with the least left, as Core counts an account low.
+        let (tight, _) = words::tightest(&account.quota);
+        let quota = &*tight;
         let left = words::week_left(quota);
         let reported = words::has_week(quota) || words::has_session(quota);
         let selected = self.selected.as_deref() == Some(account.id.as_str());
@@ -1984,7 +1986,7 @@ impl Pane {
         // What is left this week on the account it runs on, else the one
         // it starts on next.
         let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
-        let left = on.map(|account| words::week_left(&account.quota));
+        let left = on.map(|account| words::week_left(&words::tightest(&account.quota).0));
         let left = div()
             .flex()
             .items_center()

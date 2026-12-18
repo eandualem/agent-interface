@@ -3,11 +3,12 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, NextAction, Phase, Pool, Quota,
+        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Phase, Pool, Quota,
         QuotaState, SignIn, SignInState, Snapshot, TransitionState, Trigger, Window,
     },
 };
 use chrono::{DateTime, Utc};
+use std::borrow::Cow;
 
 /// The CLIs in the order the tabs list them, whatever order Core sends.
 const ORDER: [&str; 4] = ["antigravity", "claude", "codex", "opencode"];
@@ -209,6 +210,50 @@ fn least_left(quota: &Quota) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
+/// The quota as an account's row reads it: the week and the session of
+/// the group with the least left, and that group's name when it isn't the
+/// account's own. Core's own week and session when it sends no groups, or
+/// when the first group is the tightest.
+pub(super) fn tightest(quota: &Quota) -> (Cow<'_, Quota>, Option<&str>) {
+    let left = |window: &Window| {
+        if window.disabled {
+            Some(0.0)
+        } else {
+            window.left()
+        }
+    };
+    let least = |group: &Group| group.windows.iter().filter_map(left).min_by(f64::total_cmp);
+    let tight = quota
+        .groups
+        .iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(at, group)| Some((at, group, least(group)?)))
+        // The first of equals, so the account's own group wins a tie.
+        .min_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+    let Some((_, group, _)) = tight.filter(|(at, ..)| *at > 0) else {
+        return (Cow::Borrowed(quota), None);
+    };
+    let window = |id: &str| group.windows.iter().find(|window| window.id == id);
+    let used = |window: &Window| {
+        if window.disabled {
+            Some(100.0)
+        } else {
+            window.used_pct
+        }
+    };
+    let (week, session) = (window("week"), window("session"));
+    if week.is_none() && session.is_none() {
+        return (Cow::Borrowed(quota), None);
+    }
+    let mut read = quota.clone();
+    read.week_used_pct = week.and_then(used);
+    read.week_resets_at = week.and_then(|window| window.resets_at.clone());
+    read.session_used_pct = session.and_then(used);
+    read.session_resets_at = session.and_then(|window| window.resets_at.clone());
+    (Cow::Owned(read), group.label.as_deref())
+}
+
 /// Why the provider gave no reading, from Core's reason code; nothing
 /// when Core gives none.
 pub(super) fn unavailable(account: &Account) -> Option<String> {
@@ -357,7 +402,8 @@ pub(super) struct Caption {
 }
 
 pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Caption {
-    let quota = &account.quota;
+    let (quota, group) = tightest(&account.quota);
+    let quota = &*quota;
     let plain = |text: String| Caption {
         text,
         session: None,
@@ -420,6 +466,12 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
             left.low,
         ),
         _ => (None, false),
+    };
+    // Whose windows these are, when not the account's own.
+    let text = match group {
+        Some(group) if text.is_empty() => group.to_owned(),
+        Some(group) => format!("{group} · {text}"),
+        None => text,
     };
     Caption {
         text,

@@ -2182,10 +2182,18 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             ("14 days", "12% left", ""),
         ]
     );
-    // The week by the older fields is fine; a window of another group is low.
+    // The week by the older fields is fine; a window of another group is
+    // low, and the row reads that group's week and session.
     assert_eq!(words::state_tag(&quota), Some("Low"));
-    quota.groups.as_mut().unwrap()[1].windows.pop();
+    let (row, group) = words::tightest(&quota);
+    assert_eq!(group, Some("Claude and GPT models"));
+    assert_eq!(words::row_figure(&row), "0% left");
+    assert_eq!(words::session_left(&row).text, "95% left");
+    quota.groups.as_mut().unwrap()[1].windows.truncate(1);
     assert_eq!(words::state_tag(&quota), None);
+    // The account's own group is the tightest again: Core's own fields.
+    assert_eq!(words::tightest(&quota).1, None);
+    assert_eq!(words::row_figure(&words::tightest(&quota).0), "78% left");
     // An older Core sends no groups: the week and the session as before.
     quota.groups = None;
     assert_eq!(words::groups(&quota, now), None);
