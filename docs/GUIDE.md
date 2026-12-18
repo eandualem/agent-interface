@@ -516,11 +516,12 @@ Code, Codex or OpenCode accounts remotely when both machines support it.
 For remote Codex or OpenCode, enter the device code on the provider’s page.
 For remote Claude Code, choose **Enter code**, paste the complete code with
 the `#` in the middle and choose **Send code**. Remote sign-in never reads
-the clipboard automatically. To renew an existing account, open Usage,
-select its machine and choose **Renew login** or, if signed out,
-**Sign in again**. Renewing from another machine works when both machines
-support remote sign-in. Otherwise, renew it in Usage on the account's own
-machine.
+the clipboard automatically. To renew an existing account, open Usage and
+select its machine. If the CLI supports renewing an existing login, choose
+**Renew login** or, if signed out, **Sign in again**. You can do this
+remotely when both machines support remote sign-in. Otherwise, use the
+account's own machine. If renewal is unavailable, follow the instructions
+on the account card.
 
 For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
 default, or gives it only to the agents you choose. For local sign-in,
