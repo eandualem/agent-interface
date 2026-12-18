@@ -1771,6 +1771,31 @@ fn the_default_badge_survives_low_quota_and_temporary_coverage() {
     assert_eq!(tag(&snapshot, "b"), Some(("Signed out", true)));
 }
 
+/// Limited by the provider with no spent window to wait out: no reset is
+/// given as when the account works again, with a figure or without one.
+#[test]
+fn a_limited_account_with_no_spent_window_names_no_reset() {
+    let mut snapshot = snapshot();
+    let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
+    let said = |snapshot: &Snapshot| {
+        let account = snapshot.account("b").unwrap();
+        format!(
+            "{} | {}",
+            words::row_figure(&account.quota),
+            words::caption(account, snapshot, now).text
+        )
+    };
+    snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
+    assert_eq!(said(&snapshot), "78% left | this week");
+    let quota = &mut snapshot.runtimes[0].items[1].quota;
+    (quota.week_used_pct, quota.session_used_pct) = (None, None);
+    assert!(quota.week_resets_at.is_some());
+    assert_eq!(
+        said(&snapshot),
+        "Not reported | Codex doesn't say what is left"
+    );
+}
+
 #[test]
 fn a_caption_names_a_session_only_when_the_subscription_has_one() {
     let mut snapshot = snapshot();

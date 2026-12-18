@@ -334,7 +334,7 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     };
     let Some((at, window)) = worst.or_else(usual) else {
         // No window with a figure: a week or a session alone keeps its reset.
-        if quota.groups.is_none() {
+        if quota.groups.is_none() && !unproven {
             return own(Cow::Borrowed(quota));
         }
         let mut read = quota.clone();
@@ -344,11 +344,7 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     };
     let mut read = quota.clone();
     read.week_used_pct = window.used_pct;
-    read.week_resets_at = if unproven && left(window) <= 0.0 {
-        None
-    } else {
-        window.resets_at.clone()
-    };
+    read.week_resets_at = window.resets_at.clone().filter(|_| !unproven);
     let beside = if window.id == "session" {
         "week"
     } else {
