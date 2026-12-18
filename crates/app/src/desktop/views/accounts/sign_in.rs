@@ -1364,17 +1364,14 @@ fn choices(snapshot: &Snapshot, local: bool) -> Vec<Choice> {
             runtime: pool.runtime.clone(),
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
             unavailable: (!pool.can_sign_in(local)).then(|| {
-                if !local {
-                    return "Remote sign-in isn't available for this CLI on this machine.".into();
-                }
-                pool.capabilities
-                    .reason
-                    .as_deref()
-                    .map_or(
-                        "Signing in from the app isn't available for it yet.",
-                        |reason| words::pool_reason(reason),
-                    )
-                    .to_owned()
+                words::sign_in_reason(pool, snapshot, local).unwrap_or_else(|| {
+                    if local {
+                        "Signing in from the app isn't available for it yet."
+                    } else {
+                        "Remote sign-in isn't available for this CLI on this machine."
+                    }
+                    .into()
+                })
             }),
         })
         .collect()

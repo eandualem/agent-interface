@@ -2278,16 +2278,13 @@ fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
         .children(pool_reason(pane, cx, pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }
 
-/// What Core says limits a CLI's accounts here, under its rows.
+/// What Core says limits a CLI's accounts on the machine shown, under its
+/// rows.
 fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
-    pool.capabilities.reason.as_deref().map(|reason| {
-        ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
-            pane,
-            words::pool_reason(reason),
-            cx,
-        ))
-    })
+    let local = pane.chosen == pane.local();
+    let reason = words::pool_reason(pool, pane.snapshot()?, local)?;
+    Some(ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(pane, &reason, cx)))
 }
 
 /// The attention mark: "!" on the attention fill.

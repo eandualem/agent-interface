@@ -125,8 +125,29 @@ pub struct Capabilities {
     /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
     /// `profile` or `account_required`. Missing means not known.
     pub unmanaged_unsandboxed: Option<String>,
-    /// Why some of these can't be done, such as `runtime_unsupported`.
+    /// Why some of these can't be done, such as `runtime_unsupported`, as
+    /// a Core that names no cause per ability says it.
     pub reason: Option<String>,
+    /// What Core read of the CLI on the machine.
+    pub cli: Option<Cli>,
+    /// Why `managed` is false, such as `cli_missing`.
+    pub managed_reason: Option<String>,
+    /// Why `sign_in` is false.
+    pub sign_in_reason: Option<String>,
+    /// Why `remote_sign_in` is false.
+    pub remote_sign_in_reason: Option<String>,
+}
+
+/// A CLI as Core found it on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Cli {
+    /// Whether it is there.
+    pub installed: bool,
+    /// Its version, when read.
+    pub version: Option<String>,
+    /// The oldest version Core keeps accounts for there.
+    pub minimum_version: Option<String>,
 }
 
 /// An account Core keeps for a CLI.

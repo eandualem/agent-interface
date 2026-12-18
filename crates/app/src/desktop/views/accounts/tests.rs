@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Quota, QuotaState, Snapshot, Trigger,
+    Binding, BindingKind, Cli, Quota, QuotaState, Snapshot, Trigger,
 };
 use chrono::{TimeZone, Utc};
 
@@ -299,14 +299,64 @@ fn the_low_card_says_done_only_while_covered_and_says_when_a_move_went_wrong() {
     );
 }
 
+/// A CLI that isn't on a machine, or is too old there, is named with the
+/// machine, not blamed as unable to launch; the picker on another machine
+/// says why not from here before why not at all.
+#[test]
+fn a_missing_or_old_cli_is_said_by_name_and_machine() {
+    let mut snapshot = snapshot();
+    snapshot.machine_name = Some("srv1".into());
+    let said = |snapshot: &Snapshot| words::pool_reason(&snapshot.runtimes[0], snapshot, false);
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.reason = Some("runtime_unsupported".into());
+    caps.managed_reason = Some("cli_missing".into());
+    assert_eq!(said(&snapshot).unwrap(), "Codex isn’t installed on srv1.");
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.managed_reason = Some("cli_version_unsupported".into());
+    assert_eq!(
+        said(&snapshot).unwrap(),
+        "The Codex on srv1 is too old for managed accounts."
+    );
+    snapshot.runtimes[0].capabilities.cli = Some(Cli {
+        installed: true,
+        version: Some("0.176.0".into()),
+        minimum_version: Some("0.177.4".into()),
+    });
+    assert_eq!(
+        said(&snapshot).unwrap(),
+        "Codex 0.176.0 is installed on srv1. Managed accounts need 0.177.4 or later."
+    );
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    caps.sign_in_reason = Some("cli_missing".into());
+    caps.remote_sign_in_reason = Some("machine_outdated".into());
+    let pool = &snapshot.runtimes[0];
+    assert_eq!(
+        words::sign_in_reason(pool, &snapshot, false).unwrap(),
+        "Agent Interface Core on srv1 is too old for this."
+    );
+    assert!(
+        words::sign_in_reason(pool, &snapshot, true)
+            .unwrap()
+            .starts_with("Codex isn’t installed on this ")
+    );
+    let caps = &mut snapshot.runtimes[0].capabilities;
+    (caps.reason, caps.managed_reason) = (None, None);
+    assert_eq!(said(&snapshot), None);
+}
+
 #[test]
 fn core_reason_codes_read_as_words() {
+    let mut coded = snapshot();
+    let mut reason = |code: &str, local: bool| {
+        coded.runtimes[0].capabilities.reason = Some(code.into());
+        words::pool_reason(&coded.runtimes[0], &coded, local).unwrap()
+    };
     assert_eq!(
-        words::pool_reason("runtime_unsupported"),
+        reason("runtime_unsupported", true),
         "This CLI can’t launch with a managed account here."
     );
     assert_eq!(
-        words::pool_reason("a_code_from_a_newer_core"),
+        reason("a_code_from_a_newer_core", true),
         "Some account features are unavailable for this CLI."
     );
     let mut snapshot = snapshot();

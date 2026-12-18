@@ -556,13 +556,67 @@ pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64>
         .and_then(|share| share.share_pct)
 }
 
-/// Why a CLI's accounts can't be managed here, from Core's reason code.
-pub(super) fn pool_reason(code: &str) -> &'static str {
+/// The machine `snapshot` is of, as a sentence names it: "this Mac", or
+/// another machine's name.
+fn machine_words(snapshot: &Snapshot, local: bool) -> String {
+    match (local, snapshot.machine_name.as_deref()) {
+        (true, _) if cfg!(target_os = "macos") => "this Mac".into(),
+        (true, _) => "this machine".into(),
+        (false, Some(name)) => name.into(),
+        (false, None) => "that machine".into(),
+    }
+}
+
+/// Why a CLI's agents can't run on managed accounts on the snapshot's
+/// machine, from Core's reason code and what it read of the CLI there;
+/// nothing when Core gives no reason.
+pub(super) fn pool_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
+    let caps = &pool.capabilities;
+    let code = caps.managed_reason.as_deref().or(caps.reason.as_deref())?;
+    Some(reason_words(code, pool, snapshot, local))
+}
+
+/// Why an account of a CLI can't be added from the app on the snapshot's
+/// machine: for another machine, why not from here, else why not at all.
+pub(super) fn sign_in_reason(pool: &Pool, snapshot: &Snapshot, local: bool) -> Option<String> {
+    let caps = &pool.capabilities;
+    let remote = caps.remote_sign_in_reason.as_deref().filter(|_| !local);
+    // The older single reason says nothing of signing in from elsewhere.
+    let code = remote
+        .or(caps.sign_in_reason.as_deref())
+        .or(caps.reason.as_deref().filter(|_| local))?;
+    Some(reason_words(code, pool, snapshot, local))
+}
+
+fn reason_words(code: &str, pool: &Pool, snapshot: &Snapshot, local: bool) -> String {
+    let (cli, on) = (
+        runtime_label(&pool.runtime),
+        machine_words(snapshot, local),
+    );
+    let read = pool.capabilities.cli.as_ref();
     match code {
-        "runtime_unsupported" => "This CLI can’t launch with a managed account here.",
-        "file_store_required" => "This CLI needs file storage for managed accounts.",
-        "account_switch_unavailable" => "This CLI keeps using the account it started with.",
-        _ => "Some account features are unavailable for this CLI.",
+        "cli_missing" => format!("{cli} isn’t installed on {on}."),
+        "cli_version_unsupported" => match (
+            read.and_then(|read| read.version.as_deref()),
+            read.and_then(|read| read.minimum_version.as_deref()),
+        ) {
+            (Some(installed), Some(minimum)) => format!(
+                "{cli} {installed} is installed on {on}. Managed accounts need {minimum} or later."
+            ),
+            (None, Some(minimum)) => {
+                format!("The {cli} on {on} is too old. Managed accounts need {minimum} or later.")
+            }
+            _ => format!("The {cli} on {on} is too old for managed accounts."),
+        },
+        "platform_unsupported" => format!("{cli} accounts aren’t supported on {on} yet."),
+        "sandbox_unavailable" => {
+            format!("The sandbox that {cli} accounts need isn’t available on {on}.")
+        }
+        "machine_outdated" => format!("Agent Interface Core on {on} is too old for this."),
+        "runtime_unsupported" => "This CLI can’t launch with a managed account here.".into(),
+        "file_store_required" => "This CLI needs file storage for managed accounts.".into(),
+        "account_switch_unavailable" => "This CLI keeps using the account it started with.".into(),
+        _ => "Some account features are unavailable for this CLI.".into(),
     }
 }
 
