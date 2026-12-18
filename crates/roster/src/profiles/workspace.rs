@@ -2,7 +2,8 @@
 //! /api/profile/workspace-roots` lists the profile's workspace root on each
 //! of its machines; `POST /api/profile/workspace-roots/preflight` says what
 //! setting one machine's root would leave outside it, and `POST
-//! /api/profile/workspace-roots` sets it with an answer for each conflict.
+//! /api/profile/workspace-roots` sets it with an answer for each conflict;
+//! `PUT /api/profile/workspace-roots` takes the profile back to Flexible.
 //! The `shells.default_directory` setting (`GET`, `PUT` and `DELETE
 //! /api/config/shells.default_directory`) is where a new terminal of a
 //! Flexible profile starts. A Dedicated profile's terminals start in its root.
@@ -227,6 +228,15 @@ impl Connection {
             "resolutions": resolutions,
         });
         let response = self.send_change("POST", ROOTS, Some(body))?;
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+
+    /// Take the profile back to Flexible, where no machine has a root, and
+    /// read back what Core holds. Core refuses while a machine must have
+    /// one, with a message for the person. Runs on an I/O worker.
+    pub fn use_flexible_workspaces(&self) -> Result<Roots, Failure> {
+        let body = json!({ "mode": "flexible", "machine": null, "root": null });
+        let response = self.send_change("PUT", ROOTS, Some(body))?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 

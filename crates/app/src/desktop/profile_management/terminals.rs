@@ -1,7 +1,8 @@
 //! Where a profile's work and new terminals live: its workspace root on this
 //! machine, which the owner may set once Core has said what the folder would
-//! leave outside it, and for a Flexible profile the folder a new terminal
-//! starts in, which the owner may set or leave to Core.
+//! leave outside it, the way back to a Flexible profile with no root, and for
+//! a Flexible profile the folder a new terminal starts in, which the owner
+//! may set or leave to Core.
 
 use super::ui;
 use crate::desktop::{
@@ -101,6 +102,8 @@ pub(super) struct Section {
     read: Read,
     editing: Option<(Entity<NameField>, Subscription)>,
     rooting: Option<Rooting>,
+    /// Going back to Flexible is being confirmed.
+    loosening: bool,
     busy: bool,
     note: Option<String>,
 }
@@ -140,6 +143,7 @@ impl Section {
             read: Read::Loading,
             editing: None,
             rooting: None,
+            loosening: false,
             busy: false,
             note: None,
         }
@@ -178,6 +182,7 @@ impl Section {
             }
         });
         self.editing = None;
+        self.loosening = false;
         self.rooting = Some(Rooting {
             machine_id,
             field,
@@ -353,7 +358,7 @@ impl Section {
 
     /// A folder field is open, so Escape is its own.
     pub(super) fn editing(&self) -> bool {
-        self.editing.is_some() || self.rooting.is_some()
+        self.editing.is_some() || self.rooting.is_some() || self.loosening
     }
 
     /// Send what the field holds. An empty field, which an oversized paste
@@ -382,8 +387,45 @@ impl Section {
         }
         self.editing = None;
         self.rooting = None;
+        self.loosening = false;
         self.note = None;
         cx.notify();
+    }
+
+    /// Take the profile back to Flexible, and show the roots Core holds after.
+    fn loosen(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        self.busy = true;
+        self.note = None;
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let result = connection.use_flexible_workspaces();
+            // Core may have made a change whose answer was lost.
+            let now = match &result {
+                Ok(_) => None,
+                Err(_) => connection.workspace_roots().ok(),
+            };
+            (result, now)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, now) = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.busy = false;
+                section.loosening = false;
+                let (roots, note) = match result {
+                    Ok(roots) => (Some(roots), None),
+                    Err(failure) => (now, Some(unsaved(failure))),
+                };
+                if let (Some(roots), Read::Shown(held, _)) = (roots, &mut section.read) {
+                    *held = roots;
+                }
+                section.note = note;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Set the starting folder to `directory`, or with an empty one let Core
@@ -581,32 +623,75 @@ impl Render for Section {
                         shown.child(meta(said))
                     };
                     // Core proposes a folder for a machine that has no root.
-                    let offered = entry
-                        .filter(|_| mode != Mode::Unknown && !self.busy && self.rooting.is_none());
-                    shown.when_some(offered, |shown, entry| {
-                        let machine_id = entry.machine_id.clone();
-                        let current = here
-                            .or(entry.suggested_root.as_deref())
-                            .unwrap_or_default()
-                            .to_owned();
-                        shown.child(
-                            ui::text_action(
-                                "terminal-root-change",
-                                if here.is_some() {
-                                    "Change"
-                                } else {
-                                    "Set a root"
-                                },
+                    let idle = !self.busy && self.rooting.is_none() && !self.loosening;
+                    let offered = entry.filter(|_| mode != Mode::Unknown && idle);
+                    // Flexible is open only while no machine must have a root.
+                    let loose = idle
+                        && mode == Mode::Dedicated
+                        && self.connection.is_some()
+                        && root.roots.iter().all(|root| !root.root_required);
+                    shown
+                        .when_some(offered, |shown, entry| {
+                            let machine_id = entry.machine_id.clone();
+                            let current = here
+                                .or(entry.suggested_root.as_deref())
+                                .unwrap_or_default()
+                                .to_owned();
+                            shown.child(
+                                ui::text_action(
+                                    "terminal-root-change",
+                                    if here.is_some() {
+                                        "Change"
+                                    } else {
+                                        "Set a root"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    move |section, _, window, cx| {
+                                        section.choose_root(
+                                            machine_id.clone(),
+                                            &current,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                move |section, _, window, cx| {
-                                    section.choose_root(machine_id.clone(), &current, window, cx)
-                                },
-                            )),
-                        )
-                    })
+                        })
+                        .when(loose, |shown| {
+                            shown.child(
+                                ui::text_action("terminal-root-flexible", "Use Flexible").on_click(
+                                    cx.listener(|section, _, _, cx| {
+                                        section.loosening = true;
+                                        section.note = None;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
                 }),
         );
+        if self.loosening {
+            card = card.child(
+                row()
+                    .justify_between()
+                    .border_t(px(t.size.hairline))
+                    .border_color(c.line)
+                    .child(div().flex_1().min_w(px(200.)).child(meta(
+                        "A Flexible profile has no workspace root: agents work wherever you grant them.".into(),
+                    )))
+                    .when(!self.busy, |el| {
+                        el.child(
+                            ui::button("terminal-root-loosen", "Use Flexible", ui::Button::Primary)
+                                .on_click(cx.listener(|section, _, _, cx| section.loosen(cx))),
+                        )
+                        .child(
+                            ui::button("terminal-root-keep", "Cancel", ui::Button::Secondary)
+                                .on_click(cx.listener(|section, _, _, cx| section.close(cx))),
+                        )
+                    }),
+            );
+        }
         if let Some(entry) = entry.filter(|entry| entry.root_required && here.is_none()) {
             card = card.child(note(match entry.reason {
                 Some(Required::SecondProfile) => {

@@ -3421,7 +3421,11 @@ folder the field has left is dropped. No answer is picked for the person, and
 the root can be set once Core said `ok`, or the folder exists or can be made,
 nothing overlaps and every conflict has an answer Core takes. After a failed
 set the section checks the folder and reads the roots again, keeping each
-answer Core still offers for the same conflict. For a Flexible profile it reads and sets the
+answer Core still offers for the same conflict. **Use Flexible**, offered on a
+Dedicated profile while no machine's entry says `root_required`, sends `PUT
+/api/profile/workspace-roots` with `{"mode": "flexible", "machine": null,
+"root": null}` after a confirmation and shows the roots Core answers with;
+Core's refusal is shown in its words. For a Flexible profile it reads and sets the
 `shells.default_directory` setting: `PUT /api/config/shells.default_directory`
 with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
 path's form when it is saved (absolute or `~/`); a folder missing on a machine

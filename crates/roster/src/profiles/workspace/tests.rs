@@ -170,3 +170,31 @@ fn a_folder_is_put_an_empty_one_resets_and_a_refusal_keeps_its_message() {
     assert!(requests[1].ends_with(r#"{"value":"/srv/work"}"#));
     assert!(requests[2].starts_with("DELETE /api/config/shells.default_directory HTTP/1.1\r\n"));
 }
+
+#[test]
+fn a_profile_goes_back_to_flexible_or_keeps_cores_refusal() {
+    let (connection, server) = served(vec![
+        (
+            200,
+            json!({"revision": 3, "workspace_mode": "flexible", "roots": [{
+                "machine_id": "machine-1", "root": null, "updated_at": null,
+                "root_required": false, "reason": null, "suggested_root": null,
+            }]}),
+        ),
+        (
+            409,
+            json!({"detail": {"code": "dedicated_root_required",
+                "message": "this profile runs on more than one machine"}}),
+        ),
+    ]);
+    let roots = connection.use_flexible_workspaces().unwrap();
+    assert_eq!(roots.workspace_mode, Mode::Flexible);
+    assert!(roots.on("machine-1").unwrap().root.is_none());
+    match connection.use_flexible_workspaces() {
+        Err(Failure::Refused(refusal)) => assert_eq!(refusal.code, "dedicated_root_required"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("PUT /api/profile/workspace-roots HTTP/1.1\r\n"));
+    assert!(requests[1].ends_with(r#"{"machine":null,"mode":"flexible","root":null}"#));
+}

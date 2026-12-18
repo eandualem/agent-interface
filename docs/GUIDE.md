@@ -310,7 +310,9 @@ Agent Interface Core whether the folder exists or can be made, which other
 profile's root it overlaps, and which agents, grants and settings it would
 leave outside, each with a choice of **Forget**, **Keep read-only** or
 **Leave out** as Core offers them, and **Set root** appears once each has an
-answer; typing another folder and checking again is always a way out. For a
+answer; typing another folder and checking again is always a way out. While
+no machine of the profile must have a root, **Use Flexible** takes the profile
+back to having none, once you confirm it. For a
 Flexible profile it also shows the folder a new profile terminal starts in:
 **Change** sets it, **Use automatic** lets Agent Interface Core pick the common
 agent folder in your home folder, or your home folder; a split usually keeps
