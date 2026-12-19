@@ -551,7 +551,7 @@ pub struct SignIn {
     pub outcome: Option<Outcome>,
     /// The account it was started for, when the login turned out to be
     /// another provider account's and went to a new account instead:
-    /// [`Outcome::MovedToNewAccount`].
+    /// [`Outcome::DifferentIdentity`].
     #[serde(default)]
     pub previous_account_id: Option<String>,
 }
@@ -616,7 +616,7 @@ pub enum Outcome {
     Renewed,
     /// The login was another provider account's: the account it was
     /// started for is untouched, and a new one holds the login.
-    MovedToNewAccount,
+    DifferentIdentity,
     /// An outcome this version does not know.
     #[serde(other)]
     Unknown,
@@ -633,9 +633,9 @@ pub struct Active {
     pub state: SignInState,
 }
 
-/// What a sign-in is for, and where it is started from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+/// What a sign-in is for. Each has a route of its own: only a new
+/// account's is asked for by CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     /// A new account of `runtime`. Core names it, and the owner can
     /// rename it once it is kept.
@@ -645,14 +645,12 @@ pub enum Start {
         /// Where it is started from.
         surface: Surface,
     },
-    /// The account `account_id` again.
+    /// The account `account_id` again, from the Usage view.
     Renew {
-        /// The CLI.
+        /// The CLI, which Core knows from the account.
         runtime: String,
         /// The account.
         account_id: String,
-        /// Where it is started from.
-        surface: Surface,
     },
 }
 
@@ -890,8 +888,18 @@ impl Connection {
     /// a sign-in is private to the dialog that began it. Runs on an I/O
     /// worker.
     pub fn start_account_sign_in(&self, machine: &str, start: &Start) -> Result<SignIn, Failure> {
-        let body = serde_json::to_value(start).map_err(|_| Error::Invalid)?;
-        let path = accounts_path(machine, "/sign-ins")?;
+        let (rest, body) = match start {
+            Start::New { runtime, surface } => (
+                "/sign-ins".to_owned(),
+                serde_json::json!({ "runtime": runtime, "surface": surface }),
+            ),
+            // Core refuses with `stop_required` while agents run on it.
+            Start::Renew { account_id, .. } => (
+                format!("/{}/renew", segment(account_id)?),
+                serde_json::json!({}),
+            ),
+        };
+        let path = accounts_path(machine, &rest)?;
         self.account_write("POST", &path, Some(body), None)
     }
 
@@ -908,9 +916,20 @@ impl Connection {
         decode::<Page>(&response.body).map(|page| page.items)
     }
 
-    /// Read the sign-in `id`. Runs on an I/O worker.
-    pub fn account_sign_in(&self, machine: &str, id: &str) -> Result<SignIn, Failure> {
-        let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
+    /// Read the sign-in `id`: under `renewing`, the account a
+    /// [`Start::Renew`] named, when it began as one. Its code and its
+    /// cancel go by the ID alone either way. Runs on an I/O worker.
+    pub fn account_sign_in(
+        &self,
+        machine: &str,
+        id: &str,
+        renewing: Option<&str>,
+    ) -> Result<SignIn, Failure> {
+        let rest = match renewing {
+            Some(account) => format!("/{}/renew/{}", segment(account)?, segment(id)?),
+            None => format!("/sign-ins/{}", segment(id)?),
+        };
+        let path = accounts_path(machine, &rest)?;
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         refusal(&response)?;
         decode(&response.body)

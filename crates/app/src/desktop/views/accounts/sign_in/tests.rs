@@ -667,9 +667,22 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
         Some("https://example.org/device"),
     );
     renewal["account_id"] = "a".into();
+    // A renewal is asked for, and read, under its account.
+    harness.core.route(
+        "POST",
+        &path("/a/renew"),
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "sign_in_running",
+                "message": "Finish the active sign-in."
+            }}),
+        ),
+    );
     harness
         .core
-        .route("GET", &path("/sign-ins/s9"), FakeReply::ok(renewal));
+        .route("GET", &path("/a/renew/s9"), FakeReply::ok(renewal));
     add(&mut harness, &accounts, Some("codex"));
     let refused = dialog(&harness, &accounts);
     let since = harness.core.requests().len();
@@ -2530,12 +2543,12 @@ fn remote_renewal(
     waiting["code_format"] = "code_with_state".into();
     harness.core.route(
         "POST",
-        &remote_path("/sign-ins"),
+        &remote_path("/acc-1/renew"),
         FakeReply::json(201, &waiting),
     );
     harness.core.route(
         "GET",
-        &remote_path("/sign-ins/ren-1"),
+        &remote_path("/acc-1/renew/ren-1"),
         FakeReply::ok(&waiting),
     );
 
@@ -2552,11 +2565,9 @@ fn remote_renewal(
     harness.update(|_, window, cx| {
         accounts.update(cx, |pane, cx| pane.sign_in_again(&account, window, cx))
     });
-    let posted = harness.drive_until_request(since, "POST", &remote_path("/sign-ins"));
-    assert_eq!(
-        posted.json(),
-        json!({"runtime": "claude", "account_id": "acc-1", "surface": "usage"})
-    );
+    // The route names the account: the body says nothing more.
+    let posted = harness.drive_until_request(since, "POST", &remote_path("/acc-1/renew"));
+    assert_eq!(posted.json(), json!({}));
     let login = dialog(&harness, &accounts);
     harness.wait_until(|_, cx| login.read(cx).wants_code());
     (harness, accounts, login, waiting)
@@ -2595,7 +2606,7 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
     );
     harness.core.route(
         "GET",
-        &remote_path("/sign-ins/ren-1"),
+        &remote_path("/acc-1/renew/ren-1"),
         FakeReply::ok(&signed_in),
     );
     harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
@@ -2617,7 +2628,7 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
         "url": null,
         "user_code": null,
         "expires_at": null,
-        "outcome": "moved_to_new_account",
+        "outcome": "different_identity",
         "previous_account_id": "acc-1",
         "error": null
     });
@@ -2648,9 +2659,10 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
             blank["account_id"] = nowhere;
             assert!(!taken(&blank));
         }
-        let mut under_way = moved.clone();
-        under_way["state"] = "waiting".into();
-        assert!(!taken(&under_way));
+        // Ended, so nothing but its state refuses it.
+        let mut failed = moved.clone();
+        failed["state"] = "failed".into();
+        assert!(!taken(&failed));
     });
 
     harness.core.route(
@@ -2658,9 +2670,10 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
         &remote_path("/sign-ins/ren-1/code"),
         FakeReply::ok(&moved),
     );
+    // Still read under the account asked for, not the one it went to.
     harness.core.route(
         "GET",
-        &remote_path("/sign-ins/ren-1"),
+        &remote_path("/acc-1/renew/ren-1"),
         FakeReply::ok(&moved),
     );
     harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
@@ -2671,7 +2684,7 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
         assert!(accounts.read(cx).sign_in.is_some());
         let d = login.read(cx);
         assert!(matches!(&d.stage, super::Stage::Users(users) if users.account == "acc-2"));
-        assert_eq!(d.moved_from.as_deref(), Some("Remote Claude"));
+        assert_eq!(d.asked_for.as_deref(), Some("Remote Claude"));
         assert_eq!(
             d.name,
             format!("The new {} account", words::runtime_label("claude"))
@@ -2719,7 +2732,7 @@ fn a_new_remote_sign_in_never_takes_a_moved_answer(cx: &mut gpui::TestAppContext
         // Nothing was asked for, so nothing can have moved from it.
         for previous in [json!("acc-1"), json!("acc-new"), Value::Null] {
             let mut moved = added.clone();
-            moved["outcome"] = "moved_to_new_account".into();
+            moved["outcome"] = "different_identity".into();
             moved["previous_account_id"] = previous;
             assert!(!taken(&moved));
         }

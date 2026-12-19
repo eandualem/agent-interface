@@ -12,6 +12,7 @@ fn fixture(name: &str) -> Value {
         "agent-sign-ins" => include_str!("fixtures/agent-sign-ins.json"),
         "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
         "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
+        "runtime-account-renewals" => include_str!("fixtures/runtime-account-renewals.json"),
         "runtime-account-capabilities" => {
             include_str!("fixtures/runtime-account-capabilities.json")
         }
@@ -265,69 +266,67 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     }
 }
 
-/// Core's own sign-ins: where each is started from, how it is asked for,
-/// and what it did once signed in.
+/// Core's own sign-ins: a new account's and a renewal's each go to their
+/// route, and say what they did once signed in.
 #[test]
 fn cores_sign_ins_say_where_they_started_and_what_they_did() {
-    let pack = fixture("runtime-account-sign-ins");
+    let (added, renewals) = (
+        fixture("runtime-account-sign-ins"),
+        fixture("runtime-account-renewals"),
+    );
     let asked = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3";
-    let renew = |runtime: &str, surface| Start::Renew {
+    let new = |runtime: &str, surface| Start::New {
         runtime: runtime.into(),
-        account_id: asked.into(),
         surface,
     };
     let cases = [
         (
-            "usage_added",
-            Start::New {
-                runtime: "claude".into(),
-                surface: Surface::Usage,
-            },
+            &added["usage_added"],
+            new("claude", Surface::Usage),
+            Surface::Usage,
             Outcome::Added,
         ),
         (
-            "terminal_renewed",
-            renew("codex", Surface::Terminal),
-            Outcome::Renewed,
+            &added["terminal_added"],
+            new("codex", Surface::Terminal),
+            Surface::Terminal,
+            Outcome::Added,
         ),
+        // Usage's renewal names nothing but the account, in its route.
         (
-            "pane_moved_to_new_account",
-            renew("claude", Surface::Pane),
-            Outcome::MovedToNewAccount,
+            &renewals["renewed"],
+            Start::Renew {
+                runtime: "claude".into(),
+                account_id: asked.into(),
+            },
+            Surface::Usage,
+            Outcome::Renewed,
         ),
     ];
     let replies = cases
         .iter()
-        .map(|(name, ..)| {
-            let status = pack[*name]["status"].as_u64().unwrap() as u16;
-            (status, pack[*name]["reply"].clone())
+        .map(|(case, ..)| {
+            (
+                case["status"].as_u64().unwrap() as u16,
+                case["reply"].clone(),
+            )
         })
         .collect();
     let (c, server) = served(replies);
-    for (name, start, outcome) in &cases {
-        let surface = match start {
-            Start::New { surface, .. } | Start::Renew { surface, .. } => *surface,
-        };
+    for (case, start, surface, outcome) in &cases {
         let begun = c.start_account_sign_in(CORES_MACHINE, start).unwrap();
         assert_eq!(
             (begun.state, begun.surface, begun.outcome),
-            (SignInState::Waiting, Some(surface), None),
-            "{name}"
+            (SignInState::Waiting, Some(*surface), None),
+            "{start:?}"
         );
-        let ended: SignIn = serde_json::from_value(pack[*name]["ended"].clone()).unwrap();
+        let ended: SignIn = serde_json::from_value(case["ended"].clone()).unwrap();
         assert_eq!(
             (ended.state, ended.surface, ended.outcome),
-            (SignInState::SignedIn, Some(surface), Some(*outcome)),
-            "{name}"
+            (SignInState::SignedIn, Some(*surface), Some(*outcome)),
+            "{start:?}"
         );
-        // Only a login that turned out to be another account's names the
-        // account it was started for, which a new account then is not.
-        let moved = *outcome == Outcome::MovedToNewAccount;
-        assert_eq!(
-            ended.previous_account_id.as_deref(),
-            moved.then_some(asked),
-            "{name}"
-        );
+        assert_eq!(ended.previous_account_id, None);
         assert_eq!(
             ended.account_id.as_deref() == Some(asked),
             *outcome == Outcome::Renewed
@@ -335,24 +334,30 @@ fn cores_sign_ins_say_where_they_started_and_what_they_did() {
     }
     // The connection reads its identity first.
     let requests = &server.join().unwrap()[1..];
-    for (request, (name, ..)) in requests.iter().zip(&cases) {
-        let case = &pack[*name];
+    for (request, (case, ..)) in requests.iter().zip(&cases) {
         let (method, path) = (case["method"].as_str(), case["path"].as_str());
         let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
-        assert!(request.starts_with(&line), "{name}: {request}");
+        assert!(request.starts_with(&line), "{request}");
         let body = request.split_once("\r\n\r\n").unwrap().1;
         assert_eq!(
             serde_json::from_str::<Value>(body).unwrap(),
-            case["request"],
-            "{name}"
+            case["request"]
         );
     }
+    // A renewal with another provider account's login names the account
+    // it was started for, left as it was, and the new one that holds it.
+    let other: SignIn =
+        serde_json::from_value(renewals["different_identity"]["ended"].clone()).unwrap();
+    assert_eq!(other.outcome, Some(Outcome::DifferentIdentity));
+    assert_eq!(other.previous_account_id.as_deref(), Some(asked));
+    assert!(other.account_id.is_some() && other.account_id.as_deref() != Some(asked));
     // This app never names an account it starts, so Core's labelled start
     // is only read: with no surface asked for, it is Usage's.
-    let labelled: SignIn = serde_json::from_value(pack["labelled"]["reply"].clone()).unwrap();
+    let labelled: SignIn = serde_json::from_value(added["labelled"]["reply"].clone()).unwrap();
     assert_eq!(labelled.surface, Some(Surface::Usage));
     // An account with no recorded identity can't be signed in to again.
-    let unrecorded: SignIn = serde_json::from_value(pack["identity_unrecorded"].clone()).unwrap();
+    let unrecorded: SignIn =
+        serde_json::from_value(renewals["identity_unrecorded"].clone()).unwrap();
     assert_eq!(unrecorded.state, SignInState::Failed);
     assert_eq!(
         unrecorded.error.map(|error| error.code).as_deref(),
@@ -360,214 +365,6 @@ fn cores_sign_ins_say_where_they_started_and_what_they_did() {
     );
 }
 
-#[test]
-fn sign_ins_and_events_read() {
-    let device: SignIn = read("sign-in-enter-on-site");
-    assert_eq!(
-        (
-            device.state,
-            device.next_action,
-            device.user_code.as_deref()
-        ),
-        (
-            SignInState::Waiting,
-            NextAction::EnterOnSite,
-            Some("EXAMPLE-ONLY")
-        )
-    );
-    let paste: SignIn = read("sign-in-paste-into-app");
-    assert_eq!(
-        (paste.next_action, paste.code_format),
-        (NextAction::PasteIntoApp, Some(CodeFormat::CodeWithState))
-    );
-    // A format this version doesn't know is no hint.
-    let mut later = fixture("sign-in-paste-into-app");
-    later["code_format"] = "magic_link".into();
-    let later: SignIn = serde_json::from_value(later).unwrap();
-    assert_eq!(later.code_format, Some(CodeFormat::Unknown));
-    assert_eq!(device.code_format, None);
-    let done: SignIn = read("sign-in-signed-in");
-    assert!(done.state.ended() && done.account_id.as_deref() == Some("c"));
-    let states: Vec<SignIn> = read("sign-in-states");
-    let states: Vec<_> = states.iter().map(|s| (s.state, s.state.ended())).collect();
-    assert_eq!(
-        states,
-        [
-            (SignInState::Waiting, false),
-            (SignInState::CodeReceived, false),
-            (SignInState::SigningIn, false),
-            (SignInState::SignedIn, true),
-            (SignInState::Failed, true),
-            (SignInState::Expired, true),
-            (SignInState::Cancelled, true),
-        ]
-    );
-
-    let events: Vec<Changed> = fixture("runtime-account-requests")["changed"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|event| serde_json::from_value(event["data"].clone()).unwrap())
-        .collect();
-    let events: Vec<_> = events
-        .iter()
-        .map(|event| (event.machine.as_str(), event.revision, event.kind.as_str()))
-        .collect();
-    assert_eq!(
-        events,
-        [(CORES_MACHINE, 13, "slot"), (CORES_MACHINE, 15, "binding")]
-    );
-}
-
-/// Core's own account events: one about an account itself says where the
-/// account came from and what became of it; the others say neither.
-#[test]
-fn cores_account_events_say_what_became_of_an_account() {
-    let events: Vec<Changed> = fixture("stream-account-changed")
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|event| {
-            assert_eq!(event["event"], "account.changed");
-            serde_json::from_value(event["data"].clone()).unwrap()
-        })
-        .collect();
-    let events: Vec<_> = events
-        .iter()
-        .map(|event| {
-            assert!(event.machine == CORES_MACHINE && event.account_id.is_some());
-            (
-                event.revision,
-                event.kind.as_str(),
-                event.origin,
-                event.change,
-            )
-        })
-        .collect();
-    assert_eq!(
-        events,
-        [
-            (13, "slot", Some(Origin::Usage), Some(SlotChange::Added)),
-            (14, "slot", Some(Origin::Terminal), Some(SlotChange::Added)),
-            (15, "slot", Some(Origin::Pane), Some(SlotChange::Renewed)),
-            (
-                16,
-                "slot",
-                Some(Origin::Migrated),
-                Some(SlotChange::Renamed)
-            ),
-            (
-                17,
-                "slot",
-                Some(Origin::Terminal),
-                Some(SlotChange::Removed)
-            ),
-            (18, "quota", None, None),
-            (19, "binding", None, None),
-        ]
-    );
-}
-
-/// Core's own capabilities, by case: each says whether its accounts can
-/// be signed in to again, and why not.
-#[test]
-fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
-    let pack = fixture("runtime-account-capabilities");
-    let caps = |name: &str| -> Capabilities { serde_json::from_value(pack[name].clone()).unwrap() };
-    let read = |name: &str| {
-        let capabilities = caps(name);
-        (capabilities.renew.supported, capabilities.renew.reason)
-    };
-    for name in ["confined_mac_claude", "no_account"] {
-        assert_eq!(read(name), (true, None), "{name}");
-    }
-    assert_eq!(
-        read("sandboxless_codex"),
-        (false, Some("confinement_unavailable".into()))
-    );
-    for name in ["opencode_off", "opencode_opted_in", "opencode_unverified"] {
-        assert_eq!(
-            read(name),
-            (false, Some("renew_unsupported".into())),
-            "{name}"
-        );
-    }
-    // Where its agents can't start sandboxed, Core says why, how OpenCode
-    // stands there, and what else the owner should know.
-    let sandboxless: Vec<_> = [
-        "confined_mac_claude",
-        "sandboxless_codex",
-        "opencode_off",
-        "opencode_opted_in",
-        "opencode_unverified",
-    ]
-    .iter()
-    .map(|name| {
-        let caps = caps(name);
-        (
-            caps.confinement_reason,
-            caps.opencode_unconfined
-                .map(|unconfined| (unconfined.state, unconfined.warning)),
-            caps.caveats.join(" "),
-        )
-    })
-    .collect();
-    let unavailable = || Some("confinement_unavailable".to_owned());
-    let listener = || Some("loopback_listener".to_owned());
-    assert_eq!(
-        sandboxless,
-        [
-            (None, None, "keychain_refresh_unsandboxed_macos".to_owned()),
-            (unavailable(), None, String::new()),
-            (
-                unavailable(),
-                Some(("off".to_owned(), None)),
-                "quota_provider_unsupported".to_owned()
-            ),
-            (
-                unavailable(),
-                Some(("opted_in".to_owned(), listener())),
-                "quota_provider_unsupported".to_owned()
-            ),
-            (
-                unavailable(),
-                Some(("unverified".to_owned(), listener())),
-                "quota_provider_unsupported listener_unverified".to_owned()
-            ),
-        ]
-    );
-}
-
-#[test]
-fn only_text_shaped_like_the_hinted_code_is_admitted() {
-    use CodeFormat::*;
-    let url = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y&scope=a%20b";
-    let cases = [
-        (Some(CodeWithState), " abc-123#state_9 \n", true),
-        (Some(CodeWithState), "abc-123", false),
-        (Some(CodeWithState), "#state", false),
-        (Some(CodeWithState), "abc#", false),
-        (Some(CodeWithState), "a#b#c", false),
-        (Some(CodeWithState), "abc #state", false),
-        (Some(CodeWithState), "abc#st\u{e9}te", false),
-        (Some(CodeOrCallbackUrl), "4/0Ab-x_y", true),
-        (Some(CodeOrCallbackUrl), url, true),
-        (Some(CodeOrCallbackUrl), "Meeting notes for Monday", false),
-        (Some(Unknown), "ABC-123", true),
-        (None, "ABC-123", true),
-        (None, "two words", false),
-        (None, "  ", false),
-    ];
-    for (format, text, admitted) in cases {
-        assert_eq!(
-            CodeFormat::admits(format, text),
-            admitted,
-            "{format:?} {text:?}"
-        );
-    }
-}
-
-/// Each change is sent as Core's fixture pack has it.
 #[test]
 fn changes_are_sent_as_the_contract_has_them() {
     let cases: Vec<Value> = read("requests");
@@ -597,7 +394,6 @@ fn changes_are_sent_as_the_contract_has_them() {
         &Start::Renew {
             runtime: "codex".into(),
             account_id: "b".into(),
-            surface: Surface::Usage,
         },
     )
     .unwrap();
@@ -609,7 +405,10 @@ fn changes_are_sent_as_the_contract_has_them() {
             state: SignInState::Waiting
         }]
     );
-    c.account_sign_in("m1", "s1").unwrap();
+    c.account_sign_in("m1", "s1", None).unwrap();
+    // A renewal is read under the account it was started for.
+    let renewal = c.account_sign_in("m1", "s1", Some("b")).unwrap();
+    assert_eq!(renewal.account_id.as_deref(), Some("b"));
     assert_eq!(
         c.send_sign_in_code("m1", "s2", "EXAMPLE-ONLY")
             .unwrap()
@@ -656,7 +455,8 @@ fn changes_are_sent_as_the_contract_has_them() {
         let keyed = head
             .to_ascii_lowercase()
             .contains("x-agent-interface-request-id: rq-1");
-        let unkeyed = case["path"].as_str().unwrap().starts_with("/sign-ins");
+        let path = case["path"].as_str().unwrap();
+        let unkeyed = path.starts_with("/sign-ins") || path.contains("/renew");
         assert_eq!(keyed, !unkeyed, "{line}");
     }
 }

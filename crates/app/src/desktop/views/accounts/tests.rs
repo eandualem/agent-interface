@@ -485,6 +485,8 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
     // The sandbox note doesn't wait for accounts to be limited too.
     let mut unlimited = pool("sandboxless_codex", "codex");
     unlimited.capabilities.reason = None;
+    // Nor for one reason by name.
+    unlimited.capabilities.confinement_reason = Some("runtime_unsupported".into());
     assert_eq!(
         words::pool_notes(&unlimited, "srv1", false),
         ["Codex agents start unsandboxed only on srv1: sandboxed launches aren’t available there."]
@@ -634,6 +636,18 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
     assert_eq!(
         words::refusal(Failure::Refused(Box::new(refusal)), None),
         "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
+    );
+    // A sign-in Core holds back names the agents to stop first, as Core's
+    // own refusal has them.
+    let renewals: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-renewals.json"
+    ))
+    .unwrap();
+    let stop: agent_interface_roster::profiles::runtime_accounts::Refusal =
+        serde_json::from_value(renewals["stop_required"]["detail"].clone()).unwrap();
+    assert_eq!(
+        words::refusal(Failure::Refused(Box::new(stop)), None),
+        "Stop the agents running on this account, then sign in. Running now: guide, writer."
     );
 }
 

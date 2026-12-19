@@ -528,7 +528,10 @@ select its machine. If the CLI supports renewing an existing login, choose
 **Renew login** or, if signed out, **Sign in again**. You can do this
 remotely when both machines support remote sign-in. Otherwise, use the
 account's own machine. If renewal is unavailable, follow the instructions
-on the account card.
+on the account card. Agents running on the account must be stopped first:
+the dialog names any that still run. If you sign in with a different
+provider account, that login is kept as a new account and the original is
+left as it was.
 
 For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
 default, or gives it only to the agents you choose. For local sign-in,

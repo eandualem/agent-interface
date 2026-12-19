@@ -186,7 +186,7 @@ pub(super) struct Dialog {
     name: String,
     /// The account a sign-in was started for, by name, when its login was
     /// another provider account's and Core kept that as a new account.
-    moved_from: Option<String>,
+    asked_for: Option<String>,
     stage: Stage,
     /// A start, code or cancel is under way.
     busy: bool,
@@ -285,7 +285,6 @@ impl Dialog {
             Start::Renew {
                 runtime: account.runtime.clone(),
                 account_id: account.id.clone(),
-                surface: Surface::Usage,
             },
             cx,
         );
@@ -316,7 +315,7 @@ impl Dialog {
             scoped,
             renewal_account: None,
             name: String::new(),
-            moved_from: None,
+            asked_for: None,
             stage: Stage::Choose,
             busy: false,
             reading: false,
@@ -731,7 +730,7 @@ impl Dialog {
         // Signing in to an account again with another login of the
         // provider's leaves it alone: the login is a new account's.
         let moved = self.renewal_account.is_some()
-            && action.outcome == Some(Outcome::MovedToNewAccount)
+            && action.outcome == Some(Outcome::DifferentIdentity)
             && account.is_some()
             && account != self.renewal_account;
         if self.unanswered || (ended && self.unconfirmed) {
@@ -751,7 +750,7 @@ impl Dialog {
                 .zip(self.runtime.clone());
             if let (true, Some((_, runtime))) = (moved, &users) {
                 let new = format!("The new {} account", words::runtime_label(runtime));
-                self.moved_from = Some(std::mem::replace(&mut self.name, new));
+                self.asked_for = Some(std::mem::replace(&mut self.name, new));
             }
             cx.emit(Ended::SignedIn {
                 account,
@@ -780,7 +779,7 @@ impl Dialog {
 
     /// Never adopt another machine's response or extend a challenge by polling.
     fn matches_target(&self, action: &SignIn) -> bool {
-        let account_ok = if action.outcome == Some(Outcome::MovedToNewAccount) {
+        let account_ok = if action.outcome == Some(Outcome::DifferentIdentity) {
             // Only a sign-in to an account again can move, and only to
             // another account, named, leaving the one asked for behind.
             action.state == SignInState::SignedIn
@@ -944,9 +943,12 @@ impl Dialog {
         self.reading = true;
         let generation = self.generation;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        // A renewal is read under the account it was started for, even
+        // once its login went to another.
+        let renewing = self.renewal_account.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { connection.account_sign_in(&machine, &id) });
+            .spawn(async move { connection.account_sign_in(&machine, &id, renewing.as_deref()) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |dialog, cx| {
@@ -1314,7 +1316,6 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
     let Start::Renew {
         runtime,
         account_id,
-        ..
     } = start
     else {
         return None;
@@ -1324,7 +1325,12 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
         .ok()?
         .into_iter()
         .filter(|active| active.runtime == *runtime && !active.state.ended())
-        .filter_map(|active| connection.account_sign_in(machine, &active.id).ok())
+        // Another account's renewal isn't found under this one.
+        .filter_map(|active| {
+            connection
+                .account_sign_in(machine, &active.id, Some(account_id))
+                .ok()
+        })
         .find(|action| !action.state.ended() && action.account_id.as_ref() == Some(account_id))
 }
 
@@ -1694,8 +1700,8 @@ impl Dialog {
         };
         let name = self.name.clone();
         let mut card = card.child(title(self, cx, "Who uses it?"));
-        let moved = self.moved_from.clone();
-        card = card.children(moved.map(|old| line(self, cx, words::moved_login(&old, &runtime))));
+        let asked = self.asked_for.clone();
+        card = card.children(asked.map(|old| line(self, cx, words::other_login(&old, &runtime))));
         if !self.here() && (!self.target_available() || self.held) {
             return card.child(line(self, cx, format!("Signed in on {on}. Check its accounts in Usage before changing which agents use it.")))
                 .child(buttons().child(ui::button("sign-in-done", "Close", Button::Quiet)

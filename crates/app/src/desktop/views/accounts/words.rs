@@ -1012,19 +1012,25 @@ pub(super) fn unreadable_failure(failure: &Failure) -> bool {
 const HOLDERS_NAMED: usize = 3;
 
 /// What the pane says for a change Core refused, or may not have made;
-/// a refusal names the agents that still hold the account.
+/// a refusal names the agents that still hold the account, or those to
+/// stop before signing in to it.
 pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
     match failure {
         Failure::Refused(refused) => {
-            let holders: Vec<&str> = refused
-                .registration_ids
-                .iter()
-                .map(|id| {
-                    snapshot
-                        .and_then(|s| s.agents.iter().find(|b| b.registration_id == *id))
-                        .map_or(id.as_str(), |binding| binding.agent.as_str())
-                })
-                .collect();
+            let running = !refused.running_agents.is_empty();
+            let holders: Vec<&str> = if running {
+                refused.running_agents.iter().map(String::as_str).collect()
+            } else {
+                refused
+                    .registration_ids
+                    .iter()
+                    .map(|id| {
+                        snapshot
+                            .and_then(|s| s.agents.iter().find(|b| b.registration_id == *id))
+                            .map_or(id.as_str(), |binding| binding.agent.as_str())
+                    })
+                    .collect()
+            };
             // A few names keep the notice short enough to leave the
             // controls in view.
             let named = match holders.len() {
@@ -1036,7 +1042,12 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
                     n - HOLDERS_NAMED
                 ),
             };
-            format!("{} Still used by: {named}.", refused.message)
+            let lead = if running {
+                "Running now"
+            } else {
+                "Still used by"
+            };
+            format!("{} {lead}: {named}.", refused.message)
         }
         // No answer, an answer this version can't read, or a failure on
         // Core's side: the change may have been made.
@@ -1192,7 +1203,7 @@ pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
 
 /// What happened when signing in to `old` again used another login of
 /// the provider's: Core kept it as a new account and left `old` alone.
-pub(super) fn moved_login(old: &str, runtime: &str) -> String {
+pub(super) fn other_login(old: &str, runtime: &str) -> String {
     format!(
         "That login is a different {runtime} account, so it was added as a new one. {old} is as it was."
     )

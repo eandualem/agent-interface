@@ -3216,7 +3216,14 @@ The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`, `surface` `usage`), opens its
 `https` page once, and reads it every second until it ends. It sends no
 label: Core names a new account after its CLI, and the owner renames it in
-Usage. A sign-in to an account again that ends `moved_to_new_account`
+Usage. That route only adds accounts. Signing in to a kept account again
+has its own: `POST /api/runtime-accounts/{id}/renew` with `{}`, read at
+`GET /api/runtime-accounts/{id}/renew/{sign_in_id}` under the account it
+was started for; its code and its cancel go to the sign-in's ordinary
+routes, and a start whose answer was lost is looked for under that account
+among the machine's sign-ins. Core refuses the start with `409
+stop_required` while agents run on the account, and the dialog names its
+`running_agents` after Core's message. One that ends `different_identity`
 used another provider account's login: `previous_account_id` is the account
 asked for, left as it was, and `account_id` is the new account that holds
 the login. The dialog says so and goes on to who uses the new one, as for
