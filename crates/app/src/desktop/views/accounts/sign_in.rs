@@ -223,6 +223,9 @@ pub(super) struct Dialog {
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
     unsure: bool,
+    /// Core started nothing since agents run on the account: the owner can
+    /// stop them and try again.
+    stop_first: bool,
     /// Core began an agent's sign-in for another account or other agents:
     /// it is not followed, and no other is started from this dialog.
     stray: Option<Stray>,
@@ -354,6 +357,7 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
+        self.stop_first = false;
         // No account is confirmed until Core answers.
         self.name.clear();
         let connection = self.connection.clone();
@@ -438,6 +442,7 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
+        self.stop_first = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             let started = connection.start_agent_sign_in(&agent)?;
@@ -478,6 +483,7 @@ impl Dialog {
                     }
                     Err(failure) => {
                         dialog.unsure = lost(&failure);
+                        dialog.stop_first = agents_run(&failure);
                         dialog.note = Some(words::agent_refusal(failure, false));
                     }
                 }
@@ -525,6 +531,7 @@ impl Dialog {
             finished: false,
             unanswered: false,
             unsure: false,
+            stop_first: false,
             stray: None,
             held: false,
             unreachable: false,
@@ -835,6 +842,7 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
+        self.stop_first = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             let result = match connection.start_account_sign_in(&machine, &start) {
@@ -883,6 +891,7 @@ impl Dialog {
                         // has none, and says why it could not start, or
                         // that whether it did isn't known.
                         dialog.unsure = lost(&failure);
+                        dialog.stop_first = !new && agents_run(&failure);
                         if new && (dialog.here() || !dialog.unsure) {
                             dialog.stage = Stage::Choose;
                         }
@@ -902,6 +911,29 @@ impl Dialog {
             });
         })
         .detach();
+    }
+
+    /// Ask for the sign-in again, once the owner stopped the agents Core
+    /// named. An agent's account is read again first, as stopping it can
+    /// move it to another.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        if !self.stop_first || self.busy {
+            return;
+        }
+        if self.agent.is_some() {
+            self.read_agent(cx);
+        } else if let Some((runtime, account_id)) =
+            self.runtime.clone().zip(self.renewal_account.clone())
+        {
+            self.start(
+                Start::Renew {
+                    runtime,
+                    account_id,
+                },
+                cx,
+            );
+            cx.notify();
+        }
     }
 
     /// Surface Core's refusal message uniformly for local and remote machines.
@@ -1568,6 +1600,12 @@ fn lost(failure: &Failure) -> bool {
     }
 }
 
+/// Whether Core refused since agents run on the account.
+fn agents_run(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused(refusal)
+        if refusal.reason.as_deref() == Some("stop_required"))
+}
+
 /// The sign-in under way for the account `start` signs in to again. A new
 /// account's is never taken up: nothing ties one running to this dialog.
 fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<SignIn> {
@@ -1727,6 +1765,13 @@ impl Dialog {
                         ui::button("sign-in-close", "Close", Button::Quiet)
                             .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                     )
+                    .when(self.stop_first, |el| {
+                        el.child(
+                            ui::button("sign-in-try-again", "Try again", Button::Primary)
+                                .debug_selector(|| "sign-in-try-again".into())
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.try_again(cx))),
+                        )
+                    })
                 })),
             Stage::Shared(account) => {
                 let agent = self.agent.as_deref().unwrap_or_default();

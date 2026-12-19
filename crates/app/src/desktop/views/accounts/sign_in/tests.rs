@@ -3188,3 +3188,63 @@ fn a_pane_sign_in_points_to_the_pin_when_the_start_is_refused_and_a_failed_read_
     assert_eq!(posts(&harness, since), 0);
     harness.finish();
 }
+
+/// Refused while agents run on the account, a renewal and an agent's
+/// sign-in can both be tried again from the dialog, once they are stopped.
+#[gpui::test]
+fn a_sign_in_held_back_by_running_agents_is_tried_again(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let renewals: Value = serde_json::from_str(include_str!(
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-renewals.json"
+    ))
+    .unwrap();
+    let refused = FakeReply::json(409, renewals["stop_required"].clone());
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &[])),
+    );
+    let mut waiting = sign_in("again", "waiting", "none", None);
+    waiting["account_id"] = "a".into();
+    waiting["registration_id"] = agent_account("guide", Some("a"), &[])["registration_id"].clone();
+    for (agent, start) in [
+        (false, path("/a/renew")),
+        (true, "/api/agents/guide/sign-in".to_owned()),
+    ] {
+        harness.core.route("POST", &start, refused.clone());
+        let login = if agent {
+            sign_in_from_pane(&mut harness, &accounts, "guide")
+        } else {
+            let account = harness.read(|_, cx| {
+                let snapshot = accounts.read(cx).snapshot().unwrap();
+                snapshot.account("a").unwrap().clone()
+            });
+            harness.update(|_, window, cx| {
+                accounts.update(cx, |pane, cx| pane.sign_in_again(&account, window, cx))
+            });
+            dialog(&harness, &accounts)
+        };
+        harness.wait_until(|_, cx| login.read(cx).note.is_some());
+        harness.draw();
+        harness
+            .core
+            .route("POST", &start, FakeReply::json(201, &waiting));
+        let again = harness
+            .visual
+            .debug_bounds("sign-in-try-again")
+            .expect("Try again");
+        let since = harness.core.request_cursor();
+        harness
+            .visual
+            .simulate_click(again.center(), gpui::Modifiers::none());
+        harness.drive_until_request(since, "POST", &start);
+        harness.wait_until(|_, cx| login.read(cx).action().is_some());
+        assert!(harness.read(|_, cx| login.read(cx).note.is_none()));
+        harness
+            .core
+            .route("DELETE", &path("/sign-ins/again"), FakeReply::raw(204, ""));
+        harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+        harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    }
+    harness.finish();
+}
