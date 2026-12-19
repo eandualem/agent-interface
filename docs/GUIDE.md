@@ -512,8 +512,9 @@ available, starts a fresh session. Leave the agent running to keep its
 current session.
 
 Only use **Add account** for a new login. Where supported, choose which
-machine keeps the login, then the CLI and account name. The app opens
-the provider's sign-in page in your browser. Check the profile and machine
+machine keeps the login, then the CLI. The app opens the provider's
+sign-in page in your browser. The new account is named after its CLI:
+use **Rename** in Usage afterwards to change it. Check the profile and machine
 shown in the dialog. The login stays on that machine. You can add Claude
 Code, Codex or OpenCode accounts remotely when both machines support it.
 For remote Codex or OpenCode, enter the device code on the provider’s page.

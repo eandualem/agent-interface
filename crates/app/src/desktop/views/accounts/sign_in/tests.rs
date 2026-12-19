@@ -2636,6 +2636,21 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
         let mut renewed = moved.clone();
         renewed["outcome"] = "renewed".into();
         assert!(!taken(&renewed));
+        // Moved is never the account asked for, whatever else it says.
+        for previous in [json!("acc-1"), json!("acc-other"), Value::Null] {
+            let mut unmoved = moved.clone();
+            unmoved["account_id"] = "acc-1".into();
+            unmoved["previous_account_id"] = previous;
+            assert!(!taken(&unmoved));
+        }
+        for nowhere in [json!(""), json!(" "), Value::Null] {
+            let mut blank = moved.clone();
+            blank["account_id"] = nowhere;
+            assert!(!taken(&blank));
+        }
+        let mut under_way = moved.clone();
+        under_way["state"] = "waiting".into();
+        assert!(!taken(&under_way));
     });
 
     harness.core.route(
@@ -2662,5 +2677,65 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
             format!("The new {} account", words::runtime_label("claude"))
         );
     });
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_new_remote_sign_in_never_takes_a_moved_answer(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut waiting = sign_in(
+        "new-1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    waiting["runtime"] = "claude".into();
+    waiting["machine"] = PEER.into();
+    waiting["code_format"] = "code_with_state".into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &waiting),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/new-1"),
+        FakeReply::ok(&waiting),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+
+    let mut added = waiting.clone();
+    added["state"] = "signed_in".into();
+    added["next_action"] = "none".into();
+    added["url"] = Value::Null;
+    added["account_id"] = "acc-new".into();
+    added["outcome"] = "added".into();
+    harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        let taken =
+            |answer: &Value| d.matches_target(&serde_json::from_value(answer.clone()).unwrap());
+        assert!(taken(&added));
+        // Nothing was asked for, so nothing can have moved from it.
+        for previous in [json!("acc-1"), json!("acc-new"), Value::Null] {
+            let mut moved = added.clone();
+            moved["outcome"] = "moved_to_new_account".into();
+            moved["previous_account_id"] = previous;
+            assert!(!taken(&moved));
+        }
+    });
+
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/new-1/code"),
+        FakeReply::ok(&added),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/new-1"),
+        FakeReply::ok(&added),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
     harness.finish();
 }

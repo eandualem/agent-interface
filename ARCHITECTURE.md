@@ -3201,10 +3201,13 @@ The dialog starts Core's sign-in
 `https` page once, and reads it every second until it ends. It sends no
 label: Core names a new account after its CLI, and the owner renames it in
 Usage. A sign-in to an account again that ends `moved_to_new_account`
-(the login was another provider account's, named by `previous_account_id`)
-leaves that account alone; the dialog says so and goes on to who uses the
-new one, as for any new account. A remote reply of that outcome is taken
-only when `previous_account_id` is the account the dialog asked for. A hidden dialog stops polling at
+used another provider account's login: `previous_account_id` is the account
+asked for, left as it was, and `account_id` is the new account that holds
+the login. The dialog says so and goes on to who uses the new one, as for
+any new account. A remote reply of that outcome is taken only for a sign-in
+to an account again, when `previous_account_id` is the account the dialog
+asked for and `account_id` names a different one; any other is shown as a
+sign-in that could not be confirmed. A hidden dialog stops polling at
 expiry and resumes when Usage is shown. Local prompts come only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
 CLI's name. For `enter_on_site` an active, visible dialog copies the device

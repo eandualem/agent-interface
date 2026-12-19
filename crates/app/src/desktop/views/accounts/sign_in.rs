@@ -780,17 +780,27 @@ impl Dialog {
 
     /// Never adopt another machine's response or extend a challenge by polling.
     fn matches_target(&self, action: &SignIn) -> bool {
-        let account_ok = match self.renewal_account.as_deref() {
-            Some(expected) if action.state == SignInState::SignedIn => {
-                action.account_id.as_deref() == Some(expected)
-                    || (action.outcome == Some(Outcome::MovedToNewAccount)
-                        && action.previous_account_id.as_deref() == Some(expected)
-                        && action.account_id.is_some())
+        let account_ok = if action.outcome == Some(Outcome::MovedToNewAccount) {
+            // Only a sign-in to an account again can move, and only to
+            // another account, named, leaving the one asked for behind.
+            action.state == SignInState::SignedIn
+                && self.renewal_account.as_deref().is_some_and(|expected| {
+                    action.previous_account_id.as_deref() == Some(expected)
+                        && action
+                            .account_id
+                            .as_deref()
+                            .is_some_and(|new| !new.trim().is_empty() && new != expected)
+                })
+        } else {
+            match self.renewal_account.as_deref() {
+                Some(expected) if action.state == SignInState::SignedIn => {
+                    action.account_id.as_deref() == Some(expected)
+                }
+                Some(expected) => {
+                    action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
+                }
+                None => (action.state == SignInState::SignedIn) == action.account_id.is_some(),
             }
-            Some(expected) => {
-                action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
-            }
-            None => (action.state == SignInState::SignedIn) == action.account_id.is_some(),
         };
         let parsed = action
             .expires_at
