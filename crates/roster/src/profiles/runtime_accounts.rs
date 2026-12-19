@@ -556,6 +556,41 @@ pub struct SignIn {
     pub previous_account_id: Option<String>,
 }
 
+/// The account one agent runs on, read before signing in from its pane.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AgentAccount {
+    /// The agent's registration.
+    pub registration_id: String,
+    /// Its machine, by ID.
+    pub machine: String,
+    /// Its CLI.
+    pub runtime: String,
+    /// The account, none before its first sign-in.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// The other agents on the same login, by name: signing in again
+    /// changes it for them too.
+    #[serde(default)]
+    pub other_agents: Vec<String>,
+    /// Those on the login that run now, by name, the agent among them;
+    /// Core starts no sign-in until they stop.
+    #[serde(default)]
+    pub running_agents: Vec<String>,
+}
+
+/// A sign-in started for one agent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AgentSignIn {
+    /// The sign-in, followed as any other on its machine.
+    #[serde(flatten)]
+    pub sign_in: SignIn,
+    /// The agent's registration.
+    pub registration_id: String,
+    /// The other agents on the same login, by name.
+    #[serde(default)]
+    pub other_agents: Vec<String>,
+}
+
 /// Where a sign-in is started from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -702,6 +737,12 @@ pub struct Refusal {
     /// The owner's choices' revision now.
     #[serde(default)]
     pub current_revision: Option<u64>,
+    /// The agents to stop first, by name, for `stop_required`.
+    #[serde(default)]
+    pub running_agents: Vec<String>,
+    /// The other agents on the same login, by name.
+    #[serde(default)]
+    pub other_agents: Vec<String>,
 }
 
 /// A change Core did not make.
@@ -899,6 +940,23 @@ impl Connection {
         self.account_delete(&path, None)
     }
 
+    /// The account `agent` runs on and who shares its login. Core refuses
+    /// with `pin_unavailable` when the agent is pinned to an account its
+    /// machine does not have. Runs on an I/O worker.
+    pub fn agent_account(&self, agent: &str) -> Result<AgentAccount, Failure> {
+        let response = self.response(&agent_path(agent, "account")?, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode(&response.body)
+    }
+
+    /// Begin signing `agent` in from its pane: to its account again, or to
+    /// its first. Core refuses with `stop_required` while agents run on
+    /// the login. Never retried, like any sign-in. Runs on an I/O worker.
+    pub fn start_agent_sign_in(&self, agent: &str) -> Result<AgentSignIn, Failure> {
+        let path = agent_path(agent, "sign-in")?;
+        self.account_write("POST", &path, Some(serde_json::json!({})), None)
+    }
+
     /// Restart `agent` fresh on its next account, as `selection` shows it,
     /// and return the restart's ID. Only for a CLI whose agents run on
     /// Core's accounts in the agent's mode: a Core without managed accounts
@@ -1063,6 +1121,13 @@ fn accounts_path(machine: &str, rest: &str) -> Result<String, Error> {
         "/api/runtime-accounts{rest}?machine={}",
         encode(machine)
     ))
+}
+
+fn agent_path(agent: &str, rest: &str) -> Result<String, Error> {
+    if !crate::valid_agent(agent) {
+        return Err(Error::Invalid);
+    }
+    Ok(format!("/api/agents/{agent}/{rest}"))
 }
 
 /// An ID as one path segment.

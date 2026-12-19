@@ -9,6 +9,7 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(match name {
         "desktop-accounts" => include_str!("fixtures/desktop-accounts.json"),
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
+        "agent-sign-ins" => include_str!("fixtures/agent-sign-ins.json"),
         "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
         "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
         "runtime-account-capabilities" => {
@@ -755,6 +756,78 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
             None => assert_eq!(body, "", "{name}"),
         }
     }
+}
+
+#[test]
+fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
+    let pack = fixture("agent-sign-ins");
+    let reply = |name: &str| {
+        let status = pack[name]["status"].as_u64().unwrap() as u16;
+        (status, pack[name]["reply"].clone())
+    };
+    let (c, server) = served(vec![
+        reply("account"),
+        reply("shared"),
+        (409, pack["stop_required"].clone()),
+        (409, pack["pin_unavailable"].clone()),
+    ]);
+    let others = ["reviewer", "writer"];
+    let account = c.agent_account("guide").unwrap();
+    assert_eq!(account.machine, CORES_MACHINE);
+    assert_eq!(account.runtime, "claude");
+    assert_eq!(
+        account.account_id.as_deref(),
+        Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c3")
+    );
+    assert_eq!(account.other_agents, others);
+    assert!(account.running_agents.is_empty());
+
+    let started = c.start_agent_sign_in("guide").unwrap();
+    assert_eq!(started.registration_id, account.registration_id);
+    assert_eq!(started.other_agents, others);
+    assert_eq!(started.sign_in.surface, Some(Surface::Pane));
+    assert_eq!(started.sign_in.account_id, account.account_id);
+    assert_eq!(started.sign_in.machine.as_deref(), Some(CORES_MACHINE));
+    assert_eq!(started.sign_in.next_action, NextAction::PasteIntoApp);
+
+    let Err(Failure::Refused(stop)) = c.start_agent_sign_in("guide") else {
+        panic!("a sign-in under running agents is refused")
+    };
+    assert_eq!(stop.reason.as_deref(), Some("stop_required"));
+    assert_eq!(stop.running_agents, ["guide", "writer"]);
+    assert_eq!(stop.other_agents, others);
+    let Err(Failure::Refused(pin)) = c.agent_account("guide") else {
+        panic!("a pin to an account elsewhere is refused")
+    };
+    assert_eq!(pin.reason.as_deref(), Some("pin_unavailable"));
+    assert_eq!(
+        Some(pin.message.as_str()),
+        pack["pin_unavailable"]["detail"]["message"].as_str()
+    );
+
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, name) in requests.iter().zip(["account", "shared"]) {
+        let case = &pack[name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
+    }
+    let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        pack["shared"]["request"]
+    );
+    // A first sign-in has no account yet and nobody to share with.
+    let first: AgentSignIn =
+        serde_json::from_value(pack["first_account"]["reply"].clone()).unwrap();
+    assert_eq!(first.sign_in.account_id, None);
+    assert!(first.other_agents.is_empty());
+    // A name that could leave the agent's path is never sent.
+    assert_eq!(
+        c.agent_account("a/b"),
+        Err(Failure::Connection(Error::Invalid))
+    );
 }
 
 #[test]
