@@ -36,6 +36,8 @@ pub(super) struct Model {
     /// read, with the sites revision they were read at; a browser whose
     /// sites were never read has none.
     pub sites: std::collections::HashMap<String, ReadSites>,
+    /// The shown agent's machine, by ID, and the secrets kept there by name.
+    pub saved: (String, Vec<String>),
 }
 
 /// A browser's sites as read, with the sites revision they were read at.
@@ -92,7 +94,11 @@ impl Filter {
             Self::All => true,
             Self::AboveOthers => matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)),
             Self::Browser => browsers(model, agent) > 0,
-            Self::Unsandboxed => agent.access.mode == Mode::Unsandboxed,
+            // Set so, or running so until it restarts.
+            Self::Unsandboxed => {
+                agent.access.mode == Mode::Unsandboxed
+                    || agent.access.live_mode == Some(Mode::Unsandboxed)
+            }
         }
     }
 
@@ -193,6 +199,22 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
         record.consequences = std::mem::take(&mut shown.consequences);
         record.warning = record.warning.or_else(|| shown.warning.take());
     }
+    // The list may not say whether a grant on another machine holds there;
+    // what the agent's own read said of it stays true of the same revision.
+    if record.revision == shown.revision {
+        for entry in &mut record.execution_access.grants {
+            if entry.status == GrantStatus::Unknown
+                && !entry.id.is_empty()
+                && let Some(known) = shown
+                    .execution_access
+                    .grants
+                    .iter()
+                    .find(|known| known.id == entry.id && known.grant == entry.grant)
+            {
+                entry.status = known.status;
+            }
+        }
+    }
     *shown = record;
 }
 
@@ -279,9 +301,14 @@ pub(super) fn secrets(agent: &Agent) -> usize {
 }
 
 /// The secrets, variables and files, that other agents hold on a known
-/// machine and `agent` does not, each once and by name: each a grant that
-/// gives `agent` the same secret.
-pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
+/// machine, or that `saved` has kept on the agent's own, and `agent` does
+/// not hold, each once and by name: each a grant that gives `agent` the same
+/// secret.
+pub(super) fn existing_secrets(
+    agents: &[Agent],
+    saved: &(String, Vec<String>),
+    agent: &Agent,
+) -> Vec<Grant> {
     let held = |grant: &Grant| {
         grants(agent)
             .iter()
@@ -301,6 +328,18 @@ pub(super) fn existing_secrets(agents: &[Agent], agent: &Agent) -> Vec<Grant> {
         };
         if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
             found.push(entry.grant.clone());
+        }
+    }
+    if let Some(machine) = agent.machine.as_ref().filter(|m| m.id == saved.0) {
+        for name in &saved.1 {
+            let grant = Grant::SecretVariable {
+                machine: Some(machine.id.clone()),
+                machine_name: Some(machine.name.clone()),
+                name: name.clone(),
+            };
+            if !held(&grant) && !found.iter().any(|g| same_secret(g, &grant)) {
+                found.push(grant);
+            }
         }
     }
     found.sort_by_key(|grant| secret_label(grant).to_owned());
@@ -1095,6 +1134,11 @@ mod tests {
         assert_eq!(Filter::AboveOthers.count(&model), 2);
         assert_eq!(Filter::Browser.count(&model), 1);
         assert_eq!(Filter::Unsandboxed.count(&model), 1);
+        // One still running unsandboxed until it restarts counts too.
+        let mut running = model.overview.agents[0].clone();
+        assert!(!Filter::Unsandboxed.matches(&model, &running));
+        running.access.live_mode = Some(Mode::Unsandboxed);
+        assert!(Filter::Unsandboxed.matches(&model, &running));
         let filtered = matching(&model, Filter::AboveOthers, "  COOR ");
         assert!(filtered.orchestrators.is_empty());
         assert_eq!(filtered.coordinators.len(), 1);
@@ -1151,6 +1195,30 @@ mod tests {
         assert!(model.apply_access(older));
         assert_eq!(model.agent("alpha").unwrap().access.revision, 3);
         assert_eq!(model.agent("alpha").unwrap().access.mode, Mode::Sandboxed);
+
+        // The list's "unknown" for a grant keeps the status its own read gave
+        // at the same revision; at a newer one, nothing is known of it.
+        let folder = |path: &str, status| {
+            let grant = Grant::Folder {
+                machine: Some("m2".into()),
+                machine_name: None,
+                path: path.into(),
+                access: Access::Read,
+                external_read_only: false,
+            };
+            grant_entry(path, grant, status)
+        };
+        let read = |revision, status| {
+            let mut record = complete_access("gamma", revision, Mode::Sandboxed);
+            record.execution_access.grants = vec![folder("/srv", status)];
+            record
+        };
+        let status = |model: &Model| grants(model.agent("gamma").unwrap())[0].status;
+        assert!(model.apply_access(read(4, GrantStatus::PathMissing)));
+        assert!(model.apply_access(read(4, GrantStatus::Unknown)));
+        assert_eq!(status(&model), GrantStatus::PathMissing);
+        assert!(model.apply_access(read(5, GrantStatus::Unknown)));
+        assert_eq!(status(&model), GrantStatus::Unknown);
 
         let same_rev = complete_access("alpha", 3, Mode::Unsandboxed);
         assert!(model.apply_access(same_rev));
@@ -1375,7 +1443,28 @@ mod tests {
             GrantStatus::ActiveInLaunch,
         ));
 
-        let offered = existing_secrets(&[target.clone(), peer_a, peer_b], &target);
+        // A secret kept on the agent's machine needs no other holder; those
+        // held or offered already are not offered again, nor another
+        // machine's.
+        let kept = |machine: &str| {
+            let names = ["ALREADY_HELD", "ZETA_TOKEN", "FIRST_KEY"].map(str::to_owned);
+            (machine.to_owned(), names.to_vec())
+        };
+        let alone = |saved| existing_secrets(std::slice::from_ref(&target), &saved, &target);
+        assert_eq!(
+            alone(kept("m1"))
+                .iter()
+                .map(secret_label)
+                .collect::<Vec<_>>(),
+            ["FIRST_KEY", "ZETA_TOKEN"]
+        );
+        assert!(alone(kept("m2")).is_empty());
+
+        let offered = existing_secrets(
+            &[target.clone(), peer_a, peer_b],
+            &Default::default(),
+            &target,
+        );
         assert_eq!(
             offered.iter().map(secret_label).collect::<Vec<_>>(),
             vec!["/etc/key.pem", "ZETA_TOKEN"]

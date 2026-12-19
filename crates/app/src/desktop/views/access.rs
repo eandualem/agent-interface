@@ -300,6 +300,10 @@ pub(super) struct Pane {
     /// whether a read of them is under way.
     newest_due: bool,
     reading_newest: bool,
+    /// The machine whose saved secrets were last asked for, and the writes
+    /// made by then.
+    saved_for: Option<(String, u64)>,
+    reading_saved: bool,
     /// Whether the sites of the browsers given site by site are being read.
     reading_sites: bool,
     /// Advanced whenever sites read are forgotten (a browser deleted, a
@@ -643,6 +647,8 @@ impl Pane {
             browsing: browsers::Browsing::default(),
             newest_due: true,
             reading_newest: false,
+            saved_for: None,
+            reading_saved: false,
             reading_sites: false,
             sites_forgotten: 0,
             name_field,
@@ -704,6 +710,7 @@ impl Pane {
         }
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
+        self.saved_for = None;
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -859,6 +866,7 @@ impl Pane {
                     pane.read(cx);
                 }
                 pane.read_newest(cx);
+                pane.read_saved(cx);
                 pane.read_sites(cx);
                 let now = chrono::Local::now().fixed_offset();
                 // A read that lands while hidden is kept and drawn on show.
@@ -910,6 +918,58 @@ impl Pane {
                     .is_some_and(|model| replace(&mut model.newest, newest));
                 // Due again while this read was under way.
                 pane.read_newest(cx);
+                if changed && pane.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Read the names of the secrets kept on the shown agent's machine, so
+    /// one no agent holds yet can still be granted: when another machine's
+    /// agent is shown, after a change, and as the view is shown again. It
+    /// runs beside the pane's own read, as the machine may be slow.
+    fn read_saved(&mut self, cx: &mut Context<Self>) {
+        let Some(machine) = self
+            .selected
+            .as_deref()
+            .filter(|_| self.shown == Shown::Agents)
+            .and_then(|name| self.model.as_ref()?.agent(name))
+            .and_then(|agent| agent.machine.as_ref())
+            .map(|machine| machine.id.clone())
+        else {
+            return;
+        };
+        let due = Some((machine.clone(), self.writes));
+        if self.reading_saved || self.saved_for == due {
+            return;
+        }
+        self.saved_for = due;
+        self.reading_saved = true;
+        let connection = self.connection.clone();
+        let asked = machine.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.program_secrets(&asked) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.reading_saved = false;
+                // One not read offers the secrets other agents hold alone.
+                let names = read
+                    .map(|read| read.names)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|secret| secret.set)
+                    .map(|secret| secret.name)
+                    .collect();
+                let changed = pane
+                    .model
+                    .as_mut()
+                    .is_some_and(|model| replace(&mut model.saved, (machine, names)));
+                // Another machine's agent may be shown since.
+                pane.read_saved(cx);
                 if changed && pane.visible.get() {
                     cx.notify();
                 }

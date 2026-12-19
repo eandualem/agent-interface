@@ -1928,7 +1928,7 @@ impl Pane {
     /// it is chosen; dimmed when there is none to give.
     fn existing_secret(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let choices = model::existing_secrets(&model.overview.agents, agent);
+        let choices = model::existing_secrets(&model.overview.agents, &model.saved, agent);
         let button = ui::text(
             div()
                 .id("access-existing-secret")
@@ -2711,8 +2711,9 @@ pub(super) fn fold_summary(
                     _ => None,
                 })
                 .collect(),
-            // Only a sandbox keeps an agent to its own folder.
-            if access.mode == Mode::Sandboxed {
+            // Only a sandbox keeps an agent to its own folder, and
+            // what it runs as says so until it restarts.
+            if access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed {
                 "Only its own folder"
             } else {
                 "No folder grants"
