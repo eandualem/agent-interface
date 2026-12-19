@@ -198,7 +198,7 @@ pub(super) struct Surface {
     /// Whether the page was given keyboard focus, by a press in it or by
     /// [`Self::focus`], since focus last went back to its window.
     focused: Parked,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
 
@@ -246,7 +246,7 @@ impl Surface {
     }
 
     pub fn clear(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.failure = Default::default();
         }
@@ -483,6 +483,20 @@ impl Surface {
         None
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn failure_handler(&self, cx: &gpui::App) -> impl Fn(String) + use<> {
+        let failure = std::rc::Rc::downgrade(&self.failure);
+        let context = cx.to_async();
+        move |message| {
+            if let Some(failure) = failure.upgrade() {
+                *failure.borrow_mut() = Some(message);
+                // Repaint after returning from the native callback; the next
+                // paint uses the existing native error UI and releases this view.
+                context.spawn(async move |cx| cx.refresh()).detach();
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
@@ -503,21 +517,20 @@ impl Surface {
             self.policy = Some(policy);
         }
         #[cfg(target_os = "linux")]
-        {
-            if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
-                return Err(error);
-            }
-            if let Some(error) = self.failure.borrow().clone() {
-                return Err(error);
-            }
+        if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
+            return Err(error);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(error) = self.failure.borrow().clone() {
+            return Err(error);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = cx;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            #[cfg(target_os = "macos")]
-            use wry::WebViewBuilderExtMacos;
             use wry::{Rect, WebViewBuilder};
+            #[cfg(target_os = "macos")]
+            use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
             // The native view is laid over the card, so it would cover the
             // card's rounded bottom corners and their outline. macOS rounds
             // the view's own corners; Linux stops the view short of them.
@@ -645,8 +658,12 @@ impl Surface {
                 let parent = window;
                 let builder = WebViewBuilder::new();
                 #[cfg(target_os = "macos")]
-                let builder =
-                    builder.with_webview_configuration(gpui_macos::artifact_configuration()?);
+                let builder = builder
+                    .with_webview_configuration(gpui_macos::artifact_configuration()?)
+                    .with_on_web_content_process_terminate_handler({
+                        let on_error = self.failure_handler(cx);
+                        move || on_error(web_process_terminated_message())
+                    });
                 let view = builder
                     .with_bounds(rect).with_focused(false).with_incognito(true)
                     .with_background_color(background())
@@ -670,16 +687,7 @@ impl Surface {
                     .with_initialization_script(&**theme)
                     .build_as_child(parent).map_err(|error| error.to_string())?;
                 #[cfg(target_os = "linux")]
-                configure_linux(&view, on_key, {
-                    let failure = self.failure.clone();
-                    let context = cx.to_async();
-                    move |message| {
-                        *failure.borrow_mut() = Some(message);
-                        // Repaint after returning from GTK; the next paint uses
-                        // the existing native error UI and releases this view.
-                        context.spawn(async move |cx| cx.refresh()).detach();
-                    }
-                })?;
+                configure_linux(&view, on_key, self.failure_handler(cx))?;
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -797,6 +805,18 @@ fn background() -> wry::RGBA {
     )
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn web_process_terminated_message() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        "The document renderer stopped. Reopen the document to try again; if this repeats, check Linux sandbox support in the installation guide.".into()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "The document renderer stopped. Reopen the document to try again.".into()
+    }
+}
+
 /// GTK shares the main thread with GPUI, but never owns the application loop.
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn initialize_linux() -> Result<(), String> {
@@ -857,7 +877,7 @@ fn configure_linux(
         true
     });
     native.connect_web_process_terminated(move |_, _| {
-        on_error("The document renderer stopped. Reopen the document to try again; if this repeats, check Linux sandbox support in the installation guide.".into());
+        on_error(web_process_terminated_message());
     });
     let context = native.context().ok_or("WebKitGTK context is unavailable")?;
     // The pinned Wry context enables this before constructing any WebView.
@@ -1091,5 +1111,75 @@ fn probe_linux_sandbox() -> Result<(), String> {
                 return Err(unavailable());
             }
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+    use gpui::{Context, IntoElement, Render, div};
+
+    struct TestView;
+    impl Render for TestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn termination_failure_surfaces_on_paint_clears_and_isolates_stale_callbacks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.add_window(|_, _| TestView);
+        let mut surface = Surface::default();
+        let bounds = Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(gpui::px(0.), gpui::px(0.)),
+        );
+        let html = std::sync::Arc::new("<p>doc</p>".to_owned());
+        let policy = content_policy(false);
+        let theme: std::rc::Rc<str> = std::rc::Rc::from("");
+
+        let first_handler = window
+            .update(cx, |_, window, cx| {
+                surface
+                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                    .unwrap();
+                surface.failure_handler(cx)
+            })
+            .unwrap();
+
+        let expected = web_process_terminated_message();
+        first_handler(expected.clone());
+        cx.run_until_parked();
+
+        window
+            .update(cx, |_, window, cx| {
+                let error = surface
+                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                    .unwrap_err();
+                assert_eq!(error, expected);
+                #[cfg(target_os = "macos")]
+                assert!(!error.contains("Linux"));
+                #[cfg(target_os = "linux")]
+                assert!(error.contains("Linux sandbox support"));
+
+                // Clearing resets the failure slot for a reopened view and
+                // isolates late callbacks from the prior view.
+                surface.clear();
+                first_handler("stale callback".into());
+                surface
+                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                    .unwrap();
+
+                let second_handler = surface.failure_handler(cx);
+                second_handler(expected.clone());
+                let second_error = surface
+                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                    .unwrap_err();
+                assert_eq!(second_error, expected);
+            })
+            .unwrap();
+        cx.run_until_parked();
     }
 }
