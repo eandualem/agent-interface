@@ -10,16 +10,20 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Error as ProfileError, Item, Profile, State, operations::Status,
+    Connection, Error as ProfileError, Item, Profile, State,
+    machines::{LeaveHistoryEntry, LeaveLookup, LeaveOutcome, LeaveResult},
+    operations::Status,
     runtime_catalog::Authentication,
 };
 use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 mod choices;
@@ -192,6 +196,40 @@ pub(super) struct ShowConnections(pub String, pub String);
 /// Show Usage for a profile, by ID and name.
 #[derive(Clone)]
 pub(super) struct ShowUsage(pub String, pub String, pub super::views::UsageTab);
+const LEAVE_HISTORY_POLL: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeaveRow {
+    operation_id: String,
+    profile_id: String,
+    profile_name: String,
+    membership_generation: String,
+    machine_id: Option<String>,
+    state: LeaveOutcome,
+    retained: bool,
+}
+
+enum LeaveDetail {
+    Checking,
+    Found(LeaveResult),
+    NotKnown,
+    Error(String),
+}
+
+#[derive(Default)]
+struct LeaveHistoryState {
+    sequence: u64,
+    loading: bool,
+    entries: Option<Vec<LeaveHistoryEntry>>,
+    /// Retained rows snapshotted from `UnansweredLeaves` so a retained-only row
+    /// stays visible with its resolved status or 404 until the next refresh.
+    retained_rows: Vec<LeaveRow>,
+    error: Option<String>,
+    details: HashMap<String, LeaveDetail>,
+    poll_cursor: usize,
+    _poll: Option<gpui::Task<()>>,
+}
+
 pub(super) struct Management {
     peer_identity: Option<PeerIdentity>,
     copied_peer_id: bool,
@@ -209,6 +247,9 @@ pub(super) struct Management {
     machines: Option<gpui::Entity<machines::Section>>,
     /// The profile's workspace root, and where its new terminals start.
     terminals: Option<gpui::Entity<terminals::Section>>,
+    /// Pending and kept profile leaves read from local `service.sock`, available
+    /// on `Page::History` even after the last profile is gone.
+    leave_history: LeaveHistoryState,
     controller: Option<Arc<Controller>>,
     page: Page,
     ticket: Ticket,
@@ -241,6 +282,7 @@ impl Management {
             secrets: None,
             machines: None,
             terminals: None,
+            leave_history: LeaveHistoryState::default(),
             controller: None,
             page: Page::Loading,
             ticket: Ticket::default(),
@@ -267,11 +309,26 @@ impl Management {
                         pane.controller = opened.controller;
                         pane.complete(opened.page);
                         pane.served_panes(cx);
+                        if pane.shows_leave_history() {
+                            pane.refresh_leave_history(cx);
+                        }
                     }
-                    Err(error) => pane.error = Some(error),
+                    Err(error) => {
+                        pane.error = Some(error);
+                        if pane.shows_leave_history() {
+                            pane.refresh_leave_history(cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
+        })
+        .detach();
+        cx.observe_global::<machines::UnansweredLeaves>(|pane, cx| {
+            if pane.shows_leave_history() {
+                pane.schedule_leave_history_poll(cx);
+                cx.notify();
+            }
         })
         .detach();
         pane
@@ -324,7 +381,8 @@ impl Management {
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
-        self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
+        let client = self.client.clone();
+        self.machines = Some(cx.new(|cx| machines::Section::with_client(machines, client, cx)));
         let terminals = profile.clone();
         self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
         let profile = profile.clone();
@@ -347,6 +405,7 @@ impl Management {
     }
     pub(super) fn leave(&mut self) {
         self.ticket.cancel();
+        self.leave_history._poll = None;
     }
     /// Whether a change sent from one of the page's sections has not been
     /// answered yet: only the open page can say how it ended.
@@ -638,6 +697,9 @@ impl Management {
             let _ = this.update(cx, |pane, cx| {
                 if pane.ticket.accepts(&ticket) {
                     pane.complete(result);
+                    if matches!(pane.page, Page::History { .. }) {
+                        pane.refresh_leave_history(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -645,6 +707,431 @@ impl Management {
         .detach();
         cx.notify();
     }
+    /// Whether this view shows the machine-level Profile leaves section:
+    /// always on `Page::History`, and also when `Saved requests` (`profile == None`)
+    /// opened even if the local operations journal failed.
+    fn shows_leave_history(&self) -> bool {
+        matches!(self.page, Page::History { .. })
+            || (self.profile_id.is_none() && matches!(self.page, Page::Loading) && !self.busy)
+    }
+
+    /// Snapshot currently retained `UnansweredLeaves` for this scope so rows
+    /// stay visible through resolution (including 404) until the next refresh.
+    fn snapshot_retained_leaves(&mut self, cx: &gpui::App) {
+        self.leave_history.retained_rows = cx
+            .try_global::<machines::UnansweredLeaves>()
+            .map(|map| {
+                map.0
+                    .values()
+                    .filter(|pending| {
+                        self.profile_id
+                            .as_deref()
+                            .is_none_or(|id| pending.profile_id == id)
+                    })
+                    .map(|pending| LeaveRow {
+                        operation_id: pending.operation_id.clone(),
+                        profile_id: pending.profile_id.clone(),
+                        profile_name: pending.profile_name.clone(),
+                        membership_generation: pending.expected_membership_generation.clone(),
+                        machine_id: Some(pending.machine_id.clone()),
+                        state: LeaveOutcome::Unknown,
+                        retained: true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn visible_leave_rows(&self, cx: &gpui::App) -> Vec<LeaveRow> {
+        // Start with snapshotted retained rows + any newly added global retained
+        // entries. On same operation_id, retained profile/generation/machine_id
+        // always take precedence over a mismatched list entry.
+        let mut retained_by_op: HashMap<&str, LeaveRow> = HashMap::new();
+        for row in &self.leave_history.retained_rows {
+            retained_by_op.insert(row.operation_id.as_str(), row.clone());
+        }
+        if let Some(global) = cx.try_global::<machines::UnansweredLeaves>() {
+            for pending in global.0.values() {
+                if self
+                    .profile_id
+                    .as_deref()
+                    .is_some_and(|id| pending.profile_id != id)
+                {
+                    continue;
+                }
+                retained_by_op
+                    .entry(pending.operation_id.as_str())
+                    .or_insert_with(|| LeaveRow {
+                        operation_id: pending.operation_id.clone(),
+                        profile_id: pending.profile_id.clone(),
+                        profile_name: pending.profile_name.clone(),
+                        membership_generation: pending.expected_membership_generation.clone(),
+                        machine_id: Some(pending.machine_id.clone()),
+                        state: LeaveOutcome::Unknown,
+                        retained: true,
+                    });
+            }
+        }
+        let mut rows: Vec<LeaveRow> = self
+            .leave_history
+            .entries
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                self.profile_id
+                    .as_deref()
+                    .is_none_or(|id| entry.profile_id == id)
+            })
+            .map(|entry| {
+                if let Some(retained) = retained_by_op.remove(entry.operation_id.as_str()) {
+                    let state = if entry.profile_id == retained.profile_id
+                        && entry.membership_generation == retained.membership_generation
+                    {
+                        entry.state.clone()
+                    } else {
+                        retained.state
+                    };
+                    LeaveRow { state, ..retained }
+                } else {
+                    LeaveRow {
+                        operation_id: entry.operation_id.clone(),
+                        profile_id: entry.profile_id.clone(),
+                        profile_name: entry.profile_name.clone(),
+                        membership_generation: entry.membership_generation.clone(),
+                        machine_id: None,
+                        state: entry.state.clone(),
+                        retained: false,
+                    }
+                }
+            })
+            .collect();
+        let mut extras: Vec<LeaveRow> = retained_by_op.into_values().collect();
+        extras.sort_by(|a, b| a.operation_id.cmp(&b.operation_id));
+        rows.extend(extras);
+        rows
+    }
+
+    fn refresh_leave_history(&mut self, cx: &mut Context<Self>) {
+        self.leave_history.sequence = self.leave_history.sequence.wrapping_add(1);
+        let seq = self.leave_history.sequence;
+        self.leave_history.details.clear();
+        self.leave_history._poll = None;
+        self.snapshot_retained_leaves(cx);
+        let Some(service) = self.client.as_ref().and_then(Client::machine) else {
+            self.leave_history.entries = None;
+            self.leave_history.error = None;
+            return;
+        };
+        self.leave_history.loading = true;
+        self.leave_history.error = None;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.leaves() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.leave_history.sequence != seq {
+                    return;
+                }
+                pane.leave_history.loading = false;
+                match result {
+                    Ok(entries) => {
+                        pane.leave_history.entries = Some(entries);
+                        pane.leave_history.error = None;
+                    }
+                    Err(agent_interface_roster::profiles::machines::ActionError::Refused {
+                        status: 404,
+                        ..
+                    }) => {
+                        pane.leave_history.entries = None;
+                        pane.leave_history.error = None;
+                    }
+                    Err(error) => {
+                        pane.leave_history.entries = None;
+                        pane.leave_history.error =
+                            Some(machines::action_error(&error, "reading leave history"));
+                    }
+                }
+                pane.schedule_leave_history_poll(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn is_leave_in_flight(&self, operation_id: &str, cx: &gpui::App) -> bool {
+        cx.try_global::<machines::UnansweredLeaves>()
+            .is_some_and(|map| {
+                map.0
+                    .values()
+                    .any(|pending| pending.operation_id == operation_id && pending.in_flight)
+            })
+    }
+
+    fn check_leave_history_row(&mut self, row: LeaveRow, cx: &mut Context<Self>) {
+        // Never issue status GET while the Leave POST is still in flight; a
+        // premature 404 would wrongly clear the pending receipt.
+        if self.is_leave_in_flight(&row.operation_id, cx) {
+            return;
+        }
+        if matches!(
+            self.leave_history.details.get(&row.operation_id),
+            Some(LeaveDetail::Checking)
+        ) {
+            return;
+        }
+        let Some(service) = self.client.as_ref().and_then(Client::machine) else {
+            return;
+        };
+        let seq = self.leave_history.sequence;
+        let op = row.operation_id.clone();
+        self.leave_history
+            .details
+            .insert(op.clone(), LeaveDetail::Checking);
+        cx.notify();
+        let query_op = op.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.leave_status(&query_op) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane.leave_history.sequence != seq {
+                    return;
+                }
+                let detail = match result {
+                    Ok(LeaveLookup::Found(found)) => {
+                        let matches_identity = found.profile_id == row.profile_id
+                            && found.membership_generation == row.membership_generation
+                            && row
+                                .machine_id
+                                .as_deref()
+                                .is_none_or(|expected| expected == found.machine_id);
+                        if !matches_identity {
+                            LeaveDetail::Error(
+                                "Leave status reply didn\u{2019}t match the expected profile or membership."
+                                    .into(),
+                            )
+                        } else {
+                            if let Some(entries) = &mut pane.leave_history.entries
+                                && let Some(listed) = entries.iter_mut().find(|entry| {
+                                    entry.operation_id == row.operation_id
+                                        && entry.profile_id == found.profile_id
+                                        && entry.membership_generation
+                                            == found.membership_generation
+                                })
+                            {
+                                listed.state = found.outcome.clone();
+                            }
+                            if matches!(
+                                found.outcome,
+                                LeaveOutcome::LeftHomeAcknowledged
+                                    | LeaveOutcome::LeftHomePending
+                                    | LeaveOutcome::PartialStop
+                            ) {
+                                machines::settle_pending_leave(
+                                    cx,
+                                    &row.profile_id,
+                                    &row.operation_id,
+                                );
+                            }
+                            LeaveDetail::Found(found)
+                        }
+                    }
+                    Ok(LeaveLookup::NotKnown) => {
+                        machines::settle_pending_leave(cx, &row.profile_id, &row.operation_id);
+                        LeaveDetail::NotKnown
+                    }
+                    Err(error) => {
+                        LeaveDetail::Error(machines::action_error(&error, "checking leave status"))
+                    }
+                };
+                pane.leave_history.details.insert(op, detail);
+                pane.schedule_leave_history_poll(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Rotate polling across all unresolved leave operations (unknown,
+    /// unrecognized, retained, or transient errors on unresolved rows) while
+    /// the history view stays visible, without age expiry.
+    fn schedule_leave_history_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.shows_leave_history() {
+            self.leave_history._poll = None;
+            return;
+        }
+        let unresolved: Vec<LeaveRow> = self
+            .visible_leave_rows(cx)
+            .into_iter()
+            .filter(|row| {
+                if self.is_leave_in_flight(&row.operation_id, cx) {
+                    return false;
+                }
+                let row_unknown = row.retained
+                    || matches!(row.state, LeaveOutcome::Unknown | LeaveOutcome::Other(_));
+                match self.leave_history.details.get(&row.operation_id) {
+                    Some(LeaveDetail::Found(found)) => matches!(
+                        found.outcome,
+                        LeaveOutcome::Unknown | LeaveOutcome::Other(_)
+                    ),
+                    Some(LeaveDetail::NotKnown | LeaveDetail::Checking) => false,
+                    Some(LeaveDetail::Error(_)) => row_unknown,
+                    None => row_unknown,
+                }
+            })
+            .collect();
+        if unresolved.is_empty() {
+            self.leave_history._poll = None;
+            return;
+        }
+        if self.leave_history._poll.is_some() {
+            return;
+        }
+        let index = self.leave_history.poll_cursor % unresolved.len();
+        self.leave_history.poll_cursor = self.leave_history.poll_cursor.wrapping_add(1);
+        let row = unresolved[index].clone();
+        let seq = self.leave_history.sequence;
+        self.leave_history._poll = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE_HISTORY_POLL).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.leave_history._poll = None;
+                if pane.shows_leave_history() && pane.leave_history.sequence == seq {
+                    pane.check_leave_history_row(row, cx);
+                }
+            });
+        }));
+    }
+
+    fn render_leave_history(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (t, c) = (tokens(), colors());
+        let meta =
+            |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
+        let mut section = div()
+            .pt(px(t.space.s12))
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s8))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(ui::group_title(
+                        "Profile leaves",
+                        "Pending and kept leave records on this machine.",
+                    ))
+                    .when(self.client.is_some(), |row| {
+                        row.child(
+                            ui::button("leave-history-refresh", "Refresh", ui::Button::Secondary)
+                                .when(self.leave_history.loading, |el| el.opacity(0.5))
+                                .on_click(
+                                    cx.listener(|pane, _, _, cx| pane.refresh_leave_history(cx)),
+                                ),
+                        )
+                    }),
+            );
+        if self.leave_history.loading {
+            section = section.child(ui::group_note("Reading leave history…"));
+        } else if let Some(err) = &self.leave_history.error {
+            section = section.child(
+                ui::text(div().text_color(c.attention_text), &t.text.meta).child(err.clone()),
+            );
+        }
+        let rows = self.visible_leave_rows(cx);
+        if rows.is_empty() {
+            if !self.leave_history.loading && self.leave_history.entries.is_some() {
+                section = section.child(ui::group_note("No profile leaves recorded."));
+            }
+        } else {
+            let mut leaves_card = ui::group_card();
+            for (index, row) in rows.iter().enumerate() {
+                let label = if row.profile_name.trim().is_empty() {
+                    row.profile_id.clone()
+                } else {
+                    row.profile_name.clone()
+                };
+                let in_flight = self.is_leave_in_flight(&row.operation_id, cx);
+                let detail = self.leave_history.details.get(&row.operation_id);
+                let status_text = if in_flight {
+                    "Leaving in progress…".into()
+                } else {
+                    match detail {
+                        Some(LeaveDetail::Checking) => "Checking status…".into(),
+                        Some(LeaveDetail::Found(found)) => {
+                            let mut text = format!(
+                                "{} · {}",
+                                machines::leave_outcome_label(&found.outcome),
+                                machines::leave_sync_label(&found.sync),
+                            );
+                            if !found.remaining_agents.is_empty() {
+                                text.push_str(&format!(
+                                    " Still running: {}.",
+                                    found.remaining_agents.join(", ")
+                                ));
+                            }
+                            text
+                        }
+                        Some(LeaveDetail::NotKnown) => {
+                            "No longer known by Agent Interface Core.".into()
+                        }
+                        Some(LeaveDetail::Error(err)) => err.clone(),
+                        None => machines::leave_outcome_label(&row.state),
+                    }
+                };
+                let check_row = row.clone();
+                leaves_card = leaves_card.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s10))
+                        .min_h(px(t.size.group_row))
+                        .px(px(t.space.s14))
+                        .py(px(t.space.s6))
+                        .when(index > 0, |el| {
+                            el.border_t(px(t.size.hairline)).border_color(c.line)
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(120.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(t.space.s2))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_color(c.text)
+                                        .child(label),
+                                )
+                                .child(meta(status_text.into()).min_w_0()),
+                        )
+                        .when(!in_flight, |el| {
+                            el.child(
+                                ui::text_action(
+                                    format!("leave-history-check-{index}"),
+                                    "Check status",
+                                )
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
+                                        pane.check_leave_history_row(check_row.clone(), cx)
+                                    },
+                                )),
+                            )
+                        }),
+                );
+            }
+            section = section.child(leaves_card);
+        }
+        section.into_any_element()
+    }
+
     fn open_record(&mut self, key: &str, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
         if self.busy
             || self.setup.is_some()
@@ -917,7 +1404,15 @@ impl Render for Management {
                 }),
         );
         match &self.page {
-            Page::Loading => body = body.child(meta("Opening…".into())),
+            Page::Loading if self.busy => body = body.child(meta("Opening…".into())),
+            Page::Loading => {
+                if self.shows_leave_history() {
+                    body = body.child(ui::group_title(
+                        "Saved requests",
+                        "Requests to create a profile. Unfinished requests can have no assigned profile yet.",
+                    ));
+                }
+            }
             Page::Detail(profile) => {
                 let item = profile.item();
                 let ready = item.state == State::Ready && !self.busy;
@@ -1197,6 +1692,9 @@ impl Render for Management {
             body = body.child(
                 ui::text(div().text_color(c.attention_text), &t.text.meta).child(message(error)),
             );
+        }
+        if self.shows_leave_history() {
+            body = body.child(self.render_leave_history(cx));
         }
         div()
             .id("profile-management-body")

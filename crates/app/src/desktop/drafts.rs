@@ -1355,10 +1355,16 @@ fn flush_profile_with(
     flush_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)
 }
 
-/// Count of unsent drafts and uncertain/in-flight sends for `profile_id`.
-#[allow(dead_code)]
-pub(in crate::desktop) fn unsent_count(profile_id: &str) -> usize {
-    lock_store().unsent_count(profile_id)
+/// Count of unsent drafts and uncertain/in-flight sends for `profile_id`, or
+/// `None` when its saved drafts could not be read and the number isn't known.
+pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
+    let mut store = lock_store();
+    let count = store.unsent_count(profile_id);
+    let unreadable = store
+        .profiles
+        .get(profile_id)
+        .is_some_and(|state| state.corrupt_on_disk);
+    (!unreadable).then_some(count)
 }
 
 /// Read the current persisted record for `(profile_id, key)`.

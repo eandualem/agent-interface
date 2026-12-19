@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "outcome_unknown",
+    "message": "request 019a7e2600007a008000000000000001 was sent to the profile's home, but what came of it is not known; it is not sent again"
+  }
+}

@@ -20,6 +20,7 @@ use serde::Deserialize;
 
 pub mod join_requests;
 pub mod machine_settings;
+pub mod machines;
 pub mod peers;
 pub mod presence;
 pub mod program_secrets;

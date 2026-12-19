@@ -202,7 +202,7 @@ impl Machine {
         })
     }
 
-    fn socket(&self) -> Result<&str, Error> {
+    pub(crate) fn socket(&self) -> Result<&str, Error> {
         self.socket.to_str().ok_or(Error::Invalid)
     }
 }

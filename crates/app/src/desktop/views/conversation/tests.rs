@@ -1139,7 +1139,7 @@ mod view_tests {
 
         // Reload from disk: counted once, both A (NotSent, not uncertain) and B survive.
         drafts::reload_profile_for_test(&profile_id);
-        assert_eq!(drafts::unsent_count(&profile_id), 1);
+        assert_eq!(drafts::unsent_count(&profile_id), Some(1));
         let saved = drafts::get(&profile_id, &key).expect("record kept on disk");
         assert!(matches!(
             saved.draft,

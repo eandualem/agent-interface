@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "this action is not valid for this machine's role in the profile",
+    "reason": "wrong_role"
+  }
+}
