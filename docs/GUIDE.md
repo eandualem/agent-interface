@@ -960,7 +960,8 @@ sees them shown only.
 
 **Secrets** on a machine's row opens the secrets kept on that machine for the
 programs its agents run, such as `API_KEY`. Only names are listed, each **Set**
-or **Not set**; values are never shown. **Add a secret**, **Set**, **Replace**
+or **Not set**; values are never shown. One an agent is granted there but that
+was never set on the machine is listed as **Not set**, ready to fill in. **Add a secret**, **Set**, **Replace**
 and **Remove** change them on that machine alone, and agents follow when they
 next start. Adding one here doesn't grant it: choose which agents get it under
 **Secrets** in **Access**. The machine must be online, and only the profile's

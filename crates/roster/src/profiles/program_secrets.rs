@@ -8,14 +8,31 @@
 //! nothing on a machine until [`Connection::program_secrets`] has answered
 //! for it. As there, only names are read back, and a value goes out once.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
-use super::{Connection, Error, secrets, successful};
+use super::{
+    Connection, Error,
+    access::{self, Grant, GrantStatus},
+    secrets, successful,
+};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 
 const SECRETS: &str = "/api/program-secrets";
 
-/// A name a machine has kept a secret under, and whether it has a value.
+/// The secrets of one machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Secrets {
+    /// Every name it has kept, then, without a value, the ones agents are
+    /// granted there that it never has.
+    pub names: Vec<Secret>,
+    /// Whether the grants were read. When not, a granted name the machine
+    /// never kept is missing from `names`.
+    pub grants_read: bool,
+}
+
+/// A secret's name on a machine, and whether it has a value there.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Secret {
     /// The variable its programs read, such as `API_KEY`.
@@ -96,12 +113,25 @@ pub fn is_name(name: &str) -> bool {
 }
 
 impl Connection {
-    /// The secrets the machine `machine_id` has kept, by name. Runs on an
-    /// I/O worker.
-    pub fn program_secrets(&self, machine_id: &str) -> Result<Vec<Secret>, Failure> {
+    /// The secrets of the machine `machine_id`, by name: Core lists only
+    /// the ones it has kept, so the ones agents are granted there are read
+    /// from the agents. Runs on an I/O worker.
+    pub fn program_secrets(&self, machine_id: &str) -> Result<Secrets, Failure> {
         let path = format!("{SECRETS}?machine={}", encode(machine_id));
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        answer::<List>(&response, machine_id).map(|list| list.secrets)
+        let mut names = answer::<List>(&response, machine_id)?.secrets;
+        let granted = self
+            .response("/api/agents", None, RESPONSE_LIMIT)
+            .ok()
+            .filter(|response| successful(response).is_ok())
+            .and_then(|response| access::decode_agents(&response.body));
+        let grants_read = granted.is_some();
+        for name in granted_on(machine_id, &granted.unwrap_or_default()) {
+            if !names.iter().any(|kept| kept.name == name) {
+                names.push(Secret { name, set: false });
+            }
+        }
+        Ok(Secrets { names, grants_read })
     }
 
     /// Give the secret `name` on the machine `machine_id` the value `value`,
@@ -151,6 +181,25 @@ impl Connection {
         }
         Ok(change)
     }
+}
+
+/// The variables `agents` are granted on the machine `machine_id`, by name,
+/// each once. A grant that names no machine is on its agent's own; one being
+/// taken away no longer asks for a value.
+fn granted_on(machine_id: &str, agents: &[access::Agent]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for agent in agents {
+        let own = agent.machine.as_ref().map(|machine| machine.id.as_str());
+        for entry in &agent.access.execution_access.grants {
+            if let Grant::SecretVariable { machine, name, .. } = &entry.grant
+                && machine.as_deref().or(own) == Some(machine_id)
+                && entry.status != GrantStatus::RevocationPending
+            {
+                names.insert(name.clone());
+            }
+        }
+    }
+    names
 }
 
 /// A success's body, when it is for the machine `machine_id`, or why there

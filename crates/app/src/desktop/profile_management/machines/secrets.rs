@@ -15,7 +15,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    program_secrets::{self as service, Change, Failure, Secret},
+    program_secrets::{self as service, Change, Failure, Secrets},
 };
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
@@ -30,7 +30,7 @@ pub(super) struct Closed;
 enum Read {
     Loading,
     Unavailable(String),
-    Shown(Vec<Secret>),
+    Shown(Secrets),
 }
 
 /// A value being typed, for the secret `name`, or for a new one whose name
@@ -113,7 +113,7 @@ impl Card {
         .detach();
     }
 
-    fn shown(&self, read: Result<Vec<Secret>, Failure>) -> Read {
+    fn shown(&self, read: Result<Secrets, Failure>) -> Read {
         match read {
             Ok(secrets) => Read::Shown(secrets),
             Err(failure) => Read::Unavailable(unread(failure, self.own())),
@@ -175,7 +175,12 @@ impl Card {
                 "A name is letters, digits and _, not starting with a digit, such as API_KEY."
                     .into(),
             )
-        } else if edit.name.is_none() && secrets.iter().any(|held| held.name == name && held.set) {
+        } else if edit.name.is_none()
+            && secrets
+                .names
+                .iter()
+                .any(|held| held.name == name && held.set)
+        {
             // Adding never overwrites what is set: Replace does.
             Some(format!(
                 "{name} is already set on this machine. Choose Replace on its row to change it."
@@ -369,10 +374,10 @@ impl Render for Card {
                 );
             }
             Read::Shown(secrets) => {
-                if secrets.is_empty() {
+                if secrets.names.is_empty() {
                     card = card.child(ruled().child(meta("None.".into())));
                 }
-                for (index, secret) in secrets.iter().enumerate() {
+                for (index, secret) in secrets.names.iter().enumerate() {
                     let name = secret.name.clone();
                     let line = ruled().child(
                         div()
@@ -444,6 +449,11 @@ impl Render for Card {
                     {
                         card = card.child(field(edit, cx));
                     }
+                }
+                if !secrets.grants_read {
+                    card = card.child(row().child(meta(
+                        "Couldn\u{2019}t read what agents are granted, so a secret they need that was never set here may be missing from this list.".into(),
+                    )));
                 }
                 match &self.edit {
                     Some(edit) if edit.name.is_none() => card = card.child(field(edit, cx)),
@@ -539,7 +549,7 @@ mod tests {
         assert_eq!(puts()[0].json(), json!({"value": "key-123"}));
         card.read_with(cx, |card, _| {
             assert!(!card.held());
-            assert!(matches!(&card.read, Read::Shown(secrets) if secrets.len() == 2));
+            assert!(matches!(&card.read, Read::Shown(secrets) if secrets.names.len() == 2));
             assert!(card.note.as_deref().unwrap().contains("was added"));
         });
 

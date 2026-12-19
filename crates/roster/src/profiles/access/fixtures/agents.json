@@ -55,6 +55,8 @@
       "access_schema_version": 1,
       "access_revision": 1,
       "mode": "sandboxed",
+      "live_mode": "sandboxed",
+      "mode_pending_until_restart": false,
       "unsandboxed_skip_prompts": false,
       "execution_access": {
         "grants": [
@@ -182,6 +184,8 @@
       "access_schema_version": 1,
       "access_revision": 1,
       "mode": "sandboxed",
+      "live_mode": null,
+      "mode_pending_until_restart": false,
       "unsandboxed_skip_prompts": false,
       "execution_access": {
         "grants": [],

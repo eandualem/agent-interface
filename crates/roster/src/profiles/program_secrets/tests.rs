@@ -15,6 +15,7 @@ macro_rules! fixture {
 fn a_machines_secrets_are_read_and_changed_on_that_machine() {
     let (connection, server) = served(vec![
         (200, fixture!("program-secrets")),
+        (503, json!({})),
         (200, fixture!("program-secret-changed")),
         (200, fixture!("program-secret-removed")),
     ]);
@@ -24,7 +25,10 @@ fn a_machines_secrets_are_read_and_changed_on_that_machine() {
     };
     assert_eq!(
         connection.program_secrets("machine-2"),
-        Ok(vec![secret("API_KEY", true), secret("DEPLOY_KEY", false)])
+        Ok(Secrets {
+            names: vec![secret("API_KEY", true), secret("DEPLOY_KEY", false)],
+            grants_read: false,
+        })
     );
     let change = |set| Change {
         name: "API_KEY".into(),
@@ -42,12 +46,56 @@ fn a_machines_secrets_are_read_and_changed_on_that_machine() {
     let requests = server.join().unwrap();
     for (request, line) in requests[1..].iter().zip([
         "GET /api/program-secrets?machine=machine-2 HTTP/1.1\r\n",
+        "GET /api/agents HTTP/1.1\r\n",
         "PUT /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
         "DELETE /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
     ]) {
         assert!(request.starts_with(line), "{request}");
     }
-    assert!(requests[2].ends_with(r#"{"value":"value"}"#));
+    assert!(requests[3].ends_with(r#"{"value":"value"}"#));
+}
+
+#[test]
+fn a_secret_granted_on_the_machine_but_never_kept_there_is_listed_without_a_value() {
+    let mut agents: Json =
+        serde_json::from_str(include_str!("../access/fixtures/agents.json")).unwrap();
+    let grant = |machine: Option<&str>, name: &str, status: &str| {
+        json!({
+            "id": name,
+            "grant": {"kind": "secret_variable", "machine": machine, "name": name},
+            "status": status,
+        })
+    };
+    agents["items"][0]["machine"]["id"] = json!("machine-2");
+    agents["items"][0]["execution_access"]["grants"] = json!([
+        grant(Some("machine-2"), "NEW_KEY", "configured"),
+        // Kept there already.
+        grant(Some("machine-2"), "API_KEY", "configured"),
+        // On its agent's own machine, as none is named.
+        grant(None, "OWN_KEY", "configured"),
+        grant(Some("machine-3"), "ELSEWHERE", "configured"),
+        grant(Some("machine-2"), "LEAVING", "revocation_pending"),
+    ]);
+    agents["items"][1]["execution_access"]["grants"] =
+        json!([grant(Some("machine-2"), "NEW_KEY", "configured")]);
+    let (connection, server) = served(vec![(200, fixture!("program-secrets")), (200, agents)]);
+    let secrets = connection.program_secrets("machine-2").unwrap();
+    server.join().unwrap();
+    assert!(secrets.grants_read);
+    let names: Vec<_> = secrets
+        .names
+        .iter()
+        .map(|secret| (secret.name.as_str(), secret.set))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("API_KEY", true),
+            ("DEPLOY_KEY", false),
+            ("NEW_KEY", false),
+            ("OWN_KEY", false),
+        ]
+    );
 }
 
 #[test]

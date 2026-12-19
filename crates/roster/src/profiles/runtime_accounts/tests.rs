@@ -196,7 +196,15 @@ fn cores_snapshot_reads_every_cli_and_agent() {
         Some(work.id.as_str())
     );
     assert!(guide.pending_until_restart);
-    assert_eq!(snapshot.agents[1].binding, BindingKind::Stopped);
+    let builder = &snapshot.agents[1];
+    assert_eq!(builder.binding, BindingKind::Stopped);
+    // `mode` is the next start's; only a running session has a live one.
+    assert_eq!(guide.live_mode.as_deref(), Some("sandboxed"));
+    assert_eq!(
+        (builder.mode.as_str(), builder.live_mode.as_deref()),
+        ("unsandboxed", None)
+    );
+    assert!(!guide.mode_pending_until_restart && !builder.mode_pending_until_restart);
 }
 
 #[test]

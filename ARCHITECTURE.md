@@ -3136,7 +3136,8 @@ agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
 `mode` is the one its agent starts in next. `live_mode` and
 `mode_pending_until_restart` are optional there: a Core that sends neither
-leaves the MODE column showing `mode` alone. Where sent, `live_mode` is the
+leaves the MODE column showing `mode` alone, which in that Core is the
+running session's. Where sent, `live_mode` is the
 running session's (null while it does not run; any other value this version
 can't read is a mode not known, never a session that does not run), and
 `mode_pending_until_restart` says the two differ. A pending change whose
@@ -3633,7 +3634,11 @@ machine, on the home (a `404` without `machine_not_found`) or here; an
 `invalid_request`, such as a name Core keeps for itself, shows Core's words.
 `outcome_unknown`, a lost reply and a 5xx without one of those reasons say the
 change may have been made. A value is typed into the same masked field as the
-profile's secrets and overwritten the same way. Adding a name that is already
+profile's secrets and overwritten the same way. Core lists only names the
+machine has kept, so the variables agents are granted there
+(`execution_access.grants` in `GET /api/agents`) and that it never kept are
+added as not set; when the agents can't be read the card says some may be
+missing. Adding a name that is already
 set is refused in the app, so only Replace overwrites.
 
 ### Adding a machine
