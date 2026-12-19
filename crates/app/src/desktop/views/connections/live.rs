@@ -154,11 +154,7 @@ impl Change {
                 true
             }
             Self::Share(share, action) => {
-                let shown = (snapshot.selection.as_ref()
-                    == Some(&Selection::Peer(share.connection.clone())))
-                .then_some(snapshot.shares.as_ref())
-                .flatten()
-                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
+                let shown = Self::listed(snapshot, share);
                 match action {
                     // A decision is the owner's while the share waits and
                     // its connection is up: the service reviews none after.
@@ -181,15 +177,20 @@ impl Change {
             }
             // A keep is done once the share names what it became; it needs
             // no connection, since the content is already here.
-            Self::KeepAs(share, _) => {
-                let shown = (snapshot.selection.as_ref()
-                    == Some(&Selection::Peer(share.connection.clone())))
-                .then_some(snapshot.shares.as_ref())
-                .flatten()
-                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
-                shown.is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none()))
-            }
+            Self::KeepAs(share, _) => Self::listed(snapshot, share)
+                .is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none())),
         }
+    }
+
+    /// What `snapshot` shows of `share`: `None` when it can't tell, because
+    /// another connection is shown or older shares it did not read remain.
+    fn listed<'a>(snapshot: &'a Snapshot, share: &api::Share) -> Option<Option<&'a api::Share>> {
+        if snapshot.selection.as_ref() != Some(&Selection::Peer(share.connection.clone())) {
+            return None;
+        }
+        let page = snapshot.shares.as_ref()?;
+        let item = page.items.iter().find(|s| s.share_id == share.share_id);
+        (item.is_some() || page.older.is_none()).then_some(item)
     }
 
     /// What this change was, by the connection's name, for a notice.
@@ -1598,6 +1599,41 @@ mod tests {
         };
         assert!(!Change::Answer("req_1".into(), true, None).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
+    }
+
+    /// A share pushed off the newest page may still be there, so a change to
+    /// it whose reply was lost keeps its retry.
+    #[test]
+    fn a_share_off_the_newest_page_keeps_its_retry() {
+        let mut page: api::SharePage = serde_json::from_str(include_str!(
+            "../../../../../roster/src/profiles/peers/fixtures/peer-shares.json"
+        ))
+        .unwrap();
+        let mut share = page.items.pop().unwrap();
+        share.kept_as = None;
+        let mut snapshot = Snapshot {
+            summary: Arc::new(Summary::from_overview(api::Overview {
+                local_id: "peer_local".into(),
+                pending_reviews: 0,
+                pending_share_reviews: 0,
+                invitations: Vec::new(),
+                connections: Vec::new(),
+                relay: None,
+            })),
+            selection: Some(Selection::Peer(share.connection.clone())),
+            history: None,
+            shares: Some(page),
+        };
+        let changes = [
+            Change::Share(Box::new(share.clone()), ShareAction::Delete),
+            Change::KeepAs(Box::new(share), None),
+        ];
+        for (older, pending) in [(Some("cursor".to_owned()), true), (None, false)] {
+            snapshot.shares.as_mut().unwrap().older = older;
+            for change in &changes {
+                assert_eq!(change.still_pending(&snapshot), pending);
+            }
+        }
     }
 
     mod view_tests {
