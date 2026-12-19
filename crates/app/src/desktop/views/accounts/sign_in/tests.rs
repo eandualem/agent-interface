@@ -1652,7 +1652,7 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -1785,7 +1785,7 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -1935,7 +1935,7 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(

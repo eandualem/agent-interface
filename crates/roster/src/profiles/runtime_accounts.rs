@@ -23,9 +23,15 @@ mod alerts;
 mod strategies;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use strategies::{
-    AgentStrategy, Choice, Handoff, HandoffState, SaveSkipped, Saved, Strategies, Strategy, Target,
-    Trigger, Unavailable, ValidTarget,
+    AgentStrategy, Choice, CliStrategy, CliStrategyChanged, CurrentStrategy, Handoff, HandoffState,
+    SaveSkipped, Saved, Strategies, Strategy, StrategyOrigin, Target, Trigger, Unavailable,
+    ValidTarget,
 };
+
+/// The push-stream subscription path for runtime accounts, alerts, and
+/// agent/CLI strategies.
+pub const ACCOUNTS_STREAM_PATH: &str =
+    "/api/stream?kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync";
 
 /// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -770,10 +776,10 @@ pub struct Refusal {
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
-    /// The agent's strategy as it stands, for a strategy drawn up against
-    /// an older revision.
+    /// The agent's or CLI's strategy as it stands, for a strategy drawn up
+    /// against an older revision.
     #[serde(default)]
-    pub current: Option<AgentStrategy>,
+    pub current: Option<CurrentStrategy>,
     /// What was out of range, such as `grace_seconds`, for `out_of_range`.
     #[serde(default)]
     pub field: Option<String>,
@@ -859,6 +865,9 @@ pub enum AccountEvent {
     /// An agent's strategy was saved or cleared, or its move came further:
     /// sent whole, as the answer to a save is.
     Strategy(Saved),
+    /// A CLI's strategy on a machine changed; strategies are read whole
+    /// again rather than patched from the event.
+    CliStrategy(CliStrategyChanged),
 }
 
 /// What an `account.changed` event says changed on a machine; the snapshot
@@ -1186,32 +1195,23 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed`, `account.alert` and `account.strategy` on
-    /// the push stream until `cancel` is stopped, calling `event` with each one, or with
-    /// `None` when some may have been missed (a stream opened again, a
-    /// resync, or one this version can't read), so the snapshot, the alerts
-    /// and the strategies are read again. A service without the stream is
-    /// `Unsupported`. Blocks its caller, an I/O worker of its own.
+    /// Follow `account.changed`, `account.alert`, `account.strategy` and
+    /// `account.cli_strategy` on the push stream until `cancel` is stopped,
+    /// calling `event` with each one, or with `None` when some may have been
+    /// missed (a stream opened again, a resync, or one this version can't
+    /// read), so the snapshot, the alerts and the strategies are read again.
+    /// A service without the stream is `Unsupported`. Blocks its caller, an
+    /// I/O worker of its own.
     pub fn watch_accounts_with_cancel(
         &self,
         cancel: &crate::StreamCancel,
         event: &mut dyn FnMut(Option<AccountEvent>),
     ) -> Result<(), Error> {
-        self.watch_frames(
-            "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
-            cancel,
-            &mut |kind, data| match kind {
-                b"hello" | b"resync" => event(None),
-                b"account.changed" => {
-                    event(serde_json::from_slice(data).ok().map(AccountEvent::Changed))
-                }
-                b"account.alert" => {
-                    event(serde_json::from_slice(data).ok().map(AccountEvent::Alert))
-                }
-                b"account.strategy" => event(Saved::read(data).ok().map(AccountEvent::Strategy)),
-                _ => {}
-            },
-        )
+        self.watch_frames(ACCOUNTS_STREAM_PATH, cancel, &mut |kind, data| {
+            if let Some(decoded) = decode_account_frame(kind, data) {
+                event(decoded);
+            }
+        })
     }
 
     fn account_read<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
@@ -1329,6 +1329,25 @@ fn refusal(response: &local::Response) -> Result<(), Failure> {
             })))
         }
         _ => Err(successful(response).unwrap_err().into()),
+    }
+}
+
+fn decode_account_frame(kind: &[u8], data: &[u8]) -> Option<Option<AccountEvent>> {
+    match kind {
+        b"hello" | b"resync" => Some(None),
+        b"account.changed" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Changed)),
+        b"account.alert" => Some(serde_json::from_slice(data).ok().map(AccountEvent::Alert)),
+        b"account.strategy" => Some(
+            Saved::<AgentStrategy>::read(data)
+                .ok()
+                .map(AccountEvent::Strategy),
+        ),
+        b"account.cli_strategy" => Some(
+            serde_json::from_slice(data)
+                .ok()
+                .map(AccountEvent::CliStrategy),
+        ),
+        _ => None,
     }
 }
 

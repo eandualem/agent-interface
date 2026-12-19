@@ -528,20 +528,35 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
+On the Agents tab, above each machine's agents, **By CLI · When an account
+gives out** lists any per-CLI settings Agent Interface Core has for that
+machine. Click a CLI's line to choose what its agents do when an account gives
+out (**Only tell me**, or **Move to** another account of the same CLI or
+another CLI and model) or **Clear setting** to remove the CLI's saved rule.
+Moving automatically is offered only for CLIs whose accounts Core manages on
+that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
+**Clear setting**), and **Stop and wait** is never offered on a CLI row.
+Offline machines show their CLI settings read-only and say why. Any notices
+from Core about updated saved strategies appear once above all machines.
+
 Under each agent's account, the Agents tab says what the agent does when
-its account gives out. Click the line to change it: **Only tell me**,
-**Stop and wait**, or **Move to** another account of its CLI or to another
-CLI and model, from the accounts Agent Interface Core says it can move to.
-Core suggests models for some CLIs. To run any other, choose the account's
-**other model…** entry, type the model as that CLI names it, and press
-Enter or **Save**; Escape leaves the strategy as it was. Core refuses a
-model the CLI can't start with.
+its account gives out and, when Core reports it, whether that setting is set
+for this agent, inherited from its CLI setting, or the default. Click the line
+to change it: **Only tell me**, **Stop and wait**, or **Move to** another
+account of its CLI or to another CLI and model, from the accounts Agent
+Interface Core says it can move to. When Core supports per-CLI settings,
+choosing **Only tell me** saves an explicit setting for that agent; choose
+**Use the CLI’s setting** on an agent override to clear it and follow its CLI
+setting or the default again. Core suggests models for some CLIs. To run any
+other, choose the account's **other model…** entry, type the model as that CLI
+names it, and press Enter or **Save**; Escape leaves the strategy as it was.
+Core refuses a model the CLI can't start with.
 For a strategy that acts, the same menu sets when (at a percentage used,
 when nothing is left, when its login has ended) and how long the agent gets
 to save its work first. When the agent's provider has already blocked it, it
-can't save its work, so Core acts at once and the line says so. Each choice is saved as you make it. If Core
-refuses one, the notice above the tabs says why, and the line shows the
-strategy as Core has it.
+can't save its work, so Core acts at once and the line says so. Each choice is
+saved as you make it. If Core refuses one, the notice above the tabs says why,
+and the line shows the strategy as Core has it.
 
 Each CLI has one **Default** per profile and machine. The first account you
 add becomes the default. On **Accounts**, choose another account and
