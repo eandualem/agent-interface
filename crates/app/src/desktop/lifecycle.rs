@@ -64,6 +64,10 @@ impl Browser {
         if self.quick.keyed() {
             return self.close_quick(cx);
         }
+        // New profile's screens hide the panes: none closes unseen.
+        if self.profile_flow_here(cx) {
+            return;
+        }
         // A new tab or pane waiting for a choice goes before anything saved.
         if self.drop_draft(cx) {
             return;
@@ -183,6 +187,7 @@ impl Browser {
             || self.settings.is_some()
             || self.onboarding.is_some()
             || self.draft.is_some()
+            || self.profile_flow_here(cx)
         {
             return;
         }
@@ -258,6 +263,9 @@ impl Browser {
             return;
         }
         self.quick_keys_for_command(window, cx);
+        if self.profile_flow_here(cx) {
+            return;
+        }
         if self.drop_draft(cx) {
             return;
         }

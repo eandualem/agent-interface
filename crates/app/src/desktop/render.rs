@@ -816,13 +816,11 @@ impl Render for Browser {
                     .then(|| model.tab().map(|tab| tab.focus.clone()))
                     .flatten()
             });
-        // A workspace whose profile is unavailable shows no pane: its
-        // browsers stop being watched.
-        let shown_panes = if self.profile_content_unavailable() {
-            &[][..]
-        } else {
-            &drawn[..]
-        };
+        // A workspace whose profile is unavailable, or under New profile's
+        // screens, shows no pane: its browsers stop being watched, and no
+        // page is left drawn over what stands in their place.
+        let no_panes = self.profile_content_unavailable() || self.profile_flow_here(cx);
+        let shown_panes = if no_panes { &[][..] } else { &drawn[..] };
         self.follow_remote_accounts(shown_panes, focused.as_deref(), cx);
         self.sync_browser_views(shown_panes, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
@@ -844,7 +842,7 @@ impl Render for Browser {
         for (id, (view, _)) in &self.views {
             // A pane the layout hides hides its document page; one hidden
             // only with the window pauses.
-            let in_layout = !self.profile_content_unavailable()
+            let in_layout = !no_panes
                 && shown_ids.contains(id.as_str())
                 && expanded.is_none_or(|focused| focused == id);
             let (appeared, left) =
@@ -869,7 +867,7 @@ impl Render for Browser {
         // once each pane knows whether it shows in this frame.
         // A view in the quick view covers the window as one in a pane does.
         let covered = !self.window_hidden
-            && !self.profile_content_unavailable()
+            && !no_panes
             && (self.views.iter().any(|(id, (view, _))| {
                 shown_ids.contains(id.as_str())
                     && expanded.is_none_or(|focused| focused == id)
