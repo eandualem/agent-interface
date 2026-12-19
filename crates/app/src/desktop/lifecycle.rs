@@ -1771,6 +1771,45 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_refused_stop_is_still_shown_after_a_workspace_switch(cx: &mut TestAppContext) {
+            let reg = "019a7b201f007a528b136c4d2e9f0a17";
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-moved"), true, coder_snapshot("busy", Some(reg)), cx);
+            let server = harness.server.as_ref().unwrap();
+            server.route(
+                "POST",
+                &format!("/api/agents/coder/stop?expected_registration_id={reg}"),
+                FakeReply::refused(409, "conflict", "A restart is under way."),
+            );
+
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    let ticket = browser.agent_menu.as_ref().unwrap().ticket.clone();
+                    browser.agent_action(&ticket, AgentAction::Stop, window, cx);
+                    // Before Core's answer is applied, another workspace is chosen.
+                    browser
+                        .layout
+                        .as_mut()
+                        .unwrap()
+                        .navigate_mut(|model| model.add_workspace("Elsewhere".into()));
+                })
+                .unwrap();
+
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let notice = harness
+                .window
+                .read_with(&vcx, |b, _| b.save_notice.clone())
+                .unwrap();
+            assert_eq!(
+                notice.as_deref(),
+                Some("coder in lc-moved: A restart is under way.")
+            );
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
         fn close_finished_swarm_tabs_closes_tab_when_swarm_vanishes_from_full_read(
             cx: &mut TestAppContext,
         ) {
