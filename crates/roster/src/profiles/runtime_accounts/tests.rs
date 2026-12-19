@@ -13,7 +13,6 @@ fn fixture(name: &str) -> Value {
         "sign-in-paste-into-app" => include_str!("fixtures/sign-in-paste-into-app.json"),
         "sign-in-signed-in" => include_str!("fixtures/sign-in-signed-in.json"),
         "sign-in-states" => include_str!("fixtures/sign-in-states.json"),
-        "agent-host-binding" => include_str!("fixtures/agent-host-binding.json"),
         "requests" => include_str!("fixtures/requests.json"),
         "errors" => include_str!("fixtures/errors.json"),
         _ => unreachable!("no fixture {name}"),
@@ -186,11 +185,6 @@ fn what_is_not_known_stays_unknown() {
     assert!(!renewable(true, Some(true), Some(false), false));
     // A pool without its accounts is not read as one with none.
     assert!(serde_json::from_value::<Pool>(json!({"runtime": "opencode"})).is_err());
-    let host: Binding = read("agent-host-binding");
-    assert_eq!(
-        (host.binding, host.effective_account_id),
-        (BindingKind::Host, None)
-    );
     let later: Binding = serde_json::from_value(json!({
         "agent": "a", "registration_id": "r", "runtime": "codex", "binding": "remote"
     }))

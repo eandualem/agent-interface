@@ -1537,14 +1537,7 @@ pub(in crate::desktop) fn pane_account(
         .agents
         .iter()
         .find(|binding| binding.registration_id == registration_id && binding.runtime == runtime)?;
-    let Some(id) = binding.effective_account_id.as_deref() else {
-        // Which login a running unmanaged agent uses isn't reported.
-        return (binding.binding == BindingKind::Host).then(|| PaneAccount {
-            label: words::UNMANAGED.into(),
-            tip: "Runs outside managed accounts".into(),
-            low: false,
-        });
-    };
+    let id = binding.effective_account_id.as_deref()?;
     if binding.binding != BindingKind::Managed {
         return None;
     }

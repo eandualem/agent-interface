@@ -482,8 +482,10 @@ An agent's pane header shows the account it runs on, even on another
 machine. The Usage dot counts what needs attention on this machine and on
 every other machine of the profile that is online; a machine listed offline
 is left out, even while one of its agents' panes is still shown.
-An agent outside managed accounts shows **Not managed**. For an unsandboxed
-agent, the Agents tab says what its next start uses when Core reports it.
+Every agent runs on a managed account, sandboxed or not. On the Agents tab,
+an agent with no default and no account of its own shows **No managed account
+selected**, and one running before Core has confirmed its account shows
+**Current account unknown**.
 
 Each CLI has one **Default** per profile and machine. The first account you
 add becomes the default. On **Accounts**, choose another account and

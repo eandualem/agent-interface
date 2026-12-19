@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Binding, BindingKind, Quota, QuotaState, Snapshot,
+    BindingKind, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -113,9 +113,6 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
     snapshot.agents[0].effective_account_id = None;
     assert_eq!(account(&snapshot, "r1"), None);
-    // Outside managed accounts: which login isn't claimed.
-    snapshot.agents[0].binding = BindingKind::Host;
-    assert_eq!(account(&snapshot, "r1").unwrap().label, "Not managed");
 }
 
 #[test]
@@ -155,16 +152,13 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         Some("Running · Work Max · Next start · Personal")
     );
     assert_eq!(words::quota_account(editor), Some("b"));
-    // On the machine's own login.
-    let guest: Binding = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/agent-host-binding.json"
-    ))
-    .unwrap();
-    assert!(
-        words::agent_cell(&guest, &snapshot)
-            .moves
-            .unwrap()
-            .contains("Running · Not managed")
+    // Running with no account confirmed, and none to start on.
+    let mut guest = writer.clone();
+    (guest.effective_account_id, guest.next_account_id) = (None, None);
+    guest.binding = BindingKind::Unknown;
+    assert_eq!(
+        words::agent_cell(&guest, &snapshot).moves.as_deref(),
+        Some("Current account unknown · Next start · No managed account")
     );
     // Its mode is the one it starts in; a running session that keeps
     // another until it restarts is named first.
@@ -1531,28 +1525,25 @@ fn a_caption_names_a_session_only_when_the_subscription_has_one() {
 }
 
 #[test]
-fn running_host_or_unknown_can_restart_only_onto_a_supported_saved_target() {
+fn running_on_an_unknown_account_can_restart_only_onto_a_supported_saved_target() {
     let mut data = snapshot();
     let mut agent = data.agents[1].clone();
     agent.effective_account_id = None;
-    for kind in [BindingKind::Host, BindingKind::Unknown] {
-        agent.binding = kind;
-        for pending in [true, false] {
-            agent.pending_until_restart = pending;
-            agent.next_account_id = Some("a".into());
-            data.runtimes[0].capabilities.managed_modes = vec![agent.mode.clone()];
-            assert!(super::restartable(&data, &agent));
-            assert_eq!(words::quota_account(&agent), None);
-            let status = words::agent_cell(&agent, &data).moves.unwrap();
-            assert!(status.contains("Next start · Personal"));
-            assert_eq!(status.contains("unknown"), kind == BindingKind::Unknown);
-            data.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
+    agent.binding = BindingKind::Unknown;
+    for pending in [true, false] {
+        agent.pending_until_restart = pending;
+        agent.next_account_id = Some("a".into());
+        data.runtimes[0].capabilities.managed_modes = vec![agent.mode.clone()];
+        assert!(super::restartable(&data, &agent));
+        assert_eq!(words::quota_account(&agent), None);
+        let status = words::agent_cell(&agent, &data).moves.unwrap();
+        assert_eq!(status, "Current account unknown · Next start · Personal");
+        data.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
+        assert!(!super::restartable(&data, &agent));
+        data.runtimes[0].capabilities.managed_modes = vec![agent.mode.clone()];
+        for id in [Some("missing".into()), None] {
+            agent.next_account_id = id;
             assert!(!super::restartable(&data, &agent));
-            data.runtimes[0].capabilities.managed_modes = vec![agent.mode.clone()];
-            for id in [Some("missing".into()), None] {
-                agent.next_account_id = id;
-                assert!(!super::restartable(&data, &agent));
-            }
         }
     }
 }

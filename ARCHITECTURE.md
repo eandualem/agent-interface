@@ -3244,8 +3244,7 @@ online is.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
-account), or "Host login" for a `host` binding. An agent Core has no
-account for shows none. A failed read hides that machine's badges because
+account). An agent Core has confirmed no account for shows none. A failed read hides that machine's badges because
 the agents may have moved, and drops that machine's count from the dot until
 it is read again. A failed read of this machine keeps its last count.
 

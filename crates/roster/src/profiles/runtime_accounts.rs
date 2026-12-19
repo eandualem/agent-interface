@@ -296,11 +296,10 @@ pub struct Share {
 pub enum BindingKind {
     /// On an account Core keeps.
     Managed,
-    /// On its machine's own login, outside Core's accounts.
-    Host,
     /// Not running.
     Stopped,
-    /// Not known, or a binding this version does not know.
+    /// Running with no account confirmed, or a binding this version does
+    /// not know.
     #[default]
     #[serde(other)]
     Unknown,

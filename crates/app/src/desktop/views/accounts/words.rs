@@ -742,10 +742,6 @@ pub(super) fn kept_on(snapshot: &Snapshot, local: bool) -> String {
     }
 }
 
-/// What an agent outside managed accounts is called. Which login it runs
-/// on isn't reported.
-pub(super) const UNMANAGED: &str = "Not managed";
-
 /// An agent's mode, for its row: the one it starts in, after the one its
 /// running session keeps while a change waits for its restart. A change
 /// that waits with no running mode named is said as that, not as the mode
@@ -1266,7 +1262,6 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     let target = next.map_or("No managed account", |id| label(snapshot, id));
     let moves = match binding.binding {
         BindingKind::Stopped => Some(format!("Stopped · Next start · {target}")),
-        BindingKind::Host => Some(format!("Running · {UNMANAGED} · Next start · {target}")),
         BindingKind::Managed if running.is_some() => {
             (running != next || next != pinned.or(default)).then(|| {
                 let now = running.map_or("Unknown", |id| label(snapshot, id));
