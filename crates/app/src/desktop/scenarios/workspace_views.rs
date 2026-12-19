@@ -1202,7 +1202,7 @@ fn settings_over_a_quick_view_keeps_what_had_the_keys_before_it(cx: &mut TestApp
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Usage, window, cx);
-            browser.open_settings(Origin::capture(cx), None, window, cx);
+            browser.open_settings(Origin::capture(cx), window, cx);
         })
         .expect("open a quick view, then Settings");
     vcx.run_until_parked();
@@ -1631,7 +1631,7 @@ fn closing_settings_over_notes_gives_the_note_back_the_keys(cx: &mut TestAppCont
     window
         .update(&mut vcx, |browser, window, cx| {
             browser.open_quick(Quick::Notes, window, cx);
-            browser.open_settings(Origin::capture(cx), None, window, cx);
+            browser.open_settings(Origin::capture(cx), window, cx);
         })
         .expect("open Notes, then Settings");
     vcx.run_until_parked();
