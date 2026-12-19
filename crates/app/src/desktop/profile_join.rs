@@ -13,8 +13,9 @@ use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
     joining::Step,
     pro::Feature,
-    profiles::setup::join::{
-        Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start,
+    profiles::{
+        operations,
+        setup::join::{Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start},
     },
 };
 use futures::{StreamExt, channel::mpsc};
@@ -260,8 +261,9 @@ impl Pane {
             cx.notify();
             return;
         }
-        let Ok(request) = Request::join_in(&id, &start, self.folder(cx).as_deref()) else {
-            self.note = Some(NOT_A_ROOT.into());
+        let root = self.folder(cx);
+        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
+            self.note = Some(root_error(root.as_deref()));
             cx.notify();
             return;
         };
@@ -296,7 +298,7 @@ impl Pane {
         match Request::join_in(&id, &start, root.as_deref()) {
             Ok(request) => self.begin(request, name, cx),
             Err(_) => {
-                self.note = Some(NOT_A_ROOT.into());
+                self.note = Some(root_error(root.as_deref()));
                 cx.notify();
             }
         }
@@ -462,8 +464,9 @@ impl Pane {
             cx.notify();
             return;
         }
-        let Ok(request) = Request::join_in(&id, &start, self.folder(cx).as_deref()) else {
-            self.note = Some(NOT_A_ROOT.into());
+        let root = self.folder(cx);
+        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
+            self.note = Some(root_error(root.as_deref()));
             cx.notify();
             return;
         };
@@ -1036,6 +1039,17 @@ impl Render for Pane {
 }
 
 const NOT_A_ROOT: &str = "That folder can\u{2019}t be a workspace root.";
+
+pub(in crate::desktop) fn path_too_long_note(limit: usize) -> SharedString {
+    format!("That folder path is too long for this computer (at most {limit} UTF-8 bytes).").into()
+}
+
+fn root_error(root: Option<&str>) -> SharedString {
+    match root.and_then(|root| operations::check_local_path_length(root).err()) {
+        Some(limit) => path_too_long_note(limit),
+        None => NOT_A_ROOT.into(),
+    }
+}
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {
