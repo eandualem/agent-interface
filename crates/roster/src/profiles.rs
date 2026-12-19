@@ -344,6 +344,11 @@ pub struct Connection {
 /// stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
 
+/// How long the roster's swarms and machines may each hold back the agents
+/// read with them, well under the 30 seconds after which a window calls an
+/// agent's state out of date.
+const OPTIONAL_WAIT: Duration = Duration::from_secs(10);
+
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
     /// Fresh connections must not reuse workers of an older connection.
@@ -392,29 +397,33 @@ impl Connection {
         if snapshot.error.is_some() {
             return Err(Error::Invalid);
         }
-        // Swarms only group agents, so their own failure clears them. A refused
-        // binding is about the connection and is never hidden.
-        let swarms = match self.response("/api/swarms", None, RESPONSE_LIMIT) {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(response) => successful(&response).is_ok().then_some(response),
+        // The rest only adds to the agents, whose states age from the read above:
+        // read at once and within `OPTIONAL_WAIT`, so a slow one can't publish
+        // them already out of date. One that fails is left out without failing
+        // the roster, as from an older service without it. A refused binding is
+        // about the connection and is never hidden.
+        let optional = |path| match self.response_within(path, None, RESPONSE_LIMIT, OPTIONAL_WAIT)
+        {
+            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+            Err(_) => Ok(None),
+            Ok(response) => Ok(successful(&response).is_ok().then_some(response.body)),
         };
-        snapshot.update_swarms(swarms.as_ref().map(|response| response.body.as_slice()));
-        // Machine status comes from the profile's services endpoint; an older
-        // service without it leaves machines unread without failing the roster.
-        let services = match self.response("/api/status/services", None, RESPONSE_LIMIT) {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(response) => successful(&response).is_ok().then_some(response),
-        };
-        snapshot.update_machines(services.as_ref().map(|response| response.body.as_slice()));
-        // An older service has no presence; one that can't be read is not
-        // shown either, and neither fails the roster.
-        snapshot.presence = match self.presence() {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(presence) => presence,
-        };
+        let (swarms, services, presence) = std::thread::scope(|scope| {
+            let swarms = scope.spawn(|| optional("/api/swarms"));
+            let services = scope.spawn(|| optional("/api/status/services"));
+            let presence = match self.presence() {
+                Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => Err(error),
+                Err(_) => Ok(None),
+                Ok(presence) => Ok(presence),
+            };
+            let read = |thread: std::thread::ScopedJoinHandle<'_, _>| {
+                thread.join().unwrap_or(Err(Error::Unavailable))
+            };
+            (read(swarms), read(services), presence)
+        });
+        snapshot.update_swarms(swarms?.as_deref());
+        snapshot.update_machines(services?.as_deref());
+        snapshot.presence = presence?;
         Ok(snapshot)
     }
 

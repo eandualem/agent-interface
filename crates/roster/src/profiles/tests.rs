@@ -416,4 +416,58 @@ fn connection_remove_agent_stops_then_deletes_and_treats_404_stop_as_removed() {
     )));
 }
 
+#[test]
+fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let server = thread::spawn(move || {
+        let answer = |mut stream: std::os::unix::net::UnixStream, body: Value| {
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let next = |path: &str| {
+            let (stream, request) = next_request(&listener);
+            assert!(request.starts_with(&format!("get {path} ")), "{request}");
+            stream
+        };
+        answer(next("/health"), health(&MINIMUM_CORE.to_string()));
+        answer(next("/api/profile"), identity);
+        answer(
+            next("/api/agents"),
+            json!({"items": [{"name": "coder", "state": "busy"}]}),
+        );
+        // None is answered until all three have been asked for.
+        let waiting: Vec<_> = (0..3).map(|_| next_request(&listener)).collect();
+        let mut asked = Vec::new();
+        for (stream, request) in waiting {
+            let path = request.split(' ').nth(1).unwrap().to_owned();
+            answer(
+                stream,
+                match path.as_str() {
+                    "/api/swarms" => json!({"items": []}),
+                    "/api/status/services" => json!({"machines": []}),
+                    _ => json!({"state": "dnd", "set_at": null}),
+                },
+            );
+            asked.push(path);
+        }
+        asked.sort();
+        asked
+    });
+
+    let roster = profile.connect().unwrap().roster().unwrap();
+    assert_eq!(
+        server.join().unwrap(),
+        ["/api/presence", "/api/status/services", "/api/swarms"]
+    );
+    assert_eq!(roster.states["coder"], "busy");
+    assert!(roster.swarms_read && roster.machines_read);
+    assert!(roster.presence.is_some());
+}
+
 mod files;
