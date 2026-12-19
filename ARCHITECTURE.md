@@ -3354,9 +3354,11 @@ a retry action. Accounts follows the selected machine and Agents follows
 all online machines. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The same stream
-(`kinds=account.changed,account.alert,account.strategy,resync`) carries
-each alert whole as it begins, is dismissed or ends, and each agent's
-strategy whole as it is saved or cleared or its move comes further. The
+(`kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync`,
+shared via `runtime_accounts::ACCOUNTS_STREAM_PATH`) carries
+each alert whole as it begins, is dismissed or ends, each agent's
+strategy whole as it is saved or cleared or its move comes further, and
+per-CLI strategy invalidations (`account.cli_strategy`). The
 stream's thread runs only
 while Usage is shown: a closed Usage view stays kept but stops it. A
 snapshot of another schema or naming another machine is refused. A read
@@ -3453,45 +3455,68 @@ dismissed, ended or in a state not known is let go. Reads are one at a
 time, and one overtaken by the stream or by a dismissal is not shown. A
 read that fails keeps the alerts last held; a dismissal Core did not
 confirm leaves its alert and says so.
-`GET /api/runtime-accounts/strategies` gives every agent's strategy for
-when its account runs low, runs out or is signed out, over the whole
-profile; `PUT /api/agents/{name}/account-strategy` sets one against the
-strategies' revision, sending only the conditions that are set, and
-`DELETE` puts it back to telling the owner only. The strategy kinds are a
-closed set. Core's refusals carry what is needed to answer them: the
-agent's strategy as it stands for an older revision, the field and its
-bounds for a value out of range, and the accounts the agent can move to
-for a target it can't. A CLI the strategy can't work on
-(`runtime_unsupported`) is said in Core's own message.
+`GET /api/runtime-accounts/strategies` gives every agent's strategy (with
+optional effective `origin`: `agent`, `cli`, `default`, or unknown), optional
+per-CLI strategies `cli_strategies` keyed by `(machine_id, source_runtime)`,
+and top-level `migration_notices` over the whole profile.
+`PUT /api/agents/{name}/account-strategy` sets one agent's strategy against the
+shared strategies' revision, sending only the conditions that are set, and
+`DELETE` clears its override.
+`PUT /api/runtime-accounts/strategies/{machine}/{source_runtime}` sets a
+per-CLI strategy against the same shared revision (`expected_revision` in the
+JSON body) and `DELETE` clears it (`expected_revision` in the query string, no
+body). The strategy kinds are a closed set (`StopAndWait` remains intact for
+compatibility with older Cores). Core's refusals carry what is needed to answer
+them: either the agent's or the CLI's strategy (`CurrentStrategy`) as it stands
+for an older revision, the field and its bounds for a value out of range, and
+the accounts it can move to for a target it can't. A CLI the strategy can't
+work on (`runtime_unsupported`) is said in Core's own message.
 The Agents tab reads the strategies as it is shown, on each poll while it
-is, on a resync, after each save, and on any `account.changed` and
-`account.strategy` event, and says each under its agent's account. That line opens a menu whose every choice is one save: the kind,
-a condition switched on or off, or the grace, with the rest of the
-strategy sent as it stands against the revision last drawn. Choosing a
-kind for a strategy with no condition set sends `exhausted` and
-`expired_login` with it, as the default a strategy starts acting on. That
-is only where it starts: the owner can switch every condition off again,
-and the row then says the strategy never acts. The menu offers only fixed
-percentages and graces within Core's bounds, besides the value already
-set. For a move to another CLI it lists the models Core suggests for each
-account and one entry for any other model, typed into a field that stands
-in for the row; since the field hides the strategy, its save names the
-revision drawn as it opened. A stale save shows the strategy the refusal
-carries, a target refused shows the targets it carries; when the account asked
-for is still among them it names the model as the likely cause, unless the
-agent's row says it now runs another CLI than its move was set for and the
-save kept that move's CLI and account, where the model is not the cause
-and the owner is told to choose the move again;
-and a value out of range
-is said with its bounds. An answer to a save is of one agent: it replaces
-that agent's row unless the list or the stream already showed it at that
-revision or a newer one, never sets the list's revision, and blocks
-every change until the list is read whole again, so no row is sent against a revision it was not read at. An
-`account.strategy` event is taken the same way, and since a move's
-progress leaves the revision as it was, a list read under way as one
-arrives, or as a save is answered, is not shown and is made again. One
-under way as accounts change is shown and then made again, so accounts
-changing all the while can't keep the list from being shown. Core's
+is, on a resync, after each save or clear, and on any `account.changed`,
+`account.strategy`, or `account.cli_strategy` event. Top-level
+`migration_notices` render once above all machines as quiet wrapping lines
+verbatim with no local dismissal. Under each machine before its agent list,
+the tab renders the exact `cli_strategies` rows returned for that machine
+(including machines with no agents, offline machines shown read-only with a
+reason on the row, or CLIs without a pool) without inventing rows or inferring
+a "default" label; on wide layouts, the Agents tab repeats the column headings
+for each machine that has agents (even with an older Core that omits
+`cli_strategies`). Switching on a CLI row requires a usable current snapshot
+for that machine with a pool for that source CLI reporting
+`capabilities.managed && !managed_modes.is_empty()` and excludes OpenCode;
+otherwise both the menu and action guards allow only `notify_only` and clear
+(`StopAndWait` is never offered or accepted on CLI rows). Trigger and grace
+controls on a CLI row are shown and accepted only when the saved switching
+target is currently in Core's `valid_targets`; otherwise the owner can clear,
+choose `notify_only`, or pick a listed replacement target. Each agent row shows
+its effective strategy and origin (making no origin claim when missing or
+unknown); when `cli_strategies` is present (even empty), **Only tell me**
+PUTs an explicit `notify_only` override (no-op only when `origin` is already
+`agent`) and **Use the CLI's setting** DELETEs only an `agent` override,
+while an absent `cli_strategies` field preserves the older Core's DELETE and
+no-op rules. Both agent and CLI rows reuse the same strategy menu and model
+field: each choice is one save (the kind, a condition switched on or off, or
+the grace, with the rest sent as it stands against the shared revision last
+drawn). Choosing a kind for a strategy with no condition set sends `exhausted`
+and `expired_login` with it as the default a strategy starts acting on; the
+owner can switch every condition off again, and the row then says the strategy
+never acts. The menu offers only fixed percentages and graces within Core's
+bounds besides the value already set. For a move to another CLI it lists the
+models Core suggests for each account and one entry for any other model, typed
+into a field that stands in for the row and saves against the revision drawn
+as it opened. A stale save shows the strategy the refusal carries, a target
+refused shows the targets it carries (naming the model as the likely cause
+when the target account is still valid, unless the agent now runs that CLI
+itself or a CLI strategy asked for `switch_cli` to its own source runtime),
+and a value out of range is said with its bounds. An answer to an agent or CLI
+write updates only that row if newer than what was shown, never sets the
+list's revision, and blocks both editors until the list is read whole again so
+no row is sent against a revision it was not read at. An `account.strategy`
+event is taken the same way, and an `account.cli_strategy` event invalidates
+without patching local rows; in both cases any list read already under way is
+discarded and reread once it returns. One under way as accounts change is
+shown and then made again, so accounts changing all the while can't keep the
+list from being shown. Core's
 count of a machine's accounts needing the owner moves with its alerts
 while its accounts' revision stays, so a machine whose alerts begin or end,
 by the stream, a dismissal or a changed alerts read, is read again, and on

@@ -3,10 +3,10 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group,
-        HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Outcome,
-        Pool, Quota, QuotaState, SaveSkipped, Share, SignIn, SignInSession, SignInState, Snapshot,
-        Strategy, Trigger, Unavailable, Window,
+        Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CliStrategy, CodeFormat,
+        Failure, Group, HandoffState, Migration, MigrationAction, MigrationState, NextAction,
+        Origin, Outcome, Pool, Quota, QuotaState, SaveSkipped, Share, SignIn, SignInSession,
+        SignInState, Snapshot, Strategy, StrategyOrigin, Target, Trigger, Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -1313,52 +1313,67 @@ pub(super) const MODEL_LONG: &str = "That model name is too long. Check what was
 pub(super) const MODEL_WAITS: &str =
     "The strategies are updating. Save the model again in a moment.";
 
+fn strategy_target(strategy: &Strategy, target: Option<&Target>) -> String {
+    target.map_or_else(
+        || "another account".to_owned(),
+        |target| match (strategy, target.model.as_deref()) {
+            (Strategy::SwitchCli { .. }, Some(model)) => format!(
+                "{} \u{b7} {} ({model})",
+                runtime_label(&target.runtime),
+                target.label
+            ),
+            (Strategy::SwitchCli { .. }, None) => {
+                format!("{} \u{b7} {}", runtime_label(&target.runtime), target.label)
+            }
+            _ => target.label.clone(),
+        },
+    )
+}
+
+fn unavailable_note(why: Unavailable) -> &'static str {
+    match why {
+        Unavailable::SignedOut => " \u{b7} can\u{2019}t move there now: it is signed out",
+        Unavailable::Retiring => " \u{b7} can\u{2019}t move there now: it is being removed",
+        Unavailable::NotManaged => {
+            " \u{b7} can\u{2019}t move there now: Agent Interface Core doesn\u{2019}t keep it"
+        }
+        Unavailable::Removed => " \u{b7} can\u{2019}t move there: it was removed",
+        Unavailable::CliChanged => {
+            " \u{b7} can\u{2019}t move there: it runs another CLI now, so choose again"
+        }
+        Unavailable::CurrentAccount => {
+            " \u{b7} can\u{2019}t move there: it is on that account already"
+        }
+        Unavailable::Exhausted => " \u{b7} can\u{2019}t move there now: it has nothing left",
+        Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
+    }
+}
+
 /// What an agent does when its account gives out, on its row: what, where
-/// to and when, then why it can't move there now and how a move, or a
-/// stop, under way or last made stands. One done says nothing, unless the
-/// agent's work was not saved first: it stays the last made after the agent
-/// is started again.
+/// to and when, its effective origin when Core names one, then why it can't
+/// move there now and how a move, or a stop, under way or last made stands.
+/// One done says nothing, unless the agent's work was not saved first: it
+/// stays the last made after the agent is started again.
 pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
-    let target = || {
-        entry.target.as_ref().map_or_else(
-            || "another account".to_owned(),
-            |target| match (&entry.strategy, target.model.as_deref()) {
-                (Strategy::SwitchCli { .. }, Some(model)) => format!(
-                    "{} \u{b7} {} ({model})",
-                    runtime_label(&target.runtime),
-                    target.label
-                ),
-                (Strategy::SwitchCli { .. }, None) => {
-                    format!("{} \u{b7} {}", runtime_label(&target.runtime), target.label)
-                }
-                _ => target.label.clone(),
-            },
-        )
-    };
     let mut text = match &entry.strategy {
         Strategy::NotifyOnly => "If its account gives out: only tells you".into(),
         Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
         Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
-            format!("Moves to {} {}", target(), strategy_when(&entry.trigger))
+            format!(
+                "Moves to {} {}",
+                strategy_target(&entry.strategy, entry.target.as_ref()),
+                strategy_when(&entry.trigger)
+            )
         }
     };
+    text.push_str(match entry.origin {
+        Some(StrategyOrigin::Agent) => " \u{b7} set for this agent",
+        Some(StrategyOrigin::Cli) => " \u{b7} from CLI setting",
+        Some(StrategyOrigin::Default) => " \u{b7} default",
+        Some(StrategyOrigin::Unknown) | None => "",
+    });
     if let Some(why) = entry.target_unavailable {
-        text.push_str(match why {
-            Unavailable::SignedOut => " \u{b7} can\u{2019}t move there now: it is signed out",
-            Unavailable::Retiring => " \u{b7} can\u{2019}t move there now: it is being removed",
-            Unavailable::NotManaged => {
-                " \u{b7} can\u{2019}t move there now: Agent Interface Core doesn\u{2019}t keep it"
-            }
-            Unavailable::Removed => " \u{b7} can\u{2019}t move there: it was removed",
-            Unavailable::CliChanged => {
-                " \u{b7} can\u{2019}t move there: it runs another CLI now, so choose again"
-            }
-            Unavailable::CurrentAccount => {
-                " \u{b7} can\u{2019}t move there: it is on that account already"
-            }
-            Unavailable::Exhausted => " \u{b7} can\u{2019}t move there now: it has nothing left",
-            Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
-        });
+        text.push_str(unavailable_note(why));
     }
     // Core gives a stop the states of a move and doesn't say which it is.
     // Changing the strategy ends one still saving but not one starting, so
@@ -1391,6 +1406,43 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
     text
 }
 
+/// What a CLI does on a machine when an account gives out: action, target/model,
+/// conditions, grace, and unavailability. Never infers or prints a "default"
+/// label, because an unset/cleared managed CLI row and an explicit notify row
+/// can look identical on the wire.
+pub(super) fn cli_strategy_line(entry: &CliStrategy) -> String {
+    let mut text = match &entry.strategy {
+        Strategy::NotifyOnly => "If an account gives out: only tells you".into(),
+        Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
+        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
+            format!(
+                "Moves to {} {}",
+                strategy_target(&entry.strategy, entry.target.as_ref()),
+                strategy_when(&entry.trigger)
+            )
+        }
+    };
+    if entry.strategy != Strategy::NotifyOnly {
+        if entry.grace_seconds == 0 {
+            text.push_str(" \u{b7} no time to save work first");
+        } else {
+            text.push_str(&format!(
+                " \u{b7} {} to save work first",
+                grace(entry.grace_seconds)
+            ));
+        }
+    }
+    if let Some(why) = entry.target_unavailable {
+        text.push_str(unavailable_note(why));
+    }
+    text
+}
+
+/// Why a CLI strategy row on an offline machine is read-only.
+pub(super) fn cli_offline_readonly(machine: &str) -> String {
+    format!("Read-only while {machine} is offline.")
+}
+
 /// What the pane says for a strategy Core did not save. Core's refusals
 /// are answered from what each carries: the strategy as it stands, the
 /// bounds of what was out of range, or where the agent can move. Core
@@ -1408,18 +1460,43 @@ pub(super) fn strategy_refusal(
     asked: &Strategy,
     moved_cli: bool,
 ) -> String {
+    strategy_refusal_inner(failure, agent, asked, moved_cli, None)
+}
+
+/// What the pane says for a per-CLI strategy Core did not save.
+pub(super) fn cli_strategy_refusal(
+    failure: Failure,
+    source_runtime: &str,
+    asked: &Strategy,
+) -> String {
+    strategy_refusal_inner(
+        failure,
+        runtime_label(source_runtime),
+        asked,
+        false,
+        Some(source_runtime),
+    )
+}
+
+fn strategy_refusal_inner(
+    failure: Failure,
+    subject: &str,
+    asked: &Strategy,
+    moved_cli: bool,
+    source_runtime: Option<&str>,
+) -> String {
     let refused = match failure {
         Failure::Refused(refused) => refused,
         other => return refusal(other, None),
     };
     let said = match refused.reason.as_deref() {
         Some("stale_revision") => Some(format!(
-            "{agent}\u{2019}s strategy changed since it was shown, so nothing was saved. Showing \
+            "{subject}\u{2019}s strategy changed since it was shown, so nothing was saved. Showing \
              it as it is now."
         )),
         Some("out_of_range") => match (refused.field.as_deref(), refused.min, refused.max) {
             (Some("grace_seconds"), Some(min), Some(max)) => Some(format!(
-                "The time {agent} gets to save its work must be from {min} to {max} seconds. \
+                "The time {subject} gets to save its work must be from {min} to {max} seconds. \
                  Nothing was saved."
             )),
             (Some("trigger.used_pct"), Some(min), Some(max)) => Some(format!(
@@ -1435,10 +1512,10 @@ pub(super) fn strategy_refusal(
                 .collect();
             let model = match asked {
                 Strategy::SwitchCli {
+                    runtime,
                     model,
                     target_account_id,
-                    ..
-                } => refused
+                } if source_runtime.is_none_or(|source| source != runtime) => refused
                     .valid_targets
                     .iter()
                     .find(|target| target.account_id == *target_account_id)
@@ -1447,21 +1524,21 @@ pub(super) fn strategy_refusal(
             };
             Some(if moved_cli {
                 format!(
-                    "{agent} runs another CLI now than its move was set for, so nothing was \
+                    "{subject} runs another CLI now than its move was set for, so nothing was \
                      saved. Choose where it moves again."
                 )
             } else if let Some((model, target)) = model {
                 format!(
-                    "{agent} can\u{2019}t run the model {model} on {} \u{b7} {}, so nothing was \
+                    "{subject} can\u{2019}t run the model {model} on {} \u{b7} {}, so nothing was \
                      saved. Choose another model, or choose where it moves again.",
                     runtime_label(&target.runtime),
                     target.label
                 )
             } else if names.is_empty() {
-                format!("{agent} has no account it can move to now. Nothing was saved.")
+                format!("{subject} has no account it can move to now. Nothing was saved.")
             } else {
                 format!(
-                    "{agent} can\u{2019}t move to that account now, so nothing was saved. It can \
+                    "{subject} can\u{2019}t move to that account now, so nothing was saved. It can \
                      move to: {}.",
                     names.join(", ")
                 )

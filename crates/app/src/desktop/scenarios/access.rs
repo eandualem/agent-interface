@@ -790,7 +790,7 @@ impl AgentPane {
 }
 
 const ACCOUNTS_STREAM: &str =
-    "/api/stream?kinds=account.changed,account.alert,account.strategy,resync";
+    agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH;
 
 const ATTENTION: &str = "/api/runtime-accounts/attention";
 
