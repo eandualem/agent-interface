@@ -545,7 +545,7 @@ fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
     assert_eq!(
         sandboxless,
         [
-            (None, None, "keychain_refresh_unsandboxed_macos".to_owned()),
+            (None, None, String::new()),
             (unavailable(), None, String::new()),
             (
                 unavailable(),

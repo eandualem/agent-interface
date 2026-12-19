@@ -37,7 +37,7 @@
         "managed_modes": ["sandboxed", "unsandboxed"],
         "confinement_reason": null,
         "opencode_unconfined": null,
-        "caveats": ["keychain_refresh_unsandboxed_macos"],
+        "caveats": [],
         "sign_in": true,
         "remote_sign_in": false,
         "renew": {"supported": true, "reason": null},

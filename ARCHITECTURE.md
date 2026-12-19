@@ -3207,7 +3207,12 @@ came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
 `pool_notes` follows Core's reason with what `confinement_reason`,
 `opencode_unconfined` and `caveats` say of running it there. A caveat this
-version does not know says nothing. Above those notes Usage says what a
+version does not know says nothing. An account's headline (figure, bar,
+**Low**, the pane badge) reads its `default` quota group, or without one the
+first group that isn't low; another group that is low is a line of its own
+(`words::scoped`), and an alert's `group_id` is named from the machine's
+snapshot. Core counts usage by registration and mode; `words::shares` sums
+the modes, so an agent is listed once. Above those notes Usage says what a
 CLI still needs before Core keeps an account for all its agents on the
 machine, from the read-only `GET /api/profile/auth-migration`
 (`Connection::auth_migration`), whose entries cover every machine of the

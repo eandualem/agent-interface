@@ -5,7 +5,7 @@ use agent_interface_roster::profiles::{
     runtime_accounts::{
         Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group,
         HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Pool, Quota,
-        QuotaState, SignIn, SignInState, Snapshot, Strategy, Trigger, Unavailable, Window,
+        QuotaState, Share, SignIn, SignInState, Snapshot, Strategy, Trigger, Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -17,6 +17,9 @@ const ORDER: [&str; 4] = ["antigravity", "claude", "codex", "opencode"];
 /// With this much left or less in a window just read, an account reads as
 /// running low: the line Core counts accounts needing attention by.
 pub(super) const LOW_LEFT: f64 = 10.0;
+
+/// The ID of the quota group that is the account's own, over every model.
+const OWN_GROUP: &str = "default";
 
 /// The snapshot's CLIs in the tabs' order; ones this version doesn't know
 /// follow in Core's order.
@@ -229,6 +232,9 @@ pub(super) struct Tight<'a> {
     pub beside: &'static str,
     /// The provider's name for the window's group, when it has one.
     pub group: Option<&'a str>,
+    /// That group's place among the reported ones; none when no window
+    /// with a figure was read.
+    at: Option<usize>,
     /// What the window is called: "week", "session", "14 days".
     pub period: Cow<'a, str>,
     /// Under a day long, so its reset is said from now.
@@ -245,19 +251,94 @@ impl Tight<'_> {
     }
 }
 
-/// The window an account is read by: the open window with the least left
-/// once it is low or the provider has stopped work, since that is what
-/// the warning is about, and of spent windows the one whose reset frees
-/// the account first; otherwise the account's own week, or its longest
-/// open window without one. A window the provider has switched off is
-/// never read: nothing in it counts. A Core that sends the week and the
-/// session alone is read the same way, as one group of the two.
+/// The groups an account as a whole is judged by. Its own allowance
+/// covers every model, so it alone counts where the provider reports one:
+/// a model's separate limit, used up, leaves the other models working.
+/// Without one every group is some models' limit, and the account works
+/// while any of them does: the first not low is read, or the one with the
+/// most left. Once the provider has stopped work, all of them count.
+fn counted(quota: &Quota, groups: &[Group]) -> Vec<usize> {
+    let known: Vec<(usize, f64)> = groups
+        .iter()
+        .enumerate()
+        .filter_map(|(at, group)| Some((at, least(group)?.1)))
+        .collect();
+    if let Some((own, _)) = known.iter().find(|(at, _)| groups[*at].id == OWN_GROUP) {
+        return vec![*own];
+    }
+    if quota.state == QuotaState::Limited {
+        return known.into_iter().map(|(at, _)| at).collect();
+    }
+    known
+        .iter()
+        .find(|(_, left)| !quota.fresh || *left > LOW_LEFT)
+        // The first of equals.
+        .or_else(|| known.iter().rev().max_by(|a, b| a.1.total_cmp(&b.1)))
+        .map(|(at, _)| *at)
+        .into_iter()
+        .collect()
+}
+
+/// The group's window in force with the least left, and how much that is.
+fn least(group: &Group) -> Option<(&Window, f64)> {
+    group
+        .windows
+        .iter()
+        .filter(|window| !window.disabled)
+        .filter_map(|window| Some((window, window.left()?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The limits of some models alone that are low or used up while the
+/// account still works, each said apart from what is left on the account:
+/// "Opus 0% left · week resets Sun 20 Dec".
+pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
+    let (Some(groups), Some(read)) = (&quota.groups, tightest(quota).at) else {
+        return Vec::new();
+    };
+    if !quota.fresh || matches!(quota.state, QuotaState::SignedOut | QuotaState::Limited) {
+        return Vec::new();
+    }
+    groups
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| *at != read)
+        .filter_map(|(_, group)| {
+            let (window, left) = least(group).filter(|(_, left)| *left <= LOW_LEFT)?;
+            let name = group.label.as_deref().unwrap_or(&group.id);
+            let at = window.resets_at.as_deref();
+            let reset = if window.minutes.is_some_and(|minutes| minutes < 1440) {
+                reset_in(at, now)
+            } else {
+                at.and_then(parse).map_or_else(String::new, |at| {
+                    format!("resets {}", at.format("%a %-d %b"))
+                })
+            };
+            let when = format!("{} {reset}", period(window));
+            Some(format!(
+                "{name} {}% left · {}",
+                left.round() as i64,
+                when.trim_end()
+            ))
+        })
+        .collect()
+}
+
+/// The window an account is read by, in the groups it is judged by: the
+/// open window with the least left once it is low or the provider has
+/// stopped work, since that is what the warning is about, and of spent
+/// windows the one whose reset frees the account first; otherwise the
+/// week, or the longest open window without one. A window the provider has
+/// switched off is never read: nothing in it counts. A Core that sends
+/// the week and the session alone is read the same way, as one group of
+/// the two.
 pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     fn own(quota: Cow<'_, Quota>) -> Tight<'_> {
         Tight {
             quota,
             beside: "session",
             group: None,
+            at: None,
             period: "week".into(),
             short: false,
         }
@@ -289,11 +370,11 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     };
     let open = |window: &&Window| !window.disabled && window.used_pct.is_some();
     let left = |window: &Window| window.left().unwrap_or(100.0);
-    let worst = groups
-        .iter()
-        .enumerate()
+    let counted = counted(quota, groups);
+    let judged = || counted.iter().map(move |at| (*at, &groups[*at]));
+    let worst = judged()
         .flat_map(|(at, group)| group.windows.iter().filter(open).map(move |w| (at, w)))
-        // The first of equals: the account's own group wins a tie.
+        // The first of equals.
         .min_by(|a, b| left(a.1).total_cmp(&left(b.1)))
         .filter(|(_, window)| {
             quota.state == QuotaState::Limited || (quota.fresh && left(window) <= LOW_LEFT)
@@ -302,9 +383,7 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     // windows resets, and the account when the first such group does.
     let freed = || {
         let reset = |window: &Window| window.resets_at.as_deref().and_then(parse);
-        groups
-            .iter()
-            .enumerate()
+        judged()
             .filter_map(|(at, group)| {
                 let spent = || group.windows.iter().filter(open).filter(|w| left(w) <= 0.0);
                 // One spent window with no reset known may hold the group
@@ -323,10 +402,7 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
     let unproven = quota.state == QuotaState::Limited && freed.is_none();
     let worst = freed.or(worst);
     let usual = || {
-        let (at, group) = groups
-            .iter()
-            .enumerate()
-            .find(|(_, group)| group.windows.iter().any(|window| open(&window)))?;
+        let (at, group) = judged().next()?;
         let windows = || group.windows.iter().filter(open);
         let window = windows()
             .find(|window| window.id == "week")
@@ -365,6 +441,7 @@ pub(super) fn tightest(quota: &Quota) -> Tight<'_> {
             .groups
             .as_ref()
             .and_then(|groups| groups[at].label.as_deref()),
+        at: Some(at),
         period: period(window).into_owned().into(),
         short: window.minutes.is_some_and(|minutes| minutes < 1440) || window.id == "session",
     }
@@ -766,20 +843,51 @@ pub(super) fn agent_mode(binding: &Binding) -> String {
     }
 }
 
-/// The agent's share this week of the account it is verified running on,
-/// if measured. Core counts each mode it ran in apart, so an agent whose
-/// mode changed in the week has a share for each: they are summed, and one
-/// that can't be told leaves the whole unknown.
-pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
-    let account = snapshot.account(binding.effective_account_id.as_deref()?)?;
-    let mut shares = account
+/// Each agent's share of the account this week, once each, the largest
+/// first. Core counts each mode an agent ran in apart, so one whose mode
+/// changed in the week has a share for each: they are summed, and one that
+/// can't be told leaves the whole unknown.
+pub(super) fn shares(account: &Account) -> Vec<(&Share, Option<f64>)> {
+    let mut shares: Vec<(&Share, Option<f64>)> = Vec::new();
+    for share in &account.usage_by_agent {
+        match shares
+            .iter_mut()
+            .find(|(held, _)| held.registration_id == share.registration_id)
+        {
+            Some((_, sum)) => *sum = sum.zip(share.share_pct).map(|(a, b)| a + b),
+            None => shares.push((share, share.share_pct)),
+        }
+    }
+    shares.sort_by(|a, b| b.1.unwrap_or(-1.0).total_cmp(&a.1.unwrap_or(-1.0)));
+    shares
+}
+
+/// Told beside a share whose agent's name another share has too: it was
+/// registered apart, and that registration is not one the machine has now.
+pub(super) fn share_note(
+    share: &Share,
+    account: &Account,
+    snapshot: &Snapshot,
+) -> Option<&'static str> {
+    let twice = account
         .usage_by_agent
         .iter()
-        .filter(|share| share.registration_id == binding.registration_id)
-        .map(|share| share.share_pct)
-        .peekable();
-    shares.peek()?;
-    shares.sum()
+        .any(|other| other.agent == share.agent && other.registration_id != share.registration_id);
+    let here = snapshot
+        .agents
+        .iter()
+        .any(|binding| binding.registration_id == share.registration_id);
+    (twice && !here).then_some("no longer registered here")
+}
+
+/// The agent's share this week of the account it is verified running on,
+/// if measured.
+pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
+    let account = snapshot.account(binding.effective_account_id.as_deref()?)?;
+    shares(account)
+        .into_iter()
+        .find(|(share, _)| share.registration_id == binding.registration_id)?
+        .1
 }
 
 /// Why a CLI's accounts are limited on a machine, from Core's reason code
@@ -883,11 +991,6 @@ pub(super) fn pool_notes(pool: &Pool, name: &str, local: bool) -> Vec<String> {
     if has("host_fallback_retired") && caps.managed && pool.items.is_empty() {
         notes.push(format!(
             "{cli} agents need an account added on {on}: logins already there aren’t reused."
-        ));
-    }
-    if has("keychain_refresh_unsandboxed_macos") {
-        notes.push(format!(
-            "Unsandboxed {cli} agents on a Mac renew their login through its keychain."
         ));
     }
     notes
@@ -1067,10 +1170,25 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
     }
 }
 
+/// The provider's name for the models an alert's limit covers, from the
+/// account as last read; none when it is the account's own or not known.
+pub(super) fn alert_group<'a>(alert: &Alert, snapshot: Option<&'a Snapshot>) -> Option<&'a str> {
+    snapshot?
+        .account(&alert.account_id)?
+        .quota
+        .groups
+        .as_ref()?
+        .iter()
+        .find(|group| Some(&group.id) == alert.group_id.as_ref())?
+        .label
+        .as_deref()
+}
+
 /// What an alert says: the account, where it is and what is the matter
 /// with it, whether that is only as last known, and the agents that use
-/// the account.
-pub(super) fn alert(alert: &Alert, machine: &str, local: bool) -> String {
+/// the account. One about some models' limit says so, by `group`, their
+/// name, when known: the account itself may still have plenty left.
+pub(super) fn alert(alert: &Alert, group: Option<&str>, machine: &str, local: bool) -> String {
     let cli = runtime_label(&alert.runtime);
     let account = match alert.account_label.as_deref().map(str::trim) {
         Some(label) if !label.is_empty() => format!("{label} ({cli})"),
@@ -1081,9 +1199,15 @@ pub(super) fn alert(alert: &Alert, machine: &str, local: bool) -> String {
         Some(other) => format!(" in its {other} window"),
         None => String::new(),
     };
+    let scoped = alert.group_id.as_deref().is_some_and(|id| id != OWN_GROUP);
+    let models = match group {
+        _ if !scoped => String::new(),
+        Some(group) => format!(" for {group}"),
+        None => " for some of its models".into(),
+    };
     let trouble = match alert.kind {
-        AlertKind::Low => format!("is running low{window}"),
-        AlertKind::Exhausted => format!("has nothing left{window}"),
+        AlertKind::Low => format!("is running low{models}{window}"),
+        AlertKind::Exhausted => format!("has nothing left{models}{window}"),
         AlertKind::SignedOut => "is signed out".into(),
         AlertKind::CheckFailed => "couldn\u{2019}t be checked".into(),
         AlertKind::Unknown => "needs a look".into(),
@@ -1098,7 +1222,13 @@ pub(super) fn alert(alert: &Alert, machine: &str, local: bool) -> String {
             .iter()
             .map(|dependent| dependent.agent.as_str())
             .collect();
-        text.push_str(&format!(" Used by {}.", named(&agents)));
+        // Core names who uses the account, not who uses those models.
+        let used = if scoped {
+            "The account is used"
+        } else {
+            "Used"
+        };
+        text.push_str(&format!(" {used} by {}.", named(&agents)));
     }
     text
 }

@@ -473,7 +473,11 @@ shows just this machine if it has no list yet.
 
 The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see when Core checked it. **Refresh**
+older reading. Select the account to see when Core checked it. When a
+provider limits some models apart from the rest, an account is **Low** only
+when its overall allowance is, or, where it has none, when every group of
+models is. A single model's limit that is low or used up gets its own line
+under the account, and its alert names the model. **Refresh**
 reads the machine's accounts again; Core checks providers on its own
 schedule. **Rename** changes the account's name: Agent Interface Core names a new
 account after its CLI, and you can rename it at any time. **Not reported** means

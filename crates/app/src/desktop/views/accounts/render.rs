@@ -198,8 +198,10 @@ impl Pane {
             .max_h(relative(0.34))
             .overflow_y_scroll()
             .children(self.alerts.list.iter().map(|alert| {
+                let held = self.held_of(&alert.machine_id).snapshot.as_ref();
                 let text = words::alert(
                     alert,
+                    words::alert_group(alert, held),
                     &self.machine_name(&alert.machine_id),
                     alert.machine_id == self.local(),
                 );
@@ -952,7 +954,8 @@ impl Pane {
             }
             _ => track(t.space.s4),
         };
-        let caption = words::caption(account, chrono::Utc::now());
+        let now = chrono::Utc::now();
+        let caption = words::caption(account, now);
         let tag = words::row_tag(account, pool).map(|(tag, attention)| {
             ui::tag(
                 tag,
@@ -1057,6 +1060,19 @@ impl Pane {
                 )
                 .child(caption_text(&caption)),
             )
+            // Some models' own limit, beside the account's.
+            .children(words::scoped(&account.quota, now).into_iter().map(|line| {
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(c.attention_text),
+                    &t.text.meta,
+                )
+                .child(line)
+            }))
     }
 
     fn detail(
@@ -1436,12 +1452,12 @@ impl Pane {
                             ),
                     ),
             )
-            .child(self.used_by(account, cx))
+            .child(self.used_by(account, snapshot, cx))
             .child(div().flex_1().min_h(px(t.space.s18)))
             .child(self.footer(account, snapshot, cx))
     }
 
-    fn used_by(&self, account: &Account, cx: &mut Context<Self>) -> Div {
+    fn used_by(&self, account: &Account, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         if account.usage_coverage == Coverage::Unavailable {
             return note(self, cx, "Usage by agent is unavailable.");
@@ -1450,8 +1466,7 @@ impl Pane {
             return note(self, cx, "No usage reported this week.");
         }
         let mut rows = div().flex().flex_col();
-        for share in &account.usage_by_agent {
-            let pct = share.share_pct;
+        for (share, pct) in words::shares(account) {
             rows = rows.child(
                 ui::text(
                     div()
@@ -1463,6 +1478,10 @@ impl Pane {
                 )
                 .child(mark(&share.agent))
                 .child(ui::mono_with(selection::text(self, &share.agent, cx)).text_color(c.text))
+                .children(
+                    words::share_note(share, account, snapshot)
+                        .map(|note| ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
+                )
                 .child(div().flex_1())
                 .children(pct.map(|pct| {
                     div().w(px(t.size.accounts_share)).child(bar(

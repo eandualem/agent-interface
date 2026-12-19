@@ -2325,10 +2325,13 @@ pub(in crate::desktop) fn pane_account(
         .group
         .map(|group| format!("{group}: "))
         .unwrap_or_default();
-    let tip = match left.fraction {
+    let mut tip = match left.fraction {
         Some(_) => format!("Runs on {} · {group}{} {window}", account.label, left.text),
         None => format!("Runs on {} · {}", account.label, left.text),
     };
+    for line in words::scoped(&account.quota, chrono::Utc::now()) {
+        tip.push_str(&format!(" · {line}"));
+    }
     Some(PaneAccount {
         label: account.label.clone(),
         tip,

@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    BindingKind, Pool, Quota, QuotaState, Snapshot,
+    AlertKind, BindingKind, Pool, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -242,6 +242,28 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     (earlier.mode, earlier.share_pct) = ("unsandboxed".into(), Some(5.0));
     switched.runtimes[0].items[0].usage_by_agent.push(earlier);
     assert_eq!(words::agent_share(writer, &switched), Some(80.0));
+    // So the account lists it once, by that sum.
+    let listed = |snapshot: &Snapshot| -> Vec<_> {
+        let account = &snapshot.runtimes[0].items[0];
+        words::shares(account)
+            .into_iter()
+            .map(|(share, pct)| (pct, words::share_note(share, account, snapshot)))
+            .collect()
+    };
+    let others = snapshot.runtimes[0].items[0].usage_by_agent.len() - 1;
+    assert_eq!(listed(&switched).len(), others + 1);
+    assert_eq!(listed(&switched)[0], (Some(80.0), None));
+    // Another registration under the same name is another agent's use: it
+    // keeps its own row, which says it isn't one the machine has now.
+    let mut again = switched.clone();
+    let last = again.runtimes[0].items[0]
+        .usage_by_agent
+        .last_mut()
+        .unwrap();
+    last.registration_id = "r1-before".into();
+    assert_eq!(listed(&again).len(), others + 2);
+    assert_eq!(listed(&again)[0], (Some(75.0), None));
+    assert!(listed(&again).contains(&(Some(5.0), Some("no longer registered here"))));
     switched.runtimes[0].items[0]
         .usage_by_agent
         .last_mut()
@@ -692,7 +714,7 @@ fn an_alert_says_whose_account_where_and_what_is_the_matter() {
     let said: Vec<_> = page
         .alerts
         .iter()
-        .map(|alert| words::alert(alert, "srv1", false))
+        .map(|alert| words::alert(alert, None, "srv1", false))
         .collect();
     assert_eq!(
         said,
@@ -706,7 +728,84 @@ fn an_alert_says_whose_account_where_and_what_is_the_matter() {
     // An account never named is said by its CLI.
     let mut unnamed = page.alerts[3].clone();
     unnamed.account_label = None;
-    assert!(words::alert(&unnamed, "srv1", false).starts_with("A Claude Code account on srv1 "));
+    assert!(
+        words::alert(&unnamed, None, "srv1", false).starts_with("A Claude Code account on srv1 ")
+    );
+    // Some models' own limit is said to be theirs, by the name the account
+    // last read gives them, and never as the whole account's.
+    let mut scoped = page.alerts[1].clone();
+    (scoped.kind, scoped.group_id) = (AlertKind::Exhausted, Some("fable".into()));
+    let mut held = snapshot();
+    let account = &mut held.runtimes[0].items[0];
+    account.id = scoped.account_id.clone();
+    account.quota = capped_model();
+    let name = words::alert_group(&scoped, Some(&held));
+    assert_eq!(name, Some("Fable"));
+    assert_eq!(
+        words::alert(&scoped, name, "srv1", false),
+        "Work (Claude Code) on srv1 has nothing left for Fable this week. The account is used by guide."
+    );
+    assert_eq!(words::alert_group(&scoped, None), None);
+    assert_eq!(
+        words::alert(&scoped, None, "srv1", false),
+        "Work (Claude Code) on srv1 has nothing left for some of its models this week. The account is used by guide."
+    );
+}
+
+/// An account with a quarter of its week left and one model's week spent.
+fn capped_model() -> Quota {
+    serde_json::from_value(serde_json::json!({
+        "state": "healthy", "fresh": true, "observed_at": "2026-12-18T12:00:00Z",
+        "groups": [
+            {"id": "default", "label": null, "windows": [
+                {"id": "session", "minutes": 300, "used_pct": 20.0,
+                 "resets_at": "2026-12-18T14:00:00Z"},
+                {"id": "week", "minutes": 10080, "used_pct": 75.0,
+                 "resets_at": "2026-12-20T16:00:00Z"}]},
+            {"id": "fable", "label": "Fable", "windows": [
+                {"id": "week", "minutes": 10080, "used_pct": 100.0,
+                 "resets_at": "2026-12-20T16:00:00Z"}]}]
+    }))
+    .unwrap()
+}
+
+/// One model's limit used up never reads as the account's: the headline
+/// stays the account's own, and the model's limit is said beside it.
+#[test]
+fn a_spent_model_limit_is_said_apart_from_the_account() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 30).unwrap();
+    let mut quota = capped_model();
+    assert_eq!(words::state_tag(&quota), None);
+    assert_eq!(words::row_figure(&quota), "25% left");
+    let fable = "Fable 0% left · week resets Sun 20 Dec";
+    assert_eq!(words::scoped(&quota, now), [fable]);
+    let mut snapshot = snapshot();
+    snapshot.runtimes[0].items[0].quota = quota.clone();
+    let badge = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    assert!(!badge.low);
+    assert!(
+        badge
+            .tip
+            .starts_with("Runs on Personal · 25% left this week · Fable 0% left"),
+        "{}",
+        badge.tip
+    );
+    // The account's own week low is the account's warning, not Fable's.
+    quota.groups.as_mut().unwrap()[0].windows[1].used_pct = Some(92.0);
+    assert_eq!(words::state_tag(&quota), Some("Low"));
+    assert_eq!(words::row_figure(&quota), "8% left");
+    // Stopped by the provider, it waits for its own reset, though
+    // another limit resets first.
+    quota.state = QuotaState::Limited;
+    let groups = quota.groups.as_mut().unwrap();
+    groups[0].windows[1].used_pct = Some(100.0);
+    groups[1].windows[0].resets_at = Some("2026-12-19T00:00:00Z".into());
+    let read = words::tightest(&quota);
+    assert_eq!(
+        (read.group, read.quota.week_resets_at.as_deref()),
+        (None, Some("2026-12-20T16:00:00Z"))
+    );
+    assert!(words::scoped(&quota, now).is_empty());
 }
 
 const ALERTS: &str = include_str!(
@@ -1684,10 +1783,7 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
         ..Pool::default()
     };
     let notes = |name: &str, runtime: &str| words::pool_notes(&pool(name, runtime), "srv1", false);
-    assert_eq!(
-        notes("confined_mac_claude", "claude"),
-        ["Unsandboxed Claude Code agents on a Mac renew their login through its keychain."]
-    );
+    assert!(notes("confined_mac_claude", "claude").is_empty());
     assert_eq!(
         notes("sandboxless_codex", "codex"),
         [
@@ -3333,8 +3429,8 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
             ("14 days", "8% left", ""),
         ]
     );
-    // A window of another group is low: the row, its tag and its caption
-    // all read that window, never the one switched off beside it.
+    // Only some models' window is low: the account works on the others, so
+    // its row reads those and the low one is said apart.
     let account = |quota: &Quota| {
         let mut snapshot = snapshot();
         snapshot.runtimes[0].items[1].quota = quota.clone();
@@ -3351,7 +3447,11 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
     };
     assert_eq!(
         said(&quota),
-        "Low | 8% left | Claude and GPT models · 14 days"
+        "- | 78% left | Gemini Models · week resets Wed 16 Dec"
+    );
+    assert_eq!(
+        words::scoped(&quota, now),
+        ["Claude and GPT models 8% left · 14 days"]
     );
     // Nothing low: the first group's week, its session beside it.
     quota.groups.as_mut().unwrap()[1].windows.truncate(1);
@@ -3686,12 +3786,57 @@ fn cores_antigravity_and_opencode_readings_read_as_they_should() {
              "resets_at":"2026-12-19T04:20:37Z","disabled":false}]}],
         "week_used_pct":50.0,"week_resets_at":"2026-12-19T21:51:46Z",
         "session_used_pct":25.0,"session_resets_at":"2026-12-18T14:05:02Z"});
+    let usable = "- | 50% left | Gemini Models · week resets Sat 19 Dec | ";
+    assert_eq!(said("antigravity", antigravity.clone()), usable);
+    let apart = |quota: &serde_json::Value| {
+        words::scoped(&serde_json::from_value(quota.clone()).unwrap(), now)
+    };
+    let spent_group = "Claude and GPT models 0% left · week resets Sat 19 Dec";
+    assert_eq!(apart(&antigravity), [spent_group]);
+    // Whichever group comes first in the list, the usable one is read.
+    let mut turned = antigravity.clone();
+    turned["groups"].as_array_mut().unwrap().reverse();
+    assert_eq!(said("antigravity", turned.clone()), usable);
+    assert_eq!(apart(&turned), [spent_group]);
+    // Neither group low: the first is the headline, and every window of
+    // both is drawn, a full one with no reset included.
+    let mut both = antigravity.clone();
+    both["groups"][0]["windows"][0]["used_pct"] = 27.49.into();
+    both["groups"][0]["windows"][1]["used_pct"] = 58.27.into();
+    for window in both["groups"][1]["windows"].as_array_mut().unwrap() {
+        window["used_pct"] = 0.0.into();
+        window["resets_at"] = serde_json::Value::Null;
+        window["disabled"] = false.into();
+    }
     assert_eq!(
-        said("antigravity", antigravity.clone()),
-        "Low | 0% left | Claude and GPT models · week resets Sat 19 Dec | "
+        said("antigravity", both.clone()),
+        "- | 42% left | Gemini Models · week resets Sat 19 Dec | "
     );
-    // With its other models' week not spent, the switched-off session
-    // beside it counts for nothing.
+    assert!(apart(&both).is_empty());
+    let drawn: Vec<_> = words::groups(&serde_json::from_value(both).unwrap(), now)
+        .unwrap()
+        .into_iter()
+        .flat_map(|group| group.tiles)
+        .map(|tile| (tile.label, tile.left.text, tile.left.low))
+        .collect();
+    let tile = |label: &str, left: &str| (label.to_owned(), left.to_owned(), false);
+    assert_eq!(
+        drawn,
+        [
+            tile("This session", "73% left"),
+            tile("This week", "42% left"),
+            tile("This session", "100% left"),
+            tile("This week", "100% left"),
+        ]
+    );
+    // Every group low: the account is, by the one with the most left.
+    let mut low = antigravity.clone();
+    low["groups"][0]["windows"][1]["used_pct"] = 95.0.into();
+    assert_eq!(
+        said("antigravity", low.clone()),
+        "Low | 5% left | Gemini Models · week resets Sat 19 Dec | "
+    );
+    assert_eq!(apart(&low), [spent_group]);
     // Every group spent: the account waits for the reset that comes first.
     let mut spent = antigravity.clone();
     spent["state"] = "limited".into();
@@ -3773,10 +3918,10 @@ fn cores_readings_on_demand_read_as_they_should() {
              "resets_at":"2026-12-23T16:00:00Z","disabled":false}]}],
         "week_used_pct":71.0,"week_resets_at":"2026-12-23T16:00:00Z",
         "session_used_pct":42.0,"session_resets_at":"2026-12-18T18:00:00Z"});
-    // Low by the Opus week, which is what the row then reads.
+    // The Opus week is low; the account's own, which the row reads, isn't.
     assert_eq!(
         said("claude", claude.clone()),
-        "Low | 7% left | Opus · week resets Wed 23 Dec | "
+        "- | 29% left | week resets Wed 23 Dec | "
     );
     // The reading kept when a later one fails: not acted on, and why.
     let mut failed = claude;
