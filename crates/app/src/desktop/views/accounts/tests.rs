@@ -1187,7 +1187,7 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     harness.update(|_, _, cx| {
         accounts.update(cx, |pane, cx| {
             let builder = |pane: &mut super::Pane| {
-                let rows = pane.strategies.list.iter_mut();
+                let mut rows = pane.strategies.list.iter_mut();
                 let row = rows.find(|row| row.registration_id == BUILDER).unwrap();
                 row.target_unavailable = Some(Unavailable::CliChanged);
                 row.strategy.clone()
