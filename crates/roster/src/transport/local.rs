@@ -219,6 +219,24 @@ pub(crate) fn service_response(
     exchange(socket, "GET", path, auth, None, limit, timeout)
 }
 
+/// Send a write request on this machine's service socket (`service.sock`),
+/// without a profile header, carrying an optional request ID header.
+pub(crate) fn service_write(
+    socket: &str,
+    method: &'static str,
+    path: &str,
+    body: Option<Vec<u8>>,
+    request_id: Option<&str>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Response, Option<u16>> {
+    let auth = Authentication {
+        profile_id: None,
+        request_id,
+    };
+    exchange(socket, method, path, auth, body, limit, timeout)
+}
+
 /// Change a resource on a verified profile connection with `method`, under
 /// `request_id` when one is given.
 #[allow(clippy::too_many_arguments)]

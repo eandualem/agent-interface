@@ -1,0 +1,27 @@
+{
+  "profile_id": "0a1b2c3d4e5f",
+  "machine_id": "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a",
+  "home": false,
+  "home_name": "laptop",
+  "home_machine_id": "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a",
+  "membership_generation": "019a7e1f4c207b118a203c40d5e6f701",
+  "state": "connected",
+  "since": null,
+  "grace_seconds": null,
+  "remaining_seconds": null,
+  "allowed": false,
+  "reason": "connected",
+  "reason_message": "This machine is connected to the profile's home.",
+  "agents": [
+    {
+      "name": "builder",
+      "registration_id": "1234567890abcdef1234567890abcdef",
+      "session": "builder",
+      "state": "running",
+      "superseded": false,
+      "replacement_machine_id": null,
+      "replacement_machine_name": null,
+      "kept_work": []
+    }
+  ]
+}

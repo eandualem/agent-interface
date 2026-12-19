@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "Continuing offline is not allowed while this machine is connected to the profile's home.",
+    "reason": "not_allowed"
+  }
+}

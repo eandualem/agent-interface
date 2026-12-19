@@ -1,0 +1,19 @@
+{
+  "id": "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a",
+  "name": "desktop",
+  "membership_generation": "019a7e1f4c207b118a203c40d5e6f701",
+  "told": false,
+  "trust_revoked": true,
+  "grants_revoked": true,
+  "remote_stop_confirmed": false,
+  "workspaces": [
+    {
+      "id": "019a7e200b007a108b203c40d5e6f700",
+      "agents": [
+        "builder",
+        "reviewer"
+      ]
+    }
+  ],
+  "launches_ended": 1
+}

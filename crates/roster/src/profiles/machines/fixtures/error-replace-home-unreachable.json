@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "home_unreachable",
+    "message": "the profile's home could not be reached; nothing was changed"
+  }
+}
