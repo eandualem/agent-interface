@@ -68,6 +68,29 @@ fn native_cards_retain_registration_and_delayed_profile_origin() {
 }
 
 #[test]
+fn an_open_card_follows_its_agent_to_another_cli() {
+    let path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
+    let mut moved = inspect("moved");
+    moved["runtime"] = json!("claude");
+    let (_a, a, server) = provider(
+        "a",
+        vec![
+            Reply::ok(&path, inspect("a")),
+            Reply::ok(&path, moved.clone()),
+            Reply::ok(&path, moved.clone()),
+            Reply::ok(&path, moved),
+        ],
+    );
+    let mut reader = reader(a);
+    let mut read = || reader.read(AgentSection::Overview, &|| true).unwrap().repo;
+    assert_eq!(read(), "sentinel-a");
+    assert_eq!(read(), "sentinel-moved");
+    // Read once more, it is known on its new CLI.
+    assert_eq!(read(), "sentinel-moved");
+    server.join().unwrap();
+}
+
+#[test]
 fn removal_refuses_a_registration_replaced_after_the_check() {
     let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
     let stop_path = format!("/api/agents/worker/stop?expected_registration_id={REG}");
