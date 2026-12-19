@@ -1510,7 +1510,7 @@ fn restart_service(program: &Path) -> Result<(), Failure> {
     said.rewind()
         .and_then(|()| said.take(OUTPUT).read_to_string(&mut state))
         .map_err(|error| failed(&error))?;
-    if !asked.is_some_and(|status| status.success()) || !state.starts_with("service: running") {
+    if !asked.is_some_and(|status| status.success()) || state.trim() != "service: running" {
         return Ok(());
     }
     // The installer reads the version from this command's output.
