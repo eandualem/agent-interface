@@ -203,13 +203,21 @@ struct Held {
     /// The configuration revision of the snapshot last drawn, which every
     /// change is sent against: a click lands on the controls drawn.
     drawn: u64,
-    /// Its alerts changed and its accounts were not read since: Core's
-    /// count of those needing the owner may have moved, so a poll reads
-    /// it again until a read answers.
-    recount: bool,
+    /// How many times its alerts changed, and how many of those changes
+    /// the snapshot held was asked for after. While they differ, Core's
+    /// count of its accounts needing the owner may have moved since, so a
+    /// poll reads it again: a snapshot asked for before a change says
+    /// nothing of it.
+    recount: u64,
+    counted: u64,
 }
 
 impl Held {
+    /// Whether its alerts changed after the snapshot held was asked for.
+    fn owed(&self) -> bool {
+        self.counted < self.recount
+    }
+
     /// Whether a change can be sent: the snapshot is fresh and shows the
     /// last change Core made.
     fn current(&self) -> bool {
@@ -543,6 +551,12 @@ impl Pane {
             .unwrap_or_else(|| words::short_id(id))
     }
 
+    /// Whether `id` is the machine the app runs on or one the profile
+    /// lists.
+    fn followed(&self, id: &str) -> bool {
+        id == self.local() || self.listed_machine(id).is_some()
+    }
+
     /// Whether `id` is listed as offline: its accounts aren't read.
     fn offline(&self, id: &str) -> bool {
         id != self.local()
@@ -670,11 +684,14 @@ impl Pane {
             Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
             Tab::Accounts => {}
         }
-        // A machine whose alerts changed and whose read has not answered.
+        // A machine whose alerts changed and whose read has not answered;
+        // one that left the profile is not read, though still held.
         let owed: Vec<String> = self
             .held
             .iter()
-            .filter(|(machine, held)| held.recount && !held.reading && !self.offline(machine))
+            .filter(|(machine, held)| {
+                held.owed() && !held.reading && self.followed(machine) && !self.offline(machine)
+            })
             .map(|(machine, _)| machine.clone())
             .collect();
         for machine in owed {
@@ -802,12 +819,12 @@ impl Pane {
     /// the owner, which moves with its alerts while the revision of its
     /// accounts stays: no account change announces it.
     fn recount(&mut self, machine: &str, cx: &mut Context<Self>) {
-        if machine != self.local() && self.listed_machine(machine).is_none() {
+        if !self.followed(machine) {
             return;
         }
-        // Owed until a read answers: this one may fail, or the machine
-        // be away now.
-        self.held.entry(machine.to_owned()).or_default().recount = true;
+        // Owed until a read asked for from here on answers: this one may
+        // fail, or the machine be away now.
+        self.held.entry(machine.to_owned()).or_default().recount += 1;
         if !self.offline(machine) {
             self.read(machine.to_owned(), cx);
         }
@@ -1031,11 +1048,27 @@ impl Pane {
             .list
             .iter_mut()
             .find(|entry| entry.registration_id == registration_id);
-        // The agent runs another CLI than its strategy was made for: a
-        // move there is refused whatever its model.
-        let moved_cli = row
-            .as_ref()
-            .is_some_and(|row| row.target_unavailable == Some(Unavailable::CliChanged));
+        // The agent runs another CLI than its strategy was made for: the
+        // same move asked again is refused whatever its model. A move
+        // elsewhere is refused for its own account or model.
+        let moved_cli = row.as_ref().is_some_and(|row| {
+            let same = match (&row.strategy, asked) {
+                (
+                    Strategy::SwitchCli {
+                        runtime: was,
+                        target_account_id: to,
+                        ..
+                    },
+                    Strategy::SwitchCli {
+                        runtime,
+                        target_account_id,
+                        ..
+                    },
+                ) => was == runtime && to == target_account_id,
+                _ => false,
+            };
+            same && row.target_unavailable == Some(Unavailable::CliChanged)
+        });
         // Only the agent asked about, and nothing older than what is held.
         let newer = |entry: &AgentStrategy, at: u64| {
             entry.registration_id == registration_id && at >= revision
@@ -1373,6 +1406,8 @@ impl Pane {
             return;
         }
         held.reading = true;
+        // The alert changes this read is asked for after.
+        let counted = held.recount;
         let connection = self.connection.clone();
         // Under the agent's name now: it may have been renamed since.
         let restarts: Vec<_> = self
@@ -1417,7 +1452,7 @@ impl Pane {
                         .as_ref()
                         .is_none_or(|shown| shown.revision <= read.revision)
                 });
-                let behind = pane.apply(&machine, read);
+                let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
                 for (key, agent, restarted) in restarts {
@@ -1446,9 +1481,10 @@ impl Pane {
         .detach();
     }
 
-    /// Take a read of `machine`; returns whether it is behind the newest
-    /// revision an event announced, so the pane reads again.
-    fn apply(&mut self, machine: &str, read: Result<Snapshot, Failure>) -> bool {
+    /// Take a read of `machine`, asked for after `counted` changes of its
+    /// alerts; returns whether it is behind the newest revision an event
+    /// announced, so the pane reads again.
+    fn apply(&mut self, machine: &str, read: Result<Snapshot, Failure>, counted: u64) -> bool {
         let shown = machine == self.chosen;
         let held = self.held.entry(machine.to_owned()).or_default();
         match read {
@@ -1474,7 +1510,7 @@ impl Pane {
                         .retain(|key, _| self.restarts.contains_key(key));
                     held.error = None;
                     held.unreadable = false;
-                    held.recount = false;
+                    held.counted = held.counted.max(counted);
                     held.snapshot = Some(snapshot);
                 }
                 if let (Some(awaiting), Some(shown)) = (&held.awaiting, &held.snapshot)

@@ -1218,7 +1218,8 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
 /// refuses a model the CLI can't start with as it does an account the
 /// agent can't move to: with the account `asked` for still among those,
 /// it is most likely the model that was refused. Not for certain: an agent
-/// that came to run that CLI itself (`moved_cli`, when its row says so)
+/// that came to run that CLI itself (`moved_cli`, when its row says so and
+/// the move asked for is the one it had)
 /// can't move there as to another CLI whatever the model, so that is said
 /// instead, and the model's sentence still offers choosing the move
 /// again.

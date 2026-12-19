@@ -1110,7 +1110,7 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     use crate::desktop::tests::FakeReply;
     use agent_interface_model::{View, ViewKind};
     use agent_interface_roster::profiles::runtime_accounts::{
-        AgentStrategy, Failure, Refusal, Saved, Strategy,
+        AgentStrategy, Failure, Refusal, Saved, Strategy, Unavailable,
     };
     use serde_json::Value;
     const ROUTE: &str = "/api/runtime-accounts/strategies";
@@ -1172,6 +1172,57 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
             pane.planned(BUILDER, "builder", &Strategy::StopAndWait, Ok(other), cx);
             assert_eq!(pane.strategy(BUILDER), Some(&read));
             assert_eq!(pane.strategies.revision, 7);
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).strategies.settling);
+
+    // The builder came to run the CLI its move was set for. The same move
+    // refused is said to be for that; a move elsewhere refused is not.
+    let invalid = || {
+        let refused: Refusal =
+            serde_json::from_value(requests["target_not_valid"]["reply"]["detail"].clone())
+                .unwrap();
+        Err(Failure::Refused(Box::new(refused)))
+    };
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let builder = |pane: &mut super::Pane| {
+                let rows = pane.strategies.list.iter_mut();
+                let row = rows.find(|row| row.registration_id == BUILDER).unwrap();
+                row.target_unavailable = Some(Unavailable::CliChanged);
+                row.strategy.clone()
+            };
+            let Strategy::SwitchCli {
+                runtime,
+                target_account_id,
+                ..
+            } = builder(pane)
+            else {
+                panic!("the builder moves to another CLI");
+            };
+            let asked = |runtime: &str, target: &str| Strategy::SwitchCli {
+                runtime: runtime.into(),
+                model: "nope".into(),
+                target_account_id: target.into(),
+            };
+            let same = asked(&runtime, &target_account_id);
+            pane.planned(BUILDER, "builder", &same, invalid(), cx);
+            assert!(
+                pane.notice
+                    .as_ref()
+                    .unwrap()
+                    .contains("runs another CLI now")
+            );
+            builder(pane);
+            let other = asked("opencode", "019b1c2d3e4f7a5b8c6d7e8f90a1b2c9");
+            pane.planned(BUILDER, "builder", &other, invalid(), cx);
+            assert!(
+                !pane
+                    .notice
+                    .as_ref()
+                    .unwrap()
+                    .contains("runs another CLI now")
+            );
         })
     });
     harness.wait_until(|_, cx| !accounts.read(cx).strategies.settling);
@@ -1383,14 +1434,63 @@ fn a_machine_not_shown_is_recounted_when_an_alerts_read_moves_its_alerts(
     });
     assert!(harness.read(|_, cx| {
         let pane = accounts.read(cx);
-        pane.held_of(devbox).recount && count(pane) == Some(1)
+        pane.held_of(devbox).owed() && count(pane) == Some(1)
     }));
     harness.core.route("GET", &devbox_route, on(devbox, 2));
     harness.wait_until(|_, cx| !accounts.read(cx).held_of(devbox).reading);
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.poll(cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        count(pane) == Some(2) && !pane.held_of(devbox).recount
+        count(pane) == Some(2) && !pane.held_of(devbox).owed()
+    });
+
+    // A snapshot asked for before an alert change says nothing of it: it
+    // is shown, and the read is still owed when the one that follows
+    // fails, until a poll's read answers.
+    harness
+        .core
+        .route("GET", &devbox_route, FakeReply::raw(500, ""));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let before = pane.held_of(devbox).recount;
+            let mut earlier = pane.held_of(devbox).snapshot.clone().unwrap();
+            earlier.attention_count = 1;
+            pane.recount(devbox, cx);
+            pane.apply(devbox, Ok(earlier), before);
+            assert!(pane.held_of(devbox).owed() && count(pane) == Some(1));
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let held = accounts.read(cx).held_of(devbox);
+        !held.reading && held.error.is_some()
+    });
+    assert!(harness.read(|_, cx| accounts.read(cx).held_of(devbox).owed()));
+
+    // The devbox leaves the profile while owed: no poll reads it.
+    let alone = serde_json::json!({"machines": [machines["machines"][0]]});
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&alone));
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).machines.list.len() == 1);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.poll(cx);
+            let held = pane.held_of(devbox);
+            assert!(held.owed() && !held.reading);
+        })
+    });
+    // Listed again, it is read, and no longer owed.
+    harness.core.route("GET", &devbox_route, on(devbox, 2));
+    harness
+        .core
+        .route("GET", "/api/profile/machines", FakeReply::ok(&machines));
+    harness.wait_until(|_, cx| !accounts.read(cx).machines.reading);
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_machines(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        count(pane) == Some(2) && !pane.held_of(devbox).owed()
     });
     harness.finish();
 }
