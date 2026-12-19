@@ -5,6 +5,28 @@ and saved arrangement; tmux owns sessions and their processes. Terminals are
 drawn with GPUI, using Ghostty's terminal core to interpret output. Terminals never use a web view. HTML Documents use an isolated system
 webview; the app runs no daemon.
 
+## No arbitrary caps
+
+For each limit we add or keep, record what resource or interface constrains us,
+what would fail, and how we determined the threshold, backed by measurement
+method and results or an external specification. Assumed generosity, stated
+intent, or a passing boundary test alone never justifies a number. Challenge
+arbitrary caps across every surface, including chat input and output lengths,
+discussion threads, responses, plans, decisions, sheets, transcripts, documents,
+and transport frames.
+
+Stream data with backpressure to bound memory in flight while allowing the full
+transfer to finish. Page by cursor and return at least one complete record when
+data remains. Link large assets separately. A preview must offer access to the
+original, and an evicted cache entry must be reloadable. Rendering an entire
+interactive HTML document can strain memory, but that alone gives no evidence
+for a specific byte limit.
+
+Apply OS and service limits only at the adapter that needs them. Explain
+refusals and keep the draft editable whenever safe. For example, `NameField`
+filters characters without limiting the length of typed or pasted text. Treat
+unmeasured limits as technical debt.
+
 ## Processes and connections
 
 A **library** is a directory containing `layouts.db`. It stores workspaces,
@@ -605,6 +627,10 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
+The 64 KiB threshold is unmeasured. Saves check the encoded TOML before
+replacing the file so the reader can load it again. First run checks that a
+typed Git identity fits before starting setup when it must save the identity in
+global settings.
 A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
@@ -1383,9 +1409,10 @@ Hidden readers pause polling. One the layout hides, as on switching tabs, keeps
 an open Document's web surface hidden; a minimised or covered window keeps it
 showing. Delivery workers
 can still finish and retain their result. On explicit send,
-`roster::feedback` re-reads the exact record, checks the original stable author ID
-and current registered name, then uses the existing authenticated `/api/messages`
-POST as `agent-interface-app`. The message carries
+`roster::feedback` fetches the Response by ID or reads only revision metadata
+for a Document and verifies the exact revision ID. It checks the original
+stable author ID and current registered name, then uses the existing
+authenticated `/api/messages` POST as `agent-interface-app`. The message carries
 the record kind and ID plus the user's text, not the original content. This is
 ordinary feedback, without signed owner-confirmation provenance. The existing
 name-based API cannot make source lookup and recipient routing atomic. Each
@@ -3657,6 +3684,13 @@ change, with what was typed and marked kept for when they are read again. Any ot
 (`invalid_request` for a folder, `machine_unreachable`) shows Core's message
 and leaves the field open. A state this version does not know, or none, is said as not known, and a
 reason it does not know is left out. The module adds no dependency.
+
+Desktop checks local workspace roots on profile creation and join, and local
+paths in terminal root and machine settings. It counts UTF-8 bytes after
+trimming and reserves one byte of `PATH_MAX` for the terminating NUL. That
+leaves 1,023 bytes on macOS and 4,095 on Linux. An overlong path stays editable
+with an explanation. Desktop assumes no limit on other operating systems and
+leaves remote path checks to the target machine.
 
 ### A machine's secrets
 
