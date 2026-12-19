@@ -208,7 +208,7 @@ impl SiteRequests {
     fn read(&mut self, result: Read, cx: &mut Context<Self>) {
         let current = matches!(
             result,
-            Ok(_) | Err(Error::Unsupported | Error::Refused(403 | 404))
+            Ok((_, _, true, _)) | Err(Error::Unsupported | Error::Refused(403 | 404))
         );
         if self.current.replace(current) != Some(current) {
             cx.notify();
@@ -558,7 +558,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, SiteRequests, asked_at};
+    use super::{Answer, READ_AGAIN, SiteRequests, asked_at};
     use crate::desktop::tests::{FakeCore, FakeReply};
     use gpui::{Entity, TestAppContext};
     use serde_json::{Value, json};
@@ -635,13 +635,31 @@ mod tests {
             "/api/browsers/signed-in-browser",
             FakeReply::raw(200, HELD),
         );
-        core.route("GET", "/api/browsers/studio", FakeReply::ok(studio));
+        core.route("GET", "/api/browsers/studio", FakeReply::ok(&studio));
         let connection = core.connection();
         let entity = cx.update(|cx| SiteRequests::shared(&connection, cx));
-        wait(cx, &entity, |r| r.sign_ins.contains_key(SIGNING));
+        wait(cx, &entity, |r| {
+            !r.reading && r.sign_ins.contains_key(SIGNING)
+        });
         entity.read_with(cx, |requests, _| {
             let ids: Vec<&str> = requests.open.iter().map(|r| r.id.as_str()).collect();
             assert_eq!(ids, [SIGNING, PENDING]);
+            assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
+            assert_eq!(requests.current, Some(true));
+        });
+
+        // A failed browser detail read marks the list stale while keeping the
+        // earlier sign-in detail, then recovers on the next complete read.
+        core.route("GET", "/api/browsers/studio", FakeReply::raw(500, ""));
+        entity.update(cx, |requests, cx| requests.refresh(cx));
+        wait(cx, &entity, |r| !r.reading && r.current == Some(false));
+        entity.read_with(cx, |requests, _| {
+            assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
+        });
+        core.route("GET", "/api/browsers/studio", FakeReply::ok(&studio));
+        cx.executor().advance_clock(READ_AGAIN);
+        wait(cx, &entity, |r| !r.reading && r.current == Some(true));
+        entity.read_with(cx, |requests, _| {
             assert_eq!(requests.sign_ins[SIGNING].id, SIGN_IN);
         });
 
