@@ -3,7 +3,7 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Pool, Quota,
+        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Origin, Pool, Quota,
         QuotaState, SignIn, SignInState, Snapshot, Window,
     },
 };
@@ -693,29 +693,65 @@ pub(super) fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// The callout over a signed-out account: its title and what to do.
+/// `why` is why it can't be signed in to again from here, when it can't
+/// and Core says.
 pub(super) fn signed_out(
     account: &Account,
     machine: &str,
     local: bool,
     renewable: bool,
     can_add: bool,
+    why: Option<&str>,
 ) -> (String, String) {
     let on = on_machine(machine, local);
     let title = format!("Its login on {on} has ended");
+    let cli = runtime_label(&account.runtime);
     let body = if renewable {
         format!("Sign in again from here; the login is saved on {on}.")
     } else if can_add {
-        format!(
-            "Add a replacement {} account on {on}, then switch default or assigned agents to it.",
-            runtime_label(&account.runtime)
-        )
+        let add = format!(
+            "Add a replacement {cli} account on {on}, then switch default or assigned agents to it."
+        );
+        match why {
+            Some(why) => format!("{why} {add}"),
+            None => add,
+        }
     } else {
-        format!(
-            "Sign in to {} again on {on} to use it.",
-            runtime_label(&account.runtime)
+        why.map_or_else(
+            || format!("Sign in to {cli} again on {on} to use it."),
+            str::to_owned,
         )
     };
     (title, body)
+}
+
+/// Why an account of a CLI can't be signed in to again from the app on a
+/// machine: Core's reason for that, else its reason an account can't be
+/// signed in to there at all. Nothing when it can, or Core gives none.
+pub(super) fn renew_reason(pool: &Pool, name: &str, local: bool) -> Option<String> {
+    let renew = &pool.capabilities.renew;
+    if renew.supported {
+        return sign_in_reason(pool, name, local).filter(|_| !pool.can_sign_in(local));
+    }
+    let code = renew.reason.as_deref()?;
+    Some(if code == "renew_unsupported" {
+        format!(
+            "{} can’t renew a login in place.",
+            runtime_label(&pool.runtime)
+        )
+    } else {
+        reason_words(code, pool, &on_machine(name, local))
+    })
+}
+
+/// Where an account came from, when not from Usage itself.
+pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
+    match origin {
+        Origin::Terminal => Some("Added from the terminal"),
+        Origin::Pane => Some("Added from an agent’s pane"),
+        Origin::Migrated => Some("Migrated"),
+        Origin::Usage | Origin::Unknown => None,
+    }
 }
 
 /// When a signed-out account was last read: "last known Wed 16 Dec".
@@ -786,6 +822,51 @@ pub(super) fn pool_reason(pool: &Pool, name: &str, local: bool) -> Option<String
             .filter(|_| !local && !pool.can_sign_in(false))
     })?;
     Some(reason_words(code, pool, &on_machine(name, local)))
+}
+
+/// What to know of a CLI on a machine, under its accounts: why they are
+/// limited, then what Core says of running it there without a sandbox, of
+/// what it doesn't report, and of the logins it no longer borrows.
+pub(super) fn pool_notes(pool: &Pool, name: &str, local: bool) -> Vec<String> {
+    let caps = &pool.capabilities;
+    let (cli, on) = (runtime_label(&pool.runtime), on_machine(name, local));
+    let has = |caveat: &str| caps.caveats.iter().any(|c| c == caveat);
+    let mut notes: Vec<String> = pool_reason(pool, name, local).into_iter().collect();
+    let unsandboxed_only = caps.confinement_reason.as_deref() == Some("confinement_unavailable")
+        && caps.managed_modes.iter().any(|mode| mode == "unsandboxed");
+    match &caps.opencode_unconfined {
+        Some(unconfined) if unconfined.state == "off" => notes.push(format!(
+            "{cli} is off on {on}: it can’t be sandboxed there, and running it without a sandbox hasn’t been turned on."
+        )),
+        Some(unconfined) if unconfined.warning.as_deref() == Some("loopback_listener") => {
+            let unverified = if unconfined.state == "unverified" || has("listener_unverified") {
+                " Agent Interface Core couldn’t check that listener."
+            } else {
+                ""
+            };
+            notes.push(format!(
+                "{cli} agents run without a sandbox on {on} and open a listener that other programs on that machine can reach.{unverified}"
+            ));
+        }
+        _ if unsandboxed_only => notes.push(format!(
+            "{cli} agents start unsandboxed only on {on}: sandboxed launches aren’t available there."
+        )),
+        _ => {}
+    }
+    if has("quota_provider_unsupported") {
+        notes.push(format!("{cli} doesn’t report usage limits."));
+    }
+    if has("host_fallback_retired") && caps.managed && pool.items.is_empty() {
+        notes.push(format!(
+            "{cli} agents need an account added on {on}: logins already there aren’t reused."
+        ));
+    }
+    if has("keychain_refresh_unsandboxed_macos") {
+        notes.push(format!(
+            "Unsandboxed {cli} agents on a Mac renew their login through its keychain."
+        ));
+    }
+    notes
 }
 
 /// Why an agent in `mode` can't start on an account Core keeps: the modes

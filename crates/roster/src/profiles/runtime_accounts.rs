@@ -98,6 +98,14 @@ pub struct Capabilities {
     pub managed: bool,
     /// The launch modes proven to keep one login per account.
     pub managed_modes: Vec<String>,
+    /// Why its agents can't start sandboxed there; none where they can.
+    pub confinement_reason: Option<String>,
+    /// How OpenCode stands on a machine that can't sandbox it; none for
+    /// any other CLI.
+    pub opencode_unconfined: Option<Unconfined>,
+    /// What the owner should know of this CLI there, by Core's names, such
+    /// as `quota_provider_unsupported`.
+    pub caveats: Vec<String>,
     /// An account can be signed in to from the app.
     pub sign_in: bool,
     /// Explicit support for new operator sign-ins from another machine.
@@ -120,6 +128,17 @@ pub struct Capabilities {
     /// Why an account can't be added from another machine, such as
     /// `peer_too_old`.
     pub remote_sign_in_reason: Option<String>,
+}
+
+/// OpenCode on a machine that can't sandbox it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Unconfined {
+    /// `off`, `opted_in`, or `unverified` when Core could not check the
+    /// listener it opens.
+    pub state: String,
+    /// What running it so exposes, such as `loopback_listener`.
+    pub warning: Option<String>,
 }
 
 /// Whether a CLI's accounts can be signed in to again.

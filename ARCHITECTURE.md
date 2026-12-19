@@ -3192,7 +3192,13 @@ account carries the `origin` it was first signed in to from (`usage`,
 `terminal`, `pane` or `migrated`), and an `account.changed` event of kind
 `slot` carries that and the `change` (`added`, `renewed`, `renamed` or
 `removed`); the roster reads both, and the app reads the snapshot again on
-any event whatever it says. On another machine, both enrollment
+any event whatever it says. Usage words these from the snapshot alone
+(`views::accounts::words`): an account not added in Usage says where it
+came from beside its machine; a signed-out account that can't be signed in
+to again leads with `renew.reason`; and under a CLI's accounts,
+`pool_notes` follows Core's reason with what `confinement_reason`,
+`opencode_unconfined` and `caveats` say of running it there. A caveat this
+version does not know says nothing. On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability; a peer without it renews only on its own machine. Older or
 malformed replies leave it disabled. Each operation uses the bound

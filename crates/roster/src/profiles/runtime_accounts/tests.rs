@@ -467,8 +467,9 @@ fn cores_account_events_say_what_became_of_an_account() {
 #[test]
 fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
     let pack = fixture("runtime-account-capabilities");
+    let caps = |name: &str| -> Capabilities { serde_json::from_value(pack[name].clone()).unwrap() };
     let read = |name: &str| {
-        let capabilities: Capabilities = serde_json::from_value(pack[name].clone()).unwrap();
+        let capabilities = caps(name);
         (capabilities.renew.supported, capabilities.renew.reason)
     };
     for name in ["confined_mac_claude", "no_account"] {
@@ -485,6 +486,50 @@ fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
             "{name}"
         );
     }
+    // Where its agents can't start sandboxed, Core says why, how OpenCode
+    // stands there, and what else the owner should know.
+    let sandboxless: Vec<_> = [
+        "confined_mac_claude",
+        "sandboxless_codex",
+        "opencode_off",
+        "opencode_opted_in",
+        "opencode_unverified",
+    ]
+    .iter()
+    .map(|name| {
+        let caps = caps(name);
+        (
+            caps.confinement_reason,
+            caps.opencode_unconfined
+                .map(|unconfined| (unconfined.state, unconfined.warning)),
+            caps.caveats.join(" "),
+        )
+    })
+    .collect();
+    let unavailable = || Some("confinement_unavailable".to_owned());
+    let listener = || Some("loopback_listener".to_owned());
+    assert_eq!(
+        sandboxless,
+        [
+            (None, None, "keychain_refresh_unsandboxed_macos".to_owned()),
+            (unavailable(), None, String::new()),
+            (
+                unavailable(),
+                Some(("off".to_owned(), None)),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("opted_in".to_owned(), listener())),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("unverified".to_owned(), listener())),
+                "quota_provider_unsupported listener_unverified".to_owned()
+            ),
+        ]
+    );
 }
 
 #[test]

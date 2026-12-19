@@ -1132,7 +1132,8 @@ impl Pane {
                 .child(selection::text(self, &hint, cx))
         }))
         .child("on")
-        .child(ui::machine_tag(&place, false));
+        .child(ui::machine_tag(&place, false))
+        .children(words::added_from(account.origin));
         let quota = &account.quota;
         let signed_out = quota.state == QuotaState::SignedOut;
         let window = |label: &str, left: words::Left, reset: String| {
@@ -1278,7 +1279,13 @@ impl Pane {
         let callout = signed_out.then(|| {
             let renewable = snapshot.renewable(&account.runtime, local);
             let can_add = self.signs_in(&self.chosen, &account.runtime);
-            let (title, body) = words::signed_out(account, &place, local, renewable, can_add);
+            let why = snapshot
+                .runtimes
+                .iter()
+                .find(|pool| pool.runtime == account.runtime)
+                .and_then(|pool| words::renew_reason(pool, &place, local));
+            let (title, body) =
+                words::signed_out(account, &place, local, renewable, can_add, why.as_deref());
             let renew = account.clone();
             let runtime = account.runtime.clone();
             ui::callout(
@@ -2177,14 +2184,24 @@ fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
         .children(pool_reason(pane, cx, pool).map(|reason| reason.pl(px(t.size.icon + t.space.s8))))
 }
 
-/// What Core says limits a CLI's accounts on the machine shown, under its
-/// rows.
+/// What Core says limits a CLI's accounts on the machine shown, and what
+/// else to know of the CLI there, under its rows.
 fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let local = pane.chosen == pane.local();
-    let reason = words::pool_reason(pool, &pane.machine_name(&pane.chosen), local)?;
+    let notes = words::pool_notes(pool, &pane.machine_name(&pane.chosen), local);
+    if notes.is_empty() {
+        return None;
+    }
     Some(
-        ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(pane, &reason, cx)),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .children(notes.iter().map(|note| {
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child(selection::text(pane, note, cx))
+            })),
     )
 }
 

@@ -1,6 +1,6 @@
 use super::words;
 use agent_interface_roster::profiles::runtime_accounts::{
-    BindingKind, Quota, QuotaState, Snapshot,
+    BindingKind, Pool, Quota, QuotaState, Snapshot,
 };
 use chrono::{TimeZone, Utc};
 
@@ -456,6 +456,89 @@ fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are
     account.quota.fresh = true;
     account.quota.groups = Some(Vec::new());
     assert_eq!(words::under(account, true), None);
+}
+
+/// Core's own capability cases, as a CLI's notes under its accounts.
+#[test]
+fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
+    let pack: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-capabilities.json"
+    ))
+    .unwrap();
+    let pool = |name: &str, runtime: &str| Pool {
+        runtime: runtime.into(),
+        capabilities: serde_json::from_value(pack[name].clone()).unwrap(),
+        ..Pool::default()
+    };
+    let notes = |name: &str, runtime: &str| words::pool_notes(&pool(name, runtime), "srv1", false);
+    assert_eq!(
+        notes("confined_mac_claude", "claude"),
+        ["Unsandboxed Claude Code agents on a Mac renew their login through its keychain."]
+    );
+    assert_eq!(
+        notes("sandboxless_codex", "codex"),
+        [
+            "Codex accounts can’t be added on srv1 because sandboxing isn’t available there.",
+            "Codex agents start unsandboxed only on srv1: sandboxed launches aren’t available there.",
+        ]
+    );
+    assert_eq!(
+        notes("no_account", "codex"),
+        ["Codex agents need an account added on srv1: logins already there aren’t reused."]
+    );
+    let cant_add =
+        "OpenCode accounts can’t be added on srv1 because sandboxing isn’t available there.";
+    let no_limits = "OpenCode doesn’t report usage limits.";
+    assert_eq!(
+        notes("opencode_off", "opencode"),
+        [
+            cant_add,
+            "OpenCode is off on srv1: it can’t be sandboxed there, and running it without a sandbox hasn’t been turned on.",
+            no_limits,
+        ]
+    );
+    let listener = "OpenCode agents run without a sandbox on srv1 and open a listener that other programs on that machine can reach.";
+    assert_eq!(
+        notes("opencode_opted_in", "opencode"),
+        [cant_add, listener, no_limits]
+    );
+    assert_eq!(
+        notes("opencode_unverified", "opencode"),
+        [
+            cant_add.to_owned(),
+            format!("{listener} Agent Interface Core couldn’t check that listener."),
+            no_limits.to_owned(),
+        ]
+    );
+    // An account is not told to be added where one already is.
+    let mut kept = pool("no_account", "codex");
+    kept.items = snapshot().runtimes[0].items.clone();
+    assert!(words::pool_notes(&kept, "srv1", false).is_empty());
+
+    // Why a signed-out account can't be signed in to again leads what to do.
+    let opencode = pool("opencode_opted_in", "opencode");
+    let why = words::renew_reason(&opencode, "srv1", false);
+    assert_eq!(
+        why.as_deref(),
+        Some("OpenCode can’t renew a login in place.")
+    );
+    let mut account = snapshot().runtimes[0].items[0].clone();
+    account.runtime = "opencode".into();
+    let said =
+        |can_add| words::signed_out(&account, "srv1", false, false, can_add, why.as_deref()).1;
+    assert_eq!(
+        said(true),
+        "OpenCode can’t renew a login in place. Add a replacement OpenCode account on srv1, then switch default or assigned agents to it."
+    );
+    assert_eq!(said(false), "OpenCode can’t renew a login in place.");
+    assert_eq!(
+        words::renew_reason(&pool("sandboxless_codex", "codex"), "srv1", false).as_deref(),
+        Some("Codex accounts can’t be added on srv1 because sandboxing isn’t available there.")
+    );
+    assert_eq!(
+        words::renew_reason(&pool("confined_mac_claude", "claude"), "srv1", true),
+        None
+    );
 }
 
 #[test]

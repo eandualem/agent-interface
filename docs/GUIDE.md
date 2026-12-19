@@ -514,7 +514,10 @@ current session.
 Only use **Add account** for a new login. Where supported, choose which
 machine keeps the login, then the CLI. The app opens the provider's
 sign-in page in your browser. The new account is named after its CLI:
-use **Rename** in Usage afterwards to change it. Check the profile and machine
+use **Rename** in Usage afterwards to change it. An account added from the
+terminal or from an agent's pane appears in Usage by itself and says where
+it came from. Under a CLI's accounts, Usage notes what limits it on that
+machine, such as running without a sandbox or not reporting usage limits. Check the profile and machine
 shown in the dialog. The login stays on that machine. You can add Claude
 Code, Codex or OpenCode accounts remotely when both machines support it.
 For remote Codex or OpenCode, enter the device code on the provider’s page.
