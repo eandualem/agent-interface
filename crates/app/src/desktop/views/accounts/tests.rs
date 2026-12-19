@@ -1898,7 +1898,7 @@ fn signed_out_account_offers_add_account_recovery_when_not_renewable(
     .unwrap();
     fixture["machine"] = machine.into();
     fixture["runtimes"][0]["capabilities"]["sign_in"] = true.into();
-    fixture["runtimes"][0]["capabilities"]["renew"] = false.into();
+    fixture["runtimes"][0]["capabilities"]["renew"]["supported"] = false.into();
     fixture["runtimes"][0]["items"][0]["quota"]["state"] = "signed_out".into();
     let mut harness = BoundViewHarness::open(
         "signed-out-recovery",

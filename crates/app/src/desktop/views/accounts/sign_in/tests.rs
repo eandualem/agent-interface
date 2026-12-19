@@ -34,7 +34,7 @@ fn open(cx: &mut gpui::TestAppContext) -> (BoundViewHarness, Entity<super::super
     .unwrap();
     snapshot["machine"] = MACHINE.into();
     // A Core that can sign in to a kept account again.
-    snapshot["runtimes"][0]["capabilities"]["renew"] = true.into();
+    snapshot["runtimes"][0]["capabilities"]["renew"]["supported"] = true.into();
     let mut harness = BoundViewHarness::open(
         "usage-sign-in",
         View::of(ViewKind::Usage),
@@ -2484,7 +2484,7 @@ fn remote_renewal(
             "capabilities": {
                 "sign_in": true,
                 "remote_sign_in": true,
-                "renew": true
+                "renew": {"supported": true, "reason": null}
             }
         }]
     });

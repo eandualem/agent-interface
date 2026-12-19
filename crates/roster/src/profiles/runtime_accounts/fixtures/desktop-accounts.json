@@ -16,7 +16,10 @@
           "unsandboxed"
         ],
         "sign_in": true,
-        "renew": false,
+        "renew": {
+          "supported": false,
+          "reason": null
+        },
         "pin": true,
         "quota": true,
         "reason": null

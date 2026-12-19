@@ -11,6 +11,10 @@ fn fixture(name: &str) -> Value {
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
         "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
         "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
+        "runtime-account-capabilities" => {
+            include_str!("fixtures/runtime-account-capabilities.json")
+        }
+        "stream-account-changed" => include_str!("fixtures/stream-account-changed.json"),
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
@@ -107,8 +111,41 @@ fn cores_snapshot_reads_every_cli_and_agent() {
             ("opencode", true, false, Some("confinement_unavailable"), 0),
         ]
     );
-    // No account is signed in to again until Core says it can be.
-    assert!(!snapshot.renewable("claude", true));
+    // An account is signed in to again where Core says it can be, and
+    // where it can't Core says why.
+    let renew: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .map(|pool| {
+            (
+                snapshot.renewable(&pool.runtime, true),
+                pool.capabilities.renew.reason.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        renew,
+        [
+            (false, Some("not_installed")),
+            (true, None),
+            (true, None),
+            (false, Some("renew_unsupported")),
+        ]
+    );
+    let origins: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .flat_map(|pool| &pool.items)
+        .map(|account| (account.label.as_str(), account.origin))
+        .collect();
+    assert_eq!(
+        origins,
+        [
+            ("Work", Origin::Usage),
+            ("Personal", Origin::Pane),
+            ("Default", Origin::Migrated),
+        ]
+    );
     let work = &snapshot.runtimes[1].items[0];
     assert_eq!(work.quota.week_left(), Some(58.5));
     let groups = work.quota.groups.as_deref().unwrap();
@@ -174,7 +211,7 @@ fn what_is_not_known_stays_unknown() {
             capabilities["remote_sign_in"] = remote.into();
         }
         match renew {
-            Some(renew) => capabilities["renew"] = renew.into(),
+            Some(renew) => capabilities["renew"] = json!({"supported": renew, "reason": null}),
             None => drop(capabilities.as_object_mut().unwrap().remove("renew")),
         }
         let snapshot: Snapshot = serde_json::from_value(value).unwrap();
@@ -374,6 +411,80 @@ fn sign_ins_and_events_read() {
         events,
         [(CORES_MACHINE, 13, "slot"), (CORES_MACHINE, 15, "binding")]
     );
+}
+
+/// Core's own account events: one about an account itself says where the
+/// account came from and what became of it; the others say neither.
+#[test]
+fn cores_account_events_say_what_became_of_an_account() {
+    let events: Vec<Changed> = fixture("stream-account-changed")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            assert_eq!(event["event"], "account.changed");
+            serde_json::from_value(event["data"].clone()).unwrap()
+        })
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert!(event.machine == CORES_MACHINE && event.account_id.is_some());
+            (
+                event.revision,
+                event.kind.as_str(),
+                event.origin,
+                event.change,
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (13, "slot", Some(Origin::Usage), Some(SlotChange::Added)),
+            (14, "slot", Some(Origin::Terminal), Some(SlotChange::Added)),
+            (15, "slot", Some(Origin::Pane), Some(SlotChange::Renewed)),
+            (
+                16,
+                "slot",
+                Some(Origin::Migrated),
+                Some(SlotChange::Renamed)
+            ),
+            (
+                17,
+                "slot",
+                Some(Origin::Terminal),
+                Some(SlotChange::Removed)
+            ),
+            (18, "quota", None, None),
+            (19, "binding", None, None),
+        ]
+    );
+}
+
+/// Core's own capabilities, by case: each says whether its accounts can
+/// be signed in to again, and why not.
+#[test]
+fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
+    let pack = fixture("runtime-account-capabilities");
+    let read = |name: &str| {
+        let capabilities: Capabilities = serde_json::from_value(pack[name].clone()).unwrap();
+        (capabilities.renew.supported, capabilities.renew.reason)
+    };
+    for name in ["confined_mac_claude", "no_account"] {
+        assert_eq!(read(name), (true, None), "{name}");
+    }
+    assert_eq!(
+        read("sandboxless_codex"),
+        (false, Some("confinement_unavailable".into()))
+    );
+    for name in ["opencode_off", "opencode_opted_in", "opencode_unverified"] {
+        assert_eq!(
+            read(name),
+            (false, Some("renew_unsupported".into())),
+            "{name}"
+        );
+    }
 }
 
 #[test]

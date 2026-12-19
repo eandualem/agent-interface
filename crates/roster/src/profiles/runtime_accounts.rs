@@ -86,7 +86,7 @@ impl Pool {
 
     /// Whether an existing account of this CLI can be renewed from the app.
     pub fn can_renew(&self, local: bool) -> bool {
-        self.can_sign_in(local) && self.capabilities.renew
+        self.can_sign_in(local) && self.capabilities.renew.supported
     }
 }
 
@@ -103,8 +103,8 @@ pub struct Capabilities {
     /// Explicit support for new operator sign-ins from another machine.
     #[serde(deserialize_with = "crate::lenient")]
     pub remote_sign_in: Option<bool>,
-    /// An account already kept can be signed in to again.
-    pub renew: bool,
+    /// Whether an account already kept can be signed in to again.
+    pub renew: Renew,
     /// An agent can be pinned to an account.
     pub pin: bool,
     /// What is left can be read.
@@ -122,6 +122,51 @@ pub struct Capabilities {
     pub remote_sign_in_reason: Option<String>,
 }
 
+/// Whether a CLI's accounts can be signed in to again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Renew {
+    /// They can.
+    pub supported: bool,
+    /// Why not, such as `renew_unsupported`.
+    pub reason: Option<String>,
+}
+
+/// Where an account was first signed in to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// The Usage view.
+    Usage,
+    /// The command line.
+    Terminal,
+    /// An agent's pane.
+    Pane,
+    /// A login the machine had before Core kept accounts.
+    Migrated,
+    /// An origin this version does not know, or none given.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// What became of an account in an `account.changed` event about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotChange {
+    /// It is new.
+    Added,
+    /// It was signed in to again.
+    Renewed,
+    /// It has another name.
+    Renamed,
+    /// It is gone.
+    Removed,
+    /// A change this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// An account Core keeps for a CLI.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Account {
@@ -131,6 +176,9 @@ pub struct Account {
     pub runtime: String,
     /// The owner's name for it, which only the owner sees.
     pub label: String,
+    /// Where it was first signed in to.
+    #[serde(default)]
+    pub origin: Origin,
     /// Who it is signed in as, masked, once Core has verified it.
     #[serde(default)]
     pub hint: Option<String>,
@@ -655,8 +703,17 @@ pub struct Changed {
     pub runtime: Option<String>,
     /// The snapshot's revision with the change.
     pub revision: u64,
-    /// What changed, such as `restarted`.
+    /// What changed, such as `slot`, `quota` or `binding`.
     pub kind: String,
+    /// The account it is about.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// Where that account was first signed in to, for a `slot` change.
+    #[serde(default)]
+    pub origin: Option<Origin>,
+    /// What became of that account, for a `slot` change.
+    #[serde(default)]
+    pub change: Option<SlotChange>,
     /// The sign-in, for a sign-in's change.
     #[serde(default)]
     pub sign_in_id: Option<String>,

@@ -3186,7 +3186,13 @@ ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again
-where `capabilities.renew` is set too. On another machine, both enrollment
+where `capabilities.renew.supported` is set too; `renew` is an object, with
+the `reason` it can't be done, and any other shape fails the read. Each
+account carries the `origin` it was first signed in to from (`usage`,
+`terminal`, `pane` or `migrated`), and an `account.changed` event of kind
+`slot` carries that and the `change` (`added`, `renewed`, `renamed` or
+`removed`); the roster reads both, and the app reads the snapshot again on
+any event whatever it says. On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability; a peer without it renews only on its own machine. Older or
 malformed replies leave it disabled. Each operation uses the bound
