@@ -3129,9 +3129,11 @@ execution modes share the same list is a claim the Agents tab makes only on
 evidence: every listed machine has a snapshot, and on each every runtime with
 agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
 in `managed_modes`; a machine that never answered withholds it. A binding's
-`mode` is the one its agent starts in next; `live_mode` is its running
-session's (null while it does not run; any other value this version can't
-read is a mode not known, never a session that does not run), and
+`mode` is the one its agent starts in next. `live_mode` and
+`mode_pending_until_restart` are optional there: a Core that sends neither
+leaves the MODE column showing `mode` alone. Where sent, `live_mode` is the
+running session's (null while it does not run; any other value this version
+can't read is a mode not known, never a session that does not run), and
 `mode_pending_until_restart` says the two differ. A pending change whose
 running mode is not known is shown as that, with a plain shield, rather than
 as the mode set. Core carries the same three on each `GET /api/agents` item,

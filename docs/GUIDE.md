@@ -536,9 +536,11 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
-A dot beside **Usage** in the status row means something there needs
-you, such as an account that is signed out or running low with nothing
-to cover it; it clears once that is dealt with, not when you open Usage.
+A dot beside **Usage** in the status row means an account is nearly used
+up: Agent Interface Core counts each account whose current reading shows a
+window in force at least 90% used. A signed-out account alone does not light
+it, and another account with room does not hide it. It clears once the
+reading does, not when you open Usage.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
