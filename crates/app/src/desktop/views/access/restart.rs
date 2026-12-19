@@ -68,7 +68,7 @@ pub(super) enum JobState {
     /// Core reported `failed` (including `result.reason_code=stale_restart_context`).
     /// Shows Core's `result.reason`, refreshes access, and requires a new confirm.
     Failed(Option<String>),
-    /// Status unrecognized, job no longer retained (`None`), or poll failed.
+    /// Status unrecognized, or job no longer retained (`None`).
     Unknown(String),
 }
 
@@ -116,6 +116,9 @@ pub(super) struct AgentOp {
     /// `GET /api/agents/{name}/access` to release the post-result refresh hold.
     pub refresh_min_seq: Option<u64>,
     pub job_polling: bool,
+    /// Whether the accepted job's last status read failed: how it stands is
+    /// not known until one works.
+    pub poll_failed: bool,
 }
 
 /// Per-pane restart workflow state: one open confirmation draft plus
@@ -282,8 +285,10 @@ impl State {
             self.confirming = None;
         } else if !same_context && !confirming.sending {
             let bound = confirming.bound.clone();
+            let confirming_revision = confirming.context.access_revision;
             self.confirming = None;
-            if ctx.is_some() {
+            // An overview read carries a newer revision without its context.
+            if ctx.is_some() || confirming_revision != Some(agent.access.revision) {
                 let generation = self.bump_generation();
                 self.operations.insert(
                     bound.agent,
@@ -296,6 +301,7 @@ impl State {
                         ),
                         refresh_min_seq: None,
                         job_polling: false,
+                        poll_failed: false,
                     },
                 );
             }
@@ -863,6 +869,17 @@ impl Pane {
             | Status::StaleContext(msg)
             | Status::RestartUnknown(msg) => inline_error(selection::text(self, msg, cx)),
             Status::Job { id, phase, state } => match state {
+                JobState::Accepted
+                    if self
+                        .restart
+                        .operations
+                        .get(agent)
+                        .is_some_and(|op| op.poll_failed) =>
+                {
+                    ui::text(div().text_color(c.attention_text), &t.text.meta).child(format!(
+                        "Restart accepted (job #{id}). Its status could not be read; checking again…"
+                    ))
+                }
                 JobState::Accepted => {
                     let phase_text = phase
                         .as_deref()
@@ -939,6 +956,7 @@ impl Pane {
                 status: Status::ApplyOnNextRestart,
                 refresh_min_seq: None,
                 job_polling: false,
+                poll_failed: false,
             },
         );
         cx.notify();
@@ -969,6 +987,7 @@ impl Pane {
                 status: Status::Asking,
                 refresh_min_seq: None,
                 job_polling: false,
+                poll_failed: false,
             },
         );
         cx.notify();
@@ -1108,6 +1127,7 @@ impl Pane {
                     ),
                     refresh_min_seq: None,
                     job_polling: false,
+                    poll_failed: false,
                 },
             );
             self.invalidate_and_reread(bound, cx);
@@ -1127,6 +1147,7 @@ impl Pane {
                 status: Status::Restarting,
                 refresh_min_seq: None,
                 job_polling: false,
+                poll_failed: false,
             },
         );
         cx.notify();
@@ -1302,6 +1323,7 @@ impl Pane {
                         && op.generation == generation
                     {
                         op.job_polling = false;
+                        op.poll_failed = result.is_err();
                     }
                     if !pane.op_matches(&bound, generation) {
                         return;
@@ -1353,18 +1375,9 @@ impl Pane {
                             }
                             pane.invalidate_and_reread(bound, cx);
                         }
-                        Err(_) => {
-                            if let Some(op) = pane.restart.operations.get_mut(&bound.agent) {
-                                op.status = Status::Job {
-                                    id: job_id,
-                                    phase: None,
-                                    state: JobState::Unknown(format!(
-                                        "Could not confirm the outcome of restart job #{job_id}. Refreshing access state."
-                                    )),
-                                };
-                            }
-                            pane.invalidate_and_reread(bound, cx);
-                        }
+                        // Held while unreadable, so no second restart: the
+                        // next refresh reads it again.
+                        Err(_) => {}
                     }
                     if pane.visible.get() {
                         cx.notify();

@@ -5171,6 +5171,11 @@ fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_w
     harness.core.enqueue(
         "GET",
         "/api/agents/worker/restarts?limit=10&cursor=start",
+        FakeReply::raw(500, "{}"),
+    );
+    harness.core.enqueue(
+        "GET",
+        "/api/agents/worker/restarts?limit=10&cursor=start",
         FakeReply::ok(json!({
             "items": [{
                 "id": 12,
@@ -5251,6 +5256,35 @@ fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_w
             .unwrap()
     );
 
+    // A status read that fails keeps job #12 and still blocks a second restart.
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| {
+            pane.poll_restart_jobs(cx);
+        })
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| pane.restart.operations["worker"].poll_failed,
+    );
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            assert!(matches!(
+                pane.restart.operations["worker"].status,
+                restart::Status::Job {
+                    id: 12,
+                    state: restart::JobState::Accepted,
+                    ..
+                }
+            ));
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            assert!(pane.restart.confirming.is_none());
+        })
+        .unwrap();
+
     // Switch away to reviewer while job #12 settles as Failed; returning to worker shows Failed + refreshes access.
     harness
         .window
@@ -5286,6 +5320,44 @@ fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_w
                         phase: None,
                         state: restart::JobState::Failed(Some(reason)),
                     }) if reason == "Pending changes moved before restart ran."
+                )
+        },
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_newer_overview_closes_the_restart_form_and_says_why(cx: &mut gpui::TestAppContext) {
+    let detail = worker_access_with_restart_context();
+    let mut harness = open_restart_harness(cx, "restart-overview-newer", &detail);
+    harness
+        .window
+        .update(&mut harness.visual, |pane, window, cx| {
+            pane.open_restart_now("worker", Some(RESTART_REG_ID), window, cx);
+            assert!(pane.restart.confirming.is_some());
+        })
+        .unwrap();
+
+    // The overview carries the newer revision without its restart context.
+    let mut newer = harness.agents_json.clone();
+    newer["items"][0]["registration_id"] = json!(RESTART_REG_ID);
+    newer["items"][0]["access_revision"] = json!(10);
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&newer));
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            pane.restart.confirming.is_none()
+                && matches!(
+                    pane.restart.operations.get("worker").map(|op| &op.status),
+                    Some(restart::Status::StaleContext(_))
                 )
         },
     );

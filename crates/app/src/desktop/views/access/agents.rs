@@ -2696,9 +2696,13 @@ pub(super) fn fold_summary(
                     _ => None,
                 })
                 .collect(),
-            // Only a sandbox keeps an agent to its own folder, and
-            // what it runs as says so until it restarts.
-            if access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed {
+            // Only a sandbox keeps an agent to its own folder. While what it
+            // runs as is not known, the Runs row warns and this claims nothing.
+            if access.live_mode == Some(Mode::Sandboxed)
+                || (access.live_mode.is_none()
+                    && access.mode == Mode::Sandboxed
+                    && runs_summary(agent, refreshing).1 == Summary::Plain)
+            {
                 "Only its own folder"
             } else {
                 "No folder grants"

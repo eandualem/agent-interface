@@ -1859,6 +1859,10 @@ mod tests {
         };
         let sandboxed = agent("boxed", None, None, Mode::Sandboxed);
         assert_eq!(summary(&sandboxed), "Only its own folder");
+        // Waiting to become sandboxed, with what runs now not named.
+        let mut waiting = sandboxed.clone();
+        waiting.access.mode_pending_until_restart = Some(true);
+        assert_eq!(summary(&waiting), "No folder grants");
         let mut loose = agent("loose", None, None, Mode::Unsandboxed);
         assert_eq!(summary(&loose), "No folder grants");
         loose.access.execution_access.grants = vec![
