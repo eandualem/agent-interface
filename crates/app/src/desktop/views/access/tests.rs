@@ -3808,3 +3808,50 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
 
     h.finish();
 }
+
+/// The secrets kept on the shown agent's machine are read for it, again
+/// after a change, and only the ones with a value there are offered.
+#[gpui::test]
+fn the_secrets_kept_on_an_agents_machine_are_read_to_be_granted(cx: &mut gpui::TestAppContext) {
+    const MACHINE: &str = "5f2c9e0d1b7a4e38";
+    let path = format!("/api/program-secrets?machine={MACHINE}");
+    let kept = |names: &[(&str, bool)]| {
+        let secrets: Vec<_> = names
+            .iter()
+            .map(|(name, set)| json!({"name": name, "set": set, "machine_id": MACHINE}))
+            .collect();
+        FakeReply::ok(json!({"machine_id": MACHINE, "secrets": secrets}))
+    };
+    let mut harness = AccessHarness::open(cx, "access-kept", BROWSERS_FIXTURE);
+    // The first read found no such route: no secret is offered from it.
+    for (reply, offered) in [
+        (kept(&[("KEPT", true), ("NO_VALUE", false)]), vec!["KEPT"]),
+        (
+            kept(&[("KEPT", true), ("LATER", true)]),
+            vec!["KEPT", "LATER"],
+        ),
+        (FakeReply::raw(500, ""), vec![]),
+    ] {
+        harness.core.route("GET", &path, reply);
+        harness
+            .window
+            .update(&mut harness.visual, |pane, _, cx| {
+                pane.writes += 1;
+                pane.read_saved(cx);
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |pane, _| {
+                !pane.reading_saved
+                    && pane
+                        .model
+                        .as_ref()
+                        .is_some_and(|model| model.saved.0 == MACHINE && model.saved.1 == offered)
+            },
+        );
+    }
+    harness.finish();
+}
