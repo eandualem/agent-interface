@@ -841,7 +841,7 @@ impl Scan<'_> {
 /// Where the tag `name` (such as `</figure`) begins in `html[from..to]`,
 /// matched as the tokenizer does: ASCII case-insensitive, then whitespace,
 /// `/` or `>`.
-fn tag_start(html: &str, from: usize, to: usize, name: &str) -> Option<usize> {
+pub(crate) fn tag_start(html: &str, from: usize, to: usize, name: &str) -> Option<usize> {
     let bytes = html.as_bytes();
     let name = name.as_bytes();
     (from..to).find(|&at| {

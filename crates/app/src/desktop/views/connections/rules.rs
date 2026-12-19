@@ -313,13 +313,16 @@ pub(super) fn share_line(share: &api::Share, peer: &str) -> Option<StateLine> {
     })
 }
 
-/// A share's size for people, as `840 bytes`, `12 KB` or `1.4 MB`.
-pub(super) fn size(bytes: u64) -> String {
+/// A byte size for people, as `840 bytes`, `12 KB`, `1.4 MB` or `20.0 GB`.
+pub(in crate::desktop::views) fn size(bytes: u64) -> String {
     const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
     match bytes {
         0..KB => format!("{bytes} bytes"),
-        KB..1_048_576 => format!("{} KB", bytes.div_ceil(KB)),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+        KB..MB => format!("{} KB", bytes.div_ceil(KB)),
+        MB..GB => format!("{:.1} MB", bytes as f64 / MB as f64),
+        _ => format!("{:.1} GB", bytes as f64 / GB as f64),
     }
 }
 
