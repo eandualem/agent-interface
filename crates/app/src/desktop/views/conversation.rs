@@ -1942,11 +1942,12 @@ impl Conversation {
     }
 
     /// Send message `index` again the way it first went: through Core's
-    /// conversation with the same key, which it stores at most once; as
-    /// feedback when nothing was accepted; or as an owning view's same saved
-    /// request when the outcome was unknown. An owning view's refused message
-    /// is edited and sent anew, since its context may have changed. One that
-    /// never went out is sent as a new message would be.
+    /// conversation (retaining the original request ID on an uncertain replay
+    /// so Core stores it at most once, and using the rotated request ID after a
+    /// confirmed refusal); as feedback when nothing was accepted; or as an
+    /// owning view's same saved request when the outcome was unknown. An owning
+    /// view's refused message is edited and sent anew, since its context may
+    /// have changed. One that never went out is sent as a new message would be.
     /// Nothing is retried while an earlier message's images go up, which
     /// it must not overtake.
     fn retry(&mut self, index: usize, cx: &mut Context<Self>) {

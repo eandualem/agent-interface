@@ -908,6 +908,13 @@ impl Sheets {
         if self.busy {
             return false;
         }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
+            return false;
+        }
         let Some(open) = &self.open else {
             return false;
         };
@@ -929,7 +936,14 @@ impl Sheets {
     /// Select whole columns (or rows) of the displayed cells from their
     /// headers, extending from the selection's anchor with Shift.
     fn select_line(&mut self, column: bool, index: usize, extend: bool, cx: &mut Context<Self>) {
-        if self.busy || self.pending.is_some() {
+        if self.busy {
+            return;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before changing the selection.",
+                cx,
+            );
             return;
         }
         let Some(open) = &self.open else {
@@ -1259,12 +1273,17 @@ impl Sheets {
                     e.child(self.feedback_receipt_controls(&receipt, cx))
                 })
                 .when(self.busy, |e| {
+                    let busy_text = if self.pending.is_some() {
+                        "Sending feedback. Wait to change the selection."
+                    } else {
+                        "Working…"
+                    };
                     e.child(
                         ui::text(
                             div().flex_shrink_0().py(px(t.space.s4)).text_color(c.muted),
                             &t.text.meta,
                         )
-                        .child("Working…"),
+                        .child(busy_text),
                     )
                 })
                 .when_some(self.error.clone(), |e, message| {
@@ -2031,6 +2050,7 @@ mod tests {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
             let range = view_range_from_fixture(&fixture);
+            let feedback_reply = fixture["feedback"].clone();
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
@@ -2045,11 +2065,12 @@ mod tests {
                 move |core| {
                     core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
                     core.route("GET", &range_path, FakeReply::ok(range));
-                    core.route(
+                    core.enqueue(
                         "POST",
                         &feedback_path,
                         FakeReply::json(500, json!({ "detail": "internal" })),
                     );
+                    core.route("POST", &feedback_path, FakeReply::ok(feedback_reply));
                 },
                 cx,
             );
@@ -2082,9 +2103,9 @@ mod tests {
                 Some("Retry the feedback whose delivery is unknown before leaving Sheets.".into())
             );
 
-            // Every other way out of the revision says why it refuses too.
+            // Every other way out of the revision — and changing selection — says why it refuses.
             type Step = fn(&mut Sheets, &mut Context<Sheets>);
-            let steps: [(&str, Step); 5] = [
+            let steps: [(&str, Step); 7] = [
                 ("tab", |s, cx| {
                     let record = s.open.as_ref().unwrap().record.clone();
                     s.open_record(record, None, 0, 0, cx)
@@ -2093,21 +2114,53 @@ mod tests {
                 ("back", |s, cx| s.back(cx)),
                 ("export", |s, cx| s.export(Format::Csv, cx)),
                 ("refresh", |s, cx| s.refresh(cx)),
+                ("select", |s, cx| assert!(!s.select(0, 0, false, cx))),
+                ("select_line", |s, cx| s.select_line(true, 0, false, cx)),
             ];
             for (label, step) in steps {
-                let (said, busy) = harness.update(|pane, _, cx| {
+                let (said, busy, selection) = harness.update(|pane, _, cx| {
                     pane.sheets.clone().unwrap().update(cx, |s, cx| {
                         s.error = None;
                         step(s, cx);
-                        (s.error.clone(), s.busy)
+                        (s.error.clone(), s.busy, s.selection)
                     })
                 });
                 assert!(!busy, "{label}");
+                assert!(selection.is_none(), "{label}");
                 assert!(
                     said.is_some_and(|said| said.starts_with("Retry the feedback")),
                     "{label}"
                 );
             }
+
+            // While busy sending, select and select_line leave selection unchanged
+            // without setting a stale error, and retrying to success restores selection.
+            let since = harness.core.requests().len();
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    let (conv, index) = s.message.clone().unwrap();
+                    let request = s.pending.clone().unwrap();
+                    s.submit(request, conv, index, cx);
+                    assert!(!s.select(0, 0, false, cx));
+                    s.select_line(false, 0, false, cx);
+                    assert!(s.selection.is_none());
+                    assert!(s.error.is_none());
+                });
+            });
+            harness.drive_until_request(since, "POST", &expected_feedback_path);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && s.feedback_receipt.is_some()
+            });
+            harness.draw();
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| {
+                    assert!(s.error.is_none());
+                    assert!(s.select(0, 0, false, cx));
+                });
+            });
 
             harness.finish();
         }
@@ -2119,18 +2172,22 @@ mod tests {
         ) {
             let fixture = sheets_api_fixture();
             let list_body = fixture["list"].clone();
+            let record_body = fixture["list"]["items"][0].clone();
             let range = view_range_from_fixture(&fixture);
             let sheet_id = "674071ef70e145c9ba59e9d4a9fae63a";
             let rev_id = "c861dbc9e9d246db8da8c36058eee229";
             let tab_id = "dd01fcfa08e254d49cdd3d91819966ed";
+            let record_path = format!("/api/sheets/{sheet_id}");
             let range_path = format!(
                 "/api/sheets/{sheet_id}/tabs/{tab_id}/range?revision_id={rev_id}&row_offset=0&row_limit=40&column_offset=0&column_limit=12&order=view"
             );
+            let expected_range_path = range_path.clone();
 
             let mut harness = open_sheets_shelf(
                 "sheets-header-cleanup",
                 move |core| {
                     core.route("GET", "/api/sheets?limit=50", FakeReply::ok(list_body));
+                    core.route("GET", &record_path, FakeReply::ok(record_body));
                     core.route("GET", &range_path, FakeReply::ok(range));
                 },
                 cx,
@@ -2237,6 +2294,18 @@ mod tests {
                 .visual
                 .simulate_click(refresh.center(), Modifiers::none());
             harness.drive_until_request(since, "GET", &format!("/api/sheets/{sheet_id}"));
+            harness.drive_until_request(since, "GET", &expected_range_path);
+            harness.wait_until(|pane, cx| {
+                let s = pane.sheets.as_ref().unwrap().read(cx);
+                !s.busy && s.error.is_none() && s.is_open()
+            });
+            harness.draw();
+            // Successful refresh clears selection; reselect (0, 1) before the Share focus check.
+            harness.update(|pane, _, cx| {
+                let sheets = pane.sheets.clone().unwrap();
+                sheets.update(cx, |s, cx| assert!(s.select(0, 1, false, cx)));
+            });
+            harness.draw();
 
             // Clicking Share and dismissing it with Escape must also preserve
             // Sheet keyboard focus so grid arrow navigation keeps working.
