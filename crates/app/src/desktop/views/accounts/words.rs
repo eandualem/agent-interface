@@ -1204,15 +1204,15 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
             Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
         });
     }
-    // Core gives a stop the states of a move, `starting` as it stops.
+    // Core gives a stop the states of a move and doesn't say which it is.
+    // Changing the strategy ends one still saving but not one starting, so
+    // from there on it may be the strategy before this one that acts.
     let stops = entry.strategy == Strategy::StopAndWait;
     text.push_str(match entry.handoff.as_ref().map(|handoff| handoff.state) {
         Some(HandoffState::Saving) if stops => " \u{b7} saving its work to stop now",
         Some(HandoffState::Saving) => " \u{b7} saving its work to move now",
-        Some(HandoffState::Starting) if stops => " \u{b7} stopping now",
-        Some(HandoffState::Starting) => " \u{b7} starting there now",
-        Some(HandoffState::Failed) if stops => " \u{b7} its last stop failed",
-        Some(HandoffState::Failed) => " \u{b7} its last move failed",
+        Some(HandoffState::Starting) => " \u{b7} taking action now",
+        Some(HandoffState::Failed) => " \u{b7} its last automatic action failed",
         Some(HandoffState::Done | HandoffState::Unknown) | None => "",
     });
     text

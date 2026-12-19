@@ -831,7 +831,7 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
         [
             "If its account gives out: only tells you",
             "Moves to Claude Code · Personal (opus) at 90% used or when nothing is left · saving its work to move now",
-            "Moves to Team when nothing is left · can’t move there now: it is signed out · its last move failed",
+            "Moves to Team when nothing is left · can’t move there now: it is signed out · its last automatic action failed",
             "Stops and waits at 95% used or when its login has ended",
         ]
     );
@@ -849,13 +849,14 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             format!("Moves to Team when nothing is left · can’t move there: {said}")
         );
     }
-    // One that stops its agent goes nowhere, whatever Core calls the state.
+    // One read as stopping its agent may have been set while a move was
+    // starting, which goes on: from there the row doesn't say which it is.
     let mut stops = page.strategies[3].clone();
     for (state, said) in [
         ("saving", " · saving its work to stop now"),
-        ("starting", " · stopping now"),
+        ("starting", " · taking action now"),
         ("done", ""),
-        ("failed", " · its last stop failed"),
+        ("failed", " · its last automatic action failed"),
     ] {
         stops.handoff.as_mut().unwrap().state = serde_json::from_value(state.into()).unwrap();
         assert_eq!(
