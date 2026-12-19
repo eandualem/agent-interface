@@ -104,8 +104,8 @@ impl Drop for NativeView {
 pub(super) enum Notice {
     /// It was pressed, so it has the keyboard.
     Focus,
-    /// It finished loading.
-    Loaded,
+    /// WebView `generation` finished loading its page.
+    Loaded(u64),
 }
 
 /// The content policy a page is served with. A page with `scripts` may run
@@ -120,16 +120,21 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
 }
 
 /// A canvas that paints `html` on `surface` in the reader's theme, served
-/// with the content `policy`. What the page tells its pane goes to
-/// `on_notice`; a failure to paint reaches `on_error`, on the view, once
-/// the frame is drawn.
+/// with the content `policy` and optional `figure_script` installed at
+/// document start before authored scripts. What the page tells its pane goes
+/// to `on_notice`; a reveal of an existing figure-bearing page reaches
+/// `on_reveal` and a failure to paint reaches `on_error` (both carrying the
+/// surface `page_generation`) once the frame is drawn.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
     html: std::sync::Arc<H>,
     policy: &'static str,
+    figure_script: Option<std::sync::Arc<str>>,
     cx: &mut gpui::Context<V>,
     on_notice: impl Fn(Notice, &gpui::WeakEntity<V>, &mut gpui::AsyncApp) + 'static,
-    on_error: impl FnOnce(&mut V, String, &mut gpui::Context<V>) + 'static,
+    on_reveal: impl FnOnce(&mut V, u64, &mut gpui::Context<V>) + 'static,
+    on_error: impl FnOnce(&mut V, u64, String, &mut gpui::Context<V>) + 'static,
 ) -> gpui::Canvas<()> {
     let theme = super::reading::document_script();
     let entity = cx.entity().downgrade();
@@ -140,18 +145,33 @@ pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
-            if let Err(error) = surface.borrow_mut().paint(
+            let painted = surface.borrow_mut().paint(
                 bounds,
                 window,
                 cx,
                 &html,
                 policy,
+                figure_script.as_deref(),
                 &theme,
                 move |notice| on_notice(notice, &focus_entity, &mut async_cx.borrow_mut()),
-            ) {
-                cx.defer(move |cx| {
-                    let _ = entity.update(cx, |view, cx| on_error(view, error, cx));
-                });
+            );
+            // `surface.borrow_mut()` is released before any deferred update.
+            match painted {
+                Ok(Some(revealed_generation)) => {
+                    cx.defer(move |cx| {
+                        let _ = entity.update(cx, |view, cx| {
+                            on_reveal(view, revealed_generation, cx);
+                        });
+                    });
+                }
+                Ok(None) => {}
+                Err((failed_generation, error)) => {
+                    cx.defer(move |cx| {
+                        let _ = entity.update(cx, |view, cx| {
+                            on_error(view, failed_generation, error, cx);
+                        });
+                    });
+                }
             }
         },
     )
@@ -198,6 +218,13 @@ pub(super) struct Surface {
     /// Whether the page was given keyboard focus, by a press in it or by
     /// [`Self::focus`], since focus last went back to its window.
     focused: Parked,
+    /// Monotonic counter incremented on every WebView creation and `clear()`,
+    /// isolating lazy figure polls, results, and card pictures across rebuilds.
+    page_generation: u64,
+    /// Whether a live WebView was visible on the previous paint; cleared on
+    /// hide, park, occlusion, or `clear()` so reveal transitions are detected.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    was_shown: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
@@ -216,9 +243,61 @@ impl Surface {
     }
 
     /// Whether the page is shown: not hidden under something, for a cut
-    /// that failed, nor parked.
+    /// that failed, nor parked. Note that this defaults true before any
+    /// WebView is created; use [`Self::has_live_view`] when a live WebView is
+    /// required.
     pub fn shown(&self) -> bool {
         !self.occluded && !self.uncut && !self.parked.get()
+    }
+
+    /// Whether a native WebView currently exists and is shown.
+    pub fn has_live_view(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.view.is_some() && self.shown()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
+    }
+
+    /// The current WebView page generation, incremented on every creation and
+    /// [`Self::clear`].
+    pub fn page_generation(&self) -> u64 {
+        self.page_generation
+    }
+
+    /// Evaluate a lazy-figure script (poll or apply) against the live, shown
+    /// WebView of `expected_generation` via `evaluate_script_with_callback`.
+    pub fn eval_figure_with_callback(
+        &self,
+        expected_generation: u64,
+        script: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<String>> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if !self.has_live_view() || self.page_generation != expected_generation {
+                return None;
+            }
+            let view = self.view.as_ref()?;
+            let (send, receive) = futures::channel::oneshot::channel();
+            let send = std::sync::Mutex::new(Some(send));
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_figure_eval_x_error");
+            view.evaluate_script_with_callback(script, move |reply| {
+                if let Some(send) = send.lock().ok().and_then(|mut send| send.take()) {
+                    let _ = send.send(reply);
+                }
+            })
+            .ok()
+            .map(|()| receive)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (expected_generation, script);
+            None
+        }
     }
 
     pub fn focus_parent(&self) {
@@ -246,8 +325,10 @@ impl Surface {
     }
 
     pub fn clear(&mut self) {
+        self.page_generation = self.page_generation.wrapping_add(1);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
+            self.was_shown = false;
             self.failure = Default::default();
         }
         self.release_focus();
@@ -276,6 +357,10 @@ impl Surface {
     /// out; the next paint shows it again.
     pub fn park(&mut self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.was_shown = false;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.parked.get()
             && let Some(view) = &self.view
         {
@@ -295,6 +380,10 @@ impl Surface {
         if self.occluded != occluded {
             self.occluded = occluded;
             if occluded {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    self.was_shown = false;
+                }
                 self.release_focus();
             }
             // A hidden page is not cut: it gets the cut before it shows.
@@ -399,6 +488,9 @@ impl Surface {
             if let Some(error) = failed.filter(|_| uncut) {
                 tracing::warn!(event = "document_cut_failed", %error);
                 self.release_focus();
+            }
+            if uncut {
+                self.was_shown = false;
             }
             self.uncut = uncut;
             let _ = view.set_visible(!uncut);
@@ -505,9 +597,10 @@ impl Surface {
         cx: &gpui::App,
         html: &std::sync::Arc<H>,
         policy: &'static str,
+        figure_script: Option<&str>,
         theme: &std::rc::Rc<str>,
         on_notice: impl Fn(Notice) + 'static,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u64>, (u64, String)> {
         // A page keeps the policy it was served with: for another, it is
         // made again.
         if self.policy != Some(policy) {
@@ -518,11 +611,11 @@ impl Surface {
         }
         #[cfg(target_os = "linux")]
         if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
-            return Err(error);
+            return Err((self.page_generation, error));
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(error) = self.failure.borrow().clone() {
-            return Err(error);
+            return Err((self.page_generation, error));
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = cx;
@@ -594,6 +687,8 @@ impl Surface {
                 )
                 .into(),
             };
+            let was_shown = self.was_shown;
+            let mut created = false;
             if let Some(view) = &self.view {
                 let zoom = page_zoom(window, view);
                 // Popping a trap can wait on the X server, so a frame that
@@ -605,18 +700,19 @@ impl Surface {
                     || (self.parked.get() && !self.occluded))
                     .then(|| LinuxXErrorTrap::new("document_update_x_error"));
                 if self.bounds != Some(bounds) {
-                    view.set_bounds(rect).map_err(|error| error.to_string())?;
+                    view.set_bounds(rect)
+                        .map_err(|error| (self.page_generation, error.to_string()))?;
                 }
                 if self.zoom != zoom {
                     view.zoom(f64::from(zoom))
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| (self.page_generation, error.to_string()))?;
                 }
                 self.zoom = zoom;
                 if self.theme.as_ref() != Some(theme) {
                     view.set_background_color(background())
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| (self.page_generation, error.to_string()))?;
                     view.evaluate_script(theme)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| (self.page_generation, error.to_string()))?;
                 }
                 // In place again: show a parked page, cut where it now
                 // stands before it is mapped.
@@ -627,7 +723,7 @@ impl Surface {
                     self.apply_hole();
                     if let Some(view) = &self.view {
                         view.set_visible(!self.uncut)
-                            .map_err(|error| error.to_string())?;
+                            .map_err(|error| (self.page_generation, error.to_string()))?;
                     }
                 }
             } else if !self.occluded
@@ -651,20 +747,25 @@ impl Surface {
                 };
                 #[cfg(target_os = "linux")]
                 let host = agent_interface_webview_host::XlibWindow::new(window)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| (self.page_generation, error.to_string()))?;
                 #[cfg(target_os = "linux")]
                 let parent = &host;
                 #[cfg(target_os = "macos")]
                 let parent = window;
+                self.page_generation = self.page_generation.wrapping_add(1);
+                let generation = self.page_generation;
                 let builder = WebViewBuilder::new();
                 #[cfg(target_os = "macos")]
                 let builder = builder
-                    .with_webview_configuration(gpui_macos::artifact_configuration()?)
+                    .with_webview_configuration(
+                        gpui_macos::artifact_configuration()
+                            .map_err(|error| (generation, error))?,
+                    )
                     .with_on_web_content_process_terminate_handler({
                         let on_error = self.failure_handler(cx);
                         move || on_error(web_process_terminated_message())
                     });
-                let view = builder
+                let builder = builder
                     .with_bounds(rect).with_focused(false).with_incognito(true)
                     .with_background_color(background())
                     .with_custom_protocol("artifact".into(), move |_, request| {
@@ -683,11 +784,19 @@ impl Surface {
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
                     // A parked page's late notice must not take focus.
                     .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
-                    .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded); } })
+                    .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                let builder = if let Some(script) = figure_script {
+                    builder.with_initialization_script(script)
+                } else {
+                    builder
+                };
+                let view = builder
                     .with_initialization_script(&**theme)
-                    .build_as_child(parent).map_err(|error| error.to_string())?;
+                    .build_as_child(parent)
+                    .map_err(|error| (generation, error.to_string()))?;
                 #[cfg(target_os = "linux")]
-                configure_linux(&view, on_key, self.failure_handler(cx))?;
+                configure_linux(&view, on_key, self.failure_handler(cx))
+                    .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -696,12 +805,13 @@ impl Surface {
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.
                 view.load_url("artifact://document/index.html")
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| (generation, error.to_string()))?;
                 let zoom = page_zoom(window, &view);
                 view.zoom(f64::from(zoom))
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| (generation, error.to_string()))?;
                 self.zoom = zoom;
                 self.view = Some(NativeView::new(view, self.parked.clone()));
+                created = true;
             }
             #[cfg(target_os = "macos")]
             if let Some(view) = &self.view {
@@ -739,12 +849,28 @@ impl Surface {
             self.scale = coordinate_scale;
             self.theme = Some(theme.clone());
             self.apply_hole();
-            Ok(())
+            let now_shown = self.has_live_view();
+            self.was_shown = now_shown;
+            Ok(
+                (figure_script.is_some() && !created && !was_shown && now_shown)
+                    .then_some(self.page_generation),
+            )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (bounds, window, html, policy, theme, on_notice);
-            Err("HTML rendering is unavailable on this platform.".into())
+            let _ = (
+                bounds,
+                window,
+                html,
+                policy,
+                figure_script,
+                theme,
+                on_notice,
+            );
+            Err((
+                self.page_generation,
+                "HTML rendering is unavailable on this platform.".into(),
+            ))
         }
     }
 }
@@ -1142,9 +1268,12 @@ mod tests {
 
         let first_handler = window
             .update(cx, |_, window, cx| {
-                surface
-                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
-                    .unwrap();
+                assert_eq!(
+                    surface
+                        .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                        .unwrap(),
+                    None
+                );
                 surface.failure_handler(cx)
             })
             .unwrap();
@@ -1155,28 +1284,37 @@ mod tests {
 
         window
             .update(cx, |_, window, cx| {
-                let error = surface
-                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                let (failed_gen, error) = surface
+                    .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
                     .unwrap_err();
+                assert_eq!(failed_gen, surface.page_generation());
                 assert_eq!(error, expected);
                 #[cfg(target_os = "macos")]
                 assert!(!error.contains("Linux"));
                 #[cfg(target_os = "linux")]
                 assert!(error.contains("Linux sandbox support"));
 
-                // Clearing resets the failure slot for a reopened view and
-                // isolates late callbacks from the prior view.
+                // Clearing advances page_generation, resets the failure slot for
+                // a reopened view, and isolates late callbacks from the prior view.
+                let before_gen = surface.page_generation();
+                assert!(!surface.has_live_view());
+                assert!(surface.eval_figure_with_callback(before_gen, "0").is_none());
                 surface.clear();
+                assert_ne!(surface.page_generation(), before_gen);
                 first_handler("stale callback".into());
-                surface
-                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
-                    .unwrap();
+                assert_eq!(
+                    surface
+                        .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                        .unwrap(),
+                    None
+                );
 
                 let second_handler = surface.failure_handler(cx);
                 second_handler(expected.clone());
-                let second_error = surface
-                    .paint(bounds, window, cx, &html, policy, &theme, |_| {})
+                let (second_gen, second_error) = surface
+                    .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
                     .unwrap_err();
+                assert_eq!(second_gen, surface.page_generation());
                 assert_eq!(second_error, expected);
             })
             .unwrap();

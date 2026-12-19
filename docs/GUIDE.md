@@ -1780,17 +1780,20 @@ Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
 <pre data-agent-interface-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
 ```
 
-The reader opens the first two levels and shows item counts. Select a summary
-to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
-block within 1 MiB and use text only. Invalid blocks and blocks beyond the
-reader’s limits retain their original content.
+The reader renders tagged JSON blocks lazily as you scroll near them, opening
+the first two levels and showing item counts, with no per-page block count
+limit. Select a summary to expand or collapse it. Other HTML viewers display
+the plain JSON. Keep each block within 1 MiB and use text only. Invalid blocks
+stay as authored, and blocks that hit a per-figure size or time guard keep
+their original text with a short inline note explaining why.
 
-Documents can also embed read-only Git diffs and code excerpts resolved from
-local, non-partial SHA-1 Git checkouts with a matching GitHub `origin` remote
-and the named commits available, starting with saved workspace folders and then
-agent folders (up to 64 candidate folders), with up to 64 pointers per Document,
-up to 100 optional path filters per diff, 4 MiB output per Git command and
-20,000 rendered rows:
+Documents can also embed read-only Git diffs and code excerpts resolved lazily
+as you scroll near them from local, non-partial SHA-1 Git checkouts with a
+matching GitHub `origin` remote and the named commits available, starting with
+saved workspace folders and then agent folders (up to 64 candidate folders),
+with no per-page pointer count limit and per-figure guards of up to 100
+optional path filters per diff, 4 MiB output per Git command, 20,000 rendered
+rows, and 32 MiB rendered view HTML:
 
 ```html
 <figure data-agent-interface-diff="1" data-repo="owner/name"
@@ -1802,8 +1805,12 @@ up to 100 optional path filters per diff, 4 MiB output per Git command and
 ```
 
 Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
-commits arrive, the reader's refresh button reads them from Git again;
-unresolved, partial-clone or over-limit figures are left as authored.
+commits arrive, the reader's refresh button reads them from Git again.
+Unresolved or partial-clone figures stay as authored with no note added.
+Figures that hit a per-figure resource or time limit keep their original
+fallback with a short inline note explaining why. Documents kept from a peer's
+share still render tagged JSON lazily while leaving Git figures untouched
+without reading local checkouts.
 
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1

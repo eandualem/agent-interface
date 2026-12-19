@@ -26,36 +26,73 @@ pub const ROW_LIMIT: usize = 20_000;
 /// line.
 const CHANGE_LIMIT: usize = 2_000;
 
-/// The standard output of `git -C dir args…`, when it succeeds before
-/// `until` (and within 3 s) and writes at most `limit` bytes. Cancelling
-/// `until` stops a running command.
-pub fn run(dir: &Path, args: &[&str], limit: usize, until: &Until) -> Option<Vec<u8>> {
-    if until.passed() || !runs_git() {
-        return None;
+/// Why a Git figure read did not produce content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// Leave the authored figure untouched (missing object/path, binary,
+    /// non-UTF-8, submodule, non-zero exit, missing Git, or cancelled).
+    Unchanged,
+    /// Per-command or per-figure deadline elapsed without cancellation.
+    TimedOut,
+    /// Git output or file size exceeded [`OUTPUT_LIMIT`].
+    OutputLimit,
+    /// Diff exceeded [`CHANGE_LIMIT`] changed entries before rename pairing.
+    ChangeLimit,
+    /// Diff would read a changed blob larger than [`BIG`].
+    BigBlob,
+    /// Diff exceeded [`ROW_LIMIT`] rendered rows.
+    RowLimit,
+}
+
+/// The standard output of `git -C dir args…`, distinguishing resource
+/// refusals from ordinary unresolved outcomes.
+pub fn run_checked(
+    dir: &Path,
+    args: &[&str],
+    limit: usize,
+    until: &Until,
+) -> Result<Vec<u8>, ReadError> {
+    if until.is_cancelled() {
+        return Err(ReadError::Unchanged);
+    }
+    if until.passed() {
+        return Err(ReadError::TimedOut);
+    }
+    if !runs_git() {
+        return Err(ReadError::Unchanged);
     }
     // The first check on macOS reads the file system, which takes time.
-    if until.passed() {
-        return None;
+    if until.is_cancelled() {
+        return Err(ReadError::Unchanged);
     }
-    let mut child = command(dir, args).spawn().ok()?;
+    if until.passed() {
+        return Err(ReadError::TimedOut);
+    }
+    let mut child = command(dir, args)
+        .spawn()
+        .map_err(|_| ReadError::Unchanged)?;
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
     };
     let Some(mut stdout) = child.stdout.take() else {
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     };
     let reader = thread::Builder::new()
         .name("git output".into())
         .spawn(move || {
             let mut out = Vec::new();
             let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
-            read.ok().filter(|_| out.len() <= limit).map(|_| out)
+            match read {
+                Ok(_) if out.len() <= limit => Ok(out),
+                Ok(_) => Err(ReadError::OutputLimit),
+                Err(_) => Err(ReadError::Unchanged),
+            }
         });
     let Ok(reader) = reader else {
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     };
     let deadline = until.at().min(Instant::now() + TIMEOUT);
     let over = || Instant::now() >= deadline || until.passed();
@@ -64,21 +101,46 @@ pub fn run(dir: &Path, args: &[&str], limit: usize, until: &Until) -> Option<Vec
             // The reader ends when the output closes; it is not waited for,
             // in case something Git started still holds the output open.
             stop(&mut child);
-            return None;
+            return Err(if until.is_cancelled() {
+                ReadError::Unchanged
+            } else {
+                ReadError::TimedOut
+            });
         }
         thread::sleep(Duration::from_millis(2));
     }
-    let Some(out) = reader.join().ok().flatten() else {
-        stop(&mut child);
-        return None;
+    let out = match reader.join() {
+        Ok(Ok(out)) => out,
+        Ok(Err(error)) => {
+            stop(&mut child);
+            return Err(error);
+        }
+        Err(_) => {
+            stop(&mut child);
+            return Err(ReadError::Unchanged);
+        }
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success().then_some(out),
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(out)
+                } else {
+                    Err(ReadError::Unchanged)
+                };
+            }
             Ok(None) if !over() => thread::sleep(Duration::from_millis(2)),
-            _ => {
+            Ok(None) => {
                 stop(&mut child);
-                return None;
+                return Err(if until.is_cancelled() {
+                    ReadError::Unchanged
+                } else {
+                    ReadError::TimedOut
+                });
+            }
+            Err(_) => {
+                stop(&mut child);
+                return Err(ReadError::Unchanged);
             }
         }
     }
@@ -217,29 +279,35 @@ fn git_alone() -> Command {
 /// Batch-check whether the checkout at `top` has each object in `commits` as a
 /// commit (not missing, tag, tree, or blob) in one `git cat-file --batch-check`
 /// invocation bounded by `until` and `TIMEOUT`.
-pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bool>> {
+pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Result<Vec<bool>, ReadError> {
     if commits.is_empty() {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
     if commits
         .iter()
         .any(|c| c.is_empty() || c.bytes().any(|b| b == b'\n' || b == b'\r'))
     {
-        return None;
+        return Err(ReadError::Unchanged);
     }
-    if until.passed() || !runs_git() {
-        return None;
+    if until.is_cancelled() {
+        return Err(ReadError::Unchanged);
+    }
+    if until.passed() {
+        return Err(ReadError::TimedOut);
+    }
+    if !runs_git() {
+        return Err(ReadError::Unchanged);
     }
     let mut cmd = command(top, &["cat-file", "--batch-check=%(objecttype)"]);
     cmd.stdin(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.spawn().map_err(|_| ReadError::Unchanged)?;
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
     };
     let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     };
     let limit = (commits.len().saturating_mul(64)).min(OUTPUT_LIMIT);
     let reader = thread::Builder::new()
@@ -247,12 +315,16 @@ pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bo
         .spawn(move || {
             let mut out = Vec::new();
             let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
-            read.ok().filter(|_| out.len() <= limit).map(|_| out)
+            match read {
+                Ok(_) if out.len() <= limit => Ok(out),
+                Ok(_) => Err(ReadError::OutputLimit),
+                Err(_) => Err(ReadError::Unchanged),
+            }
         });
     let Ok(reader) = reader else {
         drop(stdin);
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     };
     let mut input = String::with_capacity(commits.len().saturating_mul(41));
     for commit in commits {
@@ -270,42 +342,61 @@ pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bo
         });
     let Ok(writer) = writer else {
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     };
     let deadline = until.at().min(Instant::now() + TIMEOUT);
     let over = || Instant::now() >= deadline || until.passed();
     while !reader.is_finished() || !writer.is_finished() {
         if over() {
             stop(&mut child);
-            return None;
+            return Err(if until.is_cancelled() {
+                ReadError::Unchanged
+            } else {
+                ReadError::TimedOut
+            });
         }
         thread::sleep(Duration::from_millis(2));
     }
     if !writer.join().ok().unwrap_or(false) {
         stop(&mut child);
-        return None;
+        return Err(ReadError::Unchanged);
     }
-    let Some(out) = reader.join().ok().flatten() else {
-        stop(&mut child);
-        return None;
+    let out = match reader.join() {
+        Ok(Ok(out)) => out,
+        Ok(Err(error)) => {
+            stop(&mut child);
+            return Err(error);
+        }
+        Err(_) => {
+            stop(&mut child);
+            return Err(ReadError::Unchanged);
+        }
     };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
-                    return None;
+                    return Err(ReadError::Unchanged);
                 }
-                let text = std::str::from_utf8(&out).ok()?;
+                let text = std::str::from_utf8(&out).map_err(|_| ReadError::Unchanged)?;
                 let lines: Vec<&str> = text.lines().collect();
                 if lines.len() != commits.len() {
-                    return None;
+                    return Err(ReadError::Unchanged);
                 }
-                return Some(lines.into_iter().map(|line| line == "commit").collect());
+                return Ok(lines.into_iter().map(|line| line == "commit").collect());
             }
             Ok(None) if !over() => thread::sleep(Duration::from_millis(2)),
-            _ => {
+            Ok(None) => {
                 stop(&mut child);
-                return None;
+                return Err(if until.is_cancelled() {
+                    ReadError::Unchanged
+                } else {
+                    ReadError::TimedOut
+                });
+            }
+            Err(_) => {
+                stop(&mut child);
+                return Err(ReadError::Unchanged);
             }
         }
     }
@@ -361,13 +452,13 @@ const LIST: [&str; 3] = ["--raw", "-z", "--ignore-submodules=none"];
 
 /// `git diff BASE HEAD` of the two commits' trees, limited to `paths`. A
 /// diff that touches a submodule is not read.
-pub fn diff(
+pub fn diff_checked(
     top: &Path,
     base: &str,
     head: &str,
     paths: Option<&[String]>,
     until: &Until,
-) -> Option<Vec<File>> {
+) -> Result<Vec<File>, ReadError> {
     // Attributes, such as which files are binary, come from the new commit,
     // not from whatever the checkout has; a Git without this option answers
     // nothing.
@@ -379,7 +470,7 @@ pub fn diff(
     // read one over that size is not read. Finding renames reads blobs too,
     // so this list has none.
     let plain = ["--raw", "-z", "--no-renames", "--no-abbrev"];
-    let plain = run(
+    let plain = run_checked(
         top,
         &[&DIFF[..], &plain[..], &tail[..]].concat(),
         OUTPUT_LIMIT,
@@ -391,14 +482,15 @@ pub fn diff(
         .step_by(2)
         .filter(|meta| !meta.is_empty())
     {
-        let meta = std::str::from_utf8(meta.strip_prefix(b":")?).ok()?;
+        let meta = std::str::from_utf8(meta.strip_prefix(b":").ok_or(ReadError::Unchanged)?)
+            .map_err(|_| ReadError::Unchanged)?;
         let [old_mode, new_mode, old, new, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
-            return None;
+            return Err(ReadError::Unchanged);
         };
         changes.push([(old_mode, old), (new_mode, new)]);
     }
     if changes.len() > CHANGE_LIMIT {
-        return None;
+        return Err(ReadError::ChangeLimit);
     }
     let mut ids: Vec<&str> = changes
         .iter()
@@ -419,7 +511,8 @@ pub fn diff(
             "--filter-provided-objects",
         ];
         let list = [&list[..], &["--filter-print-omitted"][..], &ids[..]].concat();
-        let listed = String::from_utf8(run(top, &list, OUTPUT_LIMIT, until)?).ok()?;
+        let listed = String::from_utf8(run_checked(top, &list, OUTPUT_LIMIT, until)?)
+            .map_err(|_| ReadError::Unchanged)?;
         let big: std::collections::HashSet<&str> = listed
             .lines()
             .filter_map(|line| line.strip_prefix('~'))
@@ -429,23 +522,23 @@ pub fn diff(
             let (old_big, new_big) = (big.contains(&old), big.contains(&new));
             let by_size = old_big && new_big && regular(old_mode) && regular(new_mode);
             if (old_big || new_big) && !by_size {
-                return None;
+                return Err(ReadError::BigBlob);
             }
         }
     }
     // The file list, with exact names, then the patch in the same order.
-    let raw = run(
+    let raw = run_checked(
         top,
         &[&[&*attributes][..], &DIFF[..], &LIST[..], &tail[..]].concat(),
         OUTPUT_LIMIT,
         until,
     )?;
-    let entries = entries(&raw)?;
+    let entries = entries(&raw).ok_or(ReadError::Unchanged)?;
     // A submodule's patch could run Git inside it.
     if entries.iter().any(|entry| entry.submodule) {
-        return None;
+        return Err(ReadError::Unchanged);
     }
-    let patch = run(
+    let patch = run_checked(
         top,
         &[&[&*attributes][..], &DIFF[..], &["-U3"][..], &tail[..]].concat(),
         OUTPUT_LIMIT,
@@ -453,7 +546,7 @@ pub fn diff(
     )?;
     // Git calls a file binary only from its first bytes.
     if patch.contains(&0) {
-        return None;
+        return Err(ReadError::Unchanged);
     }
     files(entries, &patch)
 }
@@ -494,16 +587,19 @@ fn entries(raw: &[u8]) -> Option<Vec<Entry>> {
 }
 
 /// The files of a diff from its entries and its patch, in the same order.
-fn files(entries: Vec<Entry>, patch: &[u8]) -> Option<Vec<File>> {
+fn files(entries: Vec<Entry>, patch: &[u8]) -> Result<Vec<File>, ReadError> {
     let mut patches = sections(patch).into_iter();
     let mut files = Vec::new();
     let mut room = ROW_LIMIT;
     for entry in entries {
         // A change between a file and a link is shown as a deletion and a
         // creation.
-        let mut rows = rows(patches.next()?, room)?;
+        let mut rows = rows(patches.next().ok_or(ReadError::Unchanged)?, room)?;
         if entry.status == 'T' {
-            rows.extend(self::rows(patches.next()?, room - rows.len())?);
+            rows.extend(self::rows(
+                patches.next().ok_or(ReadError::Unchanged)?,
+                room - rows.len(),
+            )?);
         }
         room -= rows.len();
         files.push(File {
@@ -513,7 +609,11 @@ fn files(entries: Vec<Entry>, patch: &[u8]) -> Option<Vec<File>> {
             rows,
         });
     }
-    patches.next().is_none().then_some(files)
+    if patches.next().is_none() {
+        Ok(files)
+    } else {
+        Err(ReadError::Unchanged)
+    }
 }
 
 /// A patch split into one part per `diff --git` header.
@@ -535,16 +635,18 @@ fn sections(patch: &[u8]) -> Vec<&[u8]> {
 
 /// The rows of one file's patch, unless there are more than `room`. Header
 /// lines before the first hunk are skipped; names come from the raw list.
-fn rows(section: &[u8], room: usize) -> Option<Vec<Row>> {
+fn rows(section: &[u8], room: usize) -> Result<Vec<Row>, ReadError> {
     let mut rows = Vec::new();
     let (mut old, mut new) = (0, 0);
     let mut in_hunk = false;
     let section = section.strip_suffix(b"\n").unwrap_or(section);
     for line in section.split(|&byte| byte == b'\n').skip(1) {
         // Text that is not UTF-8 is not shown at all.
-        let text = || String::from_utf8(line[1.min(line.len())..].to_vec()).ok();
+        let text = || {
+            String::from_utf8(line[1.min(line.len())..].to_vec()).map_err(|_| ReadError::Unchanged)
+        };
         let line_row = |sign, old, new| {
-            Some(Row::Line {
+            Ok(Row::Line {
                 sign,
                 old,
                 new,
@@ -552,7 +654,7 @@ fn rows(section: &[u8], room: usize) -> Option<Vec<Row>> {
             })
         };
         let row = if line.starts_with(b"@@ ") {
-            let header = String::from_utf8(line.to_vec()).ok()?;
+            let header = String::from_utf8(line.to_vec()).map_err(|_| ReadError::Unchanged)?;
             (old, new) = starts(&header);
             in_hunk = true;
             Row::Hunk(header)
@@ -571,7 +673,9 @@ fn rows(section: &[u8], room: usize) -> Option<Vec<Row>> {
                     old += 1;
                     line_row('-', Some(old - 1), None)?
                 }
-                Some(b'\\') => Row::Remark(String::from_utf8(line.to_vec()).ok()?),
+                Some(b'\\') => {
+                    Row::Remark(String::from_utf8(line.to_vec()).map_err(|_| ReadError::Unchanged)?)
+                }
                 // A context line; an empty one is how `diff.suppressBlankEmpty`
                 // writes it.
                 first => {
@@ -593,11 +697,11 @@ fn rows(section: &[u8], room: usize) -> Option<Vec<Row>> {
         };
         // Only a line that makes a row counts towards the budget.
         if rows.len() >= room {
-            return None;
+            return Err(ReadError::RowLimit);
         }
         rows.push(row);
     }
-    Some(rows)
+    Ok(rows)
 }
 
 /// The first old and new line numbers in a hunk header `@@ -a,b +c,d @@`.
@@ -615,26 +719,31 @@ fn starts(header: &str) -> (u32, u32) {
     (old.max(1), new.max(1))
 }
 
-/// The text of `path` at `commit`, unless it is missing, binary, not UTF-8
-/// or longer than the output limit.
-pub fn file(top: &Path, commit: &str, path: &str, until: &Until) -> Option<String> {
+/// The text of `path` at `commit`, distinguishing resource refusals from
+/// missing, binary, or non-UTF-8 files.
+pub fn file_checked(
+    top: &Path,
+    commit: &str,
+    path: &str,
+    until: &Until,
+) -> Result<String, ReadError> {
     let name = format!("{commit}:{path}");
     // A blob stored as a delta is built whole before it is written.
-    let size = run(top, &["cat-file", "-s", &name], 64, until)?;
+    let size = run_checked(top, &["cat-file", "-s", &name], 64, until)?;
     if std::str::from_utf8(&size)
-        .ok()?
+        .map_err(|_| ReadError::Unchanged)?
         .trim()
         .parse::<usize>()
-        .ok()?
+        .map_err(|_| ReadError::Unchanged)?
         > OUTPUT_LIMIT
     {
-        return None;
+        return Err(ReadError::OutputLimit);
     }
-    let blob = run(top, &["cat-file", "blob", &name], OUTPUT_LIMIT, until)?;
+    let blob = run_checked(top, &["cat-file", "blob", &name], OUTPUT_LIMIT, until)?;
     if blob.contains(&0) {
-        return None;
+        return Err(ReadError::Unchanged);
     }
-    String::from_utf8(blob).ok()
+    String::from_utf8(blob).map_err(|_| ReadError::Unchanged)
 }
 
 #[cfg(test)]
@@ -715,7 +824,7 @@ pub(super) mod tests {
         let (first, second) = repository(dir.path(), "git@github.com:owner/name.git");
         // The checkout's own attributes do not change the answer.
         fs::write(dir.path().join(".gitattributes"), "a.txt -diff\n").unwrap();
-        let files = diff(dir.path(), &first, &second, None, &later()).unwrap();
+        let files = diff_checked(dir.path(), &first, &second, None, &later()).unwrap();
         let by = |path: &str| files.iter().find(|file| file.path == path).unwrap();
         assert_eq!(files.len(), 7);
         assert_eq!(
@@ -804,10 +913,13 @@ pub(super) mod tests {
             &[first.as_str(), second.as_str(), "--"][..],
         ]
         .concat();
-        let raw = run(&top, &list, OUTPUT_LIMIT, &later()).unwrap();
+        let raw = run_checked(&top, &list, OUTPUT_LIMIT, &later()).unwrap();
         // Raw records only: a patch, the submodule's own included, has lines.
         assert!(!raw.is_empty() && !raw.contains(&b'\n'));
-        assert_eq!(diff(&top, &first, &second, None, &later()), None);
+        assert_eq!(
+            diff_checked(&top, &first, &second, None, &later()),
+            Err(ReadError::Unchanged)
+        );
         assert!(!marker.exists());
     }
 
@@ -848,18 +960,24 @@ pub(super) mod tests {
         let (_, second) = repository(dir.path(), "git@github.com:owner/name.git");
         let blob = format!("{second}:a.txt");
         let args = ["cat-file", "blob", blob.as_str()];
-        assert!(run(dir.path(), &args, 64, &later()).is_some());
-        assert_eq!(run(dir.path(), &args, 4, &later()), None);
+        assert!(run_checked(dir.path(), &args, 64, &later()).is_ok());
         assert_eq!(
-            run(dir.path(), &args, 64, &Until::new(Instant::now())),
-            None
+            run_checked(dir.path(), &args, 4, &later()),
+            Err(ReadError::OutputLimit)
+        );
+        assert_eq!(
+            run_checked(dir.path(), &args, 64, &Until::new(Instant::now())),
+            Err(ReadError::TimedOut)
         );
         // A command still running at its deadline is stopped, and the read
         // returns soon after.
         let started = Instant::now();
         let slow = ["-c", "alias.slow=!sleep 3", "slow"];
         let soon = started + Duration::from_millis(300);
-        assert_eq!(run(dir.path(), &slow, 64, &Until::new(soon)), None);
+        assert_eq!(
+            run_checked(dir.path(), &slow, 64, &Until::new(soon)),
+            Err(ReadError::TimedOut)
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
         // Cancelling stops a command that is running.
         let until = later();
@@ -869,12 +987,15 @@ pub(super) mod tests {
             thread::sleep(Duration::from_millis(200));
             cancel.cancel();
         });
-        assert_eq!(run(dir.path(), &slow, 64, &until), None);
+        assert_eq!(
+            run_checked(dir.path(), &slow, 64, &until),
+            Err(ReadError::Unchanged)
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
         stopper.join().unwrap();
         assert_eq!(
-            run(&PathBuf::from("/nonexistent"), &args, 64, &later()),
-            None
+            run_checked(&PathBuf::from("/nonexistent"), &args, 64, &later()),
+            Err(ReadError::Unchanged)
         );
     }
 }

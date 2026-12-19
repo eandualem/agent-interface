@@ -1691,67 +1691,119 @@ of two commits' trees (`data-paths` optional), or `<figure data-agent-interface-
 data-repo="owner/name" data-commit="…" data-path="src/a.rs" data-lines="40-58">`
 for a file's lines (`data-lines` optional), with full 40-digit commit IDs and
 an optional `figcaption`. Before the reader serves a verified revision,
-`app::code_figures` puts a static view in place of each pointer's content, on
-a thread of its own. The reader says it is reading the document until then,
-for at most 8 seconds; after that it serves the page as stored, and what Git
-had read by then is kept for the next opening. Leaving the reader, or a newer
-revision, stops that work, a running Git command included. Refresh reads the
-pointers again, so a commit fetched since then appears; a pointer that could
-not be read is never remembered. A Document kept from a peer's share is given
-no folders, so its pointers stay as authored and no local checkout is read for
-it; its tagged JSON, which reads nothing here, is still shown.
+`app::code_figures::prepare` scans the page off the UI thread within an 8-second
+scan deadline (unmeasured guard). On timeout the page is served as stored. Pages
+with no eligible figures bypass lazy setup with no extra figure scripts and zero
+polling. Pages with eligible figures receive inert random per-page marker
+attributes (`data-ai-f-<uuid>`) on each prevalidated `<figure>` and `<pre>`
+start tag, paired with a page-local Rust table of pointers and decoded JSON
+blocks with no per-page count cap and no page-wide aggregate view byte cap.
+Leaving the reader, switching revisions, or closing cancels scanning and any
+active figure worker immediately. Refresh discards the page's lazy state and
+re-scans from scratch so newly fetched commits appear with no stale unresolved
+cache. A Document kept from a peer's share skips Git pointers completely and is
+given no folders, so no local checkout is read for it. Its tagged JSON blocks
+still render lazily through the host script while peer authored scripts stay
+disabled (`script-src 'none'`).
 
-- **Finding pointers.** A fast `memchr`-accelerated ASCII case-insensitive scan
-  first checks for `data-agent-interface-code`, `data-agent-interface-diff`, or
+- **Finding pointers.** A `memchr`-based ASCII case-insensitive precheck first
+  looks for `data-agent-interface-code`, `data-agent-interface-diff`, or
   `data-agent-interface-json` so ordinary Documents (including image `<figure>`s)
-  bypass `html5ever` completely. When a marker is present, the `html5ever`
-  tokenizer reads the page as a browser does, so markup in comments, attribute
-  values, scripts, styles, text areas, titles, `noscript`, SVG and MathML is
-  not a pointer. Outside oversized start tags, `memchr` scans to each `>` so
-  every tag ends at an exact byte offset while deadline checks are batched
-  every 64 KiB and oversized start tags keep their 1 KiB duplicate-attribute
-  guard: only the figure's content is replaced, and every other byte, the
-  figure's own tags included, is served as stored. For Git pointers, eligible checkouts are probed lazily with
-  one `git cat-file --batch-check` per checkout per document transform rather
-  than spawning one probe per figure, and tagged JSON blocks are rendered in a
-  single streaming pass with linear patch assembly. A figure with another
-  version, a short or non-hexadecimal commit, a path that is absolute or has
-  `..`, empty parts, backslashes or control characters, unreadable JSON, a
-  repeated attribute, or content other than whitespace, comments and one
-  caption is not a pointer. A caption holds text and only these elements,
-  each closed in the order opened, with no link inside a link: `em`,
-  `strong`, `b`, `i`, `u`, `s`, `small`, `code`, `a`, `span`, `kbd`, `samp`,
-  `var`, `sub`, `sup`, `mark`, `abbr`, `cite`, `q`, `time`, `bdi`, and the
-  empty `br` and `wbr`. It becomes the view's summary, and anything else
-  (an unclosed `table`, say) could make a browser build the view inside it. A page's first 64 pointers are read. The page is fed to the
-  tokenizer in steps of at most 1 KiB, with the deadline and cancellation
-  checked between steps. The tokenizer compares each new attribute of a tag
-  with all before it, so a tag with very many attributes is slow to read;
-  the slowest step measured, late in a 4 MiB tag of distinct attributes, took
-  about 0.11 s. Such a page holds one background thread until the deadline,
-  then it is served as stored; the reader is never blocked.
+  bypass `html5ever`. When a marker is present, the `html5ever` tokenizer reads
+  the page as a browser does, so markup in comments, attribute values, scripts,
+  styles, text areas, titles, `noscript`, SVG and MathML is not a pointer.
+  Outside oversized start tags, `memchr` scans to each `>` so every tag ends at
+  an exact byte offset while deadline checks are batched every 64 KiB and
+  oversized start tags keep their 1 KiB duplicate-attribute guard. Every byte
+  outside the inserted inert start-tag marker attributes stays as stored. A
+  figure with another version, a short or non-hexadecimal commit, a path that
+  is absolute or has `..`, empty parts, backslashes or control characters,
+  unreadable JSON, a repeated attribute, or content other than whitespace,
+  comments and one caption is not a pointer. A caption holds text and only
+  these elements, each closed in the order opened, with no link inside a link:
+  `em`, `strong`, `b`, `i`, `u`, `s`, `small`, `code`, `a`, `span`, `kbd`,
+  `samp`, `var`, `sub`, `sup`, `mark`, `abbr`, `cite`, `q`, `time`, `bdi`, and
+  the empty `br` and `wbr`. It becomes the view's summary, and anything else
+  (an unclosed `table`, say) could make a browser build the view inside it. The
+  page is fed to the tokenizer in steps of at most 1 KiB, with the deadline and
+  cancellation checked between steps. The tokenizer compares each new attribute
+  of a tag with all before it, so a tag with very many attributes is slow to
+  read. At this 1 KiB step size the slowest step measured, late in a 4 MiB tag
+  of distinct attributes, took about 0.11 s. Such a page holds one background
+  thread until the 8-second deadline, then it is served as stored.
 - **Tagged JSON.** The same tokenizer pass collects decoded character tokens
-  for the first 16 HTML `pre` blocks tagged `data-agent-interface-json="1"`.
-  Comments and child elements disqualify a block. Each block is limited to
-  1 MiB of source and decoded text. The worker reads object members in order
-  and escapes raw JSON keys and scalar values, preserving duplicate names and
-  number spellings. Static nested `details` show each object's or array's
-  member count, with the root and its immediate children open. A tree beyond
-  depth 64 (root at 0) stays as authored. JSON uses at most 8 MiB of the
-  remaining 32 MiB page view budget after Git views. Replacements cover only
-  the inner source ranges. JSON-only pages skip checkout discovery.
+  for all eligible HTML `pre` blocks tagged `data-agent-interface-json="1"`
+  with no per-page block cap. Comments and child elements disqualify a block.
+  Each block has an unmeasured 1 MiB source and decoded text guard and an
+  unmeasured 8 MiB per-figure rendered HTML guard. The worker reads object
+  members in order and escapes raw JSON keys and scalar values, preserving
+  duplicate names and number spellings. Static nested `details` show each
+  object's or array's member count, with the root and its immediate children
+  open. A tree beyond depth 64 (root at 0) stays as authored. JSON-only pages
+  never run checkout discovery.
+- **Lazy observation, polling, and serial resolution.** When a page has
+  prevalidated entries, `artifact_web::Surface` installs a per-page
+  initialization script at document start before authored scripts and before
+  `theme.js`. The script captures `Reflect.apply` and DOM or collection
+  builtins before authored code runs, observes marked nodes with a renderer-only
+  `IntersectionObserver` (600 px root margin, unmeasured prefetch margin) with
+  no synchronous layout reads during attach when the observer is available,
+  removes the marker attributes after recording node handles, and defines a
+  frozen, non-writable, non-configurable reader property gated by a closed-over
+  per-page random token. After `Notice::Loaded(generation)`, `documents.rs`
+  runs a serial pipeline: poll via `evaluate_script_with_callback`, sleeping
+  120 ms on idle polls only (unmeasured cadence keeping scroll reveals
+  responsive within the 600 px margin without per-frame evaluation), accept up
+  to 16 in-range deduplicated IDs from one JSON string reply (rejected before
+  parsing past 338 bytes, derived from 16 decimal `usize` IDs plus quotes),
+  resolve one figure off-thread on a lazily spawned single serial worker
+  (`code_figures::Resolver`, no additional Git concurrency) with its own
+  8-second per-figure deadline (unmeasured), then dispatch that single figure
+  via `evaluate_script_with_callback` and await its callback or a 2-second
+  timeout (unmeasured). A normal callback (`true` or `false`) retires that ID
+  once and immediately continues draining the batch. A timeout or dropped
+  callback retires the dispatched ID, clears the remaining unattempted batch
+  queue, sleeps 120 ms, and requires a fresh successful lightweight poll before
+  resolving another payload so queued figures cannot pile up behind a stalled
+  WebView. On idle polls under `IntersectionObserver`, the script also sweeps
+  at most 16 entries per poll (with no layout reads) to prune offscreen nodes
+  detached after attachment while keeping connected offscreen nodes eligible. A
+  terminal `null` poll reply (zero observable marked nodes left, such as
+  template-only markers or detached nodes) ends polling immediately while an
+  empty string reply keeps waiting. All checks gate first on the current
+  WebView `page_generation` so stale callbacks never stop or mutate a
+  replacement generation, then on both `pane.visible` and
+  `surface.has_live_view()`. External wakes (`documents::wake` or reveal) are
+  pure no-ops while already driving or occluded so in-flight worker reads are
+  never dropped. Only the active driver pauses itself on hide, park, or
+  occlusion after preserving a single already-resolved ready slot or retiring
+  dispatched work, keeping the single serial worker and unattempted queued IDs
+  so reveal resumes cleanly without repeating Git work or spawning overlapping
+  workers. Dynamic JS values passed into `evaluate_script_with_callback` are
+  JSON-encoded and native code never reads paths or content from the DOM.
+  Failed DOM mutations are caught cleanly, leave original fallback content
+  without stray nodes, return `false`, and retire the ID once without retry
+  loops or batch starvation. Inserting a figure above the viewport
+  (`bottom <= 0` when scrolled) reads post-layout scroll and calls `scrollBy`
+  only for any height delta the browser has not already anchored on the document
+  scrolling element (custom nested `overflow` scrollers are not adjusted), and
+  settled `<details>` open/closed state is never overwritten. Before taking a
+  top-card picture on initial load, `documents.rs` waits at most 2 seconds extra
+  (unmeasured bound) for initial visible figures to settle and verifies the
+  current `page_generation` before capturing and keeping the snapshot.
 - **Finding a checkout.** The candidates are the saved folders of the
   window's panes, then the folders of the profile's agents as `/api/agents`
-  reports them, each counted once, up to 64. Each resolves to its Git top
-  level, one per clone (common Git directory), and matches when its `origin`
-  URL as stored (not rewritten by `url.*.insteadOf`) is the pointer's GitHub
-  repository in one of these forms only: `https://github.com/…`,
-  `ssh://…github.com/…` (port 22 at most), `git@github.com:…`, or
-  `ssh://…ssh.github.com:443/…`; and it has the commits as commit objects.
-  Partial clones (`extensions.partialClone`, or a remote with `promisor` or
-  `partialclonefilter`) are left out, since Git fills them in from the network,
-  and so are clones whose object format is not SHA-1, where a 40-digit ID
-  could name something else.
+  reports them, each counted once, up to 64 (unmeasured candidate-folder guard,
+  distinct from figure counts). Discovery runs lazily on the first Git figure
+  request. Each resolves to its Git top level, one per clone (common Git
+  directory), and matches when its `origin` URL as stored (not rewritten by
+  `url.*.insteadOf`) is the pointer's GitHub repository in one of these forms
+  only: `https://github.com/…`, `ssh://…github.com/…` (port 22 at most),
+  `git@github.com:…`, or `ssh://…ssh.github.com:443/…`, and it has the commits
+  as commit objects. Partial clones (`extensions.partialClone`, or a remote
+  with `promisor` or `partialclonefilter`) are left out, since Git fills them
+  in from the network, and so are clones whose object format is not SHA-1,
+  where a 40-digit ID could name something else.
 - **Reading Git.** `git`, as found on the app's own PATH, is not run at all
   when it is macOS's `/usr/bin/git` stub with no developer tools installed
   (checked once, on the file system). It runs without the
@@ -1766,61 +1818,73 @@ it; its tagged JSON, which reads nothing here, is still shown.
   other changed blob whole, and finding renames reads blobs too. So a diff
   is first listed with `--raw -z --no-renames --no-abbrev`, which reads no
   blob, and one `git rev-list --filter=blob:limit=…` names the listed blobs
-  over 16 MiB; a diff that would make Git read a changed blob over 16 MiB
+  over 16 MiB. A diff that would make Git read a changed blob over 16 MiB
   is not read, so rename detection never sees one.
   A diff is read with `--no-ext-diff --no-textconv`, so no configured program
   runs, and `--submodule=short`, which overrides `diff.submodule`, so Git
   never reads inside a submodule. Its file list comes from
   `--raw -z --ignore-submodules=none` with no patch option, so that pass
-  writes no patch; its lines come from the patch, which is not read when the
+  writes no patch. Its lines come from the patch, which is not read when the
   list holds a submodule. Attributes, such as which files
   are binary, come from the new commit (`--attr-source`), not from the
   checkout's files or system or user attribute files (`GIT_ATTR_NOSYSTEM=1`,
-  `core.attributesFile=/dev/null`); the clone's own configuration still
+  `core.attributesFile=/dev/null`). The clone's own configuration still
   applies, as it is the person's. Diffs need Git 2.41 or later and code
-  references Git 2.31 or later; with older Git a pointer is shown as its
+  references Git 2.31 or later. With older Git a pointer is shown as its
   author wrote it. Git 2.31 does not honour `GIT_CONFIG_GLOBAL`, so there the
   user's own global configuration applies.
   A file is read with `git cat-file blob`, once `git cat-file -s` says it is
-  at most 4 MiB. Each command stops after 3 seconds or 4 MiB of output,
-  no command starts after a page's 8 seconds, and a diff or code view holds at
-  most 20,000 rows, counted while it is read and drawn. The app bounds Git's
-  output, its time, the number of changed entries and the sizes of the
-  blobs a pointer names directly; what Git reads internally to produce them
-  (the head commit's `.gitattributes` files along the changed paths, and
-  delta bases) is bounded by the repository's own objects. Commits do not change,
-  so answers are kept for the session, up to 64 MiB, by the clone that gave
-  them and what Git read (a file at a commit, or a diff's commits and paths,
-  so excerpts of one file share one read), and used again only while that
-  clone is still a candidate and still has the commits. Nothing is
+  at most 4 MiB. Per-figure unmeasured guards bound each Git command to 3
+  seconds and 4 MiB of output, each figure resolution to 8 seconds, each diff
+  to 2,000 changed entries before rename pairing and 100 path filters, each
+  diff or code view to 20,000 rows, and each rendered Git view HTML to 32 MiB.
+  What Git reads internally to produce them (the head commit's `.gitattributes`
+  files along the changed paths, and delta bases) is bounded by the
+  repository's own objects. Commits do not change, so answers are kept for the
+  session up to an unmeasured 64 MiB cache budget by the clone that gave them
+  and what Git read (eviction clears the cache and reloads cleanly from disk).
+  Even on a cache hit, the resolver re-verifies the checkout on disk and
+  rechecks commit presence with `git cat-file --batch-check`. Nothing is
   written to a checkout.
-- **The view.** Each pointer becomes `<details open>`, so it collapses and
-  expands without a script. It reads left to right as code does, in a page
-  of any direction; a caption keeps its own direction. For one file or a code reference, its summary is
-  the caption with the file's header under it, or else the header (`old → new`
-  for a rename; a file with no lines to show, a binary one included, is
-  marked added, deleted or renamed, or else mode changed); a diff of several
-  files holds one `<details open>` per
-  file, under the caption or the number of files. Rows show old and new line numbers, the sign
-  as text, and added and removed lines in the theme's `--ai-diff-*` colours,
-  set by `views/reading.rs` for every theme, with each sign readable on its
-  row's fill, and styled by
-  `assets/document/theme.css`; long lines scroll inside the view. Only UTF-8
-  text is shown, and text from Git is escaped. No script, bridge or network access is added, and the
-  content policy is unchanged.
-- **Nothing to show.** A pointer with no matching checkout or commit, a code
-  pointer's path missing at that commit, a diff that touches a submodule, a
-  diff with more than 2,000 changed entries, counted before renames are
-  paired (a moved file counts twice), a diff with a file over 16 MiB on
-  either side unless both sides are regular files over that size, which Git
-  compares by size alone and shows as binary (so one added, deleted,
-  renamed, grown past or shrunk from that size, or changed to or from a
-  link, as a rename is a deletion and an addition there), a code pointer
-  to a file over 4 MiB, a binary file at a code pointer, a path or text that is not UTF-8 or holds a
-  NUL byte, a read that is too large or too slow, or a view past 32 MiB of
-  views on the page stays exactly as authored. A diff's `data-paths` only
-  filter it: a listed path with no change is not shown, and a diff with no
-  changes in its paths shows "0 files changed".
+- **The view, memory growth, and crash recovery.** Each pointer becomes
+  `<details open>`, so it collapses and expands without a script. It reads left
+  to right as code does, in a page of any direction. A caption keeps its own
+  direction. For one file or a code reference, its summary is the caption with
+  the file's header under it, or else the header (`old → new` for a rename, and
+  a file with no lines to show, a binary one included, is marked added, deleted
+  or renamed, or else mode changed). A diff of several files holds one
+  `<details open>` per file, under the caption or the number of files. Rows
+  show old and new line numbers, the sign as text, and added and removed lines
+  in the theme's `--ai-diff-*` colours, set by `views/reading.rs` for every
+  theme, with each sign readable on its row's fill, and styled by
+  `assets/document/theme.css`. Long lines scroll inside the view. Only UTF-8
+  text is shown, and text from Git is escaped. UI-thread DOM insertion
+  dispatches one figure's rendered HTML at a time through
+  `evaluate_script_with_callback` (up to 32 MiB for a Git view or 8 MiB for a
+  JSON view plus JSON string encoding overhead) and awaits its callback or a
+  2-second timeout before resolving the next figure (on timeout or drop, the
+  unattempted batch queue is cleared and a fresh poll must succeed before
+  another payload is dispatched). Rendered figures stay in the
+  WebKit DOM with no eviction, so web process memory grows as a person scrolls
+  through many figures. Both macOS and Linux detect WebKit content-process
+  termination, clear the failed surface, and show a reopen message. Reopening or
+  refreshing creates a new WebView `page_generation` so lazy figure state resets
+  cleanly even for the same revision. No new IPC channel, custom protocol route,
+  or CSP relaxation is added.
+- **Unresolved vs. resource refusals.** A pointer with no matching checkout or
+  commit, a code pointer's path missing at that commit, a diff that touches a
+  submodule, a binary file at a code pointer, a path or text that is not UTF-8
+  or holds a NUL byte, invalid JSON syntax, or JSON deeper than 64 levels stays
+  untouched as authored with no note added. When a per-figure resource guard
+  refuses rendering (timeout, 1 MiB JSON source, 4 MiB Git output or file size,
+  a diff with a file over 16 MiB on either side unless both sides are regular
+  files over that size, which Git compares by size alone and shows as binary,
+  2,000 changed diff entries, 20,000 rows, or 32 MiB Git / 8 MiB JSON rendered
+  view HTML), the original authored fallback stays intact and a plain-text
+  inline note (`div[role="note"]`, using default styling with no inline styles)
+  states the specific limit hit. A diff's `data-paths` only filter it: a listed
+  path with no change is not shown, and a diff with no changes in its paths
+  shows "0 files changed".
 
 `desktop::views::artifact_web` is the system-webview boundary. On macOS and
 Linux it creates a Wry/WebKit child view only for an opened document, positions
