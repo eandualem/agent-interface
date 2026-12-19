@@ -3189,10 +3189,14 @@ Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 where `capabilities.renew.supported` is set too; `renew` is an object, with
 the `reason` it can't be done, and any other shape fails the read. Each
 account carries the `origin` it was first signed in to from (`usage`,
-`terminal`, `pane` or `migrated`), and an `account.changed` event of kind
+`terminal`, `pane` or `migrated`). An `account.changed` event of kind
 `slot` carries that and the `change` (`added`, `renewed`, `renamed` or
-`removed`); the roster reads both, and the app reads the snapshot again on
-any event whatever it says. Usage words these from the snapshot alone
+`removed`) when an account was added, renewed, renamed or removed, and
+neither when a CLI's default account changed; the roster reads both as
+optional. While Usage is visible the app reads a listed machine's
+snapshot again on any event at a newer revision than it holds, whatever
+the event says, and skips an older one; hidden, it reads in full once
+shown. Usage words these from the snapshot alone
 (`views::accounts::words`): an account not added in Usage says where it
 came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,

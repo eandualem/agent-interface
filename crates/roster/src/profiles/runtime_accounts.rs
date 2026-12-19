@@ -112,6 +112,7 @@ pub struct Capabilities {
     #[serde(deserialize_with = "crate::lenient")]
     pub remote_sign_in: Option<bool>,
     /// Whether an account already kept can be signed in to again.
+    #[serde(deserialize_with = "renew")]
     pub renew: Renew,
     /// An agent can be pinned to an account.
     pub pin: bool,
@@ -149,6 +150,13 @@ pub struct Renew {
     pub supported: bool,
     /// Why not, such as `renew_unsupported`.
     pub reason: Option<String>,
+}
+
+/// Core's `renew` is an object; serde's derive alone would also take an
+/// array of its fields in order.
+fn renew<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Renew, D::Error> {
+    let object = serde_json::Map::deserialize(deserializer)?;
+    Renew::deserialize(Value::Object(object)).map_err(serde::de::Error::custom)
 }
 
 /// Where an account was first signed in to.
