@@ -833,9 +833,10 @@ pub(super) const SIGN_INS_UNREAD: &str = "Agent Interface Core didn\u{2019}t say
 /// What a CLI still needs on a machine before Core keeps an account for
 /// all its agents there, above its other notes. Core takes over no login a
 /// CLI had on the machine: where the CLI's agents have no account of
-/// Core's, the owner signs in once; where older accounts lack who they are
-/// signed in as, a command on that machine records it. Nothing once
-/// settled.
+/// Core's, the owner signs in once; where Core has not confirmed who
+/// every account is signed in as, because older ones lack it or the
+/// machine has not reported, a command on that machine records what is
+/// missing. Nothing once settled.
 pub(super) fn migration_note(entry: &Migration, name: &str, local: bool) -> Option<String> {
     let (cli, on) = (runtime_label(&entry.runtime), on_machine(name, local));
     if entry.user_action == MigrationAction::SignInOnce {
@@ -856,9 +857,10 @@ pub(super) fn migration_note(entry: &Migration, name: &str, local: bool) -> Opti
             ""
         };
         format!(
-            "Some {cli} accounts on {on} were added before Agent Interface Core recorded who \
-             they are signed in as.{agents} To record it, run \u{201c}agent-interface runtimes \
-             migrate-sign-ins --apply\u{201d} there; waiting doesn\u{2019}t finish it."
+            "Agent Interface Core hasn\u{2019}t confirmed who every {cli} account on {on} is \
+             signed in as.{agents} If some were added before it recorded that, run \
+             \u{201c}agent-interface runtimes migrate-sign-ins --apply\u{201d} there; waiting \
+             doesn\u{2019}t record them."
         )
     })
 }

@@ -3209,9 +3209,10 @@ machine, from the read-only `GET /api/profile/auth-migration`
 profile, online or not. Core takes over no login a CLI had on a machine:
 `user_action` `sign_in_once` means the CLI's agents there have no account
 of Core's, so Usage asks for one sign-in and says whether they keep
-working until then; `pending` means its accounts work and older ones lack
-who they are signed in as, which `agent-interface runtimes
-migrate-sign-ins --apply` on that machine records and waiting does not;
+working until then; `pending` means its accounts work and Core has not
+confirmed who each is signed in as, either because older ones lack it,
+which `agent-interface runtimes migrate-sign-ins --apply` on that machine
+records and waiting does not, or because the machine has not reported;
 `migrated` and `none` say nothing. Its states and actions are closed sets,
 so an answer with any other is not read. The route is required: a read
 that fails for any reason drops what was last said and shows one notice

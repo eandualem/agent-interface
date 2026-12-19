@@ -811,8 +811,9 @@ pub struct Migration {
 pub enum MigrationState {
     /// Core keeps its accounts, each with who it is signed in as.
     Migrated,
-    /// Its accounts work, and older ones still lack who they are signed in
-    /// as, until a command on that machine records it.
+    /// Its accounts work, and Core has not confirmed who each is signed in
+    /// as: older ones lack it until a command on that machine records it,
+    /// or the machine has not reported yet.
     Pending,
     /// Its agents have no account Core keeps: the owner signs in once.
     NeedsSignIn,

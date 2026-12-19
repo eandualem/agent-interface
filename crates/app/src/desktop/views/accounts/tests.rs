@@ -501,8 +501,8 @@ fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are
 }
 
 /// Core's own account of what each CLI still needs: only one whose agents
-/// have no account Core keeps, or whose older accounts lack who they are
-/// signed in as, is said; neither is said to be moved by Core.
+/// have no account Core keeps, or whose accounts Core has not confirmed
+/// who they are signed in as, is said; neither is said to be moved by Core.
 #[test]
 fn a_cli_says_what_it_still_needs_before_core_keeps_its_accounts() {
     #[derive(serde::Deserialize)]
@@ -518,9 +518,9 @@ fn a_cli_says_what_it_still_needs_before_core_keeps_its_accounts() {
         .iter()
         .map(|entry| words::migration_note(entry, "srv1", false))
         .collect();
-    // Each machine's four CLIs in turn: only Codex on the first, with older
-    // accounts to record, and Claude Code on the second, with none, speak.
-    let record = "Some Codex accounts on srv1 were added before Agent Interface Core recorded who they are signed in as. They keep working as they are. To record it, run “agent-interface runtimes migrate-sign-ins --apply” there; waiting doesn’t finish it.";
+    // Each machine's four CLIs in turn: only Codex on the first, not yet
+    // confirmed, and Claude Code on the second, with no account, speak.
+    let record = "Agent Interface Core hasn’t confirmed who every Codex account on srv1 is signed in as. They keep working as they are. If some were added before it recorded that, run “agent-interface runtimes migrate-sign-ins --apply” there; waiting doesn’t record them.";
     let sign_in = "Sign in to Claude Code once on srv1: its agents there have no account that Agent Interface Core keeps yet. They won’t keep working until you do.";
     assert_eq!(
         said,

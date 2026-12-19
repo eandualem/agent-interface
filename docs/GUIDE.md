@@ -482,10 +482,11 @@ each agent's share of usage. Several agents can use the same account.
 Agent Interface Core doesn't take over a login a CLI already had on a
 machine. Where a CLI's agents have no account Core keeps yet, the CLI's
 accounts say **Sign in to … once** on that machine and whether its agents
-keep working until you do. Where older accounts were added before Core
-recorded who they are signed in as, they keep working and Usage names the
-command to run on that machine to record it: `agent-interface runtimes
-migrate-sign-ins --apply`. Waiting doesn't finish it. If Core can't say
+keep working until you do. Where Core hasn't confirmed who every account
+is signed in as, the accounts keep working and Usage says so. If some were
+added before Core recorded that, run `agent-interface runtimes
+migrate-sign-ins --apply` on that machine: waiting doesn't record them. If
+Core can't say
 which CLIs need a sign-in, Usage says so with **Retry** and asks for none.
 An agent's pane header shows the account it runs on, even on another
 machine. When that account is signed out, or the agent's CLI has no account
