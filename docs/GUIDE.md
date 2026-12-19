@@ -934,6 +934,51 @@ the profile's machines, which is home, whether each is online and each
 machine's Agent Interface Core version when reported;
 **Refresh** reads them again.
 
+### Leaving, disconnecting, continuing offline and replacing a machine
+
+Under **Machines**, every action names the machine being managed, and your files
+on disk always stay where they are:
+
+- **Leave** (shown on a member machine's own row only, never on home or for
+  another machine): checks locally which agents on this machine will stop, how
+  many local items are unsynced, whether home is reachable, and open panes in
+  this profile that will close (unsent drafts in those panes may be affected).
+  Leaving reports whether home acknowledged it, whether this machine left
+  locally without telling home yet, whether agents only partly stopped (which
+  keeps this machine in the profile until you run a fresh check), or whether
+  the outcome is unknown. Unsent changes are never claimed to have reached home.
+  Pending and kept leaves stay visible under **Settings → Profiles → Saved
+  requests** (**Profile leaves**), even after the last profile is gone; checking
+  an expired or evicted record reports that it is no longer known. Leaving the
+  last profile on a machine frees its main-profile slot so you can start a fresh
+  local profile on the free plan; your working files stay on disk without any
+  home-only profile state.
+- **Disconnect** (shown on home for each member row only): confirms with
+  **Disconnect \<machine\> from this profile**, revokes trust and grants on
+  home, cancels pending home launch requests for that machine, and reports
+  whether remote stop was confirmed (offline machines cannot be confirmed
+  stopped). If membership changes meanwhile, the list refreshes so you can
+  confirm again.
+- **Continue offline** (shown on a member machine only while disconnected from
+  home and allowed by Core): lets you keep working locally without leaving the
+  profile, and returns to connected automatically when home is reachable again.
+  When an agent's superseded status is unknown, it is shown as unknown; kept
+  local work paths are listed for reference.
+- **Replace agent machine** (shown on home or a connected member): always runs
+  a check first, showing the whole workspace that moves, every affected agent,
+  and noting that only the main agent starts while the others move and stay
+  stopped. If the previous machine cannot be confirmed stopped, you must
+  explicitly acknowledge possible overlap before replacing. If the outcome is
+  unknown, retry with the same request instead of running a new check.
+- **Upgrade guide and rollout progress**: single member machines cannot be
+  upgraded from home. Choose **Upgrade guide** on a member row to copy
+  `agent-interface upgrade --machine` and
+  `agent-interface upgrade --machine --status` to run on that machine. When a
+  whole-profile rollout is active, **Machines** shows read-only progress per
+  machine apart from its last reported Core version; if contact drops while
+  home restarts, the page shows **Connection lost. Checking again** and keeps
+  the last reported state without calling it failed.
+
 **Settings** on a machine's row opens that machine's own settings, which the
 other machines of the profile don't share:
 

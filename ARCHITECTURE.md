@@ -3676,6 +3676,68 @@ a refusal shows Core's reason, such as a want of Pro. A success reply
 that can't be read counts as lost. A code past its deadline is no longer
 shown, and the actions stay available when the list can't be read.
 
+### Machine membership, offline mode, replacement and upgrade progress
+
+The roster crate's `profiles::machines` module and
+`crates/app/src/desktop/profile_management/machines/{copy,disconnect,leave,offline,replace,upgrade}.rs`
+extend **Machines** and **Saved requests** with strict fail-closed decoding and
+generation pinning:
+
+- **Membership metadata**: `Connection::machines_with_membership` decodes
+  `GET /api/profile/machines` with the existing `ProfileMachine` decoder and
+  joins each machine's optional `membership_generation` by full machine ID from
+  the same response, leaving `ProfileMachine` unchanged. Role gating uses
+  explicit `home: Option<bool>` (`None` fails closed and shows neither Leave
+  nor Disconnect nor Replace).
+- **Disconnect (Home only)**: `POST /api/profile/machines/{id}/remove` on the
+  profile socket sends `expected_membership_generation` and a fresh UUIDv7
+  request ID, validates returned machine ID and generation, reports
+  `remote_stop_confirmed` and `launches_ended` honestly, and never retries
+  automatically on unknown results or across generations.
+- **Leave and leave history (Member only, `service.sock`)**: `GET` and `POST
+  /api/profiles/{id}/leave` and `GET /api/machine/leaves[/{operation_id}]` run
+  on the local machine's `service.sock` without a profile header, independent
+  of home reachability. Preflight verifies local machine ID and generation and
+  counts open panes in bound `Browser` windows (unsent draft count is isolated
+  behind a read-only hook). Unknown or unrecognized leave outcomes persist in
+  app state and poll `GET /api/machine/leaves/{operation_id}` until resolved
+  (HTTP 404 reports "no longer known"); `partial_stop` requires a fresh
+  preflight and new operation ID. **Saved requests** (`Page::History`, and even
+  when the local operations journal is unavailable) also lists
+  `GET /api/machine/leaves` and merges retained unresolved leaves from
+  `UnansweredLeaves` so lost replies stay checkable even after the last profile
+  slot is released.
+- **Continue offline (Member only, `service.sock`)**: `GET` and `POST
+  /api/profiles/{id}/offline` run on `service.sock` without a profile header
+  and serialize reads/writes via a monotonic sequence counter. Continue offline
+  is offered only when fresh status reports `state == disconnected && allowed ==
+  true` with a verified local machine ID and generation; `superseded == null`
+  displays as unknown and agents are never matched by name when
+  `registration_id` is null.
+- **Replace (`POST /api/agents/{name}/replace`, profile socket)**: available on
+  home or a connected member (failing closed when offline status is unavailable
+  or disconnected); profile agents load lazily when Replace opens. Check runs
+  first under its own UUIDv7 request ID, omits `dir` initially (showing an
+  uncapped folder field only after `409 destination_dir_required`), validates
+  that only the main agent has `will_start`, and validates
+  `destination_membership_generation` against the chosen machine. Execute sends
+  a distinct UUIDv7 request ID, echoes all pins plus the exact checked `to.dir`
+  (including explicit `null` generation for home), validates completed
+  `affected_revision` and `will_start`, requires explicit overlap consent when
+  `possible_overlap.may_overlap` is true, rechecks automatically on `409
+  affected_agents_changed` or `409 overlap_acknowledgement_required` (reopening
+  and reconstructing selections after a page close), and keeps the exact
+  request ID and body across page close on `504 outcome_unknown` or lost
+  replies (later `503 home_unreachable`, binding, or `403` retries never clear
+  an earlier unknown outcome).
+- **Upgrade guide and read-only progress**: single-member upgrades show
+  copy-only CLI instructions (`agent-interface upgrade --machine` and
+  `--status`) with no trigger button. `GET /api/profile/upgrade` reads the
+  latest whole-profile plan read-only, matching by full machine ID and tracking
+  `state.id` attempts separately from last reported `version`; lost contact
+  during home restarts re-verifies with `Connection::verify()` and keeps the
+  last reported plan without marking machines failed.
+
 ### Approving join requests
 
 Every machine of a profile hears the machines asking to join it. The roster
