@@ -482,6 +482,13 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
             "Codex agents start unsandboxed only on srv1: sandboxed launches aren’t available there.",
         ]
     );
+    // The sandbox note doesn't wait for accounts to be limited too.
+    let mut unlimited = pool("sandboxless_codex", "codex");
+    unlimited.capabilities.reason = None;
+    assert_eq!(
+        words::pool_notes(&unlimited, "srv1", false),
+        ["Codex agents start unsandboxed only on srv1: sandboxed launches aren’t available there."]
+    );
     assert_eq!(
         notes("no_account", "codex"),
         ["Codex agents need an account added on srv1: logins already there aren’t reused."]

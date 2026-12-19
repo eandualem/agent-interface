@@ -832,7 +832,9 @@ pub(super) fn pool_notes(pool: &Pool, name: &str, local: bool) -> Vec<String> {
     let (cli, on) = (runtime_label(&pool.runtime), on_machine(name, local));
     let has = |caveat: &str| caps.caveats.iter().any(|c| c == caveat);
     let mut notes: Vec<String> = pool_reason(pool, name, local).into_iter().collect();
-    let unsandboxed_only = caps.confinement_reason.as_deref() == Some("confinement_unavailable")
+    // Whatever keeps the sandbox away, and whether or not it is also why
+    // accounts are limited: that sentence says another thing.
+    let unsandboxed_only = caps.confinement_reason.is_some()
         && caps.managed_modes.iter().any(|mode| mode == "unsandboxed");
     match &caps.opencode_unconfined {
         Some(unconfined) if unconfined.state == "off" => notes.push(format!(
