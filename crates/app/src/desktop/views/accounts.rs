@@ -606,21 +606,7 @@ impl Pane {
                             pane._stream = None;
                             return false;
                         }
-                        pane.read_machines(cx);
-                        pane.read_migration(cx);
-                        pane.read_alerts(cx);
-                        // The Agents tab shows every machine; the Accounts
-                        // tab one, the others' counts kept by the stream.
-                        match pane.tab {
-                            Tab::Agents => {
-                                pane.read_strategies(cx);
-                                pane.read_all(cx)
-                            }
-                            Tab::Accounts if !pane.offline(&pane.chosen) => {
-                                pane.read(pane.machine(), cx)
-                            }
-                            Tab::Accounts => {}
-                        }
+                        pane.poll(cx);
                         true
                     });
                     if !matches!(keep, Ok(true)) {
@@ -631,12 +617,39 @@ impl Pane {
         }
     }
 
+    /// What is read again every `EVERY` while the pane is shown.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        self.read_machines(cx);
+        // A poll changes nothing a read under way could have missed, so it
+        // never asks for that read to be thrown away: one slower than the
+        // poll would then never be shown.
+        if !self.migration.reading {
+            self.read_migration(cx);
+        }
+        if !self.alerts.reading {
+            self.read_alerts(cx);
+        }
+        // The Agents tab shows every machine; the Accounts tab one, the
+        // others' counts kept by the stream.
+        match self.tab {
+            Tab::Agents => {
+                if !self.strategies.reading {
+                    self.read_strategies(cx);
+                }
+                self.read_all(cx)
+            }
+            Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
+            Tab::Accounts => {}
+        }
+    }
+
     /// Read which CLIs still need a sign-in on the profile's machines: as
     /// the view is shown and while it is, after a sign-in, and when an
     /// account is added or changed anywhere. One read at a time: a read
-    /// asked for again before it answered may be older than what settled
-    /// it, so it is not shown and another follows. A read that fails
-    /// drops what was last said, and the pane says it couldn't be read.
+    /// asked for again before it answered, because something changed, may
+    /// be older than what settled it, so its answer is not shown and
+    /// another follows. A read that fails drops what was last said, and
+    /// the pane says it couldn't be read, also while another follows.
     fn read_migration(&mut self, cx: &mut Context<Self>) {
         if self.migration.reading {
             self.migration.again = true;
@@ -651,9 +664,13 @@ impl Pane {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.migration.reading = false;
-                if std::mem::take(&mut pane.migration.again) {
+                let again = std::mem::take(&mut pane.migration.again);
+                if again {
                     pane.read_migration(cx);
-                    return;
+                    // Its answer may be too old to show; its failure is not.
+                    if read.is_ok() {
+                        return;
+                    }
                 }
                 let unread = read.is_err();
                 let entries = read.unwrap_or_default();
@@ -743,6 +760,13 @@ impl Pane {
                 pane.alerts.dismissing.remove(&id);
                 match sent {
                     Ok(alert) => pane.take_alert(alert, cx),
+                    // It ended before it was dismissed: nothing to say.
+                    Err(Failure::Refused(refused))
+                        if refused.status == 404 && refused.code == "alert_missing" =>
+                    {
+                        pane.alerts.again |= pane.alerts.reading;
+                        pane.alerts.list.retain(|alert| alert.id != id);
+                    }
                     Err(failure) => {
                         pane.notice = Some(words::refusal(failure, None));
                         pane.unseen = true;
@@ -773,12 +797,15 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
-                let held = &mut pane.strategies;
-                held.reading = false;
-                if std::mem::take(&mut held.again) {
+                pane.strategies.reading = false;
+                if std::mem::take(&mut pane.strategies.again) {
                     pane.read_strategies(cx);
-                    return;
+                    // Its answer may be too old to show; its failure is not.
+                    if read.is_ok() {
+                        return;
+                    }
                 }
+                let held = &mut pane.strategies;
                 let unread = read.is_err();
                 let read = read.unwrap_or_default();
                 if held.unread != unread

@@ -867,7 +867,7 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     });
     agent
         .window
-        .update(&mut agent.vcx, |browser, _, cx| {
+        .update(&mut agent.vcx, |browser, _, _| {
             let model = browser.layout.as_ref().unwrap().model();
             let leaves = model.tab().unwrap().tree.leaves();
             let (_, names) = browser.tab_leaf_agents(model, &leaves);

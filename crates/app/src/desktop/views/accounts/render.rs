@@ -812,7 +812,7 @@ impl Pane {
                 }));
             }
             for account in &pool.items {
-                list = list.child(self.account_row(account, pool, snapshot, cx));
+                list = list.child(self.account_row(account, pool, cx));
             }
             if !pool.items.is_empty() {
                 // Under the names, past each row's mark.
@@ -907,13 +907,7 @@ impl Pane {
         )
     }
 
-    fn account_row(
-        &self,
-        account: &Account,
-        pool: &Pool,
-        snapshot: &Snapshot,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn account_row(&self, account: &Account, pool: &Pool, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         // The one window the row reads, which its warning is about.
         let tight = words::tightest(&account.quota);
@@ -988,7 +982,7 @@ impl Pane {
         #[cfg(test)]
         let (row, name, status) = {
             let selector = format!("account-row-{}", account.id);
-            let key = format!("{}-{}-{}", snapshot.machine, pool.runtime, account.id);
+            let key = format!("{}-{}-{}", self.chosen, pool.runtime, account.id);
             (
                 self.measure(row.debug_selector(move || selector), format!("{key}-row")),
                 self.measure(name, format!("{key}-name")),

@@ -362,6 +362,14 @@ struct Counts {
     _unread: [Subscription; 2],
 }
 
+/// What the accounts' read keeps for the window: the snapshot shown,
+/// whether the latest read of it failed, and Core's attention count.
+type AccountsRead = (
+    Rc<RefCell<Option<Rc<Snapshot>>>>,
+    Rc<Cell<bool>>,
+    Rc<Cell<usize>>,
+);
+
 struct RemoteAccounts {
     shown: Option<Rc<Snapshot>>,
     revision: u64,
@@ -471,9 +479,7 @@ impl Counts {
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
-            accounts.clone(),
-            accounts_failed.clone(),
-            attention.clone(),
+            (accounts.clone(), accounts_failed.clone(), attention.clone()),
             accounts_active.clone(),
             wanted.clone(),
             accounts_woken,
@@ -512,9 +518,7 @@ impl Counts {
     /// on the machines that are connected, which Core counts.
     fn read_accounts(
         connection: Connection,
-        shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
-        failed: Rc<Cell<bool>>,
-        attention: Rc<Cell<usize>>,
+        (shown, failed, attention): AccountsRead,
         active: Rc<Cell<bool>>,
         wanted: Rc<Cell<u64>>,
         mut woken: mpsc::UnboundedReceiver<()>,

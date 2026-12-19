@@ -596,6 +596,39 @@ fn a_failed_read_of_needed_sign_ins_asks_for_none_and_says_so(cx: &mut gpui::Tes
     harness.finish();
 }
 
+/// A poll that comes while a read of needed sign-ins is under way leaves
+/// that read to be shown: a read slower than the poll is not thrown away
+/// each time, with its prompt or its failure never seen.
+#[gpui::test]
+fn a_poll_does_not_throw_away_a_read_of_needed_sign_ins_under_way(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    const ROUTE: &str = "/api/profile/auth-migration";
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(needs_sign_in())),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).migration_note("claude").is_some());
+    harness.wait_until(|_, cx| !accounts.read(cx).migration.reading);
+
+    // The next read fails, and the poll comes before it answers.
+    harness.core.route("GET", ROUTE, FakeReply::raw(500, ""));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.read_migration(cx);
+            pane.poll(cx);
+            assert!(pane.migration.reading && !pane.migration.again);
+        })
+    });
+    harness.wait_until(|_, cx| accounts.read(cx).migration.unread);
+    assert!(harness.read(|_, cx| accounts.read(cx).migration_note("claude").is_none()));
+    harness.finish();
+}
+
 /// A read sent before a sign-in settled, which answers after the read
 /// asked for since, is not shown: the sign-in is not asked for again.
 #[gpui::test]

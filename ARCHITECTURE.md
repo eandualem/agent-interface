@@ -3221,8 +3221,11 @@ that fails for any reason drops what was last said and shows one notice
 with Retry, never an old sign-in prompt. It is read as the view is shown
 and on each poll while it is, after a sign-in, on an `account.changed`
 event of kind `slot` and on a resync. Reads are one at a time, and one
-asked for again before it answered is not shown, so an answer from before
-a sign-in can't bring its prompt back.
+asked for again before it answered, because something changed, is not
+shown, so an answer from before a sign-in can't bring its prompt back; its
+failure still is. A poll never asks for a read under way to be thrown
+away, here or for the alerts and strategies, so a read slower than the
+poll is still shown.
 
 The roster also reads what needs the owner's eye and what each agent does
 about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`).
