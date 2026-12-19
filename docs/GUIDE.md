@@ -887,12 +887,13 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. A machine that serves another profile
-keeps each profile's work in a folder of its own: when Agent Interface Core
-asks for one, the page takes a full folder path and **Join with this folder**
-starts the join again with it. When a profile lacks a workspace root on a
-machine, the page names the profile and the machine; set one there under
-**Terminals**, then choose **Check again**. A join code you used is kept.
+the join goes on once you are signed in. Each machine keeps a profile's work in
+a folder of its own: type its full path before joining, or leave it empty and,
+when Agent Interface Core asks for one, type it then and choose **Join with this
+folder**. When a profile lacks a workspace root on a machine, the page names the
+profile and the machine; set one there under **Terminals**, then choose **Check
+again**. Opening a profile for joining, or getting a join code, names the
+machines of the profile that still lack one. A join code you used is kept.
 
 ### Approve a machine that asks to join
 

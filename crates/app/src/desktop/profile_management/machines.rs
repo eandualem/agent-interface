@@ -54,6 +54,9 @@ pub(super) struct Section {
     reading: bool,
     copied: bool,
     note: Option<String>,
+    /// The machines, by ID, that had no workspace root when last read since
+    /// sharing: Core refuses a join while one lacks it.
+    rootless: Vec<String>,
     /// The share whose answer is held until it is drawn.
     unshown: Option<((String, Way), String)>,
     /// The share held for after sign-in: more machines are part of Pro.
@@ -104,6 +107,7 @@ impl Section {
             reading: false,
             copied: false,
             note: None,
+            rootless: Vec::new(),
             unshown: None,
             held: None,
             pro: None,
@@ -125,6 +129,9 @@ impl Section {
             return;
         };
         self.reading = true;
+        if self.window.is_some() {
+            self.read_roots(cx);
+        }
         cx.notify();
         let work = cx
             .background_executor()
@@ -138,6 +145,49 @@ impl Section {
             });
         })
         .detach();
+    }
+
+    /// Read which machines lack a workspace root, to say so beside a share.
+    /// A failed read says nothing: Core still checks each join.
+    fn read_roots(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.workspace_roots() });
+        cx.spawn(async move |this, cx| {
+            let roots = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.rootless = roots
+                    .map(|read| read.roots)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|entry| entry.root.is_none())
+                    .map(|entry| entry.machine_id)
+                    .collect();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What a machine without a workspace root means for a share made here.
+    fn rootless_note(&self) -> Option<String> {
+        let List::Shown(machines) = &self.list else {
+            return None;
+        };
+        let names: Vec<String> = machines
+            .iter()
+            .filter(|machine| self.rootless.contains(&machine.id))
+            .map(|m| crate::desktop::agent_groups::machine_display_name(&m.name, &m.id))
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "No workspace root is set on {}. Until one is, under Terminals, a new machine may not be able to join.",
+                names.join(", ")
+            )
+        })
     }
 
     /// Whether a folder or secret field is open, so Escape is its own.
@@ -350,6 +400,7 @@ impl Section {
                     Ok((until, code)) => {
                         // A code also opens the profile for joining as long.
                         section.open_until(until.clone(), cx);
+                        section.read_roots(cx);
                         if let Some(code) = code {
                             section._code_expiry = section.expire(&until, cx);
                             section.code = Some((code, until));
@@ -653,6 +704,9 @@ impl Render for Section {
             }
             None => {}
         }
+        if let Some(text) = self.rootless_note() {
+            body = body.child(meta(text.into()).text_color(c.attention_text));
+        }
         if let Some(note) = &self.note {
             body = body.child(meta(note.clone().into()).text_color(c.attention_text));
         }
@@ -697,6 +751,15 @@ mod tests {
             "POST",
             "/api/profile/join-codes",
             FakeReply::ok(json!({"code": "JOIN-1234", "expires_at": "2099-01-01T00:00:00Z"})),
+        );
+        server.route(
+            "GET",
+            "/api/profile/workspace-roots",
+            FakeReply::ok(
+                json!({"revision": 1, "workspace_mode": "flexible", "roots": [
+                    {"machine_id": "machine-machines-pro", "root": null}
+                ]}),
+            ),
         );
         let (section, cx) = cx.add_window_view(|_, cx| {
             pro::use_session(client, cx);
@@ -743,6 +806,8 @@ mod tests {
         section.read_with(cx, |s, cx| {
             assert!(s.held.is_none());
             assert_eq!(s.code.as_ref().map(|(c, _)| c.as_str()), Some("JOIN-1234"));
+            // Before the code is used: the machine that would hold it back.
+            assert!(s.rootless_note().unwrap().contains("laptop"));
             assert!(
                 pro::read(cx).unwrap().pending.is_none(),
                 "the share is let go"
