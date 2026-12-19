@@ -399,7 +399,8 @@ pure function of time, redrawn every frame, ending on the app icon. Its clock st
 frame, so a slow first frame cannot eat the laugh.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
-`tmux_binary` resolver. Git and the Agent Interface Core CLI are looked up after the user's
+`tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the
+screen says which version it found. Git and the Agent Interface Core CLI are looked up after the user's
 interactive login shell runs its startup files, because an app opened from the
 Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
 shells can supply PATH too. Standard installation directories, including

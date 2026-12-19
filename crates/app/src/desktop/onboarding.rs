@@ -959,6 +959,11 @@ impl Onboarding {
                         "Agent Interface keeps your terminals running with tmux, and your agents use Git for their work."
                     }
                 };
+                // A tmux that is there but too old: what it is and needs.
+                let line = match self.probe.as_ref().and_then(|p| p.tmux_refused.as_ref()) {
+                    Some(refused) => format!("{line} {refused}"),
+                    None => line.to_owned(),
+                };
                 let busy = self.installing == Some(Installing::Running);
                 let label = if busy {
                     format!("Installing {what}\u{2026}")

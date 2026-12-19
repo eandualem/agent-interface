@@ -10,7 +10,7 @@ const UNKNOWN: &str = "Cannot verify tmux version; tmux 3.4 or newer is required
 
 /// Verify the executable selected by the connection layer, including its
 /// platform-specific fallback locations, without contacting a server.
-pub(crate) fn check_executable(binary: &Path) -> io::Result<String> {
+pub fn check_executable(binary: &Path) -> io::Result<String> {
     let mut command = Command::new(binary);
     command.arg("-V").env_remove("TMUX").env_remove("TMUX_PANE");
     let output = super::discovery::capture(command, Duration::from_secs(5))
