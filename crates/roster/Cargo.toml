@@ -25,8 +25,8 @@ tokio = { version = "=1.53.3", features = ["rt", "net", "time"] }
 rustix = { workspace = true, features = ["process"] }
 # Compares the service's reported version with the supported minimum.
 semver = "=1.0.28"
+tempfile.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 agent-interface-test-support = { path = "../test-support" }
-tempfile.workspace = true

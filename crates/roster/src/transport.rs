@@ -23,6 +23,19 @@ pub(super) mod tests {
     /// own replies.
     pub(crate) fn served_connection()
     -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
+        served_connection_with_capabilities(None)
+    }
+
+    /// As [`served_connection`], with `document_streams_v1` listed in
+    /// `GET /api/profile`'s `capabilities`.
+    pub(crate) fn served_streamed_connection()
+    -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
+        served_connection_with_capabilities(Some(&["document_streams_v1"]))
+    }
+
+    fn served_connection_with_capabilities(
+        capabilities: Option<&[&str]>,
+    ) -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
         let (directory, listener, socket) = local_listener();
         let mut entry = serde_json::json!({
             "state": "serving", "protocol_version": 2,
@@ -37,6 +50,9 @@ pub(super) mod tests {
             crate::profiles::Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
         for field in ["state", "socket", "tmux_socket", "credential_reference"] {
             entry.as_object_mut().unwrap().remove(field);
+        }
+        if let Some(capabilities) = capabilities {
+            entry["capabilities"] = serde_json::json!(capabilities);
         }
         let (health_listener, identity) =
             (listener.try_clone().unwrap(), listener.try_clone().unwrap());

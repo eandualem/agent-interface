@@ -27,7 +27,10 @@ pub(crate) use documents::DOCUMENT_WAIT;
 #[cfg(test)]
 pub(crate) use documents::decode_for_bench;
 pub use documents::{
-    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DocumentHead, DocumentMetadata, DocumentRevision,
+    AssetReference, DOCUMENT_ASSET_OFFLINE, DOCUMENT_ASSET_UNAVAILABLE, DOCUMENT_CORRUPT,
+    DOCUMENT_DISK_FULL, DOCUMENT_HTML_LIMIT, DOCUMENT_INCOMPLETE, DOCUMENT_MISSING,
+    DOCUMENT_NOT_FOUND, DOCUMENT_TEMP_FAILED, DocumentBody, DocumentHead, DocumentMetadata,
+    DocumentRevision, MediaReference, StagedAsset, StagedDocument,
 };
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
@@ -155,6 +158,22 @@ impl<'a> Api<'a> {
 
     fn live(&self) -> bool {
         (self.live)()
+    }
+
+    pub(super) fn connection(&self) -> &'a crate::profiles::Connection {
+        self.connection
+    }
+
+    pub(super) fn live_fn(&self) -> &'a dyn Fn() -> bool {
+        self.live
+    }
+
+    pub(super) fn has_error(&self) -> bool {
+        self.error.get().is_some()
+    }
+
+    pub(super) fn record_error(&self, error: crate::profiles::Error) {
+        self.error.set(Some(error));
     }
 
     fn fetch(&self, path: &str, limit: usize) -> Result<Vec<u8>, Option<u16>> {

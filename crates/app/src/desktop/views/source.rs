@@ -40,8 +40,17 @@ impl Source {
         active: bool,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
+        let staging_dir =
+            crate::desktop::settings::path().map(|path| path.with_file_name("document-staging"));
         Ok(Self {
-            worker: BoundContentSource::start(connection.clone(), wanted, every, active, wake)?,
+            worker: BoundContentSource::start(
+                connection.clone(),
+                wanted,
+                every,
+                active,
+                staging_dir,
+                wake,
+            )?,
             identity: connection.identity().clone(),
             generation: Cell::new(0),
         })

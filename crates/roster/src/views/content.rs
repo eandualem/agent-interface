@@ -16,7 +16,9 @@ pub enum Data {
     Activity(super::Activity),
     /// A feed page or a single answer.
     Reports(ReportPage),
-    /// Size- and digest-checked HTML from the originating connection.
+    /// Size- and digest-checked HTML from the originating connection, held in
+    /// memory on the legacy/share route or staged in an unnamed private
+    /// temporary file on the streamed route.
     Document(Box<DocumentRevision>),
     /// Decisions from the originating connection.
     Decisions(decisions::DecisionPage),
@@ -47,15 +49,19 @@ pub struct Read {
 /// Read on an I/O worker, retaining the same connection for every chained GET.
 /// Pagination and later detail requests must use this same connection.
 pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool) -> Read {
-    read_knowing(connection, request, None, live)
+    read_knowing(connection, request, None, None, live)
 }
 
 /// [`read`], given what the last read of a [`Request::reusable`] request
-/// brought, which comes back when nothing in it changed.
+/// brought (which comes back when nothing in it changed) and the app's private
+/// staging directory (`0700`, beside settings) for unnamed temporary files
+/// when `connection` lists `document_streams_v1`. Never falls back to the
+/// system temporary directory when `staging_dir` is `None`.
 pub fn read_knowing(
     connection: &Connection,
     request: &Request,
     known: Option<&Data>,
+    staging_dir: Option<&std::path::Path>,
     live: &dyn Fn() -> bool,
 ) -> Read {
     let observation = match request {
@@ -97,9 +103,8 @@ pub fn read_knowing(
             reports::read_knowing(&api, query, agent.as_deref(), known).map(Data::Reports)
         }
         Request::Response(id) => reports::read_response(&api, *id).map(Data::Reports),
-        Request::Document(id) => {
-            documents::read(&api, *id).map(|revision| Data::Document(Box::new(revision)))
-        }
+        Request::Document(id) => documents::read(&api, *id, staging_dir)
+            .map(|revision| Data::Document(Box::new(revision))),
         Request::Decisions(query) => decisions::read(&api, query).map(Data::Decisions),
     };
     let error = &api.error;
@@ -166,8 +171,9 @@ pub fn newest_document(
     known: &super::DocumentMetadata,
 ) -> Result<Option<super::DocumentMetadata>, Error> {
     let api = Api::new(connection, &|| true);
+    let streamed = connection.document_streams_listed();
     let result = documents::newest(&api, &known.document_id)
-        .map(|newest| newest.map(|newest| documents::advance(known, &newest)));
+        .map(|newest| newest.map(|newest| documents::advance(known, &newest, streamed)));
     finish(&api, result)
 }
 

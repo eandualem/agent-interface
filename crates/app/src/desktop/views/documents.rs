@@ -13,14 +13,14 @@ use std::{
 };
 
 use agent_interface_roster::views::{
-    DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery,
-    content,
+    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
+    ReportQuery, content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
 use super::{
     ViewEvent, ViewPane,
-    artifact_web::{Notice, Surface},
+    artifact_web::{Notice, Page, PageSource, Patch, Surface},
 };
 use crate::desktop::{
     components as ui,
@@ -34,14 +34,20 @@ fn revision(metadata: &DocumentMetadata) -> Revision {
     (metadata.id, metadata.content_sha256.clone())
 }
 
+fn streamed(pane: &ViewPane) -> bool {
+    pane.connection
+        .as_ref()
+        .is_some_and(agent_interface_roster::profiles::Connection::document_streams_listed)
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// Metadata of the currently loaded revision; the raw HTML body is owned
     /// only by the in-flight transform worker or `served`, never duplicated here.
     pub loaded: Option<DocumentMetadata>,
-    /// The page served for a revision: original HTML when no figures exist
-    /// (or scan timed out), or HTML with inert random per-page figure markers.
-    served: Option<(Revision, Arc<String>)>,
+    /// The page served for a revision: verified body (memory or staged file)
+    /// plus sorted patches and pre-built reply bytes for initial load.
+    served: Option<(Revision, Page)>,
     /// Lazy per-figure table, serial worker, and visibility polling for `served`.
     figures: Option<Figures>,
     /// The work scanning a revision's page.
@@ -357,6 +363,17 @@ impl State {
         self.picturing = None;
     }
 
+    /// Clear a prior render error and drop any consumed served page so the
+    /// next `load()` + `serve()` rebuilds reply bytes off the UI thread.
+    pub(super) fn take_error(&mut self) -> bool {
+        if self.error.take().is_some() {
+            self.served = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Load `metadata`, and say whether its page has yet to be made. A
     /// changed revision drops the last one's page and its work at once; the
     /// same revision read again keeps them.
@@ -378,10 +395,11 @@ impl State {
     }
 
     /// Serve `page` for `key`, if that revision is still the one loaded.
-    fn finish(&mut self, key: Revision, page: Arc<String>, figures: Option<Figures>) -> bool {
+    fn finish(&mut self, key: Revision, page: Page, figures: Option<Figures>) -> bool {
         if self.loaded.as_ref().map(revision) != Some(key.clone()) {
             return false;
         }
+        self.serving = None;
         self.figures = None;
         self.surface.borrow_mut().clear();
         self.served = Some((key, page));
@@ -390,7 +408,7 @@ impl State {
     }
 
     /// The page to show: the one served for the revision loaded.
-    fn page(&self) -> Option<&Arc<String>> {
+    fn page(&self) -> Option<&Page> {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
@@ -402,8 +420,8 @@ impl State {
     }
 
     #[cfg(test)]
-    pub(super) fn served_html(&self) -> Option<&str> {
-        self.page().map(|html| html.as_str())
+    pub(super) fn served_html(&self) -> Option<String> {
+        self.page().map(Page::render_for_test)
     }
 }
 
@@ -910,12 +928,13 @@ fn reconcile_history(
     shown: &DocumentMetadata,
     read: Result<Option<DocumentHead>, content::Error>,
     validating_reveal: bool,
+    streamed: bool,
 ) -> HistoryOutcome {
     use agent_interface_roster::profiles::Error as ProfileError;
     match read {
         Ok(Some(head)) => {
             let newer = (head.id > shown.id).then_some(head.id);
-            if validating_reveal && shown.openable() && head.id != shown.id {
+            if validating_reveal && shown.openable(streamed) && head.id != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
                 let exact = head.id == shown.id;
@@ -1087,7 +1106,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     return;
                 }
                 let validating_reveal = pane.documents.pending_reveal_validation;
-                let outcome = reconcile_history(&shown, read, validating_reveal);
+                let outcome = reconcile_history(&shown, read, validating_reveal, streamed(pane));
                 let (changed, needs_refetch) = apply_history_outcome(
                     &mut pane.documents,
                     &mut pane.reports.open,
@@ -1147,16 +1166,62 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     arm_figures(pane, cx);
 }
 
+/// Two-stage off-thread page builder:
+/// 1. Figure scan bounded by `figure_until` (`SCAN_WAIT`, or cancel).
+/// 2. Page assembly applying every validated staged asset replacement plus any
+///    figure markers, bounded only by `figure_until.is_cancelled()` (never by
+///    the 8-second figure scan deadline).
+fn build_page(
+    body: DocumentBody,
+    allow_git: bool,
+    figure_until: &crate::code_figures::Until,
+) -> Option<Result<(Page, Option<crate::code_figures::Prepared>), String>> {
+    let prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
+    if figure_until.is_cancelled() {
+        return None;
+    }
+    let mut patches = Vec::new();
+    if let DocumentBody::Staged(staged) = &body {
+        for reference in staged.asset_refs() {
+            patches.push(Patch::Asset {
+                range: reference.range.clone(),
+                asset_index: reference.asset_index,
+                media_type: reference.media_type,
+            });
+        }
+    }
+    if let Some(prepared) = &prepared {
+        for (at, text) in prepared.markers() {
+            let pos = *at as u64;
+            patches.push(Patch::Text {
+                range: pos..pos,
+                text: text.clone(),
+            });
+        }
+    }
+    let source = Arc::new(PageSource::new(body, patches));
+    let bytes = match source.render_bytes_checked(&|| !figure_until.is_cancelled()) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return None,
+        Err(_) => {
+            return Some(Err(
+                agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()
+            ));
+        }
+    };
+    Some(Ok((Page::new(source, bytes), prepared)))
+}
+
 /// Load `document` and, when it is a revision not yet served, scan its HTML
 /// for eligible Git pointers and tagged JSON blocks off the UI thread (bounded
-/// by [`SCAN_WAIT`]) so figures resolve lazily as they approach the viewport,
-/// or serve it as stored if none exist or scanning times out.
+/// by [`SCAN_WAIT`]) and assemble the page's reply bytes (including every
+/// staged asset, with no time limit) off the UI thread before painting.
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
     watch(pane, &document.metadata.document_id, false, cx);
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
-    if !document.metadata.openable() {
+    if !document.metadata.openable(streamed(pane)) {
         keep_too_large(&mut pane.documents, &mut pane.reports, document);
         pane.refetch(false, cx);
         return;
@@ -1165,7 +1230,7 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         return;
     }
     let key = revision(&document.metadata);
-    let html = document.html.clone();
+    let body = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
     // A copy kept from a peer's share is shown with no code read here.
     let allow_git = document.metadata.origin.is_none();
@@ -1175,33 +1240,40 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         folders.extend(pane.agents.folders());
     }
     let (done, scanned) = futures::channel::oneshot::channel();
-    let stored = html.clone();
     let until = crate::code_figures::Until::new(Instant::now() + SCAN_WAIT);
     let worker = until.clone();
-    // Without the thread the sender is dropped, and the page is served as stored.
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("document scan".into())
         .spawn(move || {
-            let _ = done.send(crate::code_figures::prepare(&stored, allow_git, &worker));
+            let _ = done.send(build_page(body, allow_git, &worker));
         });
+    if spawned.is_err() {
+        pane.documents.error = Some(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into());
+        return;
+    }
     let made = key.clone();
     let task = cx.spawn(async move |pane, cx| {
-        let wait = std::pin::pin!(cx.background_executor().timer(SCAN_WAIT));
-        let prepared = match futures::future::select(scanned, wait).await {
-            futures::future::Either::Left((Ok(Some(prepared)), _)) => Some(prepared),
-            _ => None,
+        let result = match scanned.await {
+            Ok(Some(result)) => result,
+            Ok(None) => return,
+            Err(_) => Err(agent_interface_roster::views::DOCUMENT_TEMP_FAILED.into()),
         };
-        let (served, figures) = match prepared {
-            Some(prepared) => {
-                let page = prepared.html().clone();
-                (page, Some(Figures::new(Arc::new(prepared), folders)))
+        let _ = pane.update(cx, |pane, cx| match result {
+            Ok((page, prepared)) => {
+                let figures = prepared.map(|prepared| Figures::new(Arc::new(prepared), folders));
+                // Hidden, the page is kept and drawn on show.
+                if pane.documents.finish(made, page, figures) && pane.visible.get() {
+                    cx.notify();
+                }
             }
-            None => (html, None),
-        };
-        let _ = pane.update(cx, |pane, cx| {
-            // Hidden, the page is kept and drawn on show.
-            if pane.documents.finish(made, served, figures) && pane.visible.get() {
-                cx.notify();
+            Err(error) => {
+                if pane.documents.loaded.as_ref().map(revision) == Some(made) {
+                    pane.documents.serving = None;
+                    pane.documents.error = Some(error);
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
             }
         });
     });
@@ -1240,10 +1312,11 @@ pub(super) fn select(
     documents: &mut State,
     reports: &mut super::reports::State,
     mut open: ReportItem,
+    streamed: bool,
 ) {
     documents.clear();
     if let ReportContent::Document(metadata) = &open.content {
-        if !metadata.openable() {
+        if !metadata.openable(streamed) {
             documents.too_large.insert(metadata.id, metadata.clone());
         } else if let Some(known) = documents.too_large.get(&metadata.id) {
             // Its author and date too, not those of the revision stepped from.
@@ -1256,8 +1329,9 @@ pub(super) fn select(
 /// Watch the open Document for a newer revision when no read of its HTML
 /// will: one known too large to open.
 pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let is_streamed = streamed(pane);
     if let Some(document_id) = selected(pane)
-        .filter(|metadata| !metadata.openable())
+        .filter(|metadata| !metadata.openable(is_streamed))
         .map(|metadata| metadata.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
@@ -1514,7 +1588,8 @@ pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Con
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
-    select(&mut pane.documents, &mut pane.reports, item);
+    let is_streamed = streamed(pane);
+    select(&mut pane.documents, &mut pane.reports, item, is_streamed);
     pane.refetch(false, cx);
     watch_unread(pane, cx);
 }
@@ -1681,14 +1756,15 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )
             .into_any_element()
     };
-    let body = if !metadata.openable() {
+    let is_streamed = streamed(pane);
+    let body = if !metadata.openable(is_streamed) {
         fallback(too_large(metadata.content_bytes).into(), c.attention_text)
     } else if let Some(error) = &pane.documents.error {
         fallback(error.clone().into(), c.attention_text)
-    } else if let Some(html) = pane.documents.page() {
+    } else if let Some(page) = pane.documents.page() {
         super::artifact_web::canvas(
             pane.documents.surface.clone(),
-            html.clone(),
+            page.clone(),
             content_policy(metadata),
             pane.documents.figure_script(),
             cx,
@@ -1771,8 +1847,94 @@ mod tests {
                 summary: None,
                 origin: None,
             },
-            html: Arc::new(html.to_owned()),
+            html: DocumentBody::Memory(Arc::new(html.to_owned())),
         }
+    }
+
+    #[test]
+    fn expired_figure_scan_still_shows_every_asset_and_staged_figures_match_memory() {
+        use agent_interface_roster::views::{StagedAsset, StagedDocument};
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let html = br#"<img src="{{asset:plot.png}}"><pre data-agent-interface-json="1">[1,2]</pre><img src="{{asset:plot.png}}">"#;
+        let png = b"\x89PNGchart";
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        file.write_all(html).unwrap();
+        file.write_all(png).unwrap();
+        let staged = Arc::new(
+            StagedDocument::from_file(
+                file,
+                html.len() as u64,
+                vec![StagedAsset {
+                    name: "plot.png".into(),
+                    offset: html.len() as u64,
+                    len: png.len() as u64,
+                }],
+                Vec::new(),
+                &|| true,
+            )
+            .unwrap(),
+        );
+        use base64::Engine as _;
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+
+        // 1. An already-expired figure scan deadline returns no figures, yet
+        // every asset is still embedded because assets have no time limit.
+        let expired = crate::code_figures::Until::new(Instant::now());
+        let (page_expired, figures_expired) =
+            build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &expired)
+                .expect("not cancelled")
+                .expect("staged file readable");
+        assert!(figures_expired.is_none());
+        let rendered_expired = page_expired.render_for_test();
+        assert_eq!(rendered_expired.matches(&data_url).count(), 2);
+        assert!(!rendered_expired.contains("{{asset:plot.png}}"));
+
+        // 2. A live deadline produces both figure markers and every asset in order.
+        let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let (page_live, figures_live) =
+            build_page(DocumentBody::Staged(Arc::clone(&staged)), false, &live)
+                .expect("not cancelled")
+                .expect("staged file readable");
+        let prepared = figures_live.expect("json figure prepared");
+        assert_eq!(prepared.count(), 1);
+        let rendered_live = page_live.render_for_test();
+        assert_eq!(rendered_live.matches(&data_url).count(), 2);
+        assert!(rendered_live.contains(prepared.marker_attr()));
+
+        // 3. Cancellation stops page building without producing a page.
+        let cancelled = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        cancelled.cancel();
+        assert!(build_page(DocumentBody::Staged(staged), false, &cancelled).is_none());
+    }
+
+    #[test]
+    fn render_error_keeps_page_until_taken_then_rebuilds_same_revision() {
+        let doc = document(7, "<p>ok</p>");
+        let mut state = State::default();
+        assert!(state.load(&doc.metadata));
+        assert!(state.finish(
+            revision(&doc.metadata),
+            Page::from_memory(Arc::new("<p>ok</p>".into())),
+            None,
+        ));
+        assert!(!state.load(&doc.metadata));
+        assert!(!state.take_error());
+        assert!(state.page().is_some());
+
+        // While a render error stands, the served page stays retained; once a
+        // fresh read clears the error via `take_error`, `load` asks to rebuild
+        // the same revision off the UI thread.
+        state.error = Some("renderer stopped".into());
+        assert!(state.page().is_some());
+        assert!(state.take_error());
+        assert!(state.error.is_none());
+        assert!(state.page().is_none());
+        assert!(state.load(&doc.metadata));
     }
 
     fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
@@ -1791,7 +1953,7 @@ mod tests {
         let shown = document(7, "<p>ok</p>").metadata;
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true),
+            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true, false),
             HistoryOutcome::Confirmed {
                 newest: None,
                 exact: true,
@@ -1806,6 +1968,7 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingMismatch)),
                     validating_reveal,
+                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -1816,6 +1979,7 @@ mod tests {
                     &shown,
                     Err(content::Error::Connection(ProfileError::BindingRequired)),
                     validating_reveal,
+                    false,
                 ),
                 HistoryOutcome::Failed(
                     "The original profile binding was refused. Reconnect to that profile."
@@ -1825,11 +1989,21 @@ mod tests {
         // 3. Forbidden / transient unreadable response surfaces on reveal, but
         // routine 3-second periodic polls ignore single transient failures.
         assert_eq!(
-            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
+            reconcile_history(
+                &shown,
+                Err(content::Error::Content(UNAVAILABLE)),
+                true,
+                false
+            ),
             HistoryOutcome::Failed(UNAVAILABLE)
         );
         assert_eq!(
-            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), false),
+            reconcile_history(
+                &shown,
+                Err(content::Error::Content(UNAVAILABLE)),
+                false,
+                false
+            ),
             HistoryOutcome::Ignored
         );
         assert_eq!(
@@ -1837,33 +2011,48 @@ mod tests {
                 &shown,
                 Err(content::Error::Connection(ProfileError::Unavailable)),
                 false,
+                false,
             ),
             HistoryOutcome::Ignored
         );
         // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
         assert_eq!(
-            reconcile_history(&shown, Ok(None), true),
+            reconcile_history(&shown, Ok(None), true, false),
             HistoryOutcome::Failed(DOCUMENT_NOT_FOUND)
         );
         // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true, false),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
                 author: None,
             }
         );
-        // A too-large revision never triggers an HTML refetch even on reveal.
+        // A too-large revision never triggers an HTML refetch on the legacy route,
+        // does trigger exact validation on the streamed route, and stays unread when shared.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, false),
+            HistoryOutcome::Confirmed {
+                newest: Some(9),
+                exact: false,
+                author: None,
+            }
+        );
+        assert_eq!(
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
+            HistoryOutcome::NeedsExactValidation { newest: Some(9) }
+        );
+        too_large.origin = Some(agent_interface_roster::origin::Origin::Unknown);
+        assert_eq!(
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true, true),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
                 exact: false,
@@ -1895,6 +2084,7 @@ mod tests {
             &shown,
             Err(content::Error::Connection(ProfileError::BindingMismatch)),
             false,
+            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
@@ -1911,7 +2101,7 @@ mod tests {
         );
         assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
 
-        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false);
+        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false, false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut state,
             &mut open_record,
@@ -1941,6 +2131,7 @@ mod tests {
             &shown,
             Err(content::Error::Content(UNAVAILABLE)),
             reveal_state.pending_reveal_validation,
+            false,
         );
         let (changed, needs_refetch) = apply_history_outcome(
             &mut reveal_state,
@@ -1958,6 +2149,7 @@ mod tests {
             &shown,
             Ok(Some(head(9, "worker", None))),
             reveal_state.pending_reveal_validation,
+            false,
         );
         assert_eq!(
             next_ok,
@@ -1986,7 +2178,7 @@ mod tests {
         let mut head_open = None;
         let mut head_error = Some(UNAVAILABLE);
         let mut head_read_at = None;
-        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false);
+        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false, false);
         let (changed, needs_refetch) = apply_history_outcome(
             &mut head_state,
             &mut head_open,
@@ -2160,10 +2352,12 @@ mod tests {
                 harness.update(|pane, _, cx| {
                     pane.folders = std::rc::Rc::new(move |_| vec![folder.clone()]);
                     pane.occlude_web(true, cx);
+                    let is_streamed = streamed(pane);
                     select(
                         &mut pane.documents,
                         &mut pane.reports,
                         item(document.metadata.clone()),
+                        is_streamed,
                     );
                     serve(pane, document, cx);
                 });
@@ -2177,7 +2371,7 @@ mod tests {
                         .as_ref()
                         .map(|f| (Arc::clone(&f.prepared), f.folders.clone()));
                     (
-                        pane.documents.page().unwrap().to_string(),
+                        pane.documents.page().unwrap().render_for_test(),
                         pane.documents.surface.borrow().policy().unwrap(),
                         figure_info,
                     )
@@ -2316,7 +2510,7 @@ mod tests {
             assert!(harness.read(|pane, _| {
                 pane.documents
                     .page()
-                    .is_some_and(|h| h.contains("How the queue works"))
+                    .is_some_and(|p| p.render_for_test().contains("How the queue works"))
             }));
 
             harness.finish();

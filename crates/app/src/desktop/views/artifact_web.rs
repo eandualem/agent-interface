@@ -1,6 +1,234 @@
 //! The system-webview boundary. No terminal, layout, storage or Core access.
 
+use std::{
+    io,
+    ops::Range,
+    sync::{Arc, Mutex},
+};
+
+use agent_interface_roster::views::DocumentBody;
 use gpui::{Bounds, Pixels, Window};
+
+/// One replacement or insertion applied to a Document's original HTML bytes
+/// when assembling a WebView reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Patch {
+    /// Replace `range` with `data:<media_type>;base64,<encoded asset bytes>`
+    /// streamed from `StagedDocument::assets()[asset_index]`.
+    Asset {
+        range: Range<u64>,
+        asset_index: usize,
+        media_type: &'static str,
+    },
+    /// Insert or replace `range` with literal UTF-8 bytes (inert figure
+    /// markers, and later media lines).
+    Text { range: Range<u64>, text: String },
+}
+
+impl Patch {
+    fn range(&self) -> Range<u64> {
+        match self {
+            Self::Asset { range, .. } | Self::Text { range, .. } => range.clone(),
+        }
+    }
+}
+
+/// Verified Document body plus sorted patches used to assemble reply bytes
+/// off the UI thread (or on the UI thread only when the page reloads itself).
+#[derive(Debug)]
+pub(super) struct PageSource {
+    body: DocumentBody,
+    patches: Vec<Patch>,
+}
+
+impl PageSource {
+    pub fn new(body: DocumentBody, mut patches: Vec<Patch>) -> Self {
+        patches.sort_by_key(|patch| {
+            let range = patch.range();
+            (range.start, range.end)
+        });
+        Self { body, patches }
+    }
+
+    pub fn render_bytes(&self) -> io::Result<Vec<u8>> {
+        self.render_bytes_checked(&|| true)?
+            .ok_or_else(|| io::Error::other("page render cancelled"))
+    }
+
+    /// Assemble the complete UTF-8 HTML reply bytes, checking `live()` between
+    /// chunks with no time limit. Returns `Ok(None)` when `live()` turns false.
+    pub fn render_bytes_checked(&self, live: &dyn Fn() -> bool) -> io::Result<Option<Vec<u8>>> {
+        if !live() {
+            return Ok(None);
+        }
+        let html_len = match &self.body {
+            DocumentBody::Memory(html) => html.len() as u64,
+            DocumentBody::Staged(staged) => staged.html_len(),
+        };
+        let mut total = html_len;
+        let mut prev_end = 0u64;
+        for patch in &self.patches {
+            let range = patch.range();
+            if range.start > range.end || range.start < prev_end || range.end > html_len {
+                return Err(io::Error::other("invalid page patch range"));
+            }
+            prev_end = range.end;
+            let removed = range.end - range.start;
+            let added = match patch {
+                Patch::Asset {
+                    asset_index,
+                    media_type,
+                    ..
+                } => {
+                    let DocumentBody::Staged(staged) = &self.body else {
+                        return Err(io::Error::other("asset patch requires staged body"));
+                    };
+                    let asset = staged
+                        .assets()
+                        .get(*asset_index)
+                        .ok_or_else(|| io::Error::other("invalid asset index"))?;
+                    let encoded = asset
+                        .len
+                        .div_ceil(3)
+                        .checked_mul(4)
+                        .ok_or_else(|| io::Error::other("asset base64 size overflow"))?;
+                    ("data:".len() + media_type.len() + ";base64,".len()) as u64 + encoded
+                }
+                Patch::Text { text, .. } => text.len() as u64,
+            };
+            total = total
+                .checked_sub(removed)
+                .and_then(|n| n.checked_add(added))
+                .ok_or_else(|| io::Error::other("page size overflow"))?;
+        }
+
+        let capacity = usize::try_from(total)
+            .map_err(|_| io::Error::other("page exceeds addressable memory"))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(capacity)
+            .map_err(|_| io::Error::other("insufficient memory for document page"))?;
+
+        let mut buf = match &self.body {
+            DocumentBody::Memory(_) => Vec::new(),
+            DocumentBody::Staged(_) => vec![0u8; 64 * 1024],
+        };
+        let append_original =
+            |from: u64, to: u64, out: &mut Vec<u8>, buf: &mut [u8]| -> io::Result<bool> {
+                match &self.body {
+                    DocumentBody::Memory(html) => {
+                        if !live() {
+                            return Ok(false);
+                        }
+                        out.extend_from_slice(&html.as_bytes()[from as usize..to as usize]);
+                        Ok(true)
+                    }
+                    DocumentBody::Staged(staged) => {
+                        let mut pos = from;
+                        while pos < to {
+                            if !live() {
+                                return Ok(false);
+                            }
+                            let want = (to - pos).min(buf.len() as u64) as usize;
+                            staged.read_exact_at(pos, &mut buf[..want])?;
+                            out.extend_from_slice(&buf[..want]);
+                            pos += want as u64;
+                        }
+                        Ok(true)
+                    }
+                }
+            };
+
+        let mut cursor = 0u64;
+        for patch in &self.patches {
+            if !live() {
+                return Ok(None);
+            }
+            let range = patch.range();
+            if !append_original(cursor, range.start, &mut out, &mut buf)? {
+                return Ok(None);
+            }
+            match patch {
+                Patch::Asset {
+                    asset_index,
+                    media_type,
+                    ..
+                } => {
+                    let DocumentBody::Staged(staged) = &self.body else {
+                        return Err(io::Error::other("asset patch requires staged body"));
+                    };
+                    out.extend_from_slice(b"data:");
+                    out.extend_from_slice(media_type.as_bytes());
+                    out.extend_from_slice(b";base64,");
+                    staged.read_asset_base64(*asset_index, &mut out)?;
+                }
+                Patch::Text { text, .. } => {
+                    out.extend_from_slice(text.as_bytes());
+                }
+            }
+            cursor = range.end;
+        }
+        if !append_original(cursor, html_len, &mut out, &mut buf)? {
+            return Ok(None);
+        }
+        Ok(Some(out))
+    }
+}
+
+/// A Document page ready for [`Surface`].
+///
+/// The initial reply bytes are built off the UI thread and taken once inside
+/// the synchronous custom protocol handler so the UI thread never blocks on
+/// disk I/O or base64 encoding for initial loads or app-initiated rebuilds.
+/// Only a reload started by the page itself (`location.reload()`) rebuilds
+/// synchronously from `source`.
+#[derive(Clone, Debug)]
+pub(super) struct Page {
+    source: Arc<PageSource>,
+    initial: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl Page {
+    pub fn new(source: Arc<PageSource>, initial_bytes: Vec<u8>) -> Self {
+        Self {
+            source,
+            initial: Arc::new(Mutex::new(Some(initial_bytes))),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_memory(html: Arc<String>) -> Self {
+        let bytes = html.as_bytes().to_vec();
+        let source = Arc::new(PageSource::new(DocumentBody::Memory(html), Vec::new()));
+        Self::new(source, bytes)
+    }
+
+    /// Take the pre-built reply bytes on the first protocol request, or
+    /// rebuild from `source` when the page itself initiates a reload.
+    pub fn take_or_build(&self) -> Vec<u8> {
+        if let Some(bytes) = self
+            .initial
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            return bytes;
+        }
+        self.source.render_bytes().unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn render_for_test(&self) -> String {
+        if let Some(bytes) = self
+            .initial
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        String::from_utf8_lossy(&self.source.render_bytes().unwrap_or_default()).into_owned()
+    }
+}
 
 #[cfg(target_os = "linux")]
 thread_local! {
@@ -119,16 +347,16 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
     }
 }
 
-/// A canvas that paints `html` on `surface` in the reader's theme, served
+/// A canvas that paints `page` on `surface` in the reader's theme, served
 /// with the content `policy` and optional `figure_script` installed at
 /// document start before authored scripts. What the page tells its pane goes
 /// to `on_notice`; a reveal of an existing figure-bearing page reaches
 /// `on_reveal` and a failure to paint reaches `on_error` (both carrying the
 /// surface `page_generation`) once the frame is drawn.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>(
+pub(super) fn canvas<V: 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
-    html: std::sync::Arc<H>,
+    page: Page,
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
     cx: &mut gpui::Context<V>,
@@ -149,7 +377,7 @@ pub(super) fn canvas<V: 'static, H: AsRef<str> + Send + Sync + ?Sized + 'static>
                 bounds,
                 window,
                 cx,
-                &html,
+                &page,
                 policy,
                 figure_script.as_deref(),
                 &theme,
@@ -590,12 +818,12 @@ impl Surface {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
+    pub fn paint(
         &mut self,
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
-        html: &std::sync::Arc<H>,
+        page: &Page,
         policy: &'static str,
         figure_script: Option<&str>,
         theme: &std::rc::Rc<str>,
@@ -730,7 +958,7 @@ impl Surface {
                 && bounds.size.width > gpui::px(0.)
                 && bounds.size.height > gpui::px(0.)
             {
-                let body = std::sync::Arc::clone(html);
+                let body = page.clone();
                 let on_notice = std::rc::Rc::new(on_notice);
                 let on_loaded = on_notice.clone();
                 #[cfg(target_os = "linux")]
@@ -773,7 +1001,7 @@ impl Surface {
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
                             .header("Content-Security-Policy", policy)
-                            .body(if valid { (*body).as_ref().as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
+                            .body(if valid { body.take_or_build() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
                     .with_navigation_handler(|url| url == "artifact://document/index.html" || url.starts_with("artifact://document/index.html#"))
@@ -861,7 +1089,7 @@ impl Surface {
             let _ = (
                 bounds,
                 window,
-                html,
+                page,
                 policy,
                 figure_script,
                 theme,
@@ -1262,7 +1490,7 @@ mod tests {
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(0.), gpui::px(0.)),
         );
-        let html = std::sync::Arc::new("<p>doc</p>".to_owned());
+        let page = Page::from_memory(std::sync::Arc::new("<p>doc</p>".to_owned()));
         let policy = content_policy(false);
         let theme: std::rc::Rc<str> = std::rc::Rc::from("");
 
@@ -1270,7 +1498,7 @@ mod tests {
             .update(cx, |_, window, cx| {
                 assert_eq!(
                     surface
-                        .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                        .paint(bounds, window, cx, &page, policy, None, &theme, |_| {})
                         .unwrap(),
                     None
                 );
@@ -1285,7 +1513,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 let (failed_gen, error) = surface
-                    .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                    .paint(bounds, window, cx, &page, policy, None, &theme, |_| {})
                     .unwrap_err();
                 assert_eq!(failed_gen, surface.page_generation());
                 assert_eq!(error, expected);
@@ -1304,7 +1532,7 @@ mod tests {
                 first_handler("stale callback".into());
                 assert_eq!(
                     surface
-                        .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                        .paint(bounds, window, cx, &page, policy, None, &theme, |_| {})
                         .unwrap(),
                     None
                 );
@@ -1312,12 +1540,105 @@ mod tests {
                 let second_handler = surface.failure_handler(cx);
                 second_handler(expected.clone());
                 let (second_gen, second_error) = surface
-                    .paint(bounds, window, cx, &html, policy, None, &theme, |_| {})
+                    .paint(bounds, window, cx, &page, policy, None, &theme, |_| {})
                     .unwrap_err();
                 assert_eq!(second_gen, surface.page_generation());
                 assert_eq!(second_error, expected);
             })
             .unwrap();
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn page_takes_prebuilt_bytes_once_and_rebuilds_staged_and_memory_bodies_in_order() {
+        use agent_interface_roster::views::{StagedAsset, StagedDocument};
+        use std::io::Write;
+
+        // Memory body with text patch.
+        let mem_source = Arc::new(PageSource::new(
+            DocumentBody::Memory(Arc::new("<pre>1</pre>".into())),
+            vec![Patch::Text {
+                range: 4..4,
+                text: r#" data-m="0""#.into(),
+            }],
+        ));
+        let mem_bytes = mem_source.render_bytes().unwrap();
+        assert_eq!(mem_bytes, br#"<pre data-m="0">1</pre>"#);
+        let mem_page = Page::new(mem_source, mem_bytes.clone());
+        assert_eq!(mem_page.take_or_build(), mem_bytes);
+        // Simulated page-initiated reload rebuilds identical bytes from source.
+        assert_eq!(mem_page.take_or_build(), mem_bytes);
+
+        // Staged file body with both an asset replacement and a figure marker patch.
+        let dir = tempfile::tempdir().unwrap();
+        let html = b"<img src='{{asset:a.png}}'><pre>ok</pre>";
+        let asset_raw = b"PNGDATA!";
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        file.write_all(html).unwrap();
+        file.write_all(asset_raw).unwrap();
+        let staged = StagedDocument::from_file(
+            file,
+            html.len() as u64,
+            vec![StagedAsset {
+                name: "a.png".into(),
+                offset: html.len() as u64,
+                len: asset_raw.len() as u64,
+            }],
+            Vec::new(),
+            &|| true,
+        )
+        .unwrap();
+        let asset_ref = staged.asset_refs()[0].clone();
+        let pre_gt = html.windows(5).position(|w| w == b"<pre>").unwrap() + 4;
+        assert_eq!(html[pre_gt], b'>');
+        let staged_source = Arc::new(PageSource::new(
+            DocumentBody::Staged(Arc::new(staged)),
+            vec![
+                Patch::Text {
+                    range: (pre_gt as u64)..(pre_gt as u64),
+                    text: r#" data-f="0""#.into(),
+                },
+                Patch::Asset {
+                    range: asset_ref.range,
+                    asset_index: asset_ref.asset_index,
+                    media_type: asset_ref.media_type,
+                },
+            ],
+        ));
+        let built = staged_source.render_bytes().unwrap();
+        use base64::Engine as _;
+        let expected = format!(
+            r#"<img src='data:image/png;base64,{}'><pre data-f="0">ok</pre>"#,
+            base64::engine::general_purpose::STANDARD.encode(asset_raw)
+        );
+        assert_eq!(String::from_utf8(built.clone()).unwrap(), expected);
+
+        let page = Page::new(staged_source, built.clone());
+        assert_eq!(page.take_or_build(), built);
+        assert_eq!(page.take_or_build(), built);
+
+        // Out-of-order / overlapping and out-of-range patches fail cleanly instead of skipping.
+        let bad_overlap = PageSource::new(
+            DocumentBody::Memory(Arc::new("abcdef".into())),
+            vec![
+                Patch::Text {
+                    range: 1..4,
+                    text: "X".into(),
+                },
+                Patch::Text {
+                    range: 2..5,
+                    text: "Y".into(),
+                },
+            ],
+        );
+        assert!(bad_overlap.render_bytes().is_err());
+        let bad_oob = PageSource::new(
+            DocumentBody::Memory(Arc::new("abc".into())),
+            vec![Patch::Text {
+                range: 0..10,
+                text: "X".into(),
+            }],
+        );
+        assert!(bad_oob.render_bytes().is_err());
     }
 }

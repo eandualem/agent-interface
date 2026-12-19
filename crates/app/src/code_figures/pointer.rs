@@ -204,6 +204,7 @@ pub(super) fn scan(
 
 /// `html` with each range replaced by its view. Ranges come from [`find`]:
 /// in order, apart and on character boundaries.
+#[cfg(test)]
 pub fn splice(html: &str, views: &[(Range<usize>, String)]) -> String {
     let added: usize = views.iter().map(|(_, view)| view.len()).sum();
     let mut out = String::with_capacity(html.len() + added);
