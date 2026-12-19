@@ -84,8 +84,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
   reported grant statuses—normally `Recorded only (unsandboxed)` for
   unsandboxed folder, secret-file and Docker grants (with `Revocation pending`
   and `Path missing` taking precedence when applicable), while repository and
-  browser grants report `Active in launch` and launch-carried secret-variable
-  grants can report `Active in launch` or `Configured (next launch)`.
+  browser grants report `Active in launch`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
     single authoritative access record from Agent Interface Core (separating what
@@ -123,9 +122,9 @@ capabilities. It opens no network listener and runs no daemon of its own.
     another pane are dropped). Watch-only remote terminals allow local
     selection and scrolling without transmitting input, and Interface exposes
     no terminal-input API to agents.
-  - *Drafts and secrets:* Failed Access form drafts stay intact with inline
-    refusals, while secret values are wiped once sent and never kept or shown
-    back.
+  - *Drafts and credentials:* Failed Access form drafts stay intact with inline
+    refusals, while masked profile secret and GitHub token values are wiped
+    once sent and never kept or shown back.
 - **Intended by design, real security defects, and non-goals:** Security
   reviews of Agent Interface follow the same boundaries as
   `assets/docs/security.md` and `contributing/security.md` in the Agent

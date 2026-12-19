@@ -757,11 +757,9 @@ or added after launch started, `PathMissing`, `RevocationPending`,
 `RecordedOnly` or `Unknown` — its repository reach, target scope and
 capabilities, at a schema version and revision) from the agents endpoint, and
 sends the Access pane's changes on the same binding, each through its own
-route: a grant (including granting an existing secret variable or file held by
-another agent with a recorded machine ID, gathered in the pane from the agents list),
-a revocation by grant ID, a capability, the target scope, confinement and its
-skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
-edit of several agents (`POST /api/access/bulk`, answered per agent). The
+route: a grant, a revocation by grant ID, a capability, the target scope,
+confinement and its skip-prompts flag, placement, and a bulk edit of several
+agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
@@ -832,10 +830,9 @@ change may not have been made without marking the record incomplete). A record t
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
 agent). One function turns Core's refusal codes (`outside_authority` with
-its reason, `outside_workspace_root`, `invalid_request`, `secret_exists`,
+its reason, `outside_workspace_root`, `invalid_request`,
 `machine_not_found`, `machine_unreachable`, `mode_incompatible`, a stale
-revision) into sentences; any other refusal shows Core's message. A secret's value is wiped from the
-form once sent. `roster::profiles::browsers` reads and
+revision) into sentences; any other refusal shows Core's message. `roster::profiles::browsers` reads and
 changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
@@ -3940,34 +3937,6 @@ trimming and reserves one byte of `PATH_MAX` for the terminating NUL. That
 leaves 1,023 bytes on macOS and 4,095 on Linux. An overlong path stays editable
 with an explanation. Desktop assumes no limit on other operating systems and
 leaves remote path checks to the target machine.
-
-### A machine's secrets
-
-Each machine row also opens the secrets that machine keeps for its agents'
-programs (`profile_management/machines/secrets.rs`, over the roster crate's
-`profiles::program_secrets`). They are apart from the profile's own secrets
-(`/api/secrets`), which the home keeps. `GET /api/program-secrets?machine=ID`
-lists every name the machine has kept, with whether it is set, and `PUT` and
-`DELETE /api/program-secrets/{name}?machine=ID` change one under a new request
-ID. There is no revision (the last write wins) and no stream event, so the
-list is read on opening and after each change. A Core from before `machine`
-was read ignores it and answers for itself, so an answer is taken only when
-its `machine_id`, and that of every row in it, is the machine asked for. The
-client reads the list that way again just before each change, on this machine
-too, and otherwise sends nothing. Refusals are told apart by `code` and
-`reason`: not the owner, not a member, offline, or a Core too old on the
-machine, on the home (a `404` without `machine_not_found`) or here; an
-`invalid_request`, such as a name Core keeps for itself, shows Core's words.
-`outcome_unknown`, a lost reply and a 5xx without one of those reasons say the
-change may have been made. A value is typed into the same masked field as the
-profile's secrets and overwritten the same way. Core lists only names the
-machine has kept, so the variables agents are granted there
-(`execution_access.grants` in `GET /api/agents`) and that it never kept are
-added as not set; when any agent's grants can't be read the card says some
-may be missing. Add and Set are refused in the app when that last read shows the
-name already set, which leaves overwriting to Replace. Core has no write that
-only creates, so a value set elsewhere between that read and the `PUT` is still
-written over.
 
 ### Adding a machine
 

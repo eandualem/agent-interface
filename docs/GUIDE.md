@@ -1055,17 +1055,6 @@ of sight and nothing can be sent, while what you typed and marked is kept:
 **Read again** shows them once Agent Interface Core answers. Only the profile's owner changes them; anyone else
 sees them shown only.
 
-**Secrets** on a machine's row opens the secrets kept on that machine for the
-programs its agents run, such as `API_KEY`. Only names are listed, each **Set**
-or **Not set**; values are never shown. One an agent is granted there but that
-was never set on the machine is listed as **Not set**, ready to fill in. **Add a secret**, **Set**, **Replace**
-and **Remove** change them on that machine alone, and agents follow when they
-next start. Adding one here doesn't grant it: choose which agents get it under
-**Secrets** in **Access**. The machine must be online, and only the profile's
-owner can see or change its secrets. If a machine doesn't confirm a change, the
-app says it may have been made and reads the list again. The profile's own
-secrets, such as `GITHUB_TOKEN`, stay under **Secrets** on the profile's page.
-
 ## Watch and use an agent's browser
 
 An agent that drives a browser with
@@ -1284,7 +1273,7 @@ a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders**, **Browsers**, **Secrets**, **Other** (only when it
+**GitHub**, **Folders**, **Browsers**, **Secret files and Docker**, **Other** (only when it
 holds grants this version can't change), **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1297,7 +1286,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** to **Secrets** are what the agent itself may reach:
+The rows from **Runs** to **Secret files and Docker** are what the agent itself may reach:
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1318,20 +1307,15 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- **Browsers**, **Folders** and **Secrets** (with Docker): a folder is granted
+- **Browsers**, **Folders** and **Secret files and Docker**: a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
-  outside a Dedicated Workspace Root. **Add a secret** takes a name, a value and the
-  machine it is kept on; if one of that name exists there, **Replace** offers
-  to overwrite it. The value is never kept after it is sent: a failed add
-  keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files this agent does not already
-  hold, with their machines: those other agents hold with a recorded machine
-  ID, and those saved under **Secrets** on this agent's own machine, and gives the chosen one to this agent without its value being
-  typed again.
+  outside a Dedicated Workspace Root. **Secret files and Docker** shows any
+  secret-file grants the agent holds, each with its status badge and a switch
+  to revoke it, alongside the switch for Docker access.
 
 Each grant shows its status badge: **Active in launch**, **Configured (next
-launch)** (for launch-carried grants such as folders, secrets and Docker,
+launch)** (for launch-carried grants such as folders, secret files and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
@@ -1368,7 +1352,7 @@ and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the eleven capabilities, each with Agent Interface
+there), or the whole profile, and the ten capabilities, each with Agent Interface
 Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
@@ -1462,7 +1446,7 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
-When a form submission fails — adding a grant or secret, a bulk edit,
+When a form submission fails — adding a grant, a bulk edit,
 creating, saving or cancelling a new browser, adding a browser user or giver,
 or confirming a browser deletion — the form or selection stays intact with the
 refusal shown inline (and open repository and folder drafts are preserved
