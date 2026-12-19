@@ -22,6 +22,317 @@ use std::collections::BTreeMap;
 /// another schema is shown read-only.
 const SCHEMA_VERSION: u32 = 1;
 
+/// Maximum character count Core accepts for a guarded restart reason
+/// (Core refuses outside `1..=500` with HTTP 422).
+pub const RESTART_REASON_MAX_CHARS: usize = 500;
+
+/// Validate a guarded restart reason against Core's `1..=500` character rule,
+/// returning the trimmed text to send.
+pub fn valid_restart_reason(reason: &str) -> Result<&str, &'static str> {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a reason before restarting (1 to 500 characters).");
+    }
+    if trimmed.chars().count() > RESTART_REASON_MAX_CHARS {
+        return Err("Reason must be 500 characters or fewer.");
+    }
+    Ok(trimmed)
+}
+
+/// Whether the agent's launch is running, stopped, or could not be confirmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchState {
+    /// Core sees an active launch for this agent.
+    Running,
+    /// Core confirmed no launch is running.
+    Stopped,
+    /// Core could not confirm whether a launch is running, or reported a state
+    /// this version does not know. Never treated as stopped.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One saved permission or setting change waiting for the agent's next launch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PendingChange {
+    /// Execution mode (`sandboxed` / `unsandboxed`).
+    Mode,
+    /// Unsandboxed skip-prompts switch.
+    SkipPrompts,
+    /// Next runtime account selection.
+    Account,
+    /// A launch-carried folder grant.
+    Folder {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A launch-carried secret-file grant.
+    SecretFile {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A launch-carried secret-variable grant.
+    SecretVariable {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A launch-carried Docker grant.
+    Docker {
+        /// The granted entry's ID, when reported.
+        grant_id: Option<String>,
+    },
+    /// A pending-change kind this version does not recognize, kept visible so
+    /// nothing pending is silently hidden.
+    Unknown {
+        /// Core's `kind` string, or empty if unreadable.
+        kind: String,
+        /// Optional `grant_id` carried alongside it.
+        grant_id: Option<String>,
+    },
+}
+
+/// What needs a restart to take effect and the guard Core checks on
+/// `POST /api/agents/{name}/restart`. Retains the exact raw JSON object from
+/// Core (including unknown `pending_changes` kinds and extra fields) so
+/// `expected_restart_context` is sent back verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartContext {
+    raw: Value,
+    guard_shape_valid: bool,
+    /// The agent's durable registration ID.
+    pub registration_id: String,
+    /// The access revision this context belongs to.
+    pub access_revision: Option<u64>,
+    /// The running launch's ID; present only for an identifiable running launch.
+    pub launch_id: Option<String>,
+    /// The agent's runtime CLI.
+    pub runtime: Option<String>,
+    /// The execution mode reported in the restart context.
+    pub mode: Mode,
+    /// Next account ID, when pending.
+    pub next_account_id: Option<String>,
+    /// All non-revocation changes waiting for restart.
+    pub pending_changes: Vec<PendingChange>,
+    /// Whether a revocation stop is still pending on a live launch; `None` if
+    /// missing or malformed in a present context (fails closed).
+    pub revocation_pending: Option<bool>,
+    /// Whether the launch is running, stopped, or unknown.
+    pub launch_state: LaunchState,
+}
+
+impl RestartContext {
+    /// The exact raw JSON value received from Core for `restart_context`.
+    pub fn raw(&self) -> &Value {
+        &self.raw
+    }
+
+    /// Whether Core reported a pending revocation stop on a live launch.
+    pub fn is_revocation_pending(&self) -> bool {
+        self.revocation_pending == Some(true)
+    }
+
+    /// Whether Core confirmed an identifiable running launch (`running` with a
+    /// non-empty `launch_id`).
+    pub fn has_identifiable_running_launch(&self) -> bool {
+        self.launch_state == LaunchState::Running
+            && self
+                .launch_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+    }
+
+    /// Single shared guard-field validation used by both the UI and
+    /// [`Connection::restart_with_context`]. Validates all known guard fields
+    /// (`registration_id`, `access_revision`, `runtime`, `mode`,
+    /// `next_account_id`, `launch_state`, `launch_id`, `pending_changes`,
+    /// `revocation_pending`) without rejecting future unknown `pending_changes`
+    /// kinds.
+    pub fn has_valid_guard(&self) -> bool {
+        self.raw.is_object()
+            && self.guard_shape_valid
+            && super::runtime_context::valid_registration(&self.registration_id)
+            && self.access_revision.is_some()
+            && self
+                .runtime
+                .as_deref()
+                .is_some_and(|rt| !rt.trim().is_empty() && !rt.chars().any(char::is_control))
+            && self.mode != Mode::Unknown
+            && self.revocation_pending.is_some()
+    }
+
+    /// Whether this context has a valid guard shape and matches `access` and
+    /// `agent_registration` (when known).
+    pub fn is_valid_for(&self, access: &AgentAccess, agent_registration: Option<&str>) -> bool {
+        self.has_valid_guard()
+            && agent_registration.is_none_or(|reg| reg == self.registration_id)
+            && self.access_revision == Some(access.revision)
+    }
+
+    /// Whether the three restart choices may be offered: valid guard,
+    /// `revocation_pending == Some(false)`, identifiable running launch, and
+    /// at least one pending change.
+    pub fn offers_restart_choices(
+        &self,
+        access: &AgentAccess,
+        agent_registration: Option<&str>,
+    ) -> bool {
+        self.is_valid_for(access, agent_registration)
+            && self.revocation_pending == Some(false)
+            && self.has_identifiable_running_launch()
+            && !self.pending_changes.is_empty()
+    }
+
+    fn parse_raw(raw: Value) -> Self {
+        let Some(map) = raw.as_object() else {
+            return Self {
+                raw,
+                guard_shape_valid: false,
+                registration_id: String::new(),
+                access_revision: None,
+                launch_id: None,
+                runtime: None,
+                mode: Mode::Unknown,
+                next_account_id: None,
+                pending_changes: Vec::new(),
+                revocation_pending: None,
+                launch_state: LaunchState::Unknown,
+            };
+        };
+        let opt_str = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|s| !s.is_empty())
+        };
+        let registration_id = map
+            .get("registration_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let access_revision = map.get("access_revision").and_then(Value::as_u64);
+        let runtime = opt_str("runtime");
+        let mode = map
+            .get("mode")
+            .and_then(|v| serde_json::from_value::<Mode>(v.clone()).ok())
+            .unwrap_or(Mode::Unknown);
+        let (next_account_id, next_account_valid) = match map.get("next_account_id") {
+            Some(Value::Null) => (None, true),
+            Some(Value::String(s)) if !s.trim().is_empty() => (Some(s.clone()), true),
+            _ => (None, false),
+        };
+        let revocation_pending = map.get("revocation_pending").and_then(Value::as_bool);
+        let (launch_state, launch_state_valid) =
+            match map.get("launch_state").and_then(Value::as_str) {
+                Some("running") => (LaunchState::Running, true),
+                Some("stopped") => (LaunchState::Stopped, true),
+                Some("unknown") => (LaunchState::Unknown, true),
+                Some(_) => (LaunchState::Unknown, true),
+                None => (LaunchState::Unknown, false),
+            };
+        let (launch_id, launch_id_valid) = match map.get("launch_id") {
+            Some(Value::Null) => (None, launch_state != LaunchState::Running),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                (Some(s.clone()), launch_state == LaunchState::Running)
+            }
+            _ => (None, false),
+        };
+        let (pending_changes, pending_changes_valid) = match map.get("pending_changes") {
+            Some(Value::Array(items)) => {
+                let mut valid = true;
+                let parsed = items
+                    .iter()
+                    .filter_map(|item| match parse_pending_change(item) {
+                        Some(change) => Some(change),
+                        None => {
+                            valid = false;
+                            None
+                        }
+                    })
+                    .collect();
+                (parsed, valid)
+            }
+            // Missing or non-array pending_changes fails closed (never fabricates a pending change).
+            _ => (Vec::new(), false),
+        };
+        let guard_shape_valid =
+            next_account_valid && launch_state_valid && launch_id_valid && pending_changes_valid;
+        Self {
+            raw,
+            guard_shape_valid,
+            registration_id,
+            access_revision,
+            launch_id,
+            runtime,
+            mode,
+            next_account_id,
+            pending_changes,
+            revocation_pending,
+            launch_state,
+        }
+    }
+}
+
+fn parse_pending_change(value: &Value) -> Option<PendingChange> {
+    let obj = value.as_object()?;
+    let kind = obj.get("kind").and_then(Value::as_str)?.trim();
+    if kind.is_empty() {
+        return None;
+    }
+    let grant_id = obj
+        .get("grant_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(match kind {
+        "mode" => PendingChange::Mode,
+        "skip_prompts" => PendingChange::SkipPrompts,
+        "account" => PendingChange::Account,
+        "folder" => PendingChange::Folder { grant_id },
+        "secret_file" => PendingChange::SecretFile { grant_id },
+        "secret_variable" => PendingChange::SecretVariable { grant_id },
+        "docker" => PendingChange::Docker { grant_id },
+        other => PendingChange::Unknown {
+            kind: other.to_owned(),
+            grant_id,
+        },
+    })
+}
+
+/// Accepted guarded restart job returned by `POST /api/agents/{name}/restart`.
+/// Only a reply with an identifiable `id` for the target agent is returned;
+/// follow-up polls use [`Connection::agent_restart`] with that `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartJob {
+    /// Core's restart job ID.
+    pub id: i64,
+    /// The agent's name, verified against the requested agent.
+    pub session: String,
+    /// Job status (`Some(Pending | Completed | Failed)`), or `None` for an
+    /// unrecognized status.
+    pub status: Option<super::runtime_accounts::RestartStatus>,
+    /// Finer-grained phase reported by Core, such as `"stopping"`.
+    pub phase: Option<String>,
+    /// How the job ended (including `reason` on failure).
+    pub result: super::runtime_accounts::RestartResult,
+}
+
+/// Why a guarded access restart did not return an identifiable job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestartFailure {
+    /// Core refused with 409 `stale_restart_context`: pending changes, launch
+    /// state, or revocation state changed since the context was read.
+    StaleRestartContext(Refusal),
+    /// Core definitely refused the request and did not start a restart
+    /// (including 422 validation errors and 401/403/404).
+    Refused(Refusal),
+    /// Core did not answer, returned `outcome_unknown` / `internal`, or gave
+    /// an unreadable reply (including one with no job ID): a restart may have
+    /// been accepted; read state again and never auto-resend.
+    Unknown(Error),
+}
+
 /// An agent's role below the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -516,12 +827,25 @@ pub struct AgentAccess {
     /// How its running session is confined; none while it does not run.
     #[serde(deserialize_with = "lenient_live_mode")]
     pub live_mode: Option<Mode>,
-    /// Whether `mode` applies only once it restarts.
-    #[serde(deserialize_with = "or_default")]
-    pub mode_pending_until_restart: bool,
+    /// Whether `mode` applies only once it restarts; `None` means unknown
+    /// (explicit `null`) or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub mode_pending_until_restart: Option<bool>,
     /// Whether its unsandboxed launches skip its CLI's permission prompts.
     #[serde(deserialize_with = "or_default")]
     pub unsandboxed_skip_prompts: bool,
+    /// Whether the running launch skips its CLI's permission prompts; `None`
+    /// when stopped, unknown, or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub live_unsandboxed_skip_prompts: Option<bool>,
+    /// Whether a skip-prompts change waits for a restart; `None` means unknown
+    /// (never "no change"), or omitted by an older service.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub skip_prompts_pending_until_restart: Option<bool>,
+    /// Pending restart changes and the guard Core requires for a guarded
+    /// restart; `None` when omitted or null (older service).
+    #[serde(deserialize_with = "lenient_restart_context")]
+    pub restart_context: Option<Box<RestartContext>>,
     /// What it reaches when it runs.
     #[serde(deserialize_with = "or_default")]
     pub execution_access: ExecutionAccess,
@@ -609,7 +933,7 @@ impl AgentAccess {
         Confinement {
             next: Some(self.mode),
             live: self.live_mode,
-            pending: self.mode_pending_until_restart,
+            pending: self.mode_pending_until_restart.unwrap_or(false),
         }
     }
 
@@ -1047,6 +1371,121 @@ impl Connection {
         self.change_access("PUT", path, Some(body))
     }
 
+    /// Restart the running agent `name` into a fresh session (`resume: false`,
+    /// `start: true`) only while Core's `restart_context` still matches
+    /// `expected` verbatim. Uses `LIFECYCLE_WAIT`, never falls back to an
+    /// unguarded restart (including on 422), and never retries on its own.
+    /// Runs on an I/O worker.
+    pub fn restart_with_context(
+        &self,
+        name: &str,
+        expected: &RestartContext,
+        reason: &str,
+    ) -> Result<RestartJob, RestartFailure> {
+        let local_refused = |code: &str, message: &str| {
+            RestartFailure::Refused(Refusal {
+                code: code.into(),
+                message: message.into(),
+                reason: None,
+                capability: None,
+                reasons: Vec::new(),
+            })
+        };
+        if !crate::valid_agent(name) {
+            return Err(local_refused(
+                "invalid_request",
+                "This session is not a registered agent.",
+            ));
+        }
+        let reason = valid_restart_reason(reason)
+            .map_err(|message| local_refused("invalid_request", message))?;
+        if !expected.has_valid_guard()
+            || expected.revocation_pending != Some(false)
+            || !expected.has_identifiable_running_launch()
+            || expected.pending_changes.is_empty()
+        {
+            return Err(local_refused(
+                "invalid_request",
+                "Restart now requires an identifiable running launch with pending changes and no pending revocation.",
+            ));
+        }
+        let body = serde_json::to_vec(&json!({
+            "expected_restart_context": expected.raw,
+            "reason": reason,
+            "resume": false,
+            "start": true,
+        }))
+        .map_err(|_| local_refused("invalid_request", "Could not encode restart request."))?;
+        let path = agent_path(name, "restart")
+            .map_err(|_| local_refused("invalid_request", "Invalid agent name."))?;
+        let response = match self.write_within(
+            "POST",
+            &path,
+            Some(body),
+            None,
+            super::LIFECYCLE_WAIT,
+        ) {
+            Ok(response) => response,
+            Err(Error::BindingRequired | Error::BindingMismatch) => {
+                return Err(local_refused(
+                    "binding_mismatch",
+                    "The Agent Interface Core profile binding was refused. No restart was sent.",
+                ));
+            }
+            Err(error) => return Err(RestartFailure::Unknown(error)),
+        };
+        if (200..300).contains(&response.status) {
+            return decode_restart_job(&response.body, name)
+                .ok_or(RestartFailure::Unknown(Error::Invalid));
+        }
+        let raw_detail = serde_json::from_slice::<Value>(&response.body)
+            .ok()
+            .and_then(|v| v.get("detail").cloned());
+        if response.status == 409
+            && raw_detail.as_ref().is_some_and(|d| {
+                d.get("reason").and_then(Value::as_str) == Some("stale_restart_context")
+                    || d.get("code").and_then(Value::as_str) == Some("stale_restart_context")
+            })
+        {
+            let message = raw_detail
+                .as_ref()
+                .and_then(|d| d.get("message").and_then(Value::as_str))
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(
+                    "Pending changes or launch state changed. Refresh access before restarting.",
+                )
+                .to_owned();
+            return Err(RestartFailure::StaleRestartContext(Refusal {
+                code: "stale_restart_context".into(),
+                message,
+                reason: None,
+                capability: None,
+                reasons: Vec::new(),
+            }));
+        }
+        match refusal(&response) {
+            Err(Failure::Refused(r))
+                if matches!(r.code.as_str(), "outcome_unknown" | "internal") =>
+            {
+                Err(RestartFailure::Unknown(Error::Refused(response.status)))
+            }
+            Err(Failure::Refused(r)) if (400..500).contains(&response.status) => {
+                Err(RestartFailure::Refused(r))
+            }
+            Err(_) if (400..500).contains(&response.status) => Err(local_refused(
+                &format!("http_{}", response.status),
+                match response.status {
+                    401 | 403 => "Agent Interface Core refused access to restart this agent.",
+                    404 => "This agent is not registered.",
+                    409 => "This agent cannot be restarted right now.",
+                    422 => "Agent Interface Core refused the restart request.",
+                    _ => "Agent Interface Core refused the restart request.",
+                },
+            )),
+            _ => Err(RestartFailure::Unknown(Error::Refused(response.status))),
+        }
+    }
+
     /// Make `edit` to each of its agents, which succeeds or fails for each
     /// on its own. Its revokes may stop agents, as [`Self::revoke`] does.
     /// Runs on an I/O worker.
@@ -1328,6 +1767,42 @@ fn repository<'de, D: serde::Deserializer<'de>>(
     // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or(RepositoryAccess::Unknown))
+}
+
+fn lenient_restart_context<'de, D>(deserializer: D) -> Result<Option<Box<RestartContext>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(RestartContext::parse_raw(value))))
+}
+
+fn decode_restart_job(body: &[u8], expected_agent: &str) -> Option<RestartJob> {
+    #[derive(Deserialize)]
+    struct Wire {
+        id: i64,
+        session: String,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        status: Option<super::runtime_accounts::RestartStatus>,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        phase: Option<String>,
+        #[serde(default)]
+        result: super::runtime_accounts::RestartResult,
+    }
+    let wire: Wire = serde_json::from_slice(body).ok()?;
+    if wire.session != expected_agent {
+        return None;
+    }
+    Some(RestartJob {
+        id: wire.id,
+        session: wire.session,
+        status: wire.status,
+        phase: wire.phase.filter(|p| !p.trim().is_empty()),
+        result: wire.result,
+    })
 }
 
 fn reached<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Reached>, D::Error> {

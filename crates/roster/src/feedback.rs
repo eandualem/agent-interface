@@ -19,6 +19,20 @@ pub enum Outcome {
     Unknown(String),
 }
 
+/// Result of sending a message pinned to a specific agent registration.
+/// No outcome causes an automatic retry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistrationTell {
+    /// Core accepted (delivered or queued) the message; shown as asked, never done.
+    Asked(String),
+    /// Core refused with 409 `registration_changed`: nothing was delivered.
+    RegistrationChanged(String),
+    /// Core refused the request: nothing was delivered.
+    Refused(String),
+    /// Delivery could not be confirmed: the message may have arrived.
+    Unknown(String),
+}
+
 /// Reference included with the user's text. Never includes the authored HTML or prose.
 pub fn reference(item: &ReportItem) -> String {
     let (label, path) = match &item.content {
@@ -251,6 +265,141 @@ pub fn tell(connection: &Connection, agent: &str, text: &str) -> Outcome {
         return Outcome::Refused(format!("{agent} is not an agent's name."));
     }
     deliver(connection, agent, text, "note", None)
+}
+
+/// Send `text` to `agent` only while its durable registration is still
+/// `expected_registration_id` (`POST /api/messages`). Never retries on its own.
+/// Runs on an I/O worker.
+pub fn tell_registration(
+    connection: &Connection,
+    agent: &str,
+    expected_registration_id: &str,
+    text: &str,
+) -> RegistrationTell {
+    if text.trim().is_empty() {
+        return RegistrationTell::Refused("Enter a message before sending.".into());
+    }
+    if !valid_agent(agent) {
+        return RegistrationTell::Refused(format!("{agent} is not an agent's name."));
+    }
+    if expected_registration_id.len() != 32 || !crate::is_uuid(expected_registration_id) {
+        return RegistrationTell::Refused(
+            "This agent has no valid registration ID to guard the message.".into(),
+        );
+    }
+    let body = serde_json::to_vec(&serde_json::json!({
+        "target_session": agent,
+        "message": text,
+        "priority": false,
+        "expected_registration_id": expected_registration_id,
+    }))
+    .expect("message JSON");
+    let unknown = || {
+        RegistrationTell::Unknown(format!(
+            "Could not confirm whether the request reached {agent}. It may have arrived; check with {agent} before asking again."
+        ))
+    };
+    let response = match connection.response_within(
+        "/api/messages",
+        Some(body),
+        65536,
+        std::time::Duration::from_secs(15),
+    ) {
+        Ok(response) => response,
+        Err(Error::BindingRequired | Error::BindingMismatch) => {
+            return RegistrationTell::Refused(
+                "The Agent Interface Core profile binding was refused. Nothing was delivered."
+                    .into(),
+            );
+        }
+        Err(_) => return unknown(),
+    };
+    if (200..300).contains(&response.status) {
+        let Ok(delivery) = serde_json::from_slice::<Delivery>(&response.body) else {
+            return unknown();
+        };
+        let detail = sanitize_detail(&delivery.detail);
+        if delivery.outcome == "delivery_failed" {
+            return RegistrationTell::Unknown(if detail.is_empty() {
+                format!(
+                    "Delivery needs checking. The request may have arrived; check with {agent} before asking again."
+                )
+            } else {
+                format!(
+                    "Delivery needs checking. The request may have arrived; check with {agent} before asking again. {detail}"
+                )
+            });
+        }
+        if (delivery.ok && delivery.outcome == "delivered") || delivery.queued {
+            return RegistrationTell::Asked(detail);
+        }
+        return RegistrationTell::Unknown(if detail.is_empty() {
+            format!(
+                "Delivery could not be confirmed. The request may have arrived; check with {agent} before asking again."
+            )
+        } else {
+            format!(
+                "Delivery could not be confirmed. The request may have arrived; check with {agent} before asking again. {detail}"
+            )
+        });
+    }
+    #[derive(Deserialize)]
+    struct ErrorEnvelope {
+        detail: ErrorDetail,
+    }
+    #[derive(Deserialize)]
+    struct ErrorDetail {
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+    }
+    let detail = serde_json::from_slice::<ErrorEnvelope>(&response.body)
+        .ok()
+        .map(|envelope| envelope.detail);
+    if detail
+        .as_ref()
+        .and_then(|d| d.code.as_deref())
+        .is_some_and(|code| code == "outcome_unknown")
+    {
+        return unknown();
+    }
+    let detail_message = detail
+        .as_ref()
+        .and_then(|d| d.message.as_deref())
+        .map(sanitize_detail)
+        .filter(|msg| !msg.is_empty());
+    match response.status {
+        409 if detail.as_ref().is_some_and(|d| {
+            d.reason.as_deref() == Some("registration_changed")
+                || d.code.as_deref() == Some("registration_changed")
+        }) =>
+        {
+            RegistrationTell::RegistrationChanged(format!(
+                "{agent}'s registration changed before the message could be sent. Nothing was delivered. Refresh access before asking again."
+            ))
+        }
+        401 | 403 => RegistrationTell::Refused(
+            "Agent Interface Core refused access to message this agent. Nothing was delivered."
+                .into(),
+        ),
+        404 | 409 | 413 | 422 => RegistrationTell::Refused(match detail_message {
+            Some(msg) => format!("{msg} Nothing was delivered."),
+            None => format!(
+                "Agent Interface Core refused the request for {agent} (HTTP {}). Nothing was delivered.",
+                response.status
+            ),
+        }),
+        _ => unknown(),
+    }
+}
+
+/// Strip control characters from a Core delivery/refusal message. Length is
+/// already bounded by the 65,536-byte `/api/messages` transport reply limit.
+fn sanitize_detail(raw: &str) -> String {
+    raw.chars().filter(|ch| !ch.is_control()).collect()
 }
 
 /// Post `message` to `target` once; `what` names it in a refusal.
@@ -1041,5 +1190,99 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("x-agent-interface-request-id:")
         );
+    }
+
+    #[test]
+    fn tell_registration_matches_fixture_and_separates_asked_registration_changed_and_unknown() {
+        let fixture_req: serde_json::Value = serde_json::from_str(include_str!(
+            "profiles/access/fixtures/tell-expected-registration.json"
+        ))
+        .unwrap();
+        let reg_changed_body =
+            include_str!("profiles/access/fixtures/error-tell-registration-changed.json");
+        let reg = fixture_req["expected_registration_id"].as_str().unwrap();
+        let target = fixture_req["target_session"].as_str().unwrap();
+        let message = fixture_req["message"].as_str().unwrap();
+
+        let (_dir, connection, listener) = served_connection();
+        assert!(matches!(
+            tell_registration(&connection, target, "not-a-reg", message),
+            RegistrationTell::Refused(_)
+        ));
+        assert!(matches!(
+            tell_registration(&connection, "../ops", reg, message),
+            RegistrationTell::Refused(_)
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, "  \n "),
+            RegistrationTell::Refused(_)
+        ));
+        assert_no_io(&listener);
+
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": true,
+                        "outcome": "agent_working",
+                        "detail": "Queued for ops"
+                    })
+                    .to_string(),
+                ),
+                (409, reg_changed_body.to_owned()),
+                (
+                    422,
+                    serde_json::json!({"detail": {"code": "invalid", "message": "Invalid target"}})
+                        .to_string(),
+                ),
+                (500, "{}".into()),
+                (200, "not-json".into()),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": false,
+                        "queued": false,
+                        "outcome": "delivery_failed",
+                        "detail": "Timed out"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+
+        assert_eq!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Asked("Queued for ops".into())
+        );
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::RegistrationChanged(msg) if msg.contains("Nothing was delivered")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Refused(msg) if msg.contains("Invalid target") && msg.contains("Nothing was delivered")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived")
+        ));
+        assert!(matches!(
+            tell_registration(&connection, target, reg, message),
+            RegistrationTell::Unknown(msg) if msg.contains("may have arrived") && msg.contains("Timed out")
+        ));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[0].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[0].2).unwrap();
+        assert_eq!(posted, fixture_req);
     }
 }

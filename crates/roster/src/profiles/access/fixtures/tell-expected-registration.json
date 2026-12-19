@@ -1,0 +1,6 @@
+{
+  "target_session": "ops",
+  "message": "Please finish your current step and restart to pick up the updated access settings.",
+  "priority": false,
+  "expected_registration_id": "019c0000000070008000000000000101"
+}

@@ -34,6 +34,7 @@ mod browsers;
 mod bulk;
 mod github;
 mod model;
+mod restart;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -251,6 +252,9 @@ pub(super) struct Pane {
     /// How many change replies have been applied, so a read that started
     /// before one is not shown over it.
     writes: u64,
+    /// Monotonic request start sequence shared across overview and detail
+    /// reads so same-revision replies stay strictly ordered per agent.
+    fetch_seq: u64,
     shown: Shown,
     filter: model::Filter,
     query: Entity<NameField>,
@@ -285,10 +289,18 @@ pub(super) struct Pane {
     placing: Option<Placing>,
     secret: Option<SecretForm>,
     bulk: Option<bulk::Bulk>,
+    restart: restart::State,
     /// The profile's machines, for a new secret, once read; why not when
     /// the read failed.
     machines: Option<Result<Vec<ProfileMachine>, String>>,
     notice: Option<Notice>,
+    /// Agent whose DELETE grant produced the active `Revocation pending` notice,
+    /// cleared automatically once a fresh detail read confirms revocation cleared.
+    revocation_notice_agent: Option<String>,
+    /// Agent + obsolete overview registration where a detail read already saw a
+    /// newer registration; prevents recursive detail/overview hot loops until
+    /// overview brings the new registration.
+    reg_mismatch_reread: Option<(String, String)>,
     /// Counters suppressing async `NameEvent::Changed` from programmatic `set_value`.
     suppress_add_changes: usize,
     suppress_browser_changes: usize,
@@ -618,6 +630,7 @@ impl Pane {
             record_retry: None,
             again: false,
             writes: 0,
+            fetch_seq: 0,
             shown: Shown::Agents,
             filter: model::Filter::All,
             query,
@@ -640,8 +653,11 @@ impl Pane {
             placing: None,
             secret: None,
             bulk: None,
+            restart: restart::State::default(),
             machines: None,
             notice: None,
+            revocation_notice_agent: None,
+            reg_mismatch_reread: None,
             suppress_add_changes: 0,
             suppress_browser_changes: 0,
             return_focus: None,
@@ -734,6 +750,12 @@ impl Pane {
         }
         self.reading = true;
         let (writes, forgotten) = (self.writes, self.sites_forgotten);
+        let started_seq = self.next_fetch_seq();
+        let before_live_mode = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.model.as_ref()?.agent(name))
+            .map(|agent| agent.access.live_mode);
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
         let requested_detail = shown.is_some();
@@ -787,7 +809,7 @@ impl Pane {
                         Ok(overview) => {
                             changed = true;
                             let model = pane.model.get_or_insert_with(Default::default);
-                            let _ = model.read_overview(overview);
+                            let _ = model.read_overview_seq(overview, started_seq);
                             model.overview_fresh = true;
                             if let Some(browsers) = browsers {
                                 let complete = !browsers.incomplete;
@@ -808,8 +830,10 @@ impl Pane {
                             pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                             pane.error = None;
                             pane.keep_selection(cx);
+                            pane.sync_restart_selected();
                             pane.read_unread_record(cx);
                             pane.reread_unknown_selected(None, cx);
+                            pane.reread_restart_selected(None, cx);
                         }
                         Err(error) => {
                             changed |= replace(&mut pane.browsing.detail_fresh, false);
@@ -819,15 +843,18 @@ impl Pane {
                 } else {
                     let mut read_error: Option<Error> = None;
                     let mut replaced = Vec::new();
+                    let mut verify_agents = Vec::new();
                     let overview_ok = overview.is_ok();
                     let before_known = overview_ok.then(|| pane.selected_known_grants()).flatten();
                     if let Some(model) = pane.model.as_mut() {
                         match overview {
                             Ok(overview) => {
-                                let (read, anew) = model.read_overview(overview);
+                                let (read, anew, verify) =
+                                    model.read_overview_seq(overview, started_seq);
                                 changed |= read;
                                 changed |= replace(&mut model.overview_fresh, true);
                                 replaced = anew;
+                                verify_agents = verify;
                             }
                             Err(error) => {
                                 changed |= replace(&mut model.overview_fresh, false);
@@ -863,10 +890,16 @@ impl Pane {
                     pane.keep_browser();
                     if overview_ok {
                         pane.keep_selection(cx);
+                        pane.sync_restart_selected();
                         pane.read_unread_record(cx);
                         pane.reread_unknown_selected(before_known, cx);
+                        pane.reread_restart_selected(before_live_mode, cx);
+                        for name in verify_agents {
+                            pane.read_record(name, cx);
+                        }
                     }
                 }
+                pane.poll_restart_jobs(cx);
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
                 }
@@ -1056,6 +1089,12 @@ impl Pane {
         .detach();
     }
 
+    /// Next monotonic request start sequence for per-agent freshness ordering.
+    pub(super) fn next_fetch_seq(&mut self) -> u64 {
+        self.fetch_seq += 1;
+        self.fetch_seq
+    }
+
     /// Read the agent `name`'s own record, which carries what the list
     /// leaves out, and apply it unless the one shown is newer. A failed read
     /// keeps what is shown; the next change or read tries again.
@@ -1066,6 +1105,7 @@ impl Pane {
         let connection = self.connection.clone();
         let asked = name.clone();
         let writes = self.writes;
+        let started_seq = self.next_fetch_seq();
         let registration = |pane: &Self, name: &str| {
             pane.model
                 .as_ref()
@@ -1080,12 +1120,50 @@ impl Pane {
             let record = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.records_reading.remove(&name);
-                // Read before a change settled, or for a registration the
-                // name no longer has: read again, while the name is listed.
+                // Read before a change settled, or for a registration the name
+                // no longer has: read again, while the name is listed.
                 let current = registration(pane, &name);
                 if pane.writes != writes || current != registered {
                     if current.is_some() {
                         pane.read_record(name, cx);
+                    }
+                    return;
+                }
+                // Recheck same-name detail context registration before merging.
+                // Never recursively re-read detail against a still-old overview:
+                // invalidate the obsolete record and refresh overview once.
+                if let Ok(ref rec) = record
+                    && let Some(Some(expected_reg)) = current.as_ref()
+                    && rec.restart_context.as_deref().is_some_and(|ctx| {
+                        !ctx.registration_id.is_empty() && ctx.registration_id != *expected_reg
+                    })
+                {
+                    if let Some(model) = pane.model.as_mut() {
+                        model.mark_registration_mismatched(
+                            &name,
+                            expected_reg.clone(),
+                            started_seq,
+                        );
+                    }
+                    if pane
+                        .restart
+                        .confirming
+                        .as_ref()
+                        .is_some_and(|c| c.bound.agent == name)
+                    {
+                        pane.restart.clear_draft();
+                    }
+                    pane.sync_restart_selected();
+                    let already_triggered = pane
+                        .reg_mismatch_reread
+                        .as_ref()
+                        .is_some_and(|(n, r)| n == &name && r == expected_reg);
+                    if !already_triggered {
+                        pane.reg_mismatch_reread = Some((name, expected_reg.clone()));
+                        pane.read(cx);
+                    }
+                    if pane.visible.get() {
+                        cx.notify();
                     }
                     return;
                 }
@@ -1096,24 +1174,54 @@ impl Pane {
                         if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
                             pane.record_retry = None;
                         }
-                        model.apply_for(&name, Some(record))
+                        let matched = record.name == name;
+                        let applied = model.apply_for_seq(&name, Some(record), started_seq);
+                        if matched && applied {
+                            let reg = current.as_ref().and_then(|r| r.as_deref());
+                            pane.restart.finish_refresh(&name, reg, started_seq);
+                            let cleared =
+                                model.agent(&name).is_some_and(|agent| {
+                                    !model.has_pending_revocation(agent)
+                                        && agent.access.restart_context.as_deref().is_some_and(
+                                            |ctx| ctx.revocation_pending == Some(false),
+                                        )
+                                        && !model::grants(agent)
+                                            .iter()
+                                            .any(|g| g.status == GrantStatus::RevocationPending)
+                                });
+                            if cleared
+                                && pane.revocation_notice_agent.as_deref() == Some(name.as_str())
+                            {
+                                pane.notice = None;
+                                pane.revocation_notice_agent = None;
+                            }
+                        }
+                        applied
                     }
                     (Err(Error::Invalid), Some(model)) => {
                         if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
                             pane.record_retry = None;
                         }
-                        model.apply_for(&name, None)
+                        model.apply_for_seq(&name, None, started_seq)
                     }
                     (Err(_), _) => {
                         if pane.selected.as_deref() == Some(name.as_str()) {
-                            pane.record_retry = current.map(|reg| (name, reg));
+                            pane.record_retry = current.map(|reg| (name.clone(), reg));
                         }
                         false
                     }
                     _ => false,
                 };
-                if applied && pane.visible.get() {
-                    cx.notify();
+                if applied {
+                    if let Some(model) = &pane.model
+                        && let Some(agent) = model.agent(&name)
+                    {
+                        let pending_rev = model.has_pending_revocation(agent);
+                        pane.restart.sync_with_agent(agent, pending_rev);
+                    }
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1194,6 +1302,61 @@ impl Pane {
         }
     }
 
+    /// Re-read the selected agent's access record when it has a pending
+    /// revocation, pending restart changes, an unknown launch state, an
+    /// invalid restart context, or its `live_mode` changed on the overview
+    /// poll (so revocation clearing or launch transitions at the same revision
+    /// are picked up even when `GET /api/agents` omits `restart_context`).
+    fn reread_restart_selected(
+        &mut self,
+        before_live_mode: Option<Option<Mode>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        let mut to_read: Vec<String> = self
+            .restart
+            .operations
+            .keys()
+            .filter(|name| {
+                model
+                    .agent(name)
+                    .is_some_and(|agent| self.restart.is_refreshing(agent))
+            })
+            .cloned()
+            .collect();
+        if let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) {
+            let mismatch_held = self.reg_mismatch_reread.as_ref().is_some_and(|(n, reg)| {
+                n == &agent.name && agent.registration_id.as_deref() == Some(reg.as_str())
+            });
+            let pending_rev = model.has_pending_revocation(agent);
+            if !mismatch_held
+                && (self.restart.is_refreshing(agent)
+                    || restart::needs_detail_refresh(agent, pending_rev)
+                    || before_live_mode.is_some_and(|prev| prev != agent.access.live_mode))
+                && !to_read.contains(&agent.name)
+            {
+                to_read.push(agent.name.clone());
+            }
+        }
+        for name in to_read {
+            self.read_record(name, cx);
+        }
+    }
+
+    /// Reconcile any open restart confirmation or status with the selected
+    /// agent's latest record.
+    fn sync_restart_selected(&mut self) {
+        let Some(model) = &self.model else {
+            return;
+        };
+        if let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) {
+            let pending_rev = model.has_pending_revocation(agent);
+            self.restart.sync_with_agent(agent, pending_rev);
+        }
+    }
+
     /// Drop every form and panel open for the agent `name`, which is now
     /// another registration than the one they were opened for.
     fn forget_forms(&mut self, name: &str) {
@@ -1201,6 +1364,14 @@ impl Pane {
         self.switching = self.switching.take().filter(|s| other(&s.agent));
         self.placing = self.placing.take().filter(|p| other(&p.agent));
         self.secret = self.secret.take().filter(|f| other(&f.agent));
+        self.restart.clear_for(name);
+        if self
+            .reg_mismatch_reread
+            .as_ref()
+            .is_some_and(|(n, _)| n == name)
+        {
+            self.reg_mismatch_reread = None;
+        }
         self.add_drafts.retain(|(agent, _), _| other(agent));
         // Done names agents, so another registered under the name is
         // chosen again, not given the site.
@@ -1243,6 +1414,7 @@ impl Pane {
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
+        self.restart.clear_draft();
         self.menu = None;
         self.adding = None;
         self.active_add_gen = 0;
@@ -1330,6 +1502,11 @@ impl Pane {
             Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
             _ => None,
         };
+        let revoked_agent = match &change {
+            Change::Revoke(name, _) => Some(name.clone()),
+            _ => None,
+        };
+        let started_seq = self.next_fetch_seq();
         let connection = self.connection.clone();
         let sent = cx.background_executor().spawn(async move {
             match change {
@@ -1503,7 +1680,7 @@ impl Pane {
                             .filter(|_| own)
                             .map(|shown| model::changed_parts(&shown.access, &current))
                             .unwrap_or_default();
-                        model.apply_for(&name, Some(*current));
+                        model.apply_for_seq(&name, Some(*current), started_seq);
                         Err(Failure::Refused(stale(&name, own.then_some(&parts[..]))))
                     }
                     // A reply for one agent that can't be read, or names
@@ -1511,7 +1688,7 @@ impl Pane {
                     (Ok(Applied::Access(reply, _)), Some(model))
                         if one.as_ref().is_some_and(|name| *name != reply.name) =>
                     {
-                        model.apply_for(one.as_deref().unwrap_or_default(), None);
+                        model.apply_for_seq(one.as_deref().unwrap_or_default(), None, started_seq);
                         Err(Failure::Connection(Error::Invalid))
                     }
                     // So does no answer at all: Core may have made the change.
@@ -1520,7 +1697,7 @@ impl Pane {
                         Some(model),
                     ) => {
                         for name in &record_for {
-                            model.apply_for(name, None);
+                            model.apply_for_seq(name, None, started_seq);
                         }
                         Err(Failure::Connection(error))
                     }
@@ -1530,7 +1707,7 @@ impl Pane {
                         if model::outcome_unknown(&refused) =>
                     {
                         for name in &record_for {
-                            model.apply_for(name, None);
+                            model.apply_for_seq(name, None, started_seq);
                         }
                         Err(Failure::Refused(refused))
                     }
@@ -1539,7 +1716,7 @@ impl Pane {
                     (Ok(Applied::Bulk(mut results)), Some(model)) => {
                         for name in &record_for {
                             if !results.iter().any(|result| result.agent == *name) {
-                                model.apply_for(name, None);
+                                model.apply_for_seq(name, None, started_seq);
                                 let error = if moved.contains(name) {
                                     registered_again(name)
                                 } else {
@@ -1584,9 +1761,27 @@ impl Pane {
                     match (result, pane.bulk.as_mut()) {
                         (Ok(Applied::Bulk(results)), Some(bulk)) => {
                             if let Some(model) = pane.model.as_mut() {
-                                model.apply_bulk(&results);
+                                model.apply_bulk_seq(&results, started_seq);
                             }
                             bulk.results = results;
+                            pane.sync_restart_selected();
+                            if let Some(name) = pane.selected.clone()
+                                && record_for.contains(&name)
+                                && pane
+                                    .model
+                                    .as_ref()
+                                    .and_then(|m| m.agent(&name))
+                                    .is_some_and(|agent| {
+                                        let pending_rev = pane
+                                            .model
+                                            .as_ref()
+                                            .is_some_and(|m| m.has_pending_revocation(agent));
+                                        agent.access.restart_context.is_none()
+                                            || restart::needs_detail_refresh(agent, pending_rev)
+                                    })
+                            {
+                                pane.read_record(name, cx);
+                            }
                         }
                         (Err(failure), Some(bulk)) => {
                             bulk.error = Some(refusal(failure));
@@ -1663,10 +1858,19 @@ impl Pane {
                                     }
                                 }
                             }
-                            pane.notice = pane
-                                .model
-                                .as_mut()
-                                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
+                            pane.notice = pane.model.as_mut().and_then(|model| {
+                                settle(model, Ok(Applied::Access(reply, note)), started_seq)
+                            });
+                            pane.sync_restart_selected();
+                            if let Some(name) = pane.selected.clone()
+                                && pane
+                                    .model
+                                    .as_ref()
+                                    .and_then(|model| model.agent(&name))
+                                    .is_some_and(|agent| agent.access.restart_context.is_none())
+                            {
+                                pane.read_record(name, cx);
+                            }
                         }
                         Err(failure) => {
                             let message = refusal(failure);
@@ -1772,8 +1976,10 @@ impl Pane {
                             }
                         }
                         other => {
-                            pane.notice =
-                                pane.model.as_mut().and_then(|model| settle(model, other));
+                            pane.notice = pane
+                                .model
+                                .as_mut()
+                                .and_then(|model| settle(model, other, started_seq));
                         }
                     }
                     pane.read(cx);
@@ -1786,7 +1992,7 @@ impl Pane {
                     .into_iter()
                     .find(|list| key.starts_with(list.prefix()))
                 {
-                    settle_browser_add(pane, list, result);
+                    settle_browser_add(pane, list, result, started_seq);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -1956,13 +2162,29 @@ impl Pane {
                     other => Some(other),
                 };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
-                    (Some(result), Some(model)) => settle(model, result),
+                    (Some(result), Some(model)) => settle(model, result, started_seq),
                     _ => released,
                 }
                 .or(stale_policies.map(|text| Notice {
                     text,
                     refused: true,
                 }));
+                pane.revocation_notice_agent = revoked_agent.filter(|_| {
+                    pane.notice
+                        .as_ref()
+                        .is_some_and(|n| !n.refused && n.text.starts_with("Revocation "))
+                });
+                pane.sync_restart_selected();
+                if let Some(name) = pane.selected.clone()
+                    && record_for.contains(&name)
+                    && pane
+                        .model
+                        .as_ref()
+                        .and_then(|model| model.agent(&name))
+                        .is_some_and(|agent| agent.access.restart_context.is_none())
+                {
+                    pane.read_record(name, cx);
+                }
                 pane.read(cx);
                 if pane.visible.get() {
                     cx.notify();
@@ -2197,6 +2419,7 @@ impl Pane {
         .into_iter()
         .chain(secret.map(|form| &form.name))
         .chain(self.bulk.as_ref().map(|bulk| &bulk.target))
+        .chain(self.restart.confirming.as_ref().map(|c| &c.reason))
         .any(|field| field.read(cx).focus.is_focused(window))
             || secret.is_some_and(|form| form.value.read(cx).focus.is_focused(window))
     }
@@ -2232,6 +2455,9 @@ impl Pane {
         self.adding = None;
         self.active_add_gen = 0;
         self.add_error = None;
+        if shown != Shown::Agents {
+            self.restart.clear_draft();
+        }
         if shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
             // A kept form is drawn in its row.
@@ -2274,6 +2500,10 @@ impl Pane {
         if key.key == "escape" {
             if self.menu.take().is_some() {
                 cx.notify();
+                return true;
+            }
+            if self.shown == Shown::Agents && self.restart.confirming.is_some() {
+                self.cancel_restart_now(window, cx);
                 return true;
             }
             // Only a form that is drawn: one in a closed row stays kept.
@@ -2344,6 +2574,7 @@ impl Pane {
                 ui::icon_button("access-notice-dismiss", "x").on_click(cx.listener(
                     |pane, _, _, cx| {
                         pane.notice = None;
+                        pane.revocation_notice_agent = None;
                         cx.notify();
                     },
                 )),
@@ -2384,7 +2615,12 @@ fn age_digest(
 
 /// Settle adding an agent to a browser's `list`. A refusal stays with that
 /// browser, in place while the browser is open, else as the notice too.
-fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<Applied, Failure>) {
+fn settle_browser_add(
+    pane: &mut Pane,
+    list: browsers::AddTo,
+    result: Result<Applied, Failure>,
+    started_seq: u64,
+) {
     let pending = pane.browsing.pending_add(list).take();
     match result {
         Ok(Applied::Access(reply, note)) => {
@@ -2394,7 +2630,7 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
             pane.notice = pane
                 .model
                 .as_mut()
-                .and_then(|model| settle(model, Ok(Applied::Access(reply, note))));
+                .and_then(|model| settle(model, Ok(Applied::Access(reply, note)), started_seq));
         }
         Err(failure) => {
             let message = refusal(failure);
@@ -2419,7 +2655,10 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
             }
         }
         other => {
-            pane.notice = pane.model.as_mut().and_then(|model| settle(model, other));
+            pane.notice = pane
+                .model
+                .as_mut()
+                .and_then(|model| settle(model, other, started_seq));
         }
     }
 }
@@ -2427,7 +2666,11 @@ fn settle_browser_add(pane: &mut Pane, list: browsers::AddTo, result: Result<App
 /// Apply a change's result to `model` as Core returned it, and say what
 /// Core warned of or why it refused. A refusal changes nothing, so the
 /// controls keep what Core holds.
-fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<Notice> {
+fn settle(
+    model: &mut model::Model,
+    result: Result<Applied, Failure>,
+    started_seq: u64,
+) -> Option<Notice> {
     let refused = |failure| Notice {
         text: refusal(failure),
         refused: true,
@@ -2435,7 +2678,7 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
     let warning = match result {
         Err(failure) => return Some(refused(failure)),
         Ok(Applied::Access(reply, note)) => {
-            model.apply_access(reply);
+            model.apply_access_seq(reply, started_seq);
             note
         }
         Ok(Applied::Placed(reply)) => {
@@ -2449,7 +2692,7 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
         // The bulk form was closed: the agents it was not done for, or may
         // have been, are said here instead.
         Ok(Applied::Bulk(results)) => {
-            model.apply_bulk(&results);
+            model.apply_bulk_seq(&results, started_seq);
             let (unknown, refused): (Vec<_>, Vec<_>) = results
                 .iter()
                 .filter(|result| !result.ok || result.error.is_some())

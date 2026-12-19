@@ -1,0 +1,18 @@
+{
+  "id": 12,
+  "session": "ops",
+  "requested_by": "",
+  "requested_at": "2026-12-19T10:05:00Z",
+  "runtime": null,
+  "model": null,
+  "resume": false,
+  "start": true,
+  "delay_seconds": 0,
+  "start_at": null,
+  "message": "The owner restarted you into a fresh session. Reason: Apply updated mode and skip-prompts settings. Check the previous session's output and your workspace before continuing, read your startup brief and your workspace memory in .agent-interface/memory/, check `agent-interface inbox`, then resume your active work or stand by if you are waiting on others.",
+  "status": "pending",
+  "phase": "stopping",
+  "stopped_at": null,
+  "completed_at": null,
+  "result": {}
+}

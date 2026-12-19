@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "the agent's registration is not the expected one",
+    "reason": "registration_changed"
+  }
+}

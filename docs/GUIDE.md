@@ -1263,10 +1263,36 @@ launch)** (for launch-carried grants such as folders, secrets and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
-Revoking active access excludes it from future launches and can stop the running
-agent. A revocation Agent Interface Core can't complete at once shows
-**Revocation pending** with its reason, and one it hasn't said is done shows
-**Revocation not confirmed yet**.
+Repository changes and browser holds apply live. Revoking launch-carried access
+excludes it from future launches and immediately starts stopping affected
+running launches. While a stop is still in progress, **Access** shows a
+**Revocation pending** card above the agent's rows and hides restart choices
+until Agent Interface Core confirms the launch has cleared. Revocations never
+appear in the pending changes list and never offer **Apply on next restart**. A
+revocation Agent Interface Core hasn't said is done shows **Revocation not
+confirmed yet**.
+
+When saved changes need a restart on a running agent (such as execution mode,
+**Skip prompts**, account selection, or launch-carried grants), **Access**
+lists all pending changes together above the agent's rows and offers three
+choices. **Apply on next restart** keeps the saved settings and sends no
+restart request. **Ask agent to restart** sends a message to the running agent
+and marks the request as asked, never as done. If the agent was re-registered
+first, nothing is delivered and **Access** refreshes. If delivery cannot be
+confirmed, **Access** tells you the request may have arrived and does not retry
+on its own. **Restart now** shows all pending changes together, asks for a
+short reason (1 to 500 characters, required by Agent Interface Core), and
+restarts the agent into a fresh session. If pending changes or the running
+launch changed first, or if the answer is lost, **Access** closes the
+confirmation, refreshes the record, and asks you to confirm again without
+resending on its own. An accepted restart stays in progress until it completes,
+fails, or becomes unknown, and **Access** refreshes the agent afterward to show
+whether the new settings are live.
+
+Live changes apply at once and offer no restart. Stopped agents note that saved
+changes take effect on the next start. When the running state or pending status
+is unknown, **Access** reports it as unknown (never as stopped or unchanged)
+and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
