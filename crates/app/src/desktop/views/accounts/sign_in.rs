@@ -217,6 +217,9 @@ pub(super) struct Dialog {
     generation: u64,
     /// Core no longer knows the sign-in: it is over.
     gone: bool,
+    /// Adopted from an already-running renewal: explicit close cancels it,
+    /// but dropping the dialog leaves it alone.
+    adopted: bool,
     /// The owner asked to cancel.
     cancelling: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
@@ -363,6 +366,7 @@ impl Dialog {
             _ => None,
         };
         self.busy = true;
+        self.adopted = false;
         self.note = None;
         self.unsure = false;
         self.stop_first = false;
@@ -448,6 +452,7 @@ impl Dialog {
         };
         let connection = self.connection.clone();
         self.busy = true;
+        self.adopted = false;
         self.note = None;
         self.unsure = false;
         self.stop_first = false;
@@ -477,7 +482,9 @@ impl Dialog {
         cx.spawn(async move |this, cx| {
             let started: Result<_, Failure> = started.await;
             if this.upgrade().is_none() {
-                if let Ok(Ok(action)) = started {
+                if let Ok(Ok(action)) = started
+                    && action.state == SignInState::Waiting
+                {
                     abandon(&asked, &confirmed_on, &action.id);
                 }
                 return;
@@ -542,6 +549,7 @@ impl Dialog {
             reading: false,
             generation: 0,
             gone: false,
+            adopted: false,
             cancelling: false,
             unconfirmed: false,
             finished: false,
@@ -860,17 +868,21 @@ impl Dialog {
         let new = matches!(start, Start::New { .. });
         let remote = !self.here();
         self.busy = true;
+        self.adopted = false;
         self.note = None;
         self.unsure = false;
         self.stop_first = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
-            let result = match connection.start_account_sign_in(&machine, &start) {
+            let (result, recovered) = match connection.start_account_sign_in(&machine, &start) {
                 Err(failure) if maybe_started(&failure, &start) => {
-                    recover(&connection, &machine, &start).ok_or(failure)
+                    (recover(&connection, &machine, &start).ok_or(failure), true)
                 }
-                started => started,
+                started => (started, false),
             };
+            let abandonable = result
+                .as_ref()
+                .is_ok_and(|action| can_abandon_start(&start, &machine, remote, recovered, action));
             // An explicit `runtime_unsupported` refusal on a new remote start
             // (`503 unavailable` on current Core, `422 invalid_request` on older
             // peers) proves no sign-in began. A spoofed `422 unavailable` stays
@@ -892,12 +904,14 @@ impl Dialog {
                         if entry.runtime == *runtime && !entry.state.ended())
                     })
                 });
-            (result, unsupported, pending)
+            (result, recovered, abandonable, unsupported, pending)
         });
         cx.spawn(async move |this, cx| {
-            let (started, unsupported, pending) = started.await;
+            let (started, recovered, abandonable, unsupported, pending) = started.await;
             if this.upgrade().is_none() {
-                if let Ok(action) = started {
+                if abandonable
+                    && let Ok(action) = started
+                {
                     abandon(&asked, &on, &action.id);
                 }
                 return;
@@ -905,7 +919,10 @@ impl Dialog {
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
-                    Ok(action) => dialog.take(action, cx),
+                    Ok(action) => {
+                        dialog.adopted = recovered;
+                        dialog.take(action, cx);
+                    }
                     Err(failure) if unsupported => {
                         dialog.stage = Stage::Choose;
                         dialog.held = true;
@@ -978,6 +995,7 @@ impl Dialog {
                 self.unsure = true;
                 self.unreachable = true;
                 self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
+                self.draft = None;
                 self.stop_typing(cx);
                 if self.stage == Stage::Starting {
                     cx.emit(Picked(self.machine().to_owned()));
@@ -1251,6 +1269,14 @@ impl Dialog {
                     // Otherwise the sign-in stays as last read, said to be
                     // unconfirmed; the next beat reads again.
                     Err(_) => {
+                        if !dialog.here()
+                            && let Some((field, _)) = &dialog.typing
+                        {
+                            let value = field.read(cx).value().to_owned();
+                            if !value.is_empty() {
+                                dialog.draft = Some(value);
+                            }
+                        }
                         dialog.unreachable = true;
                         cx.notify();
                     }
@@ -1267,6 +1293,7 @@ impl Dialog {
         self.gone = true;
         self._poll = None;
         self.picked = None;
+        self.draft = None;
         self.stop_typing(cx);
         self.note = Some("This sign-in is no longer under way.".into());
         cx.notify();
@@ -1346,6 +1373,7 @@ impl Dialog {
             }
             NameEvent::Cancel => {
                 dialog.declined = true;
+                dialog.draft = None;
                 dialog.stop_typing(cx);
                 cx.notify();
             }
@@ -1383,6 +1411,11 @@ impl Dialog {
     }
 
     fn clear_inactive_field(&mut self, cx: &mut Context<Self>) {
+        if !self.unanswered
+            && (self.under_way().is_none() || (!self.here() && !self.runtime_supported()))
+        {
+            self.draft = None;
+        }
         if self.typing.is_some() && !self.wants_code() {
             self.stop_typing(cx);
             cx.notify();
@@ -1557,6 +1590,7 @@ impl Dialog {
         self.busy = true;
         self.generation += 1;
         self.picked = None;
+        self.draft = None;
         self.stop_typing(cx);
         self.note = None;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
@@ -1592,22 +1626,64 @@ impl Dialog {
         })
         .detach();
     }
+    /// The sign-in ID to cancel if the dialog drops without being closed:
+    /// only a waiting sign-in this dialog started directly.
+    fn abandon_id(&self) -> Option<&str> {
+        if self.adopted || self.busy || self.unanswered || self.cancelling || self.unconfirmed {
+            return None;
+        }
+        self.under_way()
+            .filter(|action| action.state == SignInState::Waiting)
+            .map(|action| action.id.as_str())
+    }
 }
 
 impl Drop for Dialog {
     /// Dropped without being closed, as with its window: a sign-in still
     /// waiting for the owner is cancelled, since nothing shows it any more.
-    /// One whose code was given, or whose cancel was asked for, is left.
+    /// One whose code was given, one adopted from a running renewal, or one
+    /// whose cancel was asked for, is left.
     fn drop(&mut self) {
-        if self.busy || self.unanswered || self.cancelling || self.unconfirmed {
-            return;
-        }
-        if let Some(action) = self.under_way()
-            && action.state == SignInState::Waiting
-        {
-            abandon(&self.connection, self.machine(), &action.id);
+        if let Some(id) = self.abandon_id() {
+            abandon(&self.connection, self.machine(), id);
         }
     }
+}
+
+/// Whether a start reply arriving after the dialog dropped may be cancelled:
+/// only a direct, matching sign-in still waiting on the owner.
+fn can_abandon_start(
+    start: &Start,
+    machine: &str,
+    remote: bool,
+    recovered: bool,
+    action: &SignIn,
+) -> bool {
+    if recovered || action.state != SignInState::Waiting || action.id.trim().is_empty() {
+        return false;
+    }
+    let (runtime, account) = match start {
+        Start::New { runtime, .. } => (runtime.as_str(), None),
+        Start::Renew {
+            runtime,
+            account_id,
+        } => (runtime.as_str(), Some(account_id.as_str())),
+    };
+    let machine_ok = if remote {
+        action.machine.as_deref() == Some(machine)
+    } else {
+        action
+            .machine
+            .as_deref()
+            .is_none_or(|found| found == machine)
+    };
+    let account_ok = match account {
+        Some(expected) => {
+            action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
+        }
+        None => action.account_id.is_none(),
+    };
+    action.runtime == runtime && machine_ok && account_ok
 }
 
 /// Cancel a sign-in no dialog shows. Unconfirmed, it ends as it expires.
