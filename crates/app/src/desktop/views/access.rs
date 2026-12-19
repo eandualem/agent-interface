@@ -10,8 +10,8 @@ use agent_interface_roster::{
         Connection, Error,
         access::{
             Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
-            Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
-            RevocationStatus, Role, RoleDefaults, ScopeKind,
+            GrantStatus, Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess,
+            Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -243,6 +243,9 @@ pub(super) struct Pane {
     reading: bool,
     /// The agents whose own records are being read.
     records_reading: HashSet<String>,
+    /// Selected agent whose detail read failed, to retry on the next overview
+    /// while it still has an unknown grant status.
+    record_retry: Option<(String, Option<String>)>,
     /// A read asked for while one was under way, made when it ends.
     again: bool,
     /// How many change replies have been applied, so a read that started
@@ -614,6 +617,7 @@ impl Pane {
             error: None,
             reading: false,
             records_reading: HashSet::new(),
+            record_retry: None,
             again: false,
             writes: 0,
             shown: Shown::Agents,
@@ -807,6 +811,7 @@ impl Pane {
                             pane.error = None;
                             pane.keep_selection(cx);
                             pane.read_unread_record(cx);
+                            pane.reread_unknown_selected(None, cx);
                         }
                         Err(error) => {
                             changed |= replace(&mut pane.browsing.detail_fresh, false);
@@ -817,6 +822,7 @@ impl Pane {
                     let mut read_error: Option<Error> = None;
                     let mut replaced = Vec::new();
                     let overview_ok = overview.is_ok();
+                    let before_known = overview_ok.then(|| pane.selected_known_grants()).flatten();
                     if let Some(model) = pane.model.as_mut() {
                         match overview {
                             Ok(overview) => {
@@ -860,6 +866,7 @@ impl Pane {
                     if overview_ok {
                         pane.keep_selection(cx);
                         pane.read_unread_record(cx);
+                        pane.reread_unknown_selected(before_known, cx);
                     }
                 }
                 if std::mem::take(&mut pane.again) {
@@ -956,6 +963,12 @@ impl Pane {
             let read = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_saved = false;
+                let retry = read.as_ref().is_err_and(|failure| {
+                    !matches!(
+                        failure,
+                        agent_interface_roster::profiles::program_secrets::Failure::Unsupported
+                    )
+                });
                 // One not read offers the secrets other agents hold alone.
                 let names = read
                     .map(|read| read.names)
@@ -970,6 +983,11 @@ impl Pane {
                     .is_some_and(|model| replace(&mut model.saved, (machine, names)));
                 // Another machine's agent may be shown since.
                 pane.read_saved(cx);
+                // A transient failure is not cached for the next poll, without
+                // retrying in a loop while the same machine stays shown.
+                if retry && !pane.reading_saved {
+                    pane.saved_for = None;
+                }
                 if changed && pane.visible.get() {
                     cx.notify();
                 }
@@ -1076,8 +1094,24 @@ impl Pane {
                 // A reply that can't be read leaves the agent shown and no
                 // longer written.
                 let applied = match (record, pane.model.as_mut()) {
-                    (Ok(record), Some(model)) => model.apply_for(&name, Some(record)),
-                    (Err(Error::Invalid), Some(model)) => model.apply_for(&name, None),
+                    (Ok(record), Some(model)) => {
+                        if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
+                            pane.record_retry = None;
+                        }
+                        model.apply_for(&name, Some(record))
+                    }
+                    (Err(Error::Invalid), Some(model)) => {
+                        if pane.record_retry.as_ref().is_some_and(|(n, _)| n == &name) {
+                            pane.record_retry = None;
+                        }
+                        model.apply_for(&name, None)
+                    }
+                    (Err(_), _) => {
+                        if pane.selected.as_deref() == Some(name.as_str()) {
+                            pane.record_retry = current.map(|reg| (name, reg));
+                        }
+                        false
+                    }
                     _ => false,
                 };
                 if applied && pane.visible.get() {
@@ -1099,6 +1133,65 @@ impl Pane {
             .filter(|agent| agent.access.consequences.is_empty())
             .map(|agent| agent.name.clone());
         if let Some(name) = unread {
+            self.read_record(name, cx);
+        }
+    }
+
+    /// The selected agent's name, registration and known grant IDs, to spot
+    /// an overview that drops a known status to `Unknown`.
+    fn selected_known_grants(&self) -> Option<(String, Option<String>, HashSet<String>)> {
+        let name = self.selected.as_deref()?;
+        let agent = self.model.as_ref()?.agent(name)?;
+        let known = model::grants(agent)
+            .iter()
+            .filter(|entry| !entry.id.is_empty() && entry.status != GrantStatus::Unknown)
+            .map(|entry| entry.id.clone())
+            .collect();
+        Some((agent.name.clone(), agent.registration_id.clone(), known))
+    }
+
+    /// Re-read the selected agent once when an overview drops a known grant
+    /// status to `Unknown` (or arrives with `Unknown` on first selection), and
+    /// retry at the next overview if its prior detail read failed.
+    fn reread_unknown_selected(
+        &mut self,
+        before: Option<(String, Option<String>, HashSet<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.model.as_ref()?.agent(name));
+        let retry_matches = selected.is_some_and(|agent| {
+            self.record_retry
+                .as_ref()
+                .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg)
+                && model::grants(agent)
+                    .iter()
+                    .any(|entry| entry.status == GrantStatus::Unknown)
+        });
+        if !retry_matches {
+            self.record_retry = None;
+        }
+        let reread = selected
+            .filter(|agent| {
+                retry_matches
+                    || match &before {
+                        None => model::grants(agent)
+                            .iter()
+                            .any(|entry| entry.status == GrantStatus::Unknown),
+                        Some((name, registration, known)) => {
+                            agent.name == *name
+                                && agent.registration_id == *registration
+                                && model::grants(agent).iter().any(|entry| {
+                                    entry.status == GrantStatus::Unknown
+                                        && known.contains(&entry.id)
+                                })
+                        }
+                    }
+            })
+            .map(|agent| agent.name.clone());
+        if let Some(name) = reread {
             self.read_record(name, cx);
         }
     }

@@ -199,22 +199,6 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess) {
         record.consequences = std::mem::take(&mut shown.consequences);
         record.warning = record.warning.or_else(|| shown.warning.take());
     }
-    // The list may not say whether a grant on another machine holds there;
-    // what the agent's own read said of it stays true of the same revision.
-    if record.revision == shown.revision {
-        for entry in &mut record.execution_access.grants {
-            if entry.status == GrantStatus::Unknown
-                && !entry.id.is_empty()
-                && let Some(known) = shown
-                    .execution_access
-                    .grants
-                    .iter()
-                    .find(|known| known.id == entry.id && known.grant == entry.grant)
-            {
-                entry.status = known.status;
-            }
-        }
-    }
     *shown = record;
 }
 
@@ -1196,8 +1180,9 @@ mod tests {
         assert_eq!(model.agent("alpha").unwrap().access.revision, 3);
         assert_eq!(model.agent("alpha").unwrap().access.mode, Mode::Sandboxed);
 
-        // The list's "unknown" for a grant keeps the status its own read gave
-        // at the same revision; at a newer one, nothing is known of it.
+        // A fresh same-revision "unknown" status is never overwritten by a
+        // prior known status, on either a direct read or an overview merge,
+        // and leaves the grant read-only.
         let folder = |path: &str, status| {
             let grant = Grant::Folder {
                 machine: Some("m2".into()),
@@ -1213,12 +1198,28 @@ mod tests {
             record.execution_access.grants = vec![folder("/srv", status)];
             record
         };
-        let status = |model: &Model| grants(model.agent("gamma").unwrap())[0].status;
+        let entry = |model: &Model| {
+            let agent = model.agent("gamma").unwrap();
+            let entry = &grants(agent)[0];
+            (entry.status, changeable(agent, entry))
+        };
         assert!(model.apply_access(read(4, GrantStatus::PathMissing)));
+        assert_eq!(entry(&model), (GrantStatus::PathMissing, true));
         assert!(model.apply_access(read(4, GrantStatus::Unknown)));
-        assert_eq!(status(&model), GrantStatus::PathMissing);
-        assert!(model.apply_access(read(5, GrantStatus::Unknown)));
-        assert_eq!(status(&model), GrantStatus::Unknown);
+        assert_eq!(entry(&model), (GrantStatus::Unknown, false));
+
+        assert!(model.apply_access(read(5, GrantStatus::PathMissing)));
+        assert_eq!(entry(&model), (GrantStatus::PathMissing, true));
+        let mut overview = model.overview.clone();
+        overview
+            .agents
+            .iter_mut()
+            .find(|agent| agent.name == "gamma")
+            .unwrap()
+            .access = read(5, GrantStatus::Unknown);
+        let (changed, _) = model.read_overview(overview);
+        assert!(changed);
+        assert_eq!(entry(&model), (GrantStatus::Unknown, false));
 
         let same_rev = complete_access("alpha", 3, Mode::Unsandboxed);
         assert!(model.apply_access(same_rev));

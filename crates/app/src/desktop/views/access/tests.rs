@@ -3928,20 +3928,46 @@ fn the_secrets_kept_on_an_agents_machine_are_read_to_be_granted(cx: &mut gpui::T
         FakeReply::ok(json!({"machine_id": MACHINE, "secrets": secrets}))
     };
     let mut harness = AccessHarness::open(cx, "access-kept", BROWSERS_FIXTURE);
-    // The first read found no such route: no secret is offered from it.
-    for (reply, offered) in [
-        (kept(&[("KEPT", true), ("NO_VALUE", false)]), vec!["KEPT"]),
+    // The first read found no such route: unsupported stays cached, offering none.
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| {
+            !pane.reading_saved
+                && pane
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model.saved.0 == MACHINE && model.saved.1.is_empty())
+        },
+    );
+    for (bump, reply, offered) in [
+        (false, kept(&[("KEPT", true)]), vec![]),
         (
+            true,
+            kept(&[("KEPT", true), ("NO_VALUE", false)]),
+            vec!["KEPT"],
+        ),
+        (
+            true,
             kept(&[("KEPT", true), ("LATER", true)]),
             vec!["KEPT", "LATER"],
         ),
-        (FakeReply::raw(500, ""), vec![]),
+        (true, FakeReply::raw(500, ""), vec![]),
+        // A transient failure is not cached, so the next read recovers without a write.
+        (
+            false,
+            kept(&[("KEPT", true), ("BACK", true)]),
+            vec!["KEPT", "BACK"],
+        ),
     ] {
         harness.core.route("GET", &path, reply);
         harness
             .window
             .update(&mut harness.visual, |pane, _, cx| {
-                pane.writes += 1;
+                if bump {
+                    pane.writes += 1;
+                }
                 pane.read_saved(cx);
             })
             .unwrap();
@@ -3958,5 +3984,125 @@ fn the_secrets_kept_on_an_agents_machine_are_read_to_be_granted(cx: &mut gpui::T
             },
         );
     }
+    harness.finish();
+}
+
+/// When an overview drops a known grant status to unknown, only the selected
+/// agent is re-read once; staying unknown does not loop, and unselected agents
+/// are not refetched.
+#[gpui::test]
+fn a_known_grant_turning_unknown_rereads_only_the_selected_agent_once(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut harness =
+        AccessHarness::open_with(cx, "access-unknown-reread", BROWSERS_FIXTURE, |a| {
+            let grant = a["items"][0]["execution_access"]["grants"][0].clone();
+            a["items"][1]["execution_access"]["grants"] = json!([grant]);
+        });
+    let grant_id = "019c0000000070008000000000000001";
+    harness.agents_json["items"][0]["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness.agents_json["items"][1]["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness.worker_access["execution_access"]["grants"][0]["status"] = json!("unknown");
+    harness
+        .core
+        .route("GET", "/api/agents", FakeReply::ok(&harness.agents_json));
+    // First detail read fails (500): no immediate retry, retried on next overview.
+    harness
+        .core
+        .route("GET", "/api/agents/worker/access", FakeReply::raw(500, ""));
+
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|request| request.path == "/api/agents/reviewer/access")
+    );
+    assert!(
+        !harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.is_grant_changeable("worker", grant_id)
+            })
+            .unwrap()
+    );
+
+    // Next overview retries the failed detail read; once it succeeds (even
+    // still unknown), the grant stays locked and later overviews stop retrying.
+    harness.core.route(
+        "GET",
+        "/api/agents/worker/access",
+        FakeReply::ok(&harness.worker_access),
+    );
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents/worker/access",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness
+            .window
+            .read_with(&harness.visual, |pane, _| {
+                pane.is_grant_changeable("worker", grant_id)
+            })
+            .unwrap()
+    );
+
+    // Staying unknown after a successful detail read does not trigger another reread.
+    let cursor = harness.core.request_cursor();
+    harness
+        .window
+        .update(&mut harness.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    drive_until_request(
+        &harness.core,
+        &mut harness.visual,
+        cursor,
+        "GET",
+        "/api/agents",
+        TEST_TIMEOUT,
+    );
+    wait_until(
+        &mut harness.visual,
+        harness.window,
+        TEST_TIMEOUT,
+        |pane, _| !pane.reading && pane.records_reading.is_empty(),
+    );
+    assert!(
+        !harness.core.requests()[cursor..]
+            .iter()
+            .any(|request| request.path == "/api/agents/worker/access")
+    );
     harness.finish();
 }
