@@ -862,13 +862,14 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
 /// refusal carries.
 #[test]
 fn a_refused_strategy_says_what_core_said_of_it() {
-    use agent_interface_roster::profiles::runtime_accounts::{Failure, Refusal};
+    use agent_interface_roster::profiles::runtime_accounts::{Failure, Refusal, Strategy};
     let requests: serde_json::Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
-    let said = |name: &str| {
+    let said_of = |name: &str, asked: Strategy| {
         let refusal: Refusal =
             serde_json::from_value(requests[name]["reply"]["detail"].clone()).unwrap();
-        words::strategy_refusal(Failure::Refused(Box::new(refusal)), "builder")
+        words::strategy_refusal(Failure::Refused(Box::new(refusal)), "builder", &asked)
     };
+    let said = |name: &str| said_of(name, Strategy::StopAndWait);
     assert_eq!(
         said("stale_revision"),
         "builder’s strategy changed since it was shown, so nothing was saved. Showing it as it is now."
@@ -883,7 +884,18 @@ fn a_refused_strategy_says_what_core_said_of_it() {
     );
     assert_eq!(
         said("target_not_valid"),
-        "builder can’t move to that account, or run that model there, now, so nothing was saved. It can move to: Work, Personal."
+        "builder can’t move to that account now, so nothing was saved. It can move to: Work, Personal."
+    );
+    // Refused with the account asked for still one it can move to: it is
+    // the model Core refused.
+    let model = Strategy::SwitchCli {
+        runtime: "claude".into(),
+        model: "nope".into(),
+        target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4".into(),
+    };
+    assert_eq!(
+        said_of("target_not_valid", model),
+        "builder can’t run the model nope on Claude Code · Personal, so nothing was saved. Choose another model."
     );
     assert_eq!(
         said("runtime_unsupported"),
@@ -948,7 +960,7 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
         pane.strategies.saving.is_none()
-            && !pane.strategies.reading
+            && !pane.strategies.settling
             && pane.strategy(GUIDE).unwrap().strategy == Strategy::StopAndWait
     });
     assert_eq!(
@@ -971,7 +983,7 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
         .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.plan(BUILDER, Plan::Grace(0), cx)));
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        pane.strategies.saving.is_none() && pane.notice.is_some()
+        pane.strategies.saving.is_none() && !pane.strategies.settling && pane.notice.is_some()
     });
     harness.read(|_, cx| {
         let pane = accounts.read(cx);
@@ -989,7 +1001,8 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
 
 /// A model Core does not list is typed for a move to another CLI and saved
 /// as the strategy's model, with the rest as it stands; an empty one closes
-/// the field and saves nothing.
+/// the field and saves nothing. The save names the revision drawn as the
+/// field opened, whatever was read while it hid the strategy.
 #[gpui::test]
 fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContext) {
     use super::super::test_core::BoundViewHarness;
@@ -1035,7 +1048,19 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
             pane.finish_model(String::new(), cx);
             assert!(pane.modelling.is_none());
             pane.name_model(GUIDE, &codex, "", window, cx);
-            pane.finish_model("mine".into(), cx);
+        })
+    });
+    // A poll shows a newer revision while the field is open.
+    let mut later = strategies.clone();
+    later["revision"] = json!(7);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&later));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 7);
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert_eq!(pane.strategies.drawn, 7);
+            pane.finish_model("mine".into(), cx)
         })
     });
     let request = harness.drive_until_request(since, "PUT", put);
@@ -1055,8 +1080,177 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
     );
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
-        pane.strategies.saving.is_none() && !pane.strategies.reading
+        pane.strategies.saving.is_none() && !pane.strategies.settling
     });
+    harness.finish();
+}
+
+/// Core's answer to a save is of one agent. It shows that agent's row,
+/// never an older one over a newer read nor another agent's, and leaves
+/// the revision to the list: until that is read whole again, no agent's
+/// strategy can be changed, so another's row is never sent as drawn
+/// against a revision it was not read at. A save in flight keeps the pane
+/// through a profile switch.
+#[gpui::test]
+fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use super::Plan;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::{
+        AgentStrategy, Failure, Refusal, Saved, Strategy,
+    };
+    use serde_json::Value;
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
+    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 4);
+    harness.draw();
+
+    // Another session changed the builder at 6, and the list read next is
+    // at 7. The refusal shows the builder as it stands and nothing else.
+    let stale: Refusal =
+        serde_json::from_value(requests["stale_revision"]["reply"]["detail"].clone()).unwrap();
+    let theirs: AgentStrategy = stale.current.clone().unwrap();
+    let mut later = strategies.clone();
+    later["revision"] = serde_json::json!(7);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&later));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let asked = Strategy::StopAndWait;
+            let refused = Err(Failure::Refused(Box::new(stale)));
+            pane.planned(BUILDER, "builder", &asked, refused, cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&theirs));
+            assert_eq!(pane.strategies.revision, 4);
+            assert!(!pane.plannable(GUIDE) && !pane.plannable(BUILDER));
+            // Nothing is sent meanwhile.
+            pane.plan(GUIDE, Plan::Kind(Strategy::StopAndWait), cx);
+            assert!(pane.strategies.saving.is_none());
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).strategies.settling);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert_eq!(pane.strategies.revision, 7);
+            assert!(pane.plannable(GUIDE));
+            let read = pane.strategy(BUILDER).cloned().unwrap();
+            assert_ne!(read, theirs);
+            // An answer older than the list read is not shown over it.
+            let late = Saved {
+                revision: 6,
+                entry: theirs.clone(),
+            };
+            pane.planned(BUILDER, "builder", &Strategy::StopAndWait, Ok(late), cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&read));
+            // Nor is an answer about another agent.
+            let other = Saved {
+                revision: 8,
+                entry: pane.strategy(GUIDE).cloned().unwrap(),
+            };
+            pane.planned(BUILDER, "builder", &Strategy::StopAndWait, Ok(other), cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&read));
+            assert_eq!(pane.strategies.revision, 7);
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).strategies.settling);
+
+    // A save in flight is unfinished work.
+    let saved = &requests["save_defaults"];
+    harness.core.route(
+        "PUT",
+        saved["path"].as_str().unwrap(),
+        FakeReply::ok(&saved["reply"]),
+    );
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            // The refusal above was seen.
+            pane.unseen = false;
+            assert!(!pane.unfinished());
+            pane.plan(GUIDE, Plan::Kind(Strategy::StopAndWait), cx);
+            assert!(pane.unfinished());
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none() && !pane.strategies.settling
+    });
+    harness.finish();
+}
+
+/// An alert that ended before it was dismissed is let go with nothing
+/// said, as Core's 404 with that reason says; any other 404 is said, and
+/// the alert stays. A dismissal in flight keeps the pane through a
+/// profile switch.
+#[gpui::test]
+fn an_alert_already_ended_is_let_go_silently(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use serde_json::{Value, json};
+    const ROUTE: &str = "/api/runtime-accounts/alerts";
+    const LOW: &str = "019c2d3e4f5a7b6c8d7e8f90a1b2c301";
+    const SIGNED_OUT: &str = "019c2d3e4f5a7b6c8d7e8f90a1b2c303";
+    let alerts: Value = serde_json::from_str(ALERTS).unwrap();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&alerts)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).alerts.list.len() == 4);
+    harness.draw();
+
+    let gone = |reason: Option<&str>| {
+        let mut detail = json!({"code": "not_found", "message": "Not found."});
+        if let Some(reason) = reason {
+            detail["reason"] = reason.into();
+        }
+        FakeReply::json(404, json!({"detail": detail}))
+    };
+    harness.core.route(
+        "POST",
+        &format!("{ROUTE}/{LOW}/dismiss"),
+        gone(Some("alert_missing")),
+    );
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert!(!pane.unfinished());
+            pane.dismiss_alert(LOW.into(), cx);
+            assert!(pane.unfinished());
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.alerts.dismissing.is_empty() && pane.alerts.list.iter().all(|alert| alert.id != LOW)
+    });
+    assert!(harness.read(|_, cx| accounts.read(cx).notice.is_none()));
+
+    harness
+        .core
+        .route("POST", &format!("{ROUTE}/{SIGNED_OUT}/dismiss"), gone(None));
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.dismiss_alert(SIGNED_OUT.into(), cx))
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.alerts.dismissing.is_empty() && pane.notice.is_some()
+    });
+    assert!(harness.read(|_, cx| {
+        let alerts = &accounts.read(cx).alerts.list;
+        alerts.iter().any(|alert| alert.id == SIGNED_OUT)
+    }));
     harness.finish();
 }
 

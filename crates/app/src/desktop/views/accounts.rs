@@ -11,8 +11,8 @@ use agent_interface_roster::{
         Connection, Error,
         runtime_accounts::{
             Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
-            Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot,
-            Strategy, Trigger, ValidTarget, Written,
+            Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Saved, Selection,
+            Snapshot, Strategy, Trigger, ValidTarget, Written,
         },
     },
 };
@@ -116,6 +116,10 @@ struct Modelling {
     label: String,
     field: gpui::Entity<NameField>,
     _events: gpui::Subscription,
+    /// The strategies' revision drawn as it opened, which the save names:
+    /// the field hides the strategy, so a change made elsewhere since is
+    /// refused rather than undone.
+    at: u64,
 }
 
 /// Changes to an account just added, sent one after another.
@@ -272,6 +276,9 @@ struct Strategies {
     /// The agent whose strategy is being saved, by registration: the
     /// others wait, since each save names the revision before it.
     saving: Option<String>,
+    /// A save was answered and the list not read whole since: what is
+    /// held may mix revisions, so nothing can be changed.
+    settling: bool,
 }
 
 /// One thing the owner changes of an agent's strategy; the rest is sent
@@ -780,7 +787,8 @@ impl Pane {
                     Ok(alert) => pane.take_alert(alert, cx),
                     // It ended before it was dismissed: nothing to say.
                     Err(Failure::Refused(refused))
-                        if refused.status == 404 && refused.code == "alert_missing" =>
+                        if refused.status == 404
+                            && refused.reason.as_deref() == Some("alert_missing") =>
                     {
                         pane.alerts.again |= pane.alerts.reading;
                         pane.alerts.list.retain(|alert| alert.id != id);
@@ -824,6 +832,10 @@ impl Pane {
                     }
                 }
                 let held = &mut pane.strategies;
+                // Sent after the last save was answered: the list whole.
+                if std::mem::take(&mut held.settling) {
+                    cx.notify();
+                }
                 let unread = read.is_err();
                 let read = read.unwrap_or_default();
                 if held.unread != unread
@@ -858,9 +870,11 @@ impl Pane {
     }
 
     /// Whether the agent's strategy can be changed now: it is read, no
-    /// save is under way, and its machine is not listed offline.
+    /// save is under way or answered without the list read since, and
+    /// its machine is not listed offline.
     fn plannable(&self, registration_id: &str) -> bool {
         self.strategies.saving.is_none()
+            && !self.strategies.settling
             && self
                 .strategy(registration_id)
                 .is_some_and(|entry| !self.offline(&entry.machine_id))
@@ -871,6 +885,18 @@ impl Pane {
     /// with no condition set acts when nothing is left or the login has
     /// ended, so it is never one that can't act.
     fn plan(&mut self, registration_id: &str, edit: Plan, cx: &mut Context<Self>) {
+        self.plan_against(registration_id, edit, self.strategies.drawn, cx)
+    }
+
+    /// The same against the revision `expected`, for a change drawn up
+    /// earlier: one made elsewhere since is refused rather than undone.
+    fn plan_against(
+        &mut self,
+        registration_id: &str,
+        edit: Plan,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
         self.planning = None;
         cx.notify();
         if !self.plannable(registration_id) {
@@ -907,13 +933,13 @@ impl Pane {
         if same {
             return;
         }
-        let (agent, expected) = (entry.agent.clone(), self.strategies.drawn);
+        let agent = entry.agent.clone();
         let registration_id = registration_id.to_owned();
         self.strategies.saving = Some(registration_id.clone());
         self.notice = None;
         self.failures.clear();
         let connection = self.connection.clone();
-        let name = agent.clone();
+        let (name, asked) = (agent.clone(), choice.strategy.clone());
         let sent = cx.background_executor().spawn(async move {
             if clear {
                 connection.clear_strategy(&name, expected)
@@ -924,47 +950,69 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |pane, cx| {
-                let held = &mut pane.strategies;
-                held.saving = None;
-                // A read under way was sent before this answer.
-                held.again |= held.reading;
-                let at = held
-                    .list
-                    .iter()
-                    .position(|entry| entry.registration_id == registration_id);
-                match sent {
-                    Ok(saved) => {
-                        held.revision = held.revision.max(saved.revision);
-                        match at {
-                            Some(at) => held.list[at] = saved.entry,
-                            None => held.list.push(saved.entry),
-                        }
-                    }
-                    Err(failure) => {
-                        // Core's refusal says how the strategy stands, or
-                        // where the agent can move: shown at once.
-                        if let (Failure::Refused(refused), Some(at)) = (&failure, at) {
-                            if let Some(current) = &refused.current {
-                                held.list[at] = current.clone();
-                            }
-                            if let Some(revision) = refused.current_revision {
-                                held.revision = held.revision.max(revision);
-                            }
-                            if refused.reason.as_deref() == Some("target_not_valid") {
-                                held.list[at].valid_targets = refused.valid_targets.clone();
-                            }
-                        }
-                        pane.notice = Some(words::strategy_refusal(failure, &agent));
-                        pane.unseen = true;
-                    }
-                }
-                // After success, a refusal or an unknown outcome alike,
-                // Core says what holds now.
-                pane.read_strategies(cx);
-                cx.notify();
+                pane.planned(&registration_id, &agent, &asked, sent, cx)
             });
         })
         .detach();
+    }
+
+    /// Take Core's answer to a save of the agent's strategy. Its row is
+    /// shown as the answer has it, unless a later read already showed a
+    /// newer one. The answer is of one agent, so it says nothing of the
+    /// others at its revision: no strategy can be changed until the list
+    /// is read whole again, and only that read sets the revision a change
+    /// names.
+    fn planned(
+        &mut self,
+        registration_id: &str,
+        agent: &str,
+        asked: &Strategy,
+        sent: Result<Saved, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let held = &mut self.strategies;
+        held.saving = None;
+        held.settling = true;
+        // A read under way was sent before this answer.
+        held.again |= held.reading;
+        let revision = held.revision;
+        let row = held
+            .list
+            .iter_mut()
+            .find(|entry| entry.registration_id == registration_id);
+        // Only the agent asked about, and nothing older than what is held.
+        let newer = |entry: &AgentStrategy, at: u64| {
+            entry.registration_id == registration_id && at >= revision
+        };
+        match sent {
+            Ok(saved) => {
+                if let Some(row) = row
+                    && newer(&saved.entry, saved.revision)
+                {
+                    *row = saved.entry;
+                }
+            }
+            Err(failure) => {
+                // Core's refusal says how the strategy stands, or where
+                // the agent can move: shown at once.
+                if let (Failure::Refused(refused), Some(row)) = (&failure, row) {
+                    if let (Some(current), Some(at)) = (&refused.current, refused.current_revision)
+                        && newer(current, at)
+                    {
+                        *row = current.clone();
+                    }
+                    if refused.reason.as_deref() == Some("target_not_valid") {
+                        row.valid_targets = refused.valid_targets.clone();
+                    }
+                }
+                self.notice = Some(words::strategy_refusal(failure, agent, asked));
+                self.unseen = true;
+            }
+        }
+        // After success, a refusal or an unknown outcome alike, Core says
+        // what holds now.
+        self.read_strategies(cx);
+        cx.notify();
     }
 
     /// Give the agent's strategy line a field naming the model it runs on
@@ -1002,6 +1050,7 @@ impl Pane {
             label: target.label.clone(),
             field,
             _events: events,
+            at: self.strategies.drawn,
         });
     }
 
@@ -1021,6 +1070,7 @@ impl Pane {
             registration_id,
             runtime,
             account,
+            at,
             ..
         }) = self.modelling.take()
         else {
@@ -1034,7 +1084,7 @@ impl Pane {
                 model,
                 target_account_id: account,
             };
-            self.plan(&registration_id, Plan::Kind(strategy), cx);
+            self.plan_against(&registration_id, Plan::Kind(strategy), at, cx);
         }
     }
 
@@ -1433,13 +1483,15 @@ impl Pane {
         }
     }
 
-    /// Whether a sign-in is open, a change is in flight, a restart is
-    /// followed, or what Core answered is not yet seen: a profile switch
-    /// must not drop the pane.
+    /// Whether a sign-in is open, a change, a strategy's save or an
+    /// alert's dismissal is in flight, a restart is followed, or what Core
+    /// answered is not yet seen: a profile switch must not drop the pane.
     pub(in crate::desktop) fn unfinished(&self) -> bool {
         self.sign_in.is_some()
             || self.pinning.is_some()
             || self.sending.is_some()
+            || self.strategies.saving.is_some()
+            || !self.alerts.dismissing.is_empty()
             || !self.restarts.is_empty()
             || self.showing.is_some()
             || self.unseen

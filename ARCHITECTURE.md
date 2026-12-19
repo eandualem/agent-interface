@@ -3257,13 +3257,23 @@ The Agents tab reads the strategies as it is shown, on each poll while it
 is, on a resync and after each save, and says each under its agent's
 account. That line opens a menu whose every choice is one save: the kind,
 a condition switched on or off, or the grace, with the rest of the
-strategy sent as it stands against the revision last drawn. A strategy
-first made to act with no condition set is sent with `exhausted` and
-`expired_login`, so the app never makes one that can't act. The menu
-offers only fixed percentages and graces within Core's bounds, besides
-the value already set. A stale save shows the strategy the refusal
-carries, a target refused shows the targets it carries, and a value out
-of range is said with its bounds. The route is required: a read that
+strategy sent as it stands against the revision last drawn. Choosing a
+kind for a strategy with no condition set sends `exhausted` and
+`expired_login` with it, as the default a strategy starts acting on. That
+is only where it starts: the owner can switch every condition off again,
+and the row then says the strategy never acts. The menu offers only fixed
+percentages and graces within Core's bounds, besides the value already
+set. For a move to another CLI it lists the models Core suggests for each
+account and one entry for any other model, typed into a field that stands
+in for the row; since the field hides the strategy, its save names the
+revision drawn as it opened. A stale save shows the strategy the refusal
+carries, a target refused shows the targets it carries or names the model
+when the account asked for is still among them, and a value out of range
+is said with its bounds. An answer to a save is of one agent: it replaces
+that agent's row unless a newer read is already held, never sets the
+list's revision, and blocks every change until the list is read whole
+again, so no row is sent against a revision it was not read at. A save or
+a dismissal in flight keeps the pane through a profile switch. The route is required: a read that
 fails shows no strategy and one notice with Retry. An agent on a machine
 listed offline can't be changed.
 

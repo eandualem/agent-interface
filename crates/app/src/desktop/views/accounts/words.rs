@@ -1216,8 +1216,9 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
 /// are answered from what each carries: the strategy as it stands, the
 /// bounds of what was out of range, or where the agent can move. Core
 /// refuses a model the CLI can't start with as it does an account the
-/// agent can't move to.
-pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
+/// agent can't move to: with the account `asked` for still among those,
+/// it is the model that was refused.
+pub(super) fn strategy_refusal(failure: Failure, agent: &str, asked: &Strategy) -> String {
     let refused = match failure {
         Failure::Refused(refused) => refused,
         other => return refusal(other, None),
@@ -1247,12 +1248,31 @@ pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
                 .iter()
                 .map(|target| target.label.as_str())
                 .collect();
-            Some(if names.is_empty() {
+            let model = match asked {
+                Strategy::SwitchCli {
+                    model,
+                    target_account_id,
+                    ..
+                } => refused
+                    .valid_targets
+                    .iter()
+                    .find(|target| target.account_id == *target_account_id)
+                    .map(|target| (model, target)),
+                _ => None,
+            };
+            Some(if let Some((model, target)) = model {
+                format!(
+                    "{agent} can\u{2019}t run the model {model} on {} \u{b7} {}, so nothing was \
+                     saved. Choose another model.",
+                    runtime_label(&target.runtime),
+                    target.label
+                )
+            } else if names.is_empty() {
                 format!("{agent} has no account it can move to now. Nothing was saved.")
             } else {
                 format!(
-                    "{agent} can\u{2019}t move to that account, or run that model there, now, so \
-                     nothing was saved. It can move to: {}.",
+                    "{agent} can\u{2019}t move to that account now, so nothing was saved. It can \
+                     move to: {}.",
                     names.join(", ")
                 )
             })
