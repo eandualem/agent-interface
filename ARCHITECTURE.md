@@ -483,6 +483,11 @@ more), as soon as its library has loaded.
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. Each tool card says whether that tool is
 signed in in the profile, will ask for sign-in when it starts, or needs installing.
+Signed in is read from one place, here and on Add agent's cards for this
+machine or another: the chosen machine's `GET /api/runtime-accounts`, as the
+state of the default account an unpinned launch uses. The tool catalogue's
+`authentication` says nothing about a login and only stands in until that
+read arrives.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't

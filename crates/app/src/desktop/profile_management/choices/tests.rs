@@ -565,6 +565,28 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     cx.refresh().unwrap();
     cx.run_until_parked();
 
+    // Whether a tool is signed in there is that machine's accounts' to say.
+    server.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={remote_id}"),
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": remote_id,
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [{
+                "runtime": "opencode",
+                "default_account_id": "work",
+                "items": [{
+                    "id": "work",
+                    "runtime": "opencode",
+                    "label": "Work",
+                    "is_default": true,
+                    "quota": {"state": "healthy"}
+                }]
+            }]
+        })),
+    );
     form.update_in(cx, |view, _, cx| {
         assert_eq!(view.machines.len(), 2);
         view.choose_machine(Some(remote_id.into()), cx);
@@ -575,6 +597,11 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     form.update_in(cx, |view, _, cx| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
+        assert_eq!(view.accounts_of.as_deref(), Some(remote_id));
+        assert_eq!(
+            view.accounts.get("opencode"),
+            Some(&Authentication::Authenticated)
+        );
         // Arrow keys must not switch back to the local machine's Codex.
         view.step_tool(1, cx);
         assert_eq!(view.runtime.as_deref(), Some("opencode"));

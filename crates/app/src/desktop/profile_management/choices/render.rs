@@ -475,7 +475,12 @@ impl Form {
                 ui::tool_card(
                     format!("runtime-{id}"),
                     runtime.display_name.clone(),
-                    card_state(runtime.authentication),
+                    card_state(
+                        self.accounts
+                            .get(&runtime.id)
+                            .copied()
+                            .unwrap_or(runtime.authentication),
+                    ),
                     false,
                     self.runtime.as_ref() == Some(&id),
                     false,
@@ -494,6 +499,7 @@ impl Form {
                         .any(|r| r.id == id && eligible(r, false))
                     {
                         choose_tool(&mut form.runtime, &mut form.model, &id);
+                        form.picked = true;
                         cx.notify();
                     }
                 })),

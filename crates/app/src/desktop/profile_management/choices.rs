@@ -130,8 +130,10 @@ pub(super) struct Form {
     select: Option<String>,
     /// The profile's verified connection, to read which tools are signed in.
     connection: Option<Connection>,
-    /// What each tool last reported about its sign-in, read once.
+    /// Whether each tool of the machine chosen is signed in, read once.
     accounts: BTreeMap<String, Authentication>,
+    /// The machine those are of: `None` is this one.
+    accounts_of: Option<String>,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
     /// The revision of the start's saved request after which the tools and
@@ -215,6 +217,7 @@ impl Form {
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
+            accounts_of: None,
             start: None,
             refreshed: None,
             changed: false,
@@ -260,6 +263,7 @@ impl Form {
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
                     form.changed = true;
+                    form.read_accounts(cx);
                 }
                 form.machines = machines;
                 form.agents = agents;
@@ -302,6 +306,7 @@ impl Form {
             return;
         }
         self.changed = true;
+        self.picked = false;
         self.runtime = None;
         self.model = None;
         self.elsewhere = None;
@@ -325,6 +330,7 @@ impl Form {
             self.runtime = self
                 .catalog()
                 .and_then(|catalog| first_choice(catalog, false));
+            self.read_accounts(cx);
             cx.notify();
             return;
         };
@@ -348,6 +354,7 @@ impl Form {
                 {
                     return;
                 }
+                let listed = matches!(read, Ok(Tools::Listed { .. }));
                 form.elsewhere = Some(match read {
                     Ok(Tools::Listed {
                         catalog,
@@ -368,6 +375,9 @@ impl Form {
                         Elsewhere::Refused(format!("{name}'s tools could not be read."))
                     }
                 });
+                if listed {
+                    form.read_accounts(cx);
+                }
                 cx.notify();
             });
         })
@@ -500,12 +510,16 @@ impl Form {
         );
     }
 
-    /// Read which installed tools are signed in, once each, so a guide's
-    /// cards can say so. The service reads only whether a login is stored.
+    /// Read which tools of the machine chosen are signed in, once each, so
+    /// their cards can say so: from that machine's runtime accounts, the
+    /// one source for this machine and for another.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
-        let (Some(connection), State::Ready { catalog, .. }) =
-            (self.connection.clone(), &self.state)
-        else {
+        // Another machine's answers are never shown as this one's.
+        if self.accounts_of != self.machine {
+            self.accounts.clear();
+            self.accounts_of = self.machine.clone();
+        }
+        let Some(catalog) = self.catalog() else {
             return;
         };
         let ids: Vec<String> = catalog
@@ -517,19 +531,33 @@ impl Form {
         if ids.is_empty() {
             return;
         }
-        let work = cx
-            .background_executor()
-            .spawn(async move { super::read_accounts(&connection, ids) });
+        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let machine = self.machine.clone();
+        let asked = machine.clone();
+        let work = cx.background_executor().spawn(async move {
+            let connection = match held {
+                Some(connection) => connection,
+                None => profile.connect().ok()?,
+            };
+            Some(match asked {
+                Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
+                None => super::read_accounts(&connection, ids),
+            })
+        });
         cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |form, cx| {
+                let Some(read) = read.filter(|_| form.machine == machine) else {
+                    return;
+                };
                 form.accounts.extend(read);
                 // Prefer a signed-in tool while the person hasn't chosen and
                 // nothing has started, so Try again matches what is shown.
-                if !form.changed
+                // An agent that is not the guide has no start to match.
+                if (!form.changed || !form.guide)
                     && !form.picked
                     && form.start.is_none()
-                    && let State::Ready { catalog, .. } = &form.state
+                    && let Some(catalog) = form.catalog()
                     && let Some(id) = catalog
                         .items()
                         .iter()

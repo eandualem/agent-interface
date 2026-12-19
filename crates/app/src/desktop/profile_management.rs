@@ -73,11 +73,23 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
     }
 }
 
-/// Each CLI's sign-in readiness on the profile's local machine. Reads
-/// `/api/runtime-accounts` first so Setup and Onboarding reflect the active
-/// default managed account an unpinned launch uses. A read that fails, or
-/// an incompatible schema, leaves each `Unavailable`. Runs on an I/O worker.
+/// Each CLI's sign-in readiness on the profile's local machine, as
+/// [`read_machine_accounts`] reads it. Runs on an I/O worker.
 fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Authentication)> {
+    let machine = connection.identity().installation_id.clone();
+    read_machine_accounts(connection, &machine, ids)
+}
+
+/// Each CLI's sign-in readiness on the profile's machine `machine`, this
+/// one or another: the state of the default managed account an unpinned
+/// launch uses there, from its `/api/runtime-accounts`. A read that fails,
+/// or an incompatible schema, leaves each `Unavailable`. Runs on an I/O
+/// worker.
+fn read_machine_accounts(
+    connection: &Connection,
+    machine: &str,
+    ids: Vec<String>,
+) -> Vec<(String, Authentication)> {
     use agent_interface_roster::profiles::runtime_accounts::{Pool, QuotaState};
     fn pool_authentication(pool: &Pool) -> Authentication {
         let active_id = pool
@@ -106,7 +118,6 @@ fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Auth
         }
     }
 
-    let machine = &connection.identity().installation_id;
     match connection.runtime_accounts(machine, None) {
         Ok(snapshot) => ids
             .into_iter()
