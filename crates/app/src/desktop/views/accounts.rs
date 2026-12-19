@@ -506,10 +506,11 @@ impl Pane {
             .unwrap_or_else(|| ProfileMachine {
                 id: local.to_owned(),
                 name: String::new(),
-                home: false,
+                home: None,
                 state: MachineState::Online,
                 joined_at: None,
                 last_seen: None,
+                version: None,
             });
         list.insert(0, this);
         list

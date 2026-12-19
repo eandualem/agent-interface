@@ -1178,8 +1178,9 @@ impl Pane {
                             }))
                         }),
                 )
-                // Only where Core holds readings: Refresh reads the
-                // machine again, as Core asks no provider on demand.
+                // Only where Core holds readings: Refresh asks Core to refresh
+                // the machine's accounts (`POST /api/runtime-accounts/refresh`,
+                // reusing recent readings) and reads the machine again.
                 .when(pool.is_some_and(|pool| pool.capabilities.quota), |el| {
                     el.child(
                         ui::button(
@@ -1214,6 +1215,11 @@ impl Pane {
                 },
             );
         // Who it is signed in as, and on which machine.
+        let login = words::login(account);
+        let hinted = account
+            .hint
+            .as_deref()
+            .is_some_and(|hint| !hint.trim().is_empty());
         let whose = ui::text(
             div()
                 .flex()
@@ -1225,12 +1231,12 @@ impl Pane {
                 .text_color(c.muted),
             &t.text.meta,
         )
-        .children(account.hint.clone().map(|hint| {
+        .child(
             div()
                 .flex_shrink_0()
-                .font_family(t.font.mono.clone())
-                .child(selection::text(self, &hint, cx))
-        }))
+                .when(hinted, |el| el.font_family(t.font.mono.clone()))
+                .child(selection::text(self, login, cx)),
+        )
         .child("on")
         .child(ui::machine_tag(&place, false))
         .children(words::added_from(account.origin));
@@ -1659,7 +1665,7 @@ impl Pane {
                         heading("AGENT"),
                         heading("MODE"),
                         heading("ACCOUNT AT NEXT START"),
-                        heading("LEFT ON IT"),
+                        heading("LEFT NOW"),
                         heading("USED THIS WEEK"),
                     )
                     .h(px(t.size.row))
@@ -2069,7 +2075,7 @@ impl Pane {
                         .child(mode),
                 )
                 .child(account)
-                .child(stat("Left", left))
+                .child(stat("Left now", left))
                 .child(stat("Used this week", used));
         }
         columns(agent, mode, account, left, used)

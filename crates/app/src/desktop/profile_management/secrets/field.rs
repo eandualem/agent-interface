@@ -23,6 +23,7 @@ pub(in crate::desktop) enum Event {
 
 pub(in crate::desktop) struct Masked {
     value: String,
+    autofilled: bool,
     pub focus: FocusHandle,
 }
 impl EventEmitter<Event> for Masked {}
@@ -34,6 +35,7 @@ impl Masked {
         window.focus(&focus, cx);
         Self {
             value: String::new(),
+            autofilled: false,
             focus,
         }
     }
@@ -48,8 +50,28 @@ impl Masked {
         self.value.is_empty()
     }
 
+    /// Fill an empty field with a detected token, still masked. A non-empty
+    /// field or a token with control characters leaves the field untouched and
+    /// wipes the candidate.
+    pub fn autofill(&mut self, token: String, cx: &mut Context<Self>) {
+        if !self.value.is_empty() || token.is_empty() || token.chars().any(char::is_control) {
+            wipe(token);
+            return;
+        }
+        wipe(std::mem::replace(&mut self.value, token));
+        self.autofilled = true;
+        cx.notify();
+    }
+
+    /// Whether the current value came from clipboard auto-fill and has not
+    /// been manually edited or replaced yet.
+    pub fn is_autofilled(&self) -> bool {
+        self.autofilled
+    }
+
     /// The value, leaving the field empty.
     pub fn take(&mut self) -> String {
+        self.autofilled = false;
         std::mem::take(&mut self.value)
     }
 
@@ -60,17 +82,31 @@ impl Masked {
         match key.key.as_str() {
             "escape" => cx.emit(Event::Cancel),
             "enter" => cx.emit(Event::Save),
-            "backspace" => remove_last(&mut self.value),
+            "backspace" => {
+                remove_last(&mut self.value);
+                self.autofilled = false;
+            }
             "v" if command => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    // A copied token often ends with a line break.
-                    insert(&mut self.value, text.trim());
+                    // A copied token often ends with a line break. Pasting over
+                    // an auto-filled token replaces it instead of appending.
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() && !trimmed.chars().any(char::is_control) {
+                        if self.autofilled {
+                            wipe(self.take());
+                        }
+                        insert(&mut self.value, trimmed);
+                    }
+                    wipe(text);
                 }
             }
             _ if command || mods.control => return,
             _ => match &key.key_char {
-                Some(typed) => insert(&mut self.value, typed),
-                None => return,
+                Some(typed) if !typed.chars().any(char::is_control) => {
+                    self.autofilled = false;
+                    insert(&mut self.value, typed);
+                }
+                _ => return,
             },
         }
         cx.stop_propagation();

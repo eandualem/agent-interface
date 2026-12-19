@@ -26,6 +26,26 @@ use gpui::{
     prelude::*, px,
 };
 
+/// GitHub's page for creating a fine-grained personal access token.
+const CREATE_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new";
+
+/// Return the trimmed token when `raw` is a single GitHub personal access
+/// token (`ghp_` or `github_pat_`).
+pub(super) fn github_pat_candidate(raw: &str) -> Option<&str> {
+    let token = raw.trim();
+    let suffix = token
+        .strip_prefix("ghp_")
+        .or_else(|| token.strip_prefix("github_pat_"))?;
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+    Some(token)
+}
+
 /// What acting as the owner's account means, before the owner chooses it
 /// and while it is chosen.
 pub(super) const PERSONAL: [&str; 4] = [
@@ -116,10 +136,28 @@ pub(super) struct AuthorForm {
     _events: [Subscription; 2],
 }
 
+/// Lifecycle of one-shot clipboard auto-fill for an open PAT form.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Autofill {
+    /// Untouched empty form, ready to check clipboard on open or activation.
+    Ready,
+    /// Window was hidden while untouched; wait for `stale()` (from `wake`) so
+    /// activation before `wake` cannot fill on stale identity only to be dropped.
+    AwaitingWake,
+    /// `stale()` ran after hide; check clipboard once after the fresh read lands.
+    AwaitingRead,
+    /// Autofilled, edited, or submitted: never refill and never survive `stale()`.
+    Done,
+}
+
 /// The owner's token being pasted. It leaves the field when it is sent.
 pub(super) struct TokenForm {
     pub(super) value: Entity<Masked>,
-    _events: Subscription,
+    /// Credential state (`pat.present` / `set_at`) when the form opened, so an
+    /// awaiting-read form is dropped if the stored token changed while hidden.
+    opened_token: Option<Option<String>>,
+    autofill: Autofill,
+    _events: [Subscription; 4],
 }
 
 /// Where one of the owner's own changes is made.
@@ -132,6 +170,7 @@ pub(super) enum Form {
 pub(super) struct GitHub {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
     connection: Connection,
+    visible: std::rc::Rc<std::cell::Cell<bool>>,
     pub(super) read: Option<Read>,
     reading: bool,
     /// A read asked for while one was under way, made when it ends.
@@ -151,7 +190,8 @@ pub(super) struct GitHub {
     pub(super) replacing: Option<Replacing>,
     /// The owner's latest sign-in, while it is shown.
     pub(super) sign_in: Option<SignIn>,
-    /// Why signing in can't start on this Core.
+    /// Why signing in can't start on this Core (only set when Core confirms
+    /// `github.oauth_client_id` is missing).
     pub(super) sign_in_off: Option<String>,
     /// Signing in again replaces the stored token: waiting for the confirm.
     /// Core's words on the credential a sign-in would replace, which
@@ -179,10 +219,11 @@ pub(super) struct GitHub {
 }
 
 impl GitHub {
-    pub(super) fn new(connection: Connection) -> Self {
+    pub(super) fn new(connection: Connection, visible: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
         Self {
             selection: Default::default(),
             connection,
+            visible,
             read: None,
             reading: false,
             again: false,
@@ -411,8 +452,12 @@ impl GitHub {
                         }
                     }
                     Some("home_only") => view.block(*refusal),
-                    _ if refusal.setting.is_some() => {
-                        view.sign_in_off = Some(refused_words(&refusal))
+                    _ if refusal.code == "unavailable"
+                        && refusal.setting.as_deref() == Some("github.oauth_client_id") =>
+                    {
+                        if view.visit == visit {
+                            view.sign_in_off = Some(refused_words(&refusal));
+                        }
                     }
                     _ => view.sign_in_note = Some(refused_words(&refusal)),
                 },
@@ -546,11 +591,34 @@ impl GitHub {
         );
     }
 
+    /// Whether the PAT form can be open and shown on this tab right now.
+    fn token_form_allowed(&self) -> bool {
+        !self.sending
+            && self.editable()
+            && self
+                .read
+                .as_ref()
+                .is_some_and(|read| read.blocked.is_none())
+            && !self
+                .sign_in
+                .as_ref()
+                .is_some_and(|sign_in| sign_in.state == SignInState::Pending)
+            && self.replacing_token.is_none()
+    }
+
     /// Paste a token of the owner's own instead of signing in.
     pub(super) fn open_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable() {
+        if !self.token_form_allowed() {
             return;
         }
+        let Some(opened_token) = self
+            .read
+            .as_ref()
+            .and_then(|read| read.identity.as_ref())
+            .map(token_marker)
+        else {
+            return;
+        };
         self.close_forms(window, cx);
         self.return_focus = window.focused(cx);
         let value = cx.new(|cx| Masked::new(window, cx));
@@ -562,11 +630,74 @@ impl GitHub {
                 masked::Event::Cancel => view.close_forms(window, cx),
             },
         );
+        // Any non-empty edit disables auto-fill and wake retention; redraws
+        // also clear the clipboard-detected notice after manual paste.
+        let changed = cx.observe(&value, |view, value, cx| {
+            if !value.read(cx).is_empty()
+                && let Some(form) = &mut view.token_form
+            {
+                form.autofill = Autofill::Done;
+            }
+            cx.notify();
+        });
+        let visibility = cx.observe_window_visibility(window, |view, visibility, _, _| {
+            if visibility == gpui::WindowVisibility::Hidden
+                && let Some(form) = &mut view.token_form
+                && form.autofill != Autofill::Done
+            {
+                form.autofill = Autofill::AwaitingWake;
+            }
+        });
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            view.try_autofill_token(window, cx);
+        });
         self.token_form = Some(TokenForm {
             value,
-            _events: events,
+            opened_token,
+            autofill: Autofill::Ready,
+            _events: [events, changed, visibility, activation],
         });
+        self.try_autofill_token(window, cx);
         cx.notify();
+    }
+
+    /// Fill an empty, focused PAT field from the clipboard when this tab is
+    /// visible in the active window and the clipboard holds a single `ghp_` or
+    /// `github_pat_` token. Never polls, never stores or logs clipboard text,
+    /// and never submits without Save.
+    fn try_autofill_token(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.visible.get() || !window.is_window_active() || !self.token_form_allowed() {
+            return;
+        }
+        let Some(value) = self
+            .token_form
+            .as_ref()
+            .filter(|form| form.autofill == Autofill::Ready)
+            .map(|form| form.value.clone())
+        else {
+            return;
+        };
+        let eligible = {
+            let field = value.read(cx);
+            field.is_empty() && field.focus.is_focused(window)
+        };
+        if !eligible {
+            return;
+        }
+        let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let candidate = github_pat_candidate(&raw).map(str::to_owned);
+        masked::wipe(raw);
+        if let Some(token) = candidate {
+            value.update(cx, |field, cx| {
+                field.autofill(token, cx);
+            });
+            if let Some(form) = &mut self.token_form {
+                form.autofill = Autofill::Done;
+            }
+            cx.notify();
+        }
     }
 
     pub(super) fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,6 +714,9 @@ impl GitHub {
             self.form_error = Some((Form::Token, "Paste the token first.".into()));
             cx.notify();
             return;
+        }
+        if let Some(form) = &mut self.token_form {
+            form.autofill = Autofill::Done;
         }
         let token = value.update(cx, |field, cx| {
             cx.notify();
@@ -679,11 +813,21 @@ impl GitHub {
         });
         // When the token was stored where Core says; none for one whose
         // time it doesn't give; nothing while GitHub is unread.
-        let token = identity.map(|identity| {
-            stored
-                .clone()
-                .or_else(|| identity.personal_token_stored.then_some(None))
-        });
+        let token = identity.map(token_marker);
+        if self
+            .token_form
+            .as_ref()
+            .is_some_and(|form| form.autofill == Autofill::AwaitingRead)
+        {
+            let same_token = token.as_ref().is_some_and(|now| {
+                self.token_form
+                    .as_ref()
+                    .is_some_and(|form| form.opened_token == *now)
+            });
+            if !self.token_form_allowed() || !same_token {
+                self.token_form = None;
+            }
+        }
         if !kept {
             self.removing_token = None;
         }
@@ -788,8 +932,10 @@ impl GitHub {
     /// replaced elsewhere before it is shown again.
     pub(super) fn leave(&mut self) {
         self.stale();
+        self.token_form = None;
         self.note = None;
         self.form_error = None;
+        self.sign_in_off = None;
         self.sign_in_note = None;
         if self
             .sign_in
@@ -802,8 +948,11 @@ impl GitHub {
 
     /// Reads made while the tab was not shown may be out of date: confirms
     /// are dropped, the next read draws the tab afresh and one already under
-    /// way is not shown. A pending or unsuccessful sign-in stays; a
-    /// connected one goes, since its token may have been replaced meanwhile.
+    /// way is not shown. An empty waiting PAT form stays open across an app
+    /// hide/wake round trip so returning from the browser can fill it once the
+    /// fresh read completes; any entered secret is always dropped. A pending
+    /// or unsuccessful sign-in stays; a connected one goes, since its token
+    /// may have been replaced meanwhile.
     pub(super) fn stale(&mut self) {
         // A confirm is answered from what is shown now: shown again after
         // other reads were missed, it may name what changed.
@@ -811,7 +960,12 @@ impl GitHub {
         self.replacing_token = None;
         self.removing_token = None;
         self.author_form = None;
-        self.token_form = None;
+        match &mut self.token_form {
+            Some(form) if form.autofill != Autofill::Done => {
+                form.autofill = Autofill::AwaitingRead;
+            }
+            slot => *slot = None,
+        }
         self.visit += 1;
         self.read = None;
         self.writes += 1;
@@ -989,6 +1143,13 @@ fn stored_at(identity: Option<&Identity>) -> Option<&Option<String>> {
         .map(|pat| &pat.set_at)
 }
 
+/// Snapshot of whether a personal token is stored and when it was set.
+fn token_marker(identity: &Identity) -> Option<Option<String>> {
+    stored_at(Some(identity))
+        .cloned()
+        .or_else(|| identity.personal_token_stored.then_some(None))
+}
+
 /// Where to go to change GitHub, for a member machine.
 fn home_words(identity: Option<&Identity>) -> String {
     let home = identity.and_then(|identity| identity.home.as_ref());
@@ -1137,7 +1298,18 @@ impl selection::Selectable for GitHub {
 }
 
 impl Render for GitHub {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.read.is_some()
+            && self
+                .token_form
+                .as_ref()
+                .is_some_and(|form| form.autofill == Autofill::AwaitingRead)
+        {
+            if let Some(form) = &mut self.token_form {
+                form.autofill = Autofill::Ready;
+            }
+            self.try_autofill_token(window, cx);
+        }
         selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx))
     }
 }
@@ -1781,9 +1953,13 @@ impl GitHub {
             lines = sign_in_lines(self, cx, sign_in, lines);
         }
         column = column.child(section("YOUR GITHUB ACCOUNT", None, lines));
-        // What signing in turns on, as each agent's row says it: the first
-        // line is the card's own.
-        column = column.child(meta(PERSONAL[1..].join(" ")));
+        // Contrast personal PAT vs GitHub App bot identity, then note what
+        // personal-token access turns on (the first line is the card's own).
+        column = column
+            .child(meta(
+                "Agents using a personal token act as you with that token's permissions. The GitHub App above acts as a separate bot with per-repository tokens.",
+            ))
+            .child(meta(PERSONAL[1..].join(" ")));
         if let Some(off) = &self.sign_in_off {
             column = column.child(meta(off.clone()));
         }
@@ -1827,10 +2003,14 @@ impl GitHub {
             );
         }
         if let Some(form) = &self.token_form {
+            let autofilled = form.value.read(cx).is_autofilled();
             return column
                 .child(form.value.clone())
+                .children(autofilled.then(|| {
+                    meta("Token filled from clipboard. Choose Save to store it, or paste another to replace it.")
+                }))
                 .child(meta(
-                    "A token pasted here replaces the one stored. It is sent to Agent Interface Core and never shown again.",
+                    "Create a personal access token on GitHub, then paste it here. Returning to this window fills an empty, focused field if a ghp_ or github_pat_ token is on your clipboard. Save sends the token to Core and replaces any stored token. It is never shown again.",
                 ))
                 .child(
                     actions()
@@ -1839,6 +2019,22 @@ impl GitHub {
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.save_token(window, cx)
                                 })),
+                        )
+                        .child(
+                            ui::icon_label_button(
+                                "access-github-token-create",
+                                "arrow-up-right",
+                                "Create token on GitHub",
+                                Button::Secondary,
+                            )
+                            .debug_selector(|| "access-github-token-create".into())
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if let Some(form) = &view.token_form {
+                                    let focus = form.value.read(cx).focus.clone();
+                                    window.focus(&focus, cx);
+                                }
+                                cx.open_url(CREATE_TOKEN_URL);
+                            })),
                         )
                         .child(
                             ui::button("access-github-token-cancel", "Cancel", Button::Secondary)
@@ -1888,31 +2084,32 @@ impl GitHub {
                     ),
             );
         }
-        let label = if stored || sign_in.is_some() {
-            "Sign in again"
-        } else {
-            "Sign in with GitHub"
-        };
-        let button = ui::icon_label_button(
-            "access-github-sign-in",
-            "user",
-            label,
-            if stored {
-                Button::Secondary
-            } else {
-                Button::Primary
-            },
-        )
-        .on_click(cx.listener(move |view, _, _, cx| view.sign_in(false, cx)));
-        // Signing in, and pasting a token over or removing the one stored,
-        // are offered only where what is stored was read.
+        // Pasting a token, signing in, or removing the one stored are offered
+        // only where what is stored was read.
         if read.identity.is_none() {
             return column;
         }
-        let mut buttons = actions().child(button).child(
-            ui::button("access-github-token-paste", "Paste a token", Button::Quiet)
-                .on_click(cx.listener(|view, _, window, cx| view.open_token(window, cx))),
+        let mut buttons = actions().child(
+            ui::button(
+                "access-github-token-paste",
+                "Paste a token",
+                Button::Primary,
+            )
+            .debug_selector(|| "access-github-token-paste".into())
+            .on_click(cx.listener(|view, _, window, cx| view.open_token(window, cx))),
         );
+        if self.sign_in_off.is_none() {
+            let label = if stored || sign_in.is_some() {
+                "Sign in again"
+            } else {
+                "Sign in with GitHub"
+            };
+            buttons = buttons.child(
+                ui::icon_label_button("access-github-sign-in", "user", label, Button::Secondary)
+                    .debug_selector(|| "access-github-sign-in".into())
+                    .on_click(cx.listener(|view, _, _, cx| view.sign_in(false, cx))),
+            );
+        }
         if stored_at(read.identity.as_ref()).is_some() {
             buttons = buttons.child(
                 ui::button("access-github-token-remove", "Remove", Button::Quiet)

@@ -510,9 +510,13 @@ fn clock(at: &str) -> String {
 
 /// How a machine stands, for its row.
 fn standing(machine: &ProfileMachine) -> String {
-    let state = match machine.state {
-        MachineState::Online => "Online".to_owned(),
-        MachineState::Offline => match &machine.last_seen {
+    let mut parts = Vec::new();
+    if machine.home == Some(true) {
+        parts.push("Home".to_owned());
+    }
+    match machine.state {
+        MachineState::Online => parts.push("Online".to_owned()),
+        MachineState::Offline => parts.push(match &machine.last_seen {
             Some(at) => match agent_interface_roster::views::epoch_seconds(at) {
                 Some(at) => format!(
                     "Offline · last seen {}",
@@ -523,13 +527,48 @@ fn standing(machine: &ProfileMachine) -> String {
                 None => "Offline".to_owned(),
             },
             None => "Offline".to_owned(),
-        },
-        MachineState::Unknown => String::new(),
-    };
-    match (machine.home, state.is_empty()) {
-        (true, true) => "Home".into(),
-        (true, false) => format!("Home · {state}"),
-        (false, _) => state,
+        }),
+        MachineState::Unknown => {}
+    }
+    if let Some(version) = machine.version.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(format!("Core {version}"));
+    }
+    parts.join(" · ")
+}
+
+/// Pure membership action gating and Disconnect confirmation wording for
+/// machine rows, using explicit `ProfileMachine.home` (`Option<bool>`) and
+/// full machine IDs.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "wired once Core exposes Leave and Disconnect routes"
+    )
+)]
+mod membership {
+    use agent_interface_roster::ProfileMachine;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Action {
+        Leave,
+        Disconnect,
+    }
+
+    pub(super) fn machine_action(local: &ProfileMachine, row: &ProfileMachine) -> Option<Action> {
+        if local.id.is_empty() || row.id.is_empty() {
+            return None;
+        }
+        match (local.home, row.home) {
+            (Some(false), Some(false)) if local.id == row.id => Some(Action::Leave),
+            (Some(true), Some(false)) if local.id != row.id => Some(Action::Disconnect),
+            _ => None,
+        }
+    }
+
+    pub(super) fn disconnect_confirmation(machine: &ProfileMachine) -> String {
+        let name = crate::desktop::agent_groups::machine_display_name(&machine.name, &machine.id);
+        format!("Disconnect {name} from this profile")
     }
 }
 
@@ -572,7 +611,9 @@ impl Render for Section {
         }
         let mut card = ui::group_card();
         for (index, machine) in machines.iter().enumerate() {
-            // The status keeps its room; a long name gives way.
+            let status = standing(machine);
+            // Name and status share one flexible column so actions stay visible
+            // at narrow Settings widths even with offline timestamps and version.
             card = card.child(
                 div()
                     .flex()
@@ -580,6 +621,7 @@ impl Render for Section {
                     .gap(px(t.space.s10))
                     .min_h(px(t.size.group_row))
                     .px(px(t.space.s14))
+                    .py(px(t.space.s6))
                     .when(index > 0, |row| {
                         row.border_t(px(t.size.hairline)).border_color(c.line)
                     })
@@ -587,16 +629,25 @@ impl Render for Section {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(c.text)
-                            .child(crate::desktop::agent_groups::machine_display_name(
-                                &machine.name,
-                                &machine.id,
-                            )),
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s2))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(c.text)
+                                    .child(crate::desktop::agent_groups::machine_display_name(
+                                        &machine.name,
+                                        &machine.id,
+                                    )),
+                            )
+                            .when(!status.is_empty(), |col| {
+                                col.child(meta(status.into()).min_w_0())
+                            }),
                     )
-                    .child(meta(standing(machine).into()).flex_shrink_0())
                     .child({
                         let (id, name) = (
                             machine.id.clone(),
@@ -822,5 +873,76 @@ mod tests {
                 "the share is let go"
             );
         });
+    }
+
+    #[test]
+    fn standing_shows_optional_core_version_from_real_fixture() {
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update_machines(Some(
+            include_str!("../../../../roster/src/profiles/setup/fixtures/machines.json").as_bytes(),
+        ));
+        assert_eq!(snapshot.machines.len(), 2);
+        assert_eq!(
+            standing(&snapshot.machines[0]),
+            "Home · Online · Core 0.1.0"
+        );
+        let desktop = standing(&snapshot.machines[1]);
+        assert!(
+            desktop.starts_with("Offline") && !desktop.contains("Core"),
+            "{desktop}"
+        );
+
+        // Missing, wrong-type, blank, control, or oversized versions decode as None
+        // without dropping the machine; trimmed ASCII graphic versions show cleanly.
+        let long = "1".repeat(65);
+        let wire = json!({"machines": [
+            {"id": "m1", "name": "missing", "state": "online"},
+            {"id": "m2", "name": "wrong-type", "home": "yes", "state": "online", "version": 42},
+            {"id": "m3", "name": "bad-text", "state": "online", "version": "0.5.2\nspoof"},
+            {"id": "m4", "name": "too-long", "state": "online", "version": long},
+            {"id": "m5", "name": "trimmed", "state": "unknown", "version": " 0.5.2 "}
+        ]});
+        snapshot.update_machines(Some(&serde_json::to_vec(&wire).unwrap()));
+        assert_eq!(snapshot.machines[0].home, None);
+        assert_eq!(snapshot.machines[1].home, None);
+        let rows: Vec<String> = snapshot.machines.iter().map(standing).collect();
+        assert_eq!(
+            rows,
+            vec!["Online", "Online", "Online", "Online", "Core 0.5.2"]
+        );
+    }
+
+    #[test]
+    fn machine_membership_actions_gate_by_explicit_role_and_full_id() {
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update_machines(Some(
+            include_str!("../../../../roster/src/profiles/setup/fixtures/machines.json").as_bytes(),
+        ));
+        let (home, member) = (&snapshot.machines[0], &snapshot.machines[1]);
+        let mut peer_member = member.clone();
+        peer_member.id.push('0');
+        let mut unknown = member.clone();
+        unknown.home = None;
+        let mut same_id_member = home.clone();
+        same_id_member.home = Some(false);
+
+        assert_eq!(
+            membership::machine_action(member, member),
+            Some(membership::Action::Leave)
+        );
+        assert_eq!(membership::machine_action(member, &peer_member), None);
+        assert_eq!(membership::machine_action(member, home), None);
+        assert_eq!(
+            membership::machine_action(home, member),
+            Some(membership::Action::Disconnect)
+        );
+        assert_eq!(membership::machine_action(home, home), None);
+        assert_eq!(membership::machine_action(home, &same_id_member), None);
+        assert_eq!(membership::machine_action(&unknown, &unknown), None);
+        assert_eq!(membership::machine_action(home, &unknown), None);
+        assert_eq!(
+            membership::disconnect_confirmation(member),
+            "Disconnect desktop from this profile"
+        );
     }
 }

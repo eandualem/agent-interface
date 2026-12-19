@@ -473,13 +473,14 @@ shows just this machine if it has no list yet.
 
 The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see when Core checked it. When a
+older reading. Select the account to see its masked login when reported (or
+**Login not reported** when Core has none) and when Core checked it. When a
 provider limits some models apart from the rest, an account is **Low** only
 when its overall allowance is, or, where it has none, when every group of
 models is. A single model's limit that is low or used up gets its own line
-under the account, and its alert names the model. **Refresh**
-reads the machine's accounts again; Core checks providers on its own
-schedule. **Rename** changes the account's name: Agent Interface Core names a new
+under the account, and its alert names the model. **Refresh** asks Core to
+check this machine's accounts with their providers. Core may reuse recent
+readings. **Rename** changes the account's name: Agent Interface Core names a new
 account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
@@ -547,7 +548,9 @@ says what applies to it.
   today’s default and the default changes later.
 
 Neither choice requires signing in again. Changes apply at the next start.
-When the running account differs, the row shows both accounts. If Core
+When the running account differs, the row shows both accounts, and **Left
+now** shows what is left on the account the agent runs on now (or starts on
+next when stopped). If Core
 cannot verify the current account, the row says so. **Restart now**, when
 available, starts a fresh session. Leave the agent running to keep its
 current session. While a change to the agent's mode also waits for a restart,
@@ -925,7 +928,8 @@ for 15 minutes, and also opens the profile for joining on that machine's
 network for as long. On this machine, choose **Join with a code** on the **Join
 a profile** page, enter the code and choose **Join**. The code approves the
 join, so there is no fingerprint to compare. The **Machines** section also lists
-the profile's machines, which is home and whether each is online;
+the profile's machines, which is home, whether each is online and each
+machine's Agent Interface Core version when reported;
 **Refresh** reads them again.
 
 **Settings** on a machine's row opens that machine's own settings, which the
@@ -1415,8 +1419,13 @@ GitHub**) and which agents act as you once you do; the tab follows it until
 you are signed in, then shows your account and its scopes, or why the sign-in
 didn't finish, until you leave the tab. When the profile already has a GitHub
 credential, signing in asks first and says what Agent Interface Core changes.
-**Paste a token** stores a token you created on GitHub yourself instead; it
-replaces the one stored and is never shown again. **Remove** asks first:
+**Paste a token** opens the form to store a personal access token. Agents using
+a personal token act as you with that token's permissions. The GitHub App above
+acts as a separate bot with per-repository tokens. You can open GitHub from the
+form to create a token. When the form opens or you return to the active window,
+it checks the clipboard once for a `ghp_` or `github_pat_` token. Only an empty,
+focused field can be filled. Paste manually to replace it. **Save** sends the
+token to Core, replaces any stored token and never shows it again. **Remove** asks first:
 agents acting as you are refused on GitHub until another token is stored.
 
 **GIT AUTHOR** is the name and email agents' commits carry. **Set the Git

@@ -3818,7 +3818,11 @@ set_at}`, `editable_here` and `home` `{name}`; `PUT` and `DELETE
 /api/github/identity/author` `{name, email}` and `/api/github/identity/pat` `{value}`
 change the author and the owner's token on the home alone, and the tab reads the
 identity again rather than trusting a reply. A pasted token is typed into the masked
-secret field and overwritten once sent. With `editable_here` false the tab draws the
+secret field and overwritten once sent. When the token form opens or you return to the
+active window while the tab is visible and the field is empty and focused, it checks the
+clipboard once for a single `ghp_` or `github_pat_` token and fills the masked field.
+There is no polling, storage or logging. Manual paste replaces an auto-filled token, and
+nothing is sent until **Save**. With `editable_here` false the tab draws the
 App, token and author as status rows without actions and names the home machine.
 Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's

@@ -804,6 +804,17 @@ pub(super) fn added_from(origin: Origin) -> Option<&'static str> {
     }
 }
 
+/// Who the account is signed in as, or an accurate fallback when Core gave no
+/// optional login hint.
+pub(super) fn login(account: &Account) -> &str {
+    account
+        .hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+        .unwrap_or("Login not reported")
+}
+
 /// When a signed-out account was last read: "last known Wed 16 Dec".
 pub(super) fn last_known(quota: &Quota) -> String {
     quota.observed_at.as_deref().and_then(parse).map_or_else(

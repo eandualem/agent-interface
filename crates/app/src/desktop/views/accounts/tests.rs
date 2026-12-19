@@ -2226,7 +2226,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(pane.machine(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).writable_here());
 
-    // Refresh reads the shown machine again and asks Core for no check.
+    // Refresh posts /refresh (never /check) and reads the shown machine again.
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.refresh(cx)));
     harness.drive_until_request(
@@ -4160,4 +4160,19 @@ fn a_pane_shows_its_account_in_usage(cx: &mut gpui::TestAppContext) {
     });
     drop(accounts);
     app.close();
+}
+
+#[test]
+fn missing_optional_login_hint_uses_neutral_fallback() {
+    let desktop = snapshot();
+    let personal = desktop.account("a").unwrap();
+    assert_eq!(words::login(personal), "p•••@example.org");
+    assert_eq!(
+        words::login(desktop.account("b").unwrap()),
+        "Login not reported"
+    );
+
+    let mut blank = personal.clone();
+    blank.hint = Some("   ".into());
+    assert_eq!(words::login(&blank), "Login not reported");
 }

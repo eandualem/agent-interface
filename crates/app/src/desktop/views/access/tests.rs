@@ -3960,3 +3960,264 @@ fn the_secrets_kept_on_an_agents_machine_are_read_to_be_granted(cx: &mut gpui::T
     }
     harness.finish();
 }
+
+#[gpui::test]
+fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_setting(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(cx, "github-oauth-gating", FakeReply::raw(404, ""));
+    h.github(|github, _| assert!(github.sign_in_off.is_none()));
+    #[cfg(debug_assertions)]
+    {
+        assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
+    }
+
+    // Wrong code with the same setting, or unrelated setting with unavailable, does not hide OAuth.
+    for reply in [
+        FakeReply::raw(
+            503,
+            r#"{"detail":{"code":"internal","message":"Transient.","setting":"github.oauth_client_id"}}"#,
+        ),
+        FakeReply::raw(
+            503,
+            r#"{"detail":{"code":"unavailable","message":"Other setting.","setting":"other.key"}}"#,
+        ),
+    ] {
+        h.core.enqueue("POST", "/api/github/sign-in", reply);
+        h.github(|github, cx| github.sign_in(false, cx));
+        h.wait_github(|github| github.sign_in_note.is_some());
+        h.github(|github, _| assert!(github.sign_in_off.is_none()));
+        #[cfg(debug_assertions)]
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_some());
+    }
+
+    // Confirmed unavailable + github.oauth_client_id hides OAuth while keeping Paste a token.
+    h.core.enqueue(
+        "POST",
+        "/api/github/sign-in",
+        FakeReply::raw(503, github_fixture!("github-signin-client-missing.json")),
+    );
+    h.github(|github, cx| github.sign_in(false, cx));
+    h.wait_github(|github| github.sign_in_off.is_some());
+    #[cfg(debug_assertions)]
+    {
+        assert!(h.visual.debug_bounds("access-github-token-paste").is_some());
+        assert!(h.visual.debug_bounds("access-github-sign-in").is_none());
+    }
+
+    // Leaving and revisiting clears the session refusal so OAuth is not hidden forever.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Agents, window, cx)
+        })
+        .unwrap();
+    h.github(|github, _| assert!(github.sign_in_off.is_none()));
+    h.finish();
+}
+
+#[gpui::test]
+fn github_pat_autofill_requires_visible_active_focused_empty_form_and_paste_replaces(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = AccessHarness::open_github(cx, "github-pat-autofill", FakeReply::raw(404, ""));
+    let pat_path = "/api/github/identity/pat";
+    let first_pat = "ghp_1234567890abcdef";
+    let second_pat = "github_pat_11AABBCCDD_EEFF0011";
+    let activate = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |_, window, _| window.activate_window())
+            .unwrap();
+        h.visual.run_until_parked();
+    };
+    let focus_token = |h: &mut AccessHarness| {
+        h.github_in(|github, window, cx| {
+            let focus = github
+                .token_form
+                .as_ref()
+                .unwrap()
+                .value
+                .read(cx)
+                .focus
+                .clone();
+            window.focus(&focus, cx);
+        });
+    };
+    let assert_empty = |h: &mut AccessHarness| {
+        h.github(|github, cx| {
+            assert!(
+                github
+                    .token_form
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .read(cx)
+                    .is_empty()
+            );
+        });
+    };
+
+    assert_eq!(
+        github::github_pat_candidate(&format!("  {first_pat}\n")),
+        Some(first_pat)
+    );
+    assert_eq!(github::github_pat_candidate(second_pat), Some(second_pat));
+    assert_eq!(github::github_pat_candidate("not a token"), None);
+    assert_eq!(github::github_pat_candidate("ghp_"), None);
+    assert_eq!(github::github_pat_candidate("ghp_1234 extra"), None);
+
+    // 1. Active visible window: opening PAT form with a token on clipboard fills immediately
+    //    and never submits without Save.
+    activate(&mut h);
+    h.github_in(|github, window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(first_pat.into()));
+        github.open_token(window, cx);
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_empty() && field.is_autofilled());
+        github.close_forms(window, cx);
+    });
+
+    // 2. Inactive window: opening PAT form does not read clipboard.
+    h.visual.deactivate_window();
+    h.github_in(|github, window, cx| github.open_token(window, cx));
+    h.visual.run_until_parked();
+    assert_empty(&mut h);
+
+    // 3. Hidden pane, unfocused field, or blocked view with retained focus do not read clipboard.
+    h.visible.set(false);
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    h.visible.set(true);
+    h.visual.deactivate_window();
+    h.github_in(|_, window, cx| window.blur(cx));
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    h.visual.deactivate_window();
+    focus_token(&mut h);
+    h.github(|github, _| {
+        github.read.as_mut().unwrap().blocked = Some(
+            serde_json::from_value(json!({"code": "forbidden", "reason": "home_only"})).unwrap(),
+        );
+    });
+    activate(&mut h);
+    assert_empty(&mut h);
+    h.github(|github, _| github.read.as_mut().unwrap().blocked = None);
+
+    // 4. Clicking "Create token on GitHub" after blur restores focus to Masked,
+    //    and after window occlusion (Hidden -> Visible) activation before pane.wake
+    //    does not fill on stale identity; once wake refreshes the same credential,
+    //    the retained empty form autofills without submitting.
+    h.github_in(|_, window, cx| window.blur(cx));
+    #[cfg(debug_assertions)]
+    {
+        h.visual.simulate_resize(gpui::size(px(900.0), px(1200.0)));
+        draw_window(&mut h.visual);
+        let create = h
+            .visual
+            .debug_bounds("access-github-token-create")
+            .expect("create token button visible");
+        h.visual
+            .simulate_click(create.center(), gpui::Modifiers::none());
+        h.github_in(|github, window, cx| {
+            assert!(
+                github
+                    .token_form
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .read(cx)
+                    .focus
+                    .is_focused(window)
+            );
+        });
+    }
+    #[cfg(not(debug_assertions))]
+    focus_token(&mut h);
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    h.visible.set(false);
+    h.visual.deactivate_window();
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    h.visible.set(true);
+    activate(&mut h);
+    assert_empty(&mut h);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.wait_github(|github| github.read.is_some());
+    h.github(|github, cx| {
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_empty() && field.is_autofilled());
+    });
+    assert!(
+        !h.core
+            .requests()
+            .iter()
+            .any(|request| request.method == "PUT" && request.path == pat_path)
+    );
+
+    // 5. Manual paste over an autofilled token replaces it instead of appending;
+    //    Save sends only the replacement, and reactivation after a failed Save
+    //    does not repopulate the emptied field.
+    h.github_in(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(second_pat.into()));
+    });
+    h.visual.simulate_keystrokes("secondary-v");
+    draw_window(&mut h.visual);
+    h.core.enqueue("PUT", pat_path, FakeReply::raw(500, ""));
+    let cursor = h.core.request_cursor();
+    h.github_in(|github, window, cx| {
+        let field = github.token_form.as_ref().unwrap().value.read(cx);
+        assert!(!field.is_autofilled());
+        github.save_token(window, cx);
+    });
+    let req = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "PUT",
+        pat_path,
+        TEST_TIMEOUT,
+    );
+    assert_eq!(req.json(), json!({"value": second_pat}));
+    h.wait_github(|github| !github.reading());
+    h.visual.deactivate_window();
+    focus_token(&mut h);
+    activate(&mut h);
+    assert_empty(&mut h);
+
+    // 6. An entered secret is never retained across hide/wake.
+    h.visual.simulate_keystrokes("t y p e d");
+    h.visible.set(false);
+    h.visible.set(true);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.github(|github, _| assert!(github.token_form.is_none()));
+
+    // 7. A retained empty awaiting-read form is dropped on wake if the stored
+    //    credential changed while hidden.
+    h.wait_github(|github| github.read.is_some());
+    h.visual.deactivate_window();
+    h.github_in(|github, window, cx| github.open_token(window, cx));
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    h.visible.set(false);
+    let mut changed: Value = serde_json::from_str(GITHUB_IDENTITY_FIXTURE).unwrap();
+    changed["personal_token_stored"] = json!(true);
+    changed["pat"] = json!({"present": true, "set_at": "2026-12-19T14:00:00Z"});
+    h.core
+        .route("GET", "/api/github/identity", FakeReply::ok(&changed));
+    h.visual
+        .simulate_visibility_change(gpui::WindowVisibility::Visible);
+    h.visible.set(true);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+        .unwrap();
+    h.wait_github(|github| github.read.is_some());
+    h.github(|github, _| assert!(github.token_form.is_none()));
+    h.finish();
+}
