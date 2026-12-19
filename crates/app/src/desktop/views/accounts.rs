@@ -2039,6 +2039,25 @@ impl Pane {
         cx.notify();
     }
 
+    /// Show the account `id` of `machine` on the Accounts tab: at once, or
+    /// when a read has it.
+    pub(in crate::desktop) fn show_account(
+        &mut self,
+        machine: String,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_machine(machine, cx);
+        if self.snapshot().is_some_and(|s| s.account(&id).is_some()) {
+            self.select(id, cx);
+        } else {
+            self.opened = true;
+            self.showing = Some(id);
+        }
+        cx.emit(ShowTab(Tab::Accounts));
+        cx.notify();
+    }
+
     /// Send `change` on `machine` to Core against the configuration
     /// revision drawn, then read again whatever Core answered.
     fn send(&mut self, machine: String, change: Change, cx: &mut Context<Self>) {

@@ -595,7 +595,8 @@ you open Usage.
 Usage lists each account in trouble above its tabs, on any machine of the
 profile: one running low, one with nothing left, one signed out, or one
 Core couldn't check, with the agents that use it. One on a machine that is
-away is shown as last known. **Dismiss** hides an alert until its trouble
+away is shown as last known. **Show account** opens the account on its
+machine. **Dismiss** hides an alert until its trouble
 ends; if the same trouble begins again, it is a new alert.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports

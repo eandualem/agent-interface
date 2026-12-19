@@ -189,8 +189,8 @@ impl Pane {
 }
 
 impl Pane {
-    /// The alerts that stand, each with Dismiss where Core lets it be
-    /// dismissed: over both tabs, since they are about every machine. At
+    /// The alerts that stand, each with Show account where its machine is
+    /// listed and Dismiss where Core lets it be dismissed: over both tabs, since they are about every machine. At
     /// most a third of the pane, scrolling.
     fn alerts_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
@@ -220,10 +220,29 @@ impl Pane {
                             cx.listener(move |pane, _, _, cx| pane.dismiss_alert(id.clone(), cx)),
                         )
                 });
+                let show = self.listed_machine(&alert.machine_id).map(|machine| {
+                    let (id, selector) = (
+                        alert.account_id.clone(),
+                        format!("alert-account-{}", alert.id),
+                    );
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .child("Show account")
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.show_account(machine.id.clone(), id.clone(), cx)
+                        }))
+                });
+                let actions = div()
+                    .id(SharedString::from(format!("alert-actions-{}", alert.id)))
+                    .flex()
+                    .gap(px(tokens().space.s14))
+                    .children(show)
+                    .children(dismiss);
                 ui::column_strip(ui::notice_with(
                     "triangle-alert",
                     selection::text(self, &text, cx),
-                    dismiss,
+                    Some(actions),
                 ))
             }))
     }

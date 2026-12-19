@@ -4003,3 +4003,72 @@ fn a_changes_outcome_shows_with_no_accounts_read(cx: &mut gpui::TestAppContext) 
     assert!(harness.visual.debug_bounds("accounts-notice").is_some());
     harness.finish();
 }
+
+/// An alert leads to its account, on whichever listed machine it is.
+#[gpui::test]
+fn an_alert_shows_its_account_on_its_machine(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    let (local, devbox) = ("machine-usage-alert", "devbox-alert");
+    let mut alerts: serde_json::Value = serde_json::from_str(ALERTS).unwrap();
+    alerts["alerts"][1]["machine_id"] = devbox.into();
+    alerts["alerts"][1]["account_id"] = "b".into();
+    let mut harness = BoundViewHarness::open(
+        "usage-alert",
+        View::of(ViewKind::Usage),
+        |core| {
+            core.route(
+                "GET",
+                "/api/runtime-accounts/alerts",
+                FakeReply::ok(&alerts),
+            );
+            core.route(
+                "GET",
+                "/api/profile/machines",
+                FakeReply::ok(serde_json::json!({"machines": [
+                    {"id": local, "name": "macbook", "home": true, "state": "online"},
+                    {"id": devbox, "name": "devbox", "home": false, "state": "online"},
+                ]})),
+            );
+            for machine in [local, devbox] {
+                let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+                ))
+                .unwrap();
+                snapshot["machine"] = machine.into();
+                core.route(
+                    "GET",
+                    &format!("/api/runtime-accounts?machine={machine}"),
+                    FakeReply::ok(snapshot),
+                );
+            }
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.alerts.list.len() == 4 && pane.held_of(devbox).snapshot.is_some()
+    });
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.draw();
+    let (low, unlisted) = (&alerts["alerts"][1]["id"], &alerts["alerts"][0]["id"]);
+    let link = |id: &serde_json::Value| -> &'static str {
+        format!("alert-account-{}", id.as_str().unwrap()).leak()
+    };
+    assert!(harness.visual.debug_bounds(link(unlisted)).is_none());
+    let show = harness.visual.debug_bounds(link(low)).unwrap();
+    harness
+        .visual
+        .simulate_click(show.center(), gpui::Modifiers::none());
+    harness.read(|pane, cx| {
+        assert_eq!(pane.selected_usage_tab(), super::Tab::Accounts);
+        let pane = accounts.read(cx);
+        assert_eq!(
+            (pane.chosen.as_str(), pane.selected_id()),
+            (devbox, Some("b"))
+        );
+    });
+    harness.finish();
+}
