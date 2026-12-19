@@ -399,18 +399,35 @@ fn changes_are_sent_as_the_contract_has_them() {
     }
 }
 
-/// Each change's body and reply as Core's own fixture has them.
+/// Each change's route, body and reply as Core's own fixture has them.
 #[test]
 fn changes_carry_cores_bodies_and_read_its_replies() {
     let pack = fixture("runtime-account-requests");
-    let sent = ["rename", "make_default", "pin", "follow_default", "refresh"];
+    let sent = [
+        "rename",
+        "make_default",
+        "pin",
+        "follow_default",
+        "remove",
+        "refresh",
+    ];
     let replies = sent
         .iter()
-        .map(|name| (200, pack[*name]["reply"].clone()))
-        .chain([(409, pack["stale_revision"].clone())])
+        .map(|name| {
+            let status = pack[*name]["status"].as_u64().unwrap() as u16;
+            (status, pack[*name]["reply"].clone())
+        })
+        .chain([
+            (409, pack["stale_revision"].clone()),
+            (409, pack["label_taken"].clone()),
+        ])
         .collect();
     let (c, server) = served(replies);
-    let (machine, account, agent) = ("machine-1", "acc", "reg");
+    let (machine, account, agent) = (
+        "machine-1",
+        "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+        "019a7b201f007a528b136c4d2e9f0a17",
+    );
     let written = |revision, config_revision| {
         Ok(Written {
             revision,
@@ -434,6 +451,7 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         c.pin_account(machine, agent, "claude", None, 10, "rq"),
         written(16, 11)
     );
+    assert_eq!(c.remove_account(machine, account, 11, "rq"), Ok(()));
     assert_eq!(c.refresh_accounts(machine), Ok(Refreshing { revision: 16 }));
     // A change drawn up against older choices says where they stand now.
     let Err(Failure::Refused(stale)) = c.rename_account(machine, account, "Work", 7, "rq") else {
@@ -443,15 +461,34 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         (stale.reason.as_deref(), stale.current_revision),
         (Some("stale_revision"), Some(11))
     );
+    // A label another account of the tool has is refused in Core's words.
+    let Err(Failure::Refused(taken)) = c.rename_account(machine, account, "Work", 7, "rq") else {
+        panic!("a taken label is refused")
+    };
+    assert_eq!(taken.reason.as_deref(), Some("label_taken"));
+    assert_eq!(
+        Some(taken.message.as_str()),
+        pack["label_taken"]["detail"]["message"].as_str()
+    );
     // The connection reads its identity first.
     let requests = &server.join().unwrap()[1..];
     for (request, name) in requests.iter().zip(sent) {
+        let case = &pack[name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
         let body = request.split_once("\r\n\r\n").unwrap().1;
-        assert_eq!(
-            serde_json::from_str::<Value>(body).unwrap(),
-            pack[name]["request"],
-            "{name}"
-        );
+        // Removing an account sends no body: its revision is in the path.
+        match case.get("request") {
+            Some(expected) => {
+                assert_eq!(
+                    &serde_json::from_str::<Value>(body).unwrap(),
+                    expected,
+                    "{name}"
+                )
+            }
+            None => assert_eq!(body, "", "{name}"),
+        }
     }
 }
 

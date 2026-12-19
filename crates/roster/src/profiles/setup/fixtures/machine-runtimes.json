@@ -16,6 +16,7 @@
         "max"
       ],
       "id": "claude",
+      "launch_supported": true,
       "models": [
         "opus",
         "sonnet",
@@ -29,9 +30,6 @@
         ],
         "sandboxed": false,
         "supported": true
-      },
-      "sign_in": {
-        "storage": "present"
       }
     },
     {
@@ -47,6 +45,7 @@
         "ultra"
       ],
       "id": "codex",
+      "launch_supported": true,
       "models": [
         "gpt-6.2-sol",
         "gpt-6-astra"
@@ -62,9 +61,72 @@
         ],
         "sandboxed": true,
         "supported": true
-      },
-      "sign_in": {
-        "storage": "missing"
+      }
+    },
+    {
+      "authentication": "unknown",
+      "available": true,
+      "display_name": "OpenCode",
+      "efforts": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "id": "opencode",
+      "launch_supported": true,
+      "models": [],
+      "reports_state": "hooks + terminal",
+      "setup_supported": false,
+      "unattended": {
+        "args": [
+          "--auto"
+        ],
+        "sandboxed": false,
+        "supported": true
+      }
+    },
+    {
+      "authentication": "unknown",
+      "available": true,
+      "display_name": "Antigravity CLI",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "id": "antigravity",
+      "launch_supported": true,
+      "models": [],
+      "reports_state": "hooks + terminal",
+      "setup_supported": true,
+      "unattended": {
+        "args": [
+          "--dangerously-skip-permissions"
+        ],
+        "sandboxed": false,
+        "supported": true
+      }
+    },
+    {
+      "authentication": "not_applicable",
+      "available": true,
+      "display_name": "Plain shell",
+      "efforts": [],
+      "id": "shell",
+      "launch_supported": true,
+      "models": [],
+      "reports_state": "terminal",
+      "setup_supported": false,
+      "unattended": {
+        "args": [],
+        "sandboxed": null,
+        "supported": false
       }
     }
   ]
