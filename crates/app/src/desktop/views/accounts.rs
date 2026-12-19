@@ -1908,7 +1908,9 @@ impl Pane {
                     if machine == pane.chosen {
                         pane.showing = account.clone();
                     }
-                    pane.read(machine, cx);
+                    pane.read(machine.clone(), cx);
+                    // What is left on it was last read with the login before.
+                    pane.ask(machine, cx);
                     pane.read_migration(cx);
                 }
                 sign_in::Ended::Closed => pane.sign_in = None,

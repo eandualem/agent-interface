@@ -103,6 +103,9 @@ impl Pane {
             shown.error.clone()
         };
         let strip = match (&notice, &error) {
+            // With no accounts to show, the body says why; what a change
+            // came to is still said here.
+            _ if shown.snapshot.is_none() => notice.clone(),
             (Some(notice), Some(error)) => {
                 Some(format!("{notice} {error} Showing the last accounts read."))
             }
@@ -168,7 +171,7 @@ impl Pane {
             )
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
-            .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {
+            .children(strip.map(|text| {
                 div()
                     .id("accounts-notice")
                     .flex_shrink_0()

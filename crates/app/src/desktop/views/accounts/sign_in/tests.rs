@@ -887,6 +887,7 @@ fn signed_in_to_c(
         .route("POST", &path("/sign-ins"), FakeReply::ok(signed_in));
     add(harness, accounts, None);
     let dialog = dialog(harness, accounts);
+    let since = harness.core.requests().len();
     // Until a read has it, nothing is offered: Done closes.
     harness
         .core
@@ -895,6 +896,8 @@ fn signed_in_to_c(
     harness.wait_until(|_, cx| {
         matches!(&dialog.read(cx).stage, super::Stage::Users(users) if users.seen.is_some())
     });
+    // What is left on it is asked for at once.
+    harness.drive_until_request(since, "POST", &path("/refresh"));
     dialog
 }
 
