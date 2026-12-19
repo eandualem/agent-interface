@@ -2332,10 +2332,16 @@ pub(in crate::desktop) fn pane_account(
     })
 }
 
+/// Whether **Restart now** can be sent: Core refuses it while a change of
+/// mode waits, so that moving to an account never applies one unasked.
+pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+    can_move(snapshot, binding) && !binding.mode_pending_until_restart
+}
+
 /// Whether a restart can start the agent on its next account: the account
 /// is one of its CLI's, and the CLI runs agents on Core's accounts in the
 /// agent's mode.
-pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+pub(super) fn can_move(snapshot: &Snapshot, binding: &Binding) -> bool {
     let Some(next) = binding.next_account_id.as_deref() else {
         return false;
     };

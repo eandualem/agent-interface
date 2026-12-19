@@ -1401,6 +1401,15 @@ pub(super) const RESTART_UNCHECKED: &str = "That agent couldn't be checked with 
 pub(super) const RESTART_CHANGED: &str =
     "That agent changed or already moved; check it and try again.";
 
+/// Why an agent's row has no Restart now while a change of its mode waits,
+/// and what applies both.
+pub(super) fn mode_holds_restart(agent: &str) -> String {
+    format!(
+        "A mode change is waiting too. Choose Restart in {agent}'s own menu to apply both, or \
+         undo the mode change."
+    )
+}
+
 /// Why a new name wasn't sent yet: the accounts are being read again.
 pub(super) const RENAME_WAITS: &str = "The accounts are updating. Save the name again in a moment.";
 

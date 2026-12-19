@@ -544,7 +544,9 @@ Neither choice requires signing in again. Changes apply at the next start.
 When the running account differs, the row shows both accounts. If Core
 cannot verify the current account, the row says so. **Restart now**, when
 available, starts a fresh session. Leave the agent running to keep its
-current session.
+current session. While a change to the agent's mode also waits for a restart,
+**Restart now** isn't offered: choose **Restart** in the agent's own menu to
+apply both, or undo the mode change.
 
 Only use **Add account** for a new login. Where supported, choose which
 machine keeps the login, then the CLI. The app opens the provider's

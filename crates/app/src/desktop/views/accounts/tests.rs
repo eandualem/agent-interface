@@ -260,6 +260,12 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     // Restart now only where its CLI runs agents on Core's accounts in
     // the agent's mode.
     assert!(super::restartable(&snapshot, editor));
+    // Not while a change of mode waits: Core refuses a restart onto an
+    // account then, and the row says so instead.
+    let mut switching = editor.clone();
+    switching.mode_pending_until_restart = true;
+    assert!(!super::restartable(&snapshot, &switching));
+    assert!(super::can_move(&snapshot, &switching));
     let mut sandboxed_only = snapshot.clone();
     sandboxed_only.runtimes[0].capabilities.managed_modes = vec!["sandboxed".into()];
     assert!(!super::restartable(&sandboxed_only, editor));

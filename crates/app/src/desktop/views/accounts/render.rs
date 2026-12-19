@@ -1868,6 +1868,19 @@ impl Pane {
                         .child("Restarting…"),
                 )
             })
+            .when(
+                !restarting
+                    && binding.mode_pending_until_restart
+                    && super::can_move(snapshot, binding),
+                |el| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .text_color(c.muted)
+                            .child(words::mode_holds_restart(&binding.agent)),
+                    )
+                },
+            )
             .when_some(
                 restart.filter(|_| !restarting && writable),
                 |el, restart| {
