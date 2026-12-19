@@ -13,7 +13,9 @@ use crate::profiles::{Client, join::Join};
 use agent_interface_roster::{
     joining::Step,
     pro::Feature,
-    profiles::setup::join::{Action, Announced, Event, Outcome, Pending, Request, Start},
+    profiles::setup::join::{
+        Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start,
+    },
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -68,7 +70,19 @@ enum Stage {
         /// It needs Pro: on the profile's home for a machine, here for a
         /// second profile.
         pro: Option<Feature>,
+        /// Core refused it over a workspace root: the join starts anew once
+        /// one is typed here or set where it is missing.
+        root: Option<RootAsk>,
     },
+}
+
+/// What a join refused over a workspace root waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootAsk {
+    /// A folder for the profile's work on this machine, typed here.
+    Here,
+    /// A root set on the profile or machine the note names.
+    Elsewhere,
 }
 
 /// What a worker reports.
@@ -116,6 +130,9 @@ pub(super) struct Pane {
     /// The Pro card's code field and its word that Pro is on, made the
     /// first time the card shows.
     pro: Option<(Entity<NameField>, Subscription)>,
+    /// The field a folder for the profile's work is typed in, once Core
+    /// asked for one; the join started anew carries it.
+    root: Option<(Entity<NameField>, Subscription)>,
     pub focus: FocusHandle,
 }
 
@@ -167,6 +184,7 @@ impl Pane {
             code: None,
             started: None,
             pro: None,
+            root: None,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -240,6 +258,8 @@ impl Pane {
             return;
         };
         let name = SharedString::from(profile.profile_name.clone());
+        // A folder typed for another join is not this one's.
+        self.root = None;
         self.started = Some((start, name.clone()));
         self.begin(request, name, cx);
     }
@@ -253,9 +273,30 @@ impl Pane {
         let Some((start, name)) = self.started.clone() else {
             return;
         };
+        let root = self
+            .root
+            .as_ref()
+            .map(|(field, _)| field.read(cx).value().trim().to_owned())
+            .filter(|root| !root.is_empty());
+        let asked = matches!(
+            self.stage,
+            Stage::Ended {
+                root: Some(RootAsk::Here),
+                ..
+            }
+        );
+        if asked && root.is_none() {
+            self.note = Some("Type a full folder path.".into());
+            cx.notify();
+            return;
+        }
         let id = uuid::Uuid::now_v7().simple().to_string();
-        if let Ok(request) = Request::join(&id, &start) {
-            self.begin(request, name, cx);
+        match Request::join_in(&id, &start, root.as_deref()) {
+            Ok(request) => self.begin(request, name, cx),
+            Err(_) => {
+                self.note = Some("That folder can\u{2019}t be a workspace root.".into());
+                cx.notify();
+            }
         }
     }
 
@@ -413,6 +454,7 @@ impl Pane {
             return;
         };
         self.code = None;
+        self.root = None;
         self.started = Some((start, "the profile".into()));
         self.begin(request, "the profile".into(), cx);
     }
@@ -679,6 +721,29 @@ impl Render for Pane {
             } => self.pro_card(&name, window, cx),
             _ => None,
         };
+        // The folder field is made the first time Core asks for a folder.
+        if self.root.is_none()
+            && matches!(
+                self.stage,
+                Stage::Ended {
+                    root: Some(RootAsk::Here),
+                    ..
+                }
+            )
+        {
+            let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
+            window.focus(&field.read(cx).focus.clone(), cx);
+            let events = cx.subscribe(&field, |pane, _, event, cx| match event {
+                NameEvent::Save => pane.again(cx),
+                NameEvent::Cancel => {}
+                NameEvent::Changed(_) => {
+                    if pane.note.take().is_some() {
+                        cx.notify();
+                    }
+                }
+            });
+            self.root = Some((field, events));
+        }
         let mut page = div()
             .track_focus(&self.focus)
             // Esc goes back, but never gives a join in progress up: Back
@@ -840,8 +905,54 @@ impl Render for Pane {
             Stage::Ended {
                 title,
                 note,
+                root: Some(ask),
+                ..
+            } => {
+                page = page.child(ui::group_title(title.clone(), note.clone()));
+                if let (RootAsk::Here, Some((field, _))) = (ask, &self.root) {
+                    page = page.child(
+                        div().flex().child(
+                            div().flex_1().min_w_0().child(
+                                ui::setup_field(field.read(cx).focus.is_focused(window))
+                                    .child(field.clone()),
+                            ),
+                        ),
+                    );
+                }
+                page = page
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(t.space.s8))
+                            .child(
+                                ui::button(
+                                    "join-root-again",
+                                    if *ask == RootAsk::Here {
+                                        "Join with this folder"
+                                    } else {
+                                        "Check again"
+                                    },
+                                    ui::Button::Primary,
+                                )
+                                .on_click(cx.listener(|pane, _, _, cx| pane.again(cx))),
+                            )
+                            .child(
+                                ui::button("join-root-cancel", "Cancel", ui::Button::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
+                            ),
+                    )
+                    .when(by_code, |page| {
+                        page.child(ui::group_note(
+                            "Your join code is kept, so there is nothing to start over.",
+                        ))
+                    });
+            }
+            Stage::Ended {
+                title,
+                note,
                 joined,
                 pro: None,
+                root: None,
             } => {
                 page = page.child(ui::group_title(title.clone(), note.clone()));
                 if !joined {
@@ -920,9 +1031,47 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             note: note.into(),
             joined,
             pro: None,
+            root: None,
+        })
+    };
+    let rooting = |note: String, root: RootAsk| {
+        Ok(Stage::Ended {
+            title: "A workspace root is needed".into(),
+            note: note.into(),
+            joined: false,
+            pro: None,
+            root: Some(root),
         })
     };
     match event.outcome {
+        Some(Outcome::Root(RootRefusal::Required { profile: None, .. })) => rooting(
+            format!(
+                "This machine serves another profile too, so {name} needs a folder of its own here for its work. Type a full folder path."
+            ),
+            RootAsk::Here,
+        ),
+        Some(Outcome::Root(RootRefusal::Required {
+            profile: Some(profile),
+            machine,
+        })) => rooting(
+            format!(
+                "Profile {profile} has no workspace root on {}. There, open Settings \u{203a} Profiles, the profile, then set one under Terminals. Nothing was joined.",
+                if machine.is_empty() {
+                    "one of its machines"
+                } else {
+                    machine.as_str()
+                }
+            ),
+            RootAsk::Elsewhere,
+        ),
+        Some(Outcome::Root(RootRefusal::Invalid)) => rooting(
+            "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another.".into(),
+            RootAsk::Here,
+        ),
+        Some(Outcome::Root(RootRefusal::Internal)) => rooting(
+            "That folder is inside Agent Interface Core\u{2019}s own storage. Type another.".into(),
+            RootAsk::Here,
+        ),
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
         Some(Outcome::Joined { served: true }) => ended(
             "Joined",
@@ -959,6 +1108,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             } else {
                 Feature::Machines
             }),
+            root: None,
         }),
         Some(Outcome::Failed { reason }) => ended(
             "Couldn't join",
@@ -1252,6 +1402,56 @@ exit $(/bin/cat "$exit_file")
         assert_eq!(sent[2]["action"], "join_profile");
         assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
         assert_eq!(sent[1]["join"], sent[2]["join"]);
+    }
+
+    #[gpui::test]
+    fn a_join_refused_for_want_of_a_root_starts_anew_with_the_folder_typed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut refused) = pro_required_reply("machines");
+        refused["code"] = json!("dedicated_root_required");
+        refused["retry"] = json!("new_request");
+        refused["data"] = json!({
+            "profile": null, "machine_id": "07".repeat(32), "machine_name": "studio",
+        });
+        let (client, capture) = fake_setup_cli(
+            dir.path(),
+            &[
+                discovered_reply(json!([team_announced()])),
+                (1, refused),
+                approval_required_reply(),
+            ],
+        );
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        choose_team(&pane, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        // Nothing is sent until a folder is typed.
+        pane.update_in(cx, |view, _, cx| view.again(cx));
+        let field = pane.read_with(cx, |view, _| {
+            assert!(matches!(
+                view.stage,
+                Stage::Ended {
+                    root: Some(RootAsk::Here),
+                    ..
+                }
+            ));
+            assert!(view.note.is_some());
+            view.root.as_ref().unwrap().0.clone()
+        });
+        field.update(cx, |field, cx| field.set_value(" /ws/team ", cx));
+        pane.update_in(cx, |view, _, cx| view.again(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::Waiting(_)));
+        });
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[1]["join"].get("root").is_none());
+        assert_eq!(sent[2]["join"]["root"], "/ws/team");
+        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
     }
 
     #[gpui::test]

@@ -13,7 +13,7 @@ use crate::{
     profiles::{
         Client,
         controller::{self, Controller, Phase},
-        journal,
+        journal, lifecycle,
         selection::{Selected, Selection},
     },
 };
@@ -139,6 +139,9 @@ pub(in crate::desktop) struct Flow {
     /// The workspace it was opened from, where it shows until its profile exists.
     pub home: Option<String>,
     name: Entity<NameField>,
+    /// The folder the profile's work lives in on this computer, which every
+    /// profile after the first needs; empty to send none.
+    root: Entity<NameField>,
     _fields: Vec<Subscription>,
     screen: Screen,
     busy: bool,
@@ -223,7 +226,8 @@ impl Flow {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let git_name = cx.new(|cx| NameField::bare("", window, cx));
         let git_email = cx.new(|cx| NameField::bare("", window, cx));
-        let fields = [&name, &git_name, &git_email]
+        let root = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
+        let fields = [&name, &git_name, &git_email, &root]
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
@@ -266,6 +270,7 @@ impl Flow {
             workspace,
             home,
             name,
+            root,
             _fields: fields,
             screen: Screen::Name,
             busy: false,
@@ -525,18 +530,30 @@ impl Flow {
         let request = uuid::Uuid::now_v7().simple().to_string();
         let prepared = match &resume {
             Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_)) => None,
-            _ => match if self.identity(cx) == Identity::Computer {
-                Prepared::create_copying_git_identity(&request, &display)
-            } else {
-                Prepared::create(&request, &display)
-            } {
-                Ok(prepared) => Some(prepared),
-                Err(_) => {
+            _ => {
+                let named = if self.identity(cx) == Identity::Computer {
+                    Prepared::create_copying_git_identity(&request, &display)
+                } else {
+                    Prepared::create(&request, &display)
+                };
+                let Ok(named) = named else {
                     self.error = Some("Give the profile a name.".into());
                     cx.notify();
                     return;
+                };
+                // The first profile needs no root; a later one sends what
+                // was typed, and Core says when it needs one or another.
+                let root = self.root.read(cx).value().trim().to_owned();
+                if self.first || root.is_empty() {
+                    Some(named)
+                } else if let Ok(rooted) = named.with_root(&root) {
+                    Some(rooted)
+                } else {
+                    self.error = Some("That folder can\u{2019}t be a workspace root.".into());
+                    cx.notify();
+                    return;
                 }
-            },
+            }
         };
         self.error = None;
         self.busy = true;
@@ -978,6 +995,9 @@ impl Flow {
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
             );
         let sent = self.sent();
+        if locked && self.root.read(cx).focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         // Hidden fields can't keep focus: the screen takes it instead.
         if sent.is_some()
             && [&self.git.name, &self.git.email]
@@ -1141,6 +1161,39 @@ impl Flow {
             .child(meta("Profile name".into(), c.muted).pb(px(t.space.s6)))
             .child(name_field)
             .child(git)
+            // Every profile after a computer's first keeps its work in a
+            // folder of its own.
+            .when(!self.first && !locked, |el| {
+                let empty = self.root.read(cx).value().is_empty();
+                el.child(
+                    div()
+                        .pt(px(t.space.s16))
+                        .pb(px(t.space.s6))
+                        .child(meta("Workspace root".into(), c.muted)),
+                )
+                .child(
+                    ui::setup_field(self.root.read(cx).focus.is_focused(window)).child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.root.clone())
+                            .when(empty, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .text_color(c.faint)
+                                        .child("Folder for its work, as a full path"),
+                                )
+                            }),
+                    ),
+                )
+            })
             .children(note.map(|note| div().pt(px(t.space.s16)).child(note)))
             .child(
                 div()
@@ -1582,7 +1635,21 @@ fn make(
                     return Err((
                         Stalled::Failed,
                         None,
-                        "The profile could not be made. Try again.",
+                        match receipt.error_code.as_deref() {
+                            Some(lifecycle::ROOT_REQUIRED) => {
+                                "This profile needs a workspace root: type a full folder path for its work, then try again."
+                            }
+                            Some(lifecycle::OTHER_ROOT_REQUIRED) => {
+                                "Another profile on this computer has no workspace root, which each needs before the computer takes another. Open it in Settings \u{203a} Profiles and set one under Terminals, then try again."
+                            }
+                            Some(lifecycle::ROOT_INVALID) => {
+                                "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another, then try again."
+                            }
+                            Some(lifecycle::ROOT_INTERNAL) => {
+                                "That folder is inside Agent Interface Core\u{2019}s own storage. Type another, then try again."
+                            }
+                            _ => "The profile could not be made. Try again.",
+                        },
                     ));
                 }
             }

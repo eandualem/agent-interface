@@ -12,6 +12,8 @@ use serde_json::json;
 /// Maximum bytes in a consumer-generated request ID, which `profiles create`
 /// takes as one command argument.
 const REQUEST_ID_LIMIT: usize = 1024;
+/// Maximum bytes in a new profile's workspace root.
+const ROOT_LIMIT: usize = 1024;
 
 /// The result of one original request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -82,6 +84,27 @@ impl Prepared {
             body["git_identity"] = json!("copy");
         }
         Self::prepare(request_id, body)
+    }
+
+    /// The same request with `root`, the folder the new profile's work lives
+    /// in on this machine, which Core requires of every profile on a machine
+    /// that serves more than one. Core judges the folder itself.
+    pub fn with_root(self, root: &str) -> Result<Self, Error> {
+        let root = root.trim();
+        if root.is_empty() || root.len() > ROOT_LIMIT || root.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&self.body).map_err(|_| Error::Invalid)?;
+        body["root"] = json!(root);
+        Self::prepare(&self.request_id, body)
+    }
+
+    /// The new profile's workspace root, which `profiles create` takes as
+    /// `--root`; none when the request names none.
+    pub fn root(&self) -> Option<String> {
+        let body: serde_json::Value = serde_json::from_slice(&self.body).ok()?;
+        body.get("root")?.as_str().map(str::to_owned)
     }
 
     fn prepare(request_id: &str, body: serde_json::Value) -> Result<Self, Error> {

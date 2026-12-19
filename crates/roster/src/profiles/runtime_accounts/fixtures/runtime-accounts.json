@@ -1,156 +1,275 @@
 {
   "schema_version": 1,
-  "machine": "m1",
+  "contract_version": 2,
+  "machine": "0101010101010101010101010101010101010101010101010101010101010101",
   "machine_name": "laptop",
-  "revision": 104,
-  "config_revision": 42,
+  "revision": 12,
+  "config_revision": 7,
   "runtimes": [
     {
-      "runtime": "codex",
-      "default_account_id": "a",
-      "effective_default_account_id": "a",
+      "runtime": "antigravity",
+      "default_account_id": null,
+      "effective_default_account_id": null,
+      "capabilities": {
+        "managed": false,
+        "managed_modes": [],
+        "confinement_reason": "not_installed",
+        "opencode_unconfined": null,
+        "caveats": ["host_fallback_retired"],
+        "sign_in": false,
+        "remote_sign_in": false,
+        "renew": {"supported": false, "reason": "not_installed"},
+        "pin": false,
+        "quota": false,
+        "reason": "not_installed",
+        "installed_version": null,
+        "minimum_version": "1.6.0",
+        "remote_sign_in_reason": null
+      },
+      "items": []
+    },
+    {
+      "runtime": "claude",
+      "default_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "effective_default_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
       "capabilities": {
         "managed": true,
-        "managed_modes": [
-          "sandboxed",
-          "unsandboxed"
-        ],
+        "managed_modes": ["sandboxed", "unsandboxed"],
+        "confinement_reason": null,
+        "opencode_unconfined": null,
+        "caveats": ["keychain_refresh_unsandboxed_macos"],
         "sign_in": true,
-        "renew": false,
+        "remote_sign_in": false,
+        "renew": {"supported": true, "reason": null},
         "pin": true,
         "quota": true,
-        "capture": false,
-        "auto_restart": true,
-        "reason": null
+        "reason": null,
+        "installed_version": "2.1.347",
+        "minimum_version": "2.1.347",
+        "remote_sign_in_reason": null
       },
       "items": [
         {
-          "id": "a",
-          "runtime": "codex",
-          "label": "Personal",
-          "hint": "p•••@example.org",
+          "id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+          "runtime": "claude",
+          "label": "Work",
+          "origin": "usage",
+          "hint": null,
           "is_default": true,
           "covering_for": [],
           "quota": {
             "state": "healthy",
-            "week_used_pct": 91,
-            "week_resets_at": "2026-12-21T00:00:00Z",
-            "session_used_pct": 34,
-            "session_resets_at": "2026-12-14T12:00:00Z",
-            "observed_at": "2026-12-14T09:00:00Z",
-            "fresh": true
+            "fresh": true,
+            "observed_at": "2026-12-19T09:58:00Z",
+            "checking": false,
+            "unavailable_reason": null,
+            "next_check_after": "2026-12-19T09:59:00Z",
+            "source": "provider",
+            "groups": [
+              {
+                "id": "default",
+                "label": null,
+                "windows": [
+                  {
+                    "id": "session",
+                    "minutes": 300,
+                    "used_pct": 12.5,
+                    "resets_at": "2026-12-19T13:00:00Z",
+                    "disabled": false
+                  },
+                  {
+                    "id": "week",
+                    "minutes": 10080,
+                    "used_pct": 41.5,
+                    "resets_at": "2026-12-22T00:00:00Z",
+                    "disabled": false
+                  }
+                ]
+              },
+              {
+                "id": "opus",
+                "label": "Opus",
+                "windows": [
+                  {
+                    "id": "week",
+                    "minutes": 10080,
+                    "used_pct": 63.5,
+                    "resets_at": "2026-12-22T00:00:00Z",
+                    "disabled": false
+                  }
+                ]
+              }
+            ],
+            "week_used_pct": 41.5,
+            "week_resets_at": "2026-12-22T00:00:00Z",
+            "session_used_pct": 12.5,
+            "session_resets_at": "2026-12-19T13:00:00Z"
           },
           "week_start": "2026-12-14T00:00:00Z",
           "usage_coverage": "measured",
           "usage_by_agent": [
             {
-              "agent": "writer",
-              "registration_id": "r1",
+              "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+              "agent": "guide",
               "mode": "sandboxed",
-              "share_pct": 75
-            },
-            {
-              "agent": "editor",
-              "registration_id": "r2",
-              "mode": "unsandboxed",
-              "share_pct": 25
+              "share_pct": 100.0
             }
-          ],
-          "low_policy": {
-            "available": true,
-            "enabled": true,
-            "trigger_mode": "threshold_10pct",
-            "threshold_pct": 10,
-            "target_account_id": "b",
-            "last_fired_at": null,
-            "reason": null
-          }
+          ]
         },
         {
-          "id": "b",
-          "runtime": "codex",
-          "label": "Work Max",
+          "id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+          "runtime": "claude",
+          "label": "Personal",
+          "origin": "pane",
           "hint": null,
           "is_default": false,
           "covering_for": [],
           "quota": {
-            "state": "healthy",
-            "week_used_pct": 22,
-            "week_resets_at": "2026-12-21T00:00:00Z",
-            "session_used_pct": 12,
-            "session_resets_at": "2026-12-14T12:00:00Z",
-            "observed_at": "2026-12-14T09:00:00Z",
-            "fresh": true
+            "state": "signed_out",
+            "fresh": false,
+            "observed_at": null,
+            "checking": false,
+            "unavailable_reason": "signed_out",
+            "next_check_after": null,
+            "source": null,
+            "groups": [],
+            "week_used_pct": null,
+            "week_resets_at": null,
+            "session_used_pct": null,
+            "session_resets_at": null
           },
           "week_start": "2026-12-14T00:00:00Z",
-          "usage_coverage": "measured",
-          "usage_by_agent": [
-            {
-              "agent": "editor",
-              "registration_id": "r2",
-              "mode": "unsandboxed",
-              "share_pct": 100
-            }
-          ],
-          "low_policy": {
-            "available": true,
-            "enabled": false,
-            "trigger_mode": "threshold_10pct",
-            "threshold_pct": 10,
-            "target_account_id": "a",
-            "last_fired_at": null,
-            "reason": null
-          }
+          "usage_coverage": "unavailable",
+          "usage_by_agent": []
         }
       ]
+    },
+    {
+      "runtime": "codex",
+      "default_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "effective_default_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "capabilities": {
+        "managed": true,
+        "managed_modes": ["sandboxed", "unsandboxed"],
+        "confinement_reason": null,
+        "opencode_unconfined": null,
+        "caveats": [],
+        "sign_in": true,
+        "remote_sign_in": false,
+        "renew": {"supported": true, "reason": null},
+        "pin": true,
+        "quota": true,
+        "reason": null,
+        "installed_version": "0.177.4",
+        "minimum_version": "0.177.4",
+        "remote_sign_in_reason": null
+      },
+      "items": [
+        {
+          "id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+          "runtime": "codex",
+          "label": "Default",
+          "origin": "migrated",
+          "hint": null,
+          "is_default": true,
+          "covering_for": [],
+          "quota": {
+            "state": "limited",
+            "fresh": true,
+            "observed_at": "2026-12-19T09:59:30Z",
+            "checking": true,
+            "unavailable_reason": null,
+            "next_check_after": null,
+            "source": "session",
+            "groups": [
+              {
+                "id": "default",
+                "label": null,
+                "windows": [
+                  {
+                    "id": "session",
+                    "minutes": 300,
+                    "used_pct": 100.0,
+                    "resets_at": "2026-12-19T12:30:00Z",
+                    "disabled": false
+                  },
+                  {
+                    "id": "week",
+                    "minutes": 10080,
+                    "used_pct": 72.5,
+                    "resets_at": "2026-12-23T08:00:00Z",
+                    "disabled": false
+                  }
+                ]
+              }
+            ],
+            "week_used_pct": 72.5,
+            "week_resets_at": "2026-12-23T08:00:00Z",
+            "session_used_pct": 100.0,
+            "session_resets_at": "2026-12-19T12:30:00Z"
+          },
+          "week_start": "2026-12-14T00:00:00Z",
+          "usage_coverage": "partial",
+          "usage_by_agent": [
+            {
+              "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+              "agent": "builder",
+              "mode": "unsandboxed",
+              "share_pct": 64.5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "runtime": "opencode",
+      "default_account_id": null,
+      "effective_default_account_id": null,
+      "capabilities": {
+        "managed": true,
+        "managed_modes": ["unsandboxed"],
+        "confinement_reason": "confinement_unavailable",
+        "opencode_unconfined": {"state": "opted_in", "warning": "loopback_listener"},
+        "caveats": ["quota_provider_unsupported", "host_fallback_retired"],
+        "sign_in": true,
+        "remote_sign_in": false,
+        "renew": {"supported": false, "reason": "renew_unsupported"},
+        "pin": true,
+        "quota": false,
+        "reason": null,
+        "installed_version": "2.6.3",
+        "minimum_version": "2.5.1",
+        "remote_sign_in_reason": null
+      },
+      "items": []
     }
   ],
   "agents": [
     {
-      "agent": "writer",
-      "registration_id": "r1",
-      "runtime": "codex",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "agent": "guide",
+      "runtime": "claude",
       "mode": "sandboxed",
-      "pinned_account_id": null,
-      "effective_account_id": "a",
-      "next_account_id": "a",
-      "pending_until_restart": false,
-      "binding": "managed"
+      "live_mode": "sandboxed",
+      "mode_pending_until_restart": false,
+      "binding": "managed",
+      "pinned_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+      "effective_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "next_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+      "pending_until_restart": true
     },
     {
-      "agent": "editor",
-      "registration_id": "r2",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+      "agent": "builder",
       "runtime": "codex",
       "mode": "unsandboxed",
-      "pinned_account_id": "a",
-      "effective_account_id": "b",
-      "next_account_id": "a",
-      "pending_until_restart": true,
-      "binding": "managed"
-    }
-  ],
-  "captures": [],
-  "transitions": [
-    {
-      "id": "t1",
-      "runtime": "codex",
-      "from_account_id": "a",
-      "to_account_id": "b",
-      "started_at": "2026-12-14T09:00:00Z",
-      "reason": "low",
-      "state": "handoff",
-      "window": "week",
-      "resets_at": "2026-12-21T00:00:00Z",
-      "agents": [
-        {
-          "agent": "writer",
-          "registration_id": "r1",
-          "phase": "saving",
-          "at": "2026-12-14T09:01:00Z",
-          "reason": null
-        }
-      ],
-      "restarted_count": 0
+      "live_mode": null,
+      "mode_pending_until_restart": false,
+      "binding": "stopped",
+      "pinned_account_id": null,
+      "effective_account_id": null,
+      "next_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "pending_until_restart": false
     }
   ],
   "attention_count": 1

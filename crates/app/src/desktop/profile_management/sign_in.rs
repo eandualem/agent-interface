@@ -1,5 +1,5 @@
 //! A shell in the profile's own environment, and the commands that set the
-//! name and email Git uses there. The Sign-in section signs the CLIs in. The
+//! name and email Git uses there. Usage manages CLI accounts. The
 //! commands show only when the shell was started with every CLI's settings,
 //! and Git's, inside the profile's folder, and each command names its folder
 //! itself, as that setting spells it, so the shell's startup files can't

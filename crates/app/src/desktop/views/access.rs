@@ -2063,7 +2063,10 @@ impl Pane {
         // Entering or leaving the GitHub tab ends its visit: what a read made
         // meanwhile in the background found is not shown on return.
         if (self.shown == Shown::GitHub) != (shown == Shown::GitHub) {
-            self.github.update(cx, |github, _| github.leave());
+            self.github.update(cx, |github, cx| {
+                github.close_forms(window, cx);
+                github.leave();
+            });
         }
         self.shown = shown;
         self.menu = None;

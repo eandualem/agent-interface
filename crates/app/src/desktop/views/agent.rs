@@ -757,6 +757,10 @@ pub(super) fn overview<V: Selectable>(
                             )),
                     ),
             ))
+            .children(
+                mode_fact(agent)
+                    .map(|mode| ui::fact("Mode", div().child(selection::text(view, mode, cx)))),
+            )
             .children(machine_label.map(|machine| {
                 ui::fact("Machine", div().child(selection::text(view, &machine, cx)))
             }))
@@ -1268,6 +1272,23 @@ pub(super) fn connections<V: Selectable>(view: &V, agent: &Agent, cx: &Context<V
                 .child(sources),
         )
         .into_any_element()
+}
+
+/// How the agent is confined, for its card: the mode of its running
+/// session and the one that waits for its restart, else the one that holds
+/// now. Nothing when the service names no mode this version knows.
+fn mode_fact(agent: &agent_interface_roster::views::Agent) -> Option<&'static str> {
+    use agent_interface_roster::profiles::access::{Confinement, Mode};
+    let confinement = Confinement {
+        next: agent.mode,
+        live: agent.live_mode,
+        pending: agent.mode_pending_until_restart,
+    };
+    crate::desktop::agent_status::waiting_mode(confinement).or(match confinement.now()? {
+        Mode::Sandboxed => Some("Sandboxed"),
+        Mode::Unsandboxed => Some("Unsandboxed"),
+        Mode::Unknown => None,
+    })
 }
 
 fn model_label(model: Option<&str>, source: Option<&str>) -> String {

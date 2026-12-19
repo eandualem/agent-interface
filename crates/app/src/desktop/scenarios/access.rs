@@ -17,8 +17,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    close_browser, open_bound_browser, route_default_core, start_tmux_session, wait_for_request,
-    wait_for_save, wait_for_terminal_text, wait_until,
+    TwoProfileBrowser, close_browser, open_bound_browser, route_default_core, start_tmux_session,
+    wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
@@ -406,16 +406,19 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
 }
 
 /// Scenario 12:
-/// With an unsandboxed agent open in a terminal pane (`Starts unsandboxed`)
+/// With an agent running unsandboxed in a terminal pane (`Running unsandboxed`)
 /// alongside Access in Browser:
 /// - Verify `Skip prompts` is absent on sandboxed agents.
 /// - Switch the unsandboxed agent (with `Skip prompts` ON) to `Sandboxed`
 ///   through preflight (reset + `Skip prompts` cleared notices) via the shared
 ///   `confirm_switch` handler.
 /// - Observe the terminal pane header shield (via the shared `tab_leaf_agents`
-///   -> `mode_shield` path) flip to `Starts sandboxed` and `Skip prompts` disappear.
+///   -> `mode_shield` path) stay with the running session while naming the mode
+///   of its next start, and `Skip prompts` disappear.
 #[gpui::test]
-fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut TestAppContext) {
+fn access_mode_switch_clears_skip_prompts_and_pane_shield_names_the_next_mode(
+    cx: &mut TestAppContext,
+) {
     let tmux = TmuxServer::start().expect("start tmux server");
     start_tmux_session(&tmux, "worker", "MODE_AGENT_READY");
     let tmux_socket = tmux.socket().expect("tmux socket");
@@ -428,9 +431,10 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     for item in agents_json["items"].as_array_mut().unwrap() {
         item["machine"]["id"] = json!(local_machine);
     }
-    // worker starts unsandboxed with Skip prompts ON; reviewer starts sandboxed.
+    // worker runs unsandboxed with Skip prompts ON; reviewer starts sandboxed.
     agents_json["items"][0]["state"] = json!("busy");
     agents_json["items"][0]["mode"] = json!("unsandboxed");
+    agents_json["items"][0]["live_mode"] = json!("unsandboxed");
     agents_json["items"][0]["unsandboxed_skip_prompts"] = json!(true);
     agents_json["items"][1]["state"] = json!("idle");
     agents_json["items"][1]["mode"] = json!("sandboxed");
@@ -442,10 +446,13 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     let mut sandboxed_worker = worker_access.clone();
     sandboxed_worker["access_revision"] = json!(2);
     sandboxed_worker["mode"] = json!("sandboxed");
+    // Its session keeps running as it started until it restarts.
+    sandboxed_worker["mode_pending_until_restart"] = json!(true);
     sandboxed_worker["unsandboxed_skip_prompts"] = json!(false);
     let mut updated_agents = agents_json.clone();
     updated_agents["items"][0]["access_revision"] = json!(2);
     updated_agents["items"][0]["mode"] = json!("sandboxed");
+    updated_agents["items"][0]["mode_pending_until_restart"] = json!(true);
     updated_agents["items"][0]["unsandboxed_skip_prompts"] = json!(false);
 
     // Serve GET /api/agents and GET /api/agents/worker/access from shared atomic
@@ -504,7 +511,7 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .active_agents()
-            .is_some_and(|agents| agents.get("worker").mode == Some(Mode::Unsandboxed))
+            .is_some_and(|agents| agents.get("worker").confinement.next == Some(Mode::Unsandboxed))
     });
 
     // Open worker's terminal in pane 1.
@@ -526,12 +533,12 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     wait_for_save(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &term_pane_id, "MODE_AGENT_READY");
 
-    // Verify terminal pane header shield (through Browser's real leaf_agents path) reports "Starts unsandboxed".
+    // Verify terminal pane header shield (through Browser's real leaf_agents path) reports "Running unsandboxed".
     window
         .read_with(&vcx, |browser, _| {
             assert_eq!(
                 browser.pane_header_shield(&term_pane_id),
-                Some(("shield-x", "Starts unsandboxed"))
+                Some(("shield-x", "Running unsandboxed"))
             );
         })
         .expect("check initial unsandboxed shield");
@@ -675,9 +682,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         assert!(notice.contains("sandboxed"));
     });
 
-    // Wait for Browser's live roster to observe the updated mode and flip the terminal pane header shield.
+    // Wait for Browser's live roster to observe the updated mode: the shield stays with the
+    // running session and names the mode of its next start.
     wait_until(&mut vcx, window, |browser, _| {
-        browser.pane_header_shield(&term_pane_id) == Some(("shield-check", "Starts sandboxed"))
+        browser.pane_header_shield(&term_pane_id)
+            == Some(("shield-x", "Running unsandboxed, sandboxed from next start"))
     });
 
     close_browser(window, &mut vcx);
@@ -780,10 +789,17 @@ impl AgentPane {
     }
 }
 
-const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,resync";
+const ACCOUNTS_STREAM: &str =
+    "/api/stream?kinds=account.changed,account.alert,account.strategy,resync";
+
+const ATTENTION: &str = "/api/runtime-accounts/attention";
+
+const ATTENTION_FIXTURE: &str = include_str!(
+    "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-attention.json"
+);
 
 const ACCOUNTS_FIXTURE: &str =
-    include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json");
+    include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json");
 
 /// An agent's pane header names the account it runs on, in the attention
 /// colour while that account is low, from this machine's accounts as read
@@ -827,11 +843,10 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut TestAppContext) {
+fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-remote", ACCOUNTS_FIXTURE, cx);
     let mut remote = agent.accounts.clone();
     remote["machine"] = "member".into();
-    remote["attention_count"] = 9.into();
     remote["runtimes"][0]["items"][0]["label"] = "Remote".into();
     let path = "/api/runtime-accounts?machine=member";
     agent.core.route("GET", path, FakeReply::ok(&remote));
@@ -839,6 +854,15 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
     agents["items"][0]["machine"]["id"] = "member".into();
     let mut snapshot = agent_interface_roster::Snapshot::default();
     snapshot.update(&serde_json::to_vec(&agents).unwrap());
+    snapshot.machines = vec![agent_interface_roster::ProfileMachine {
+        id: "member".into(),
+        name: "Member".into(),
+        home: false,
+        state: agent_interface_roster::MachineState::Online,
+        joined_at: None,
+        last_seen: None,
+    }];
+    snapshot.machines_read = true;
     agent
         .window
         .update(&mut agent.vcx, |browser, _, cx| {
@@ -853,14 +877,12 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
     });
     agent
         .window
-        .update(&mut agent.vcx, |browser, _, cx| {
+        .update(&mut agent.vcx, |browser, _, _| {
             let model = browser.layout.as_ref().unwrap().model();
             let leaves = model.tab().unwrap().tree.leaves();
             let (_, names) = browser.tab_leaf_agents(model, &leaves);
             let badges = browser.tab_leaf_accounts(&leaves, &names);
             assert_eq!(badges[&agent.pane_id].label, "Remote");
-            assert!(browser.tab_leaf_low(&leaves, &names).is_empty());
-            assert_eq!(browser.quick_count(Quick::Usage, cx), 1);
         })
         .unwrap();
 
@@ -926,9 +948,13 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
     wait_until(&mut agent.vcx, agent.window, |browser, _| {
         browser.remote_accounts("member").is_some()
     });
+    // The member is read only for its pane, listed online or not.
+    let mut unlisted = agent_interface_roster::Snapshot::default();
+    unlisted.update(&serde_json::to_vec(&agents).unwrap());
     agent
         .window
         .update(&mut agent.vcx, |browser, _, cx| {
+            browser.active_agents().unwrap().update(unlisted);
             let drawn = browser.drawn_leaves();
             browser.follow_remote_accounts(&drawn, Some("another-pane"), cx);
             assert!(browser.remote_accounts("member").is_none());
@@ -947,205 +973,166 @@ fn a_remote_pane_uses_its_hosts_account_without_moving_usage_or_actions(cx: &mut
     agent.close();
 }
 
-/// While Core moves an agent off an account that runs low, a card over its
-/// pane offers Restart now and Keep it here. Each answer goes to Core once,
-/// against the owner's choices as read, and a refusal is said, never sent
-/// again. Core's stream wakes the read; once the agent restarted on the
-/// other account, a notice says so, and See usage shows that account.
-#[cfg(debug_assertions)]
+/// A revision Core announced for a profile is still wanted after another
+/// profile was shown: the read made on return is behind it, so another
+/// follows soon with no further event.
 #[gpui::test]
-fn a_running_low_card_answers_core_once_and_a_notice_follows_the_move(cx: &mut TestAppContext) {
-    // The worker saves its place before moving from Personal to Work Max.
-    let mut agent = AgentPane::open("acc-low", ACCOUNTS_FIXTURE, cx);
-    let (window, pane_id) = (agent.window, agent.pane_id.clone());
-    let registration = agent.accounts["agents"][0]["registration_id"].clone();
-    let card = |agent: &mut AgentPane| {
-        agent
-            .window
-            .read_with(&agent.vcx, |browser, _| {
-                let model = browser.layout.as_ref().unwrap().model();
-                let leaves = model.tab().unwrap().tree.leaves();
-                let (_, leaf_agents) = browser.tab_leaf_agents(model, &leaves);
-                browser.tab_leaf_low(&leaves, &leaf_agents).remove(&pane_id)
-            })
-            .expect("read the card")
-    };
-    let shown = card(&mut agent).expect("the worker's card");
-    assert_eq!(
-        (shown.title.as_str(), shown.body.as_str()),
-        (
-            "Restarting on Work Max",
-            "Personal has 9% left this week. It is saving its place first."
-        )
+fn an_announced_revision_is_still_wanted_after_another_profile_was_shown(cx: &mut TestAppContext) {
+    let mut accounts: Value = serde_json::from_str(ACCOUNTS_FIXTURE).expect("parse accounts");
+    let revision = accounts["revision"]
+        .as_u64()
+        .expect("the fixture's revision");
+    let mut path = String::new();
+    let mut two = TwoProfileBrowser::start_without_tmux(
+        "acc-wanted-a",
+        "acc-wanted-b",
+        |a| {
+            let machine = a.connection().identity().installation_id.clone();
+            accounts["machine"] = json!(machine);
+            path = format!("/api/runtime-accounts?machine={machine}");
+            a.route("GET", &path, FakeReply::ok(&accounts));
+            a.route("GET", ACCOUNTS_STREAM, FakeReply::raw(200, ""));
+        },
+        |_| {},
+        cx,
     );
-    agent.vcx.refresh().expect("draw the card");
-    agent.vcx.run_until_parked();
-    assert!(agent.vcx.debug_bounds("low-card").is_some());
+    let at = |browser: &Browser| browser.accounts_read().map(|snapshot| snapshot.revision);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision)
+    });
 
-    // Core refuses Restart now: its words show and nothing is sent again.
-    let machine = agent.accounts["machine"].as_str().unwrap().to_owned();
-    let restart = format!("/api/runtime-accounts/transitions/t1/restart-now?machine={machine}");
-    agent.core.route(
-        "POST",
-        &restart,
-        FakeReply::json(
-            409,
-            json!({"detail": {"code": "conflict", "reason": "transition_started", "message": "This restart has begun.", "current_revision": 43}}),
-        ),
-    );
-    let since = agent.core.request_cursor();
-    let button = agent.vcx.debug_bounds("low-restart").expect("Restart now");
-    agent
-        .vcx
-        .simulate_click(button.center(), gpui::Modifiers::none());
-    let sent = wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &restart);
-    assert_eq!(
-        sent.json(),
-        json!({"registration_id": registration, "expected_revision": 42})
-    );
-    let worker = registration.as_str().unwrap().to_owned();
-    wait_until(&mut agent.vcx, window, |browser, _| {
-        browser
-            .low_card(&worker, "codex")
-            .is_some_and(|card| card.error.is_some())
-    });
-    let refused = card(&mut agent).expect("the card stays");
-    assert_eq!(refused.error.as_deref(), Some("This restart has begun."));
-    // Core's choices moved on to 43: the buttons wait for a read of them,
-    // then answer against them.
-    assert!(refused.busy);
-    let mut chosen = agent.accounts.clone();
-    chosen["config_revision"] = 43.into();
-    agent
-        .core
-        .route("GET", &agent.accounts_path, FakeReply::ok(&chosen));
-    // Read again a second later, not at the half-minute read.
-    agent
-        .vcx
-        .executor()
-        .advance_clock(crate::desktop::views::BEHIND_EVERY);
-    wait_until(&mut agent.vcx, window, |browser, _| {
-        browser
-            .low_card(&worker, "codex")
-            .is_some_and(|card| !card.busy && card.expected == 43)
-    });
-    agent.vcx.refresh().expect("draw the card again");
-    agent.vcx.run_until_parked();
-    let posts = |agent: &AgentPane| {
-        agent.core.requests()[since..]
-            .iter()
-            .filter(|request| request.method == "POST")
-            .count()
-    };
-    assert_eq!(posts(&agent), 1, "a refusal is never sent again");
-
-    // Keep it here is taken: the buttons wait until a read shows it.
-    let keep = format!("/api/runtime-accounts/transitions/t1/keep?machine={machine}");
-    agent.core.route(
-        "POST",
-        &keep,
-        FakeReply::ok(json!({"revision": 105, "config_revision": 43})),
-    );
-    let since = agent.core.request_cursor();
-    let button = agent.vcx.debug_bounds("low-keep").expect("Keep it here");
-    agent
-        .vcx
-        .simulate_click(button.center(), gpui::Modifiers::none());
-    let sent = wait_for_request(&agent.core, &mut agent.vcx, since, "POST", &keep);
-    assert_eq!(sent.json()["expected_revision"], 43);
-    wait_until(&mut agent.vcx, window, |browser, _| {
-        browser
-            .low_card(&worker, "codex")
-            .is_some_and(|card| card.busy && card.error.is_none())
-    });
-    // The read Keep it here asked for is done before Core moves on.
-    let (core, path) = (&agent.core, agent.accounts_path.clone());
-    wait_until(&mut agent.vcx, window, |_, _| {
-        let requests = core.requests();
-        requests
-            .iter()
-            .position(|request| request.method == "POST" && request.path == keep)
-            .is_some_and(|at| {
-                requests[at..]
-                    .iter()
-                    .any(|request| request.method == "GET" && request.path == path)
-            })
-    });
-    // That read is still behind the revision Core took the answer at, and
-    // no stream says so: the read tries again a second later.
-    let reads = |core: &FakeCore| {
-        let requests = core.requests();
-        let at = requests
-            .iter()
-            .rposition(|request| request.method == "POST" && request.path == keep)
-            .unwrap();
-        requests[at..]
-            .iter()
-            .filter(|request| request.method == "GET" && request.path == path)
-            .count()
-    };
-    let read = reads(core);
-    agent
-        .vcx
-        .executor()
-        .advance_clock(crate::desktop::views::BEHIND_EVERY);
-    wait_until(&mut agent.vcx, window, |_, _| reads(core) > read);
-
-    // Core's stream says the accounts moved on: the read wakes at once
-    // (the half-minute timer never runs here) and the notice follows the
-    // agent restarted on Work Max.
-    let mut moved = agent.accounts.clone();
-    moved["revision"] = 106.into();
-    moved["transitions"][0]["state"] = "covering".into();
-    moved["transitions"][0]["agents"][0]["phase"] = "restarted".into();
-    moved["transitions"][0]["restarted_count"] = 1.into();
-    agent
-        .core
-        .route("GET", &agent.accounts_path, FakeReply::ok(&moved));
-    agent.core.route(
+    // The event arrives before the new snapshot, and the other profile is
+    // shown before a read reaches it.
+    let since = two.core_a.request_cursor();
+    two.core_a.route(
         "GET",
         ACCOUNTS_STREAM,
         FakeReply::raw(
             200,
             format!(
                 "event: account.changed\ndata: {}\n\n",
-                json!({"machine": machine, "revision": 106, "kind": "transition"})
+                json!({"machine": accounts["machine"], "revision": revision + 1, "kind": "restarted"})
             ),
         ),
     );
-    wait_until(&mut agent.vcx, window, |browser, _| {
-        browser.moved().is_some()
+    wait_for_request(&two.core_a, &mut two.vcx, since, "GET", &path);
+    two.core_a
+        .route("GET", ACCOUNTS_STREAM, FakeReply::raw(200, ""));
+    let (ws_a, ws_b) = (two.workspace_a.clone(), two.workspace_b.clone());
+    two.select_workspace(&ws_b);
+    wait_until(&mut two.vcx, two.window, |browser, _| at(browser).is_none());
+
+    // Back, the first read is still the older snapshot.
+    let since = two.core_a.request_cursor();
+    two.select_workspace(&ws_a);
+    wait_for_request(&two.core_a, &mut two.vcx, since, "GET", &path);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision)
     });
-    assert!(card(&mut agent).is_none());
-    let notice = agent
-        .window
-        .read_with(&agent.vcx, |browser, _| browser.moved().unwrap())
-        .unwrap();
-    assert_eq!(notice.title, "1 agent restarted on Work Max");
-    agent.vcx.refresh().expect("draw the notice");
-    agent.vcx.run_until_parked();
-    let see = agent
-        .vcx
-        .debug_bounds("moved-see-usage")
-        .expect("See usage");
+    accounts["revision"] = (revision + 1).into();
+    two.core_a.route("GET", &path, FakeReply::ok(&accounts));
+    two.vcx.run_until_parked();
+    two.vcx
+        .executor()
+        .advance_clock(crate::desktop::views::BEHIND_EVERY);
+    wait_until(&mut two.vcx, two.window, |browser, _| {
+        at(browser) == Some(revision + 1)
+    });
+    two.close();
+}
+
+/// The status row counts what Core counts on the machines that are
+/// connected, and reads it again when an alert begins, is dismissed or
+/// ends, without waiting for the half-minute read.
+#[gpui::test]
+fn the_status_row_counts_what_core_counts_on_connected_machines(cx: &mut TestAppContext) {
+    let mut agent = AgentPane::open("acc-machines", ACCOUNTS_FIXTURE, cx);
+    let mut attention: Value = serde_json::from_str(ATTENTION_FIXTURE).unwrap();
     agent
-        .vcx
-        .simulate_click(see.center(), gpui::Modifiers::none());
-    wait_until(&mut agent.vcx, window, |browser, cx| {
-        browser.quick.open() == Some(Quick::Usage)
-            && browser
-                .quick
-                .shown()
-                .and_then(|pane| pane.read(cx).usage_account(cx))
-                .as_deref()
-                == Some("b")
+        .core
+        .route("GET", ATTENTION, FakeReply::ok(&attention));
+    agent.read_again();
+    // Two on the machine connected; the one on the machine away is as
+    // last known, and not counted.
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 2
     });
-    assert!(
+
+    attention["by_machine"][1]["online"] = true.into();
+    agent
+        .core
+        .route("GET", ATTENTION, FakeReply::ok(&attention));
+    let frames: Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-alert.json"
+    ))
+    .unwrap();
+    let since = agent.core.request_cursor();
+    agent.core.route(
+        "GET",
+        ACCOUNTS_STREAM,
+        FakeReply::raw(
+            200,
+            format!("event: account.alert\ndata: {}\n\n", frames[0]["data"]),
+        ),
+    );
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", ATTENTION);
+    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
+        browser.quick_count(Quick::Usage, cx) == 3
+    });
+
+    // A count that can't be read stands as it was.
+    let since = agent.core.request_cursor();
+    agent
+        .core
+        .route("GET", ATTENTION, FakeReply::raw(500, "unavailable"));
+    agent.read_again();
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", ATTENTION);
+    agent.vcx.run_until_parked();
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            assert_eq!(browser.quick_count(Quick::Usage, cx), 3);
+        })
+        .unwrap();
+    agent.close();
+}
+
+#[gpui::test]
+fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppContext) {
+    let mut agent = AgentPane::open("acc-offline", ACCOUNTS_FIXTURE, cx);
+    let mut remote = agent.accounts.clone();
+    remote["machine"] = "member".into();
+    let path = "/api/runtime-accounts?machine=member";
+    agent.core.route("GET", path, FakeReply::ok(&remote));
+    // The pane's agent runs on the member, whatever the machines list says.
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
+    agents["items"][0]["machine"]["id"] = "member".into();
+    let agents = serde_json::to_vec(&agents).unwrap();
+    let list = |agent: &mut AgentPane, state| {
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update(&agents);
+        snapshot.machines = vec![agent_interface_roster::ProfileMachine {
+            id: "member".into(),
+            name: "Member".into(),
+            home: false,
+            state,
+            joined_at: None,
+            last_seen: None,
+        }];
+        snapshot.machines_read = true;
         agent
             .window
-            .read_with(&agent.vcx, |browser, _| browser.moved().is_none())
-            .unwrap(),
-        "See usage dismisses the notice"
-    );
+            .update(&mut agent.vcx, |browser, _, cx| {
+                let live = browser.active_agents().unwrap();
+                live.stop_updates();
+                live.update(snapshot);
+                cx.notify();
+            })
+            .unwrap();
+    };
+    list(&mut agent, agent_interface_roster::MachineState::Offline);
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_some()
+    });
     agent.close();
 }

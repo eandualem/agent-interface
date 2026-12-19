@@ -40,6 +40,8 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     assert!(access.writable());
     assert_eq!((access.schema_version, access.revision), (1, 1));
     assert_eq!(access.mode, Mode::Sandboxed);
+    assert_eq!(access.live_mode, Some(Mode::Sandboxed));
+    assert_eq!(overview.agents[1].access.live_mode, None);
     assert_eq!(access.target_scope.kind, ScopeKind::Team);
     assert!(access.has(Capability::Revoke) && !access.has(Capability::Machines));
     // The list carries no consequence sentences: the agent's own read does.

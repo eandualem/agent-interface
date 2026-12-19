@@ -1,0 +1,26 @@
+{
+  "machine_id": "machine-2",
+  "revision": 1,
+  "contract_version": 1,
+  "scope": "machine",
+  "editable": false,
+  "toolchains": {
+    "detected": [],
+    "unverified": "machine_offline",
+    "custom": [],
+    "disabled": [
+      "/opt/tools/bin"
+    ]
+  },
+  "writable_dirs": [
+    {
+      "path": "~/work/cache",
+      "validation": {
+        "state": "unverified",
+        "reason": "machine_offline"
+      }
+    }
+  ],
+  "shell_directory": "~/projects",
+  "opencode_unconfined": false
+}

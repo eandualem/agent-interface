@@ -247,26 +247,19 @@ impl Profiles {
         let connections = cx.subscribe(
             &pane,
             move |_, _, open: &super::profile_management::ShowConnections, cx| {
-                let profile = open.0.clone();
-                let name = open.1.clone();
-                let directory = location.clone();
-                cx.defer(move |cx| {
-                    let current = super::browser_window(cx);
-                    if let Some(w) = current
-                        .into_iter()
-                        .chain(
-                            cx.windows()
-                                .into_iter()
-                                .filter_map(|w| w.downcast::<Browser>()),
-                        )
-                        .find(|w| w.read(cx).is_ok_and(|b| b.directory == directory))
-                    {
-                        let _ = w.update(cx, |b, window, cx| {
-                            if b.leave_settings(cx) {
-                                b.open_profile_connections(&profile, &name, window, cx)
-                            }
-                        });
-                    }
+                let (profile, name) = (open.0.clone(), open.1.clone());
+                in_browser(location.clone(), cx, move |b, window, cx| {
+                    b.open_profile_connections(&profile, &name, window, cx)
+                });
+            },
+        );
+        let location = directory.clone();
+        let usage = cx.subscribe(
+            &pane,
+            move |_, _, open: &super::profile_management::ShowUsage, cx| {
+                let (profile, name, tab) = (open.0.clone(), open.1.clone(), open.2);
+                in_browser(location.clone(), cx, move |b, window, cx| {
+                    b.open_profile_usage(&profile, &name, tab, window, cx)
                 });
             },
         );
@@ -274,7 +267,7 @@ impl Profiles {
             let (open, client, directory) = (open.clone(), page.client.clone(), directory.clone());
             cx.defer(move |cx| show_in_browser(open, client, directory, cx));
         });
-        self.detail = Some((pane, vec![back, open, connections]));
+        self.detail = Some((pane, vec![back, open, connections, usage]));
         cx.notify();
     }
 
@@ -295,13 +288,33 @@ impl Profiles {
             pane.update(cx, |p, _| p.leave());
         }
     }
+}
 
-    /// A sign-in pane closed in a main window.
-    pub fn sign_in_ended(&mut self, profile_id: &str, runtime: &str, cx: &mut Context<Self>) {
-        if let Some((pane, _)) = &self.detail {
-            pane.update(cx, |pane, cx| pane.sign_in_ended(profile_id, runtime, cx));
+/// Leave Settings for the window whose library is `directory`, the one
+/// Settings is over first, and do `then` there.
+fn in_browser(
+    directory: Option<std::path::PathBuf>,
+    cx: &mut App,
+    then: impl FnOnce(&mut Browser, &mut Window, &mut Context<Browser>) + 'static,
+) {
+    cx.defer(move |cx| {
+        let current = super::browser_window(cx);
+        if let Some(w) = current
+            .into_iter()
+            .chain(
+                cx.windows()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<Browser>()),
+            )
+            .find(|w| w.read(cx).is_ok_and(|b| b.directory == directory))
+        {
+            let _ = w.update(cx, |b, window, cx| {
+                if b.leave_settings(cx) {
+                    then(b, window, cx)
+                }
+            });
         }
-    }
+    });
 }
 
 /// Open in the window whose library recorded the setup, else the usual one.

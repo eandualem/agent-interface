@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use agent_interface_model::{Direction, Leaf, Node};
-use agent_interface_roster::profiles::access::Mode;
+use agent_interface_roster::profiles::access::{Confinement, Mode};
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Entity, Pixels, SharedString, div, point, prelude::*,
     px,
@@ -37,14 +37,9 @@ pub(super) struct Cards<'a> {
     /// The agent state shown in each pane, by leaf.
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
-    pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    pub leaf_agents: HashMap<String, (Option<String>, Confinement)>,
     /// The account each agent pane runs on, by leaf.
     pub leaf_accounts: HashMap<String, super::views::PaneAccount>,
-    /// The running-low card over each agent pane whose agent is moving to
-    /// another account, by leaf.
-    pub leaf_low: HashMap<String, super::views::running_low::LowCard>,
-    /// Where those cards were last drawn, by leaf.
-    pub low_drawn: super::quick::LowDrawn,
     /// A draft's pane and what its header calls it: a slot waiting for a
     /// choice, drawn with a dashed edge.
     pub draft: Option<(&'a str, &'static str)>,
@@ -467,29 +462,6 @@ impl Browser {
                     .when(!focused && !draft, |el| el.opacity(c.pane_dim))
                     .child(body),
             )
-            // Over the terminal, below the header, so the agent's rows stay
-            // as they are; never over a session being chosen in its place.
-            .children(
-                cards
-                    .leaf_low
-                    .get(&leaf.id)
-                    .filter(|_| choosing.is_none())
-                    .cloned()
-                    .map(|card| {
-                        let header = if settings::pane_headers() == PaneHeaders::Off {
-                            0.0
-                        } else {
-                            t.size.pane_header
-                        };
-                        Self::low_card_element(
-                            &id,
-                            card,
-                            header + t.space.s8,
-                            cards.low_drawn.clone(),
-                            cx,
-                        )
-                    }),
-            )
             // In hover mode the header overlays the top of the pane while it is
             // hovered. The pointer is always over the pane when it is over the
             // header, so the header is visible whenever it takes the pointer.
@@ -769,14 +741,15 @@ impl Browser {
         }
         // At the right, an agent's CLI and confinement; a plain terminal or
         // an attachment that is not an agent shows neither.
-        let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
-            (Some(_), Some((runtime, mode))) => (
+        let (runs_on, confinement) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
+            (Some(_), Some((runtime, confinement))) => (
                 runtime.clone().filter(|runtime| !runtime.trim().is_empty()),
-                *mode,
+                *confinement,
             ),
-            _ => (None, None),
+            _ => (None, Confinement::default()),
         };
-        let shield = mode_shield(mode);
+        let shield = mode_shield(confinement);
+        let account_cli = runs_on.clone();
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
         let mark = runs_on
@@ -835,6 +808,30 @@ impl Browser {
             .when(!show_choices, |el| {
                 el.child(div().min_w_0().text_ellipsis().child(account.label))
             })
+            // A convenience beside the CLI's own login in the terminal,
+            // which it never stands in the way of.
+            .children(
+                account
+                    .sign_in
+                    .zip(account_cli.clone())
+                    .zip(leaf.attachment.as_ref())
+                    .map(|((machine, runtime), attachment)| {
+                        let agent = attachment.session.clone();
+                        let origin = cards.origin.clone();
+                        div()
+                            .id(SharedString::from(format!("pane-sign-in-{}", leaf.id)))
+                            .debug_selector(|| "pane-sign-in".into())
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|el| el.text_color(c.text))
+                            .child("Sign in")
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                if browser.selected_origin_is_current(origin.as_ref()) {
+                                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
+                                }
+                            }))
+                    }),
+            )
             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         });
         row.children(account)
@@ -881,8 +878,8 @@ impl Browser {
         let tab = model.tab()?;
         let leaves = tab.tree.leaves();
         let (_, leaf_agents) = self.tab_leaf_agents(model, &leaves);
-        let (_, mode) = leaf_agents.get(leaf_id)?;
-        mode_shield(*mode)
+        let (_, confinement) = leaf_agents.get(leaf_id)?;
+        mode_shield(*confinement)
     }
 }
 
@@ -890,14 +887,31 @@ impl Browser {
 const ACCOUNT_SHRINK: f32 = 1000.0;
 
 /// Shield icon and tooltip shown at the right of a bound agent terminal pane header.
-fn mode_shield(mode: Option<Mode>) -> Option<(&'static str, &'static str)> {
-    match mode {
-        // Agent Interface Core's setting applies from the agent's next start;
-        // a session already running keeps how it started.
-        Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
-        Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
-        Some(Mode::Unknown) | None => None,
-    }
+///
+/// The shield is the running session's: Agent Interface Core's setting
+/// applies from the agent's next start, and a session already running keeps
+/// how it started. An agent that is not running shows how it starts.
+fn mode_shield(confinement: Confinement) -> Option<(&'static str, &'static str)> {
+    let icon = match (confinement.waiting_unseen(), confinement.now()?) {
+        // A change waits and what runs is not known: neither is claimed.
+        (Some(_), _) => "shield",
+        (None, Mode::Sandboxed) => "shield-check",
+        (None, Mode::Unsandboxed) => "shield-x",
+        (None, Mode::Unknown) => return None,
+    };
+    let says = match (
+        super::agent_status::waiting_mode(confinement),
+        confinement.running(),
+        confinement.next,
+    ) {
+        (Some(waiting), _, _) => waiting,
+        (None, Some(Mode::Sandboxed), _) => "Running sandboxed",
+        (None, Some(Mode::Unsandboxed), _) => "Running unsandboxed",
+        (None, _, Some(Mode::Sandboxed)) => "Starts sandboxed",
+        (None, _, Some(Mode::Unsandboxed)) => "Starts unsandboxed",
+        _ => return None,
+    };
+    Some((icon, says))
 }
 
 /// `path` with the home directory shown as `~`.
@@ -909,5 +923,54 @@ pub(super) fn home_relative(path: &str, home: Option<&str>) -> String {
         Ok(relative) if relative.as_os_str().is_empty() => "~".to_owned(),
         Ok(relative) => format!("~/{}", relative.display()),
         Err(_) => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shield_is_the_running_sessions_and_names_the_mode_that_waits() {
+        let of = |next, live, pending| {
+            mode_shield(Confinement {
+                next,
+                live,
+                pending,
+            })
+        };
+        let (sandboxed, unsandboxed) = (Some(Mode::Sandboxed), Some(Mode::Unsandboxed));
+        assert_eq!(
+            of(unsandboxed, sandboxed, true),
+            Some((
+                "shield-check",
+                "Running sandboxed, unsandboxed from next start"
+            ))
+        );
+        assert_eq!(
+            of(sandboxed, unsandboxed, true),
+            Some(("shield-x", "Running unsandboxed, sandboxed from next start"))
+        );
+        assert_eq!(
+            of(sandboxed, sandboxed, false),
+            Some(("shield-check", "Running sandboxed"))
+        );
+        // Not running: how it starts.
+        assert_eq!(
+            of(unsandboxed, None, false),
+            Some(("shield-x", "Starts unsandboxed"))
+        );
+        // A change waits and Core does not say how it runs: the mode set is
+        // not shown as the one that runs.
+        for live in [Some(Mode::Unknown), None] {
+            assert_eq!(
+                of(sandboxed, live, true),
+                Some((
+                    "shield",
+                    "Running mode not known, sandboxed from next start"
+                ))
+            );
+        }
+        assert_eq!(of(None, None, false), None);
     }
 }

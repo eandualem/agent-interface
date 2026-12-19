@@ -18,10 +18,11 @@ pub mod operations;
 
 use serde::Deserialize;
 
-pub mod accounts;
 pub mod join_requests;
+pub mod machine_settings;
 pub mod peers;
 pub mod presence;
+pub mod program_secrets;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
@@ -299,6 +300,7 @@ impl Profile {
             socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
+            profile_name: Arc::from(self.item.display_name.as_str()),
             local_machine: served::LocalMachine::default(),
         };
         connection.local_machine = connection.handshake(Some(&binding.instance))?;
@@ -332,8 +334,14 @@ pub struct Connection {
     socket: PathBuf,
     tmux: Tmux,
     connection_key: ConnectionKey,
+    profile_name: Arc<str>,
     local_machine: served::LocalMachine,
 }
+
+/// How long an existing agent start, stop, or restart may wait for Core to
+/// answer, matching Core's `POST /api/agents/{name}/start` timeout and leaving
+/// headroom above Core's stop/restart waits.
+pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
 
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
@@ -354,6 +362,12 @@ impl Connection {
     /// The authenticated identity retained by every operation on this connection.
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Display name from the profile entry used to establish this connection.
+    /// Only the verified identity determines where requests go.
+    pub fn profile_name(&self) -> &str {
+        &self.profile_name
     }
 
     /// Display name of the connected machine from `GET /api/profile`, when reported.
@@ -443,31 +457,6 @@ impl Connection {
         successful(&self.write("DELETE", &path, None, None)?)
     }
 
-    /// Ask the service for a session that signs a CLI account in for `runtime`
-    /// inside this profile, and return its name on this connection's tmux socket.
-    /// A repeat reuses the session while it is live; see
-    /// [`Connection::start_sign_in`]. A refusal keeps its status. Runs on an I/O
-    /// worker.
-    pub fn sign_in_session(&self, runtime: &str) -> Result<String, Error> {
-        self.start_sign_in(runtime, false, false)
-            .map(|started| started.session)
-            .map_err(accounts::Failure::error)
-    }
-
-    /// Read whether `runtime` holds a stored sign-in in this profile, as
-    /// [`Connection::stored_login`] reads it. A stored sign-in doesn't prove the
-    /// account works. Runs on an I/O worker.
-    pub fn account_status(&self, runtime: &str) -> Result<runtime_catalog::Authentication, Error> {
-        use runtime_catalog::Authentication;
-        self.stored_login(runtime, false)
-            .map(|stored| match stored.storage {
-                accounts::Storage::Present => Authentication::Authenticated,
-                accounts::Storage::Missing => Authentication::NotAuthenticated,
-                accounts::Storage::Unavailable => Authentication::Unavailable,
-            })
-            .map_err(accounts::Failure::error)
-    }
-
     /// Start this stopped agent, continuing its saved conversation or opening a new
     /// one. The provider's start route takes the name only, so a replacement under
     /// the same name would start instead. Runs on an I/O worker.
@@ -480,10 +469,11 @@ impl Connection {
         let Ok(body) = serde_json::to_vec(&body) else {
             return Outcome::Unknown;
         };
-        let reply = match self.response(
+        let reply = match self.response_within(
             &format!("/api/agents/{name}/start"),
             Some(body),
             RESPONSE_LIMIT,
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {
@@ -523,7 +513,7 @@ impl Connection {
             &format!("/api/agents/{name}/stop{query}"),
             Some(Vec::new()),
             RESPONSE_LIMIT,
-            Duration::from_secs(45),
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {
@@ -547,10 +537,11 @@ impl Connection {
         let Ok(body) = serde_json::to_vec(&body) else {
             return ActionOutcome::Unknown;
         };
-        let reply = match self.response(
+        let reply = match self.response_within(
             &format!("/api/agents/{name}/restart"),
             Some(body),
             RESPONSE_LIMIT,
+            LIFECYCLE_WAIT,
         ) {
             Ok(response) => Ok((response.status, response.body)),
             Err(Error::BindingRequired | Error::BindingMismatch) => {

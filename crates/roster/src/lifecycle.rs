@@ -72,14 +72,40 @@ pub fn start_reason(reason: Option<&str>) -> Option<String> {
         .filter(|line| !line.is_empty())
 }
 
-/// Extract a sanitized one-line reason from a Core error response body.
+/// What a Core error body says: an explicit refusal reason, an explicit
+/// `outcome_unknown` marker, or nothing readable.
+enum ServiceDetail {
+    Refused(String),
+    OutcomeUnknown,
+    None,
+}
+
+/// Extract a sanitized one-line reason from a Core error response body,
+/// including any failed `detail.checks[].message` entries.
+#[cfg(test)]
 pub(crate) fn service_reason(body: &[u8]) -> Option<String> {
-    if body.is_empty() || body.len() > crate::RESPONSE_LIMIT || !crate::within_depth(body) {
-        return None;
+    match service_detail(body) {
+        ServiceDetail::Refused(reason) => Some(reason),
+        ServiceDetail::OutcomeUnknown | ServiceDetail::None => None,
     }
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let raw = value
-        .get("detail")
+}
+
+fn service_detail(body: &[u8]) -> ServiceDetail {
+    if body.is_empty() || body.len() > crate::RESPONSE_LIMIT || !crate::within_depth(body) {
+        return ServiceDetail::None;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return ServiceDetail::None;
+    };
+    let detail = value.get("detail");
+    if detail
+        .and_then(|detail| detail.get("code"))
+        .and_then(serde_json::Value::as_str)
+        == Some("outcome_unknown")
+    {
+        return ServiceDetail::OutcomeUnknown;
+    }
+    let raw = detail
         .and_then(|detail| {
             detail
                 .get("message")
@@ -87,19 +113,34 @@ pub(crate) fn service_reason(body: &[u8]) -> Option<String> {
                 .or_else(|| detail.as_str())
         })
         .or_else(|| value.get("reason").and_then(serde_json::Value::as_str));
-    start_reason(raw)
+    let Some(message) = start_reason(raw) else {
+        return ServiceDetail::None;
+    };
+    let checks: Vec<String> = detail
+        .and_then(|detail| detail.get("checks"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check.get("message").and_then(serde_json::Value::as_str))
+        .filter_map(|line| start_reason(Some(line)))
+        .collect();
+    if checks.is_empty() {
+        ServiceDetail::Refused(message)
+    } else {
+        ServiceDetail::Refused(format!("{message} ({})", checks.join("; ")))
+    }
 }
 
-/// Whether an HTTP status represents a definite refusal rather than an
-/// ambiguous server/gateway error whose effect cannot be confirmed.
+/// Whether an HTTP status represents a definite refusal even when its body
+/// carries no structured Core reason.
 fn is_refusal_status(status: u16) -> bool {
     status < 500 || status == 503
 }
 
 /// What a start reply means when the provider answered with a status and body,
-/// or failed to answer. Preserves the service's refusal reason on explicit
-/// refusals including `503 machine_unreachable`, while keeping ambiguous 5xx
-/// responses (`500`/`502`/`504`) as `Outcome::Unknown`.
+/// or failed to answer. Preserves Core's structured refusal reason across all
+/// non-2xx statuses (including 500/502/503), while keeping transport failures,
+/// `outcome_unknown`, and empty/unstructured 5xx as `Outcome::Unknown`.
 pub(crate) fn start_response(
     name: &str,
     resume: bool,
@@ -107,18 +148,21 @@ pub(crate) fn start_response(
 ) -> Outcome {
     match reply {
         Ok((status, body)) if (200..300).contains(&status) => start_outcome(name, resume, Ok(body)),
-        Ok((status, body)) if is_refusal_status(status) => {
-            if let Some(reason) = service_reason(&body) {
-                return Outcome::Refused(reason);
+        Ok((status, body)) => match service_detail(&body) {
+            ServiceDetail::OutcomeUnknown => Outcome::Unknown,
+            ServiceDetail::Refused(reason) => Outcome::Refused(reason),
+            ServiceDetail::None if is_refusal_status(status) => {
+                start_outcome(name, resume, Err(Some(status)))
             }
-            start_outcome(name, resume, Err(Some(status)))
-        }
-        Ok(_) | Err(()) => Outcome::Unknown,
+            ServiceDetail::None => Outcome::Unknown,
+        },
+        Err(()) => Outcome::Unknown,
     }
 }
 
-/// The outcome of a stop or restart reply: decode 2xx, use the service's reason
-/// or `fallback(status)` on an explicit refusal, otherwise `Unknown`.
+/// The outcome of a stop or restart reply: decode 2xx, surface any structured
+/// Core refusal reason (except `outcome_unknown`), fall back on explicit
+/// refusal statuses, otherwise `Unknown`.
 fn action_response(
     reply: Result<(u16, Vec<u8>), ()>,
     success: impl FnOnce(&[u8]) -> ActionOutcome,
@@ -126,13 +170,15 @@ fn action_response(
 ) -> ActionOutcome {
     match reply {
         Ok((status, body)) if (200..300).contains(&status) => success(&body),
-        Ok((status, body)) if is_refusal_status(status) => {
-            if let Some(reason) = service_reason(&body) {
-                return ActionOutcome::Refused(reason);
+        Ok((status, body)) => match service_detail(&body) {
+            ServiceDetail::OutcomeUnknown => ActionOutcome::Unknown,
+            ServiceDetail::Refused(reason) => ActionOutcome::Refused(reason),
+            ServiceDetail::None if is_refusal_status(status) => {
+                ActionOutcome::Refused(fallback(status))
             }
-            ActionOutcome::Refused(fallback(status))
-        }
-        Ok(_) | Err(()) => ActionOutcome::Unknown,
+            ServiceDetail::None => ActionOutcome::Unknown,
+        },
+        Err(()) => ActionOutcome::Unknown,
     }
 }
 
@@ -217,15 +263,23 @@ pub(crate) fn start_outcome(
     #[derive(Deserialize)]
     struct Reply {
         ok: bool,
-        session: String,
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
         already_existed: bool,
-        ready: String,
+        #[serde(default)]
+        ready: Option<String>,
+        #[serde(default)]
         reason: Option<String>,
     }
     let Ok(reply) = serde_json::from_slice::<Reply>(&reply) else {
         return Outcome::Unknown;
     };
-    if reply.session != name {
+    if reply
+        .session
+        .as_deref()
+        .is_some_and(|session| session != name)
+    {
         return Outcome::Unknown;
     }
     if !reply.ok {
@@ -238,14 +292,21 @@ pub(crate) fn start_outcome(
             "The agent could not start. Check its saved configuration in Agent Interface Core."
         });
     }
+    if reply.session.as_deref() != Some(name) {
+        return Outcome::Unknown;
+    }
     if reply.already_existed {
         return Outcome::AlreadyRunning;
     }
-    match reply.ready.as_str() {
-        "not_waited" | "ready" | "waiting_for_human" | "timeout" => {
+    match reply.ready.as_deref() {
+        Some("not_waited" | "ready" | "waiting_for_human" | "timeout") => {
             Outcome::Accepted("Starting. Connecting once its terminal is ready.".into())
         }
-        "inbox_only" => refused("This agent has no terminal to open."),
+        Some("inbox_only") => refused("This agent has no terminal to open."),
+        Some("exited") => Outcome::Refused(
+            start_reason(reply.reason.as_deref())
+                .unwrap_or_else(|| "The agent exited before reaching its prompt.".into()),
+        ),
         _ => Outcome::Unknown,
     }
 }
@@ -359,9 +420,72 @@ mod tests {
             Outcome::Refused(_)
         ));
 
-        // Ambiguous 5xx and transport failures never look like refusals.
+        // Structured 500/502 reasons from Core are surfaced as refusals.
+        assert_eq!(
+            start_response(
+                "coder",
+                false,
+                Ok((
+                    500,
+                    br#"{"detail":{"code":"internal","message":"Account login expired"}}"#.to_vec()
+                ))
+            ),
+            Outcome::Refused("Account login expired".into())
+        );
+        assert_eq!(
+            start_response(
+                "coder",
+                false,
+                Ok((
+                    502,
+                    br#"{"detail":{"code":"upstream_failed","message":"Clone failed"}}"#.to_vec()
+                ))
+            ),
+            Outcome::Refused("Clone failed".into())
+        );
+        assert_eq!(
+            start_response(
+                "coder",
+                false,
+                Ok((
+                    422,
+                    br#"{"detail":{"code":"start_refused","message":"Checks failed","checks":[{"message":"login expired"},{"message":"folder missing"}]}}"#.to_vec()
+                ))
+            ),
+            Outcome::Refused("Checks failed (login expired; folder missing)".into())
+        );
+        // Partial ok:false replies and exited readiness preserve Core's reason.
+        assert_eq!(
+            start_response(
+                "coder",
+                false,
+                Ok((
+                    200,
+                    br#"{"ok":false,"reason":"No managed account configured"}"#.to_vec()
+                ))
+            ),
+            Outcome::Refused("No managed account configured".into())
+        );
+        assert_eq!(
+            start_response(
+                "coder",
+                false,
+                Ok((
+                    200,
+                    br#"{"ok":true,"session":"coder","already_existed":false,"ready":"exited","reason":"CLI exited 1"}"#.to_vec()
+                ))
+            ),
+            Outcome::Refused("CLI exited 1".into())
+        );
+
+        // Explicit outcome_unknown, unstructured 5xx, and transport failures stay Unknown.
         for reply in [
-            Ok((500, b"{\"detail\":\"boom\"}".to_vec())),
+            Ok((
+                504,
+                br#"{"detail":{"code":"outcome_unknown","message":"timed out"}}"#.to_vec(),
+            )),
+            Ok((500, Vec::new())),
+            Ok((500, b"plain text error".to_vec())),
             Ok((502, Vec::new())),
             Ok((504, Vec::new())),
             Err(()),

@@ -17,7 +17,6 @@ impl Render for Browser {
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
-        self.forget_low_drawn();
         self.refresh_profiles(cx);
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
@@ -392,17 +391,6 @@ impl Render for Browser {
                     |browser, terminal, _: &terminal::SignInEnded, window, cx| {
                         let target = terminal.read(cx).target.clone();
                         browser.close_ended_pane(&target, window, cx);
-                        // Settings › Profiles waits on this sign-in too.
-                        if let (Some(connection), Some(attachment)) =
-                            (&target.connection, &target.leaf.attachment)
-                            && let Some(runtime) = attachment.session.strip_prefix("sign-in-")
-                        {
-                            let profile_id = connection.identity().profile_id.clone();
-                            let runtime = runtime.to_owned();
-                            cx.defer(move |cx| {
-                                settings_window::sign_in_ended(&profile_id, &runtime, cx)
-                            });
-                        }
                     },
                 )
                 .detach();
@@ -624,6 +612,21 @@ impl Render for Browser {
                 }
             } else if self.saving {
                 self.peer_to_open = Some((workspace, key, opening));
+            }
+        }
+        if !self.saving
+            && let Some((profile, name, tab)) = self.profile_usage.take()
+        {
+            self.open_profile_usage(&profile, &name, tab, window, cx);
+        }
+        if let Some((workspace, tab)) = self.usage_to_open.take()
+            && let Some(layout) = &self.layout
+        {
+            let shown = layout.model().selected == workspace;
+            if shown && self.quick_connection().is_some() {
+                self.open_usage_tab(tab, window, cx);
+            } else if shown || self.saving {
+                self.usage_to_open = Some((workspace, tab));
             }
         }
         // A transfer may preserve the view entity and provider, but changes the
@@ -872,7 +875,7 @@ impl Render for Browser {
             .then(|| self.quick.shown().map(|pane| pane.read(cx).visibility()))
             .flatten();
         let whole = self.quick.keyed() || self.settings.is_some();
-        let beside = (!whole).then(|| self.panels_lie()).flatten();
+        let beside = (!whole).then(|| self.quick_panel_lies()).flatten();
         views::ReadCover::set(id, whole || beside.is_some(), except, beside, cx);
         // Native child views are above GPUI drawing. Hide them while a
         // popover, an image shown over the window or a geometry gesture
@@ -886,14 +889,13 @@ impl Render for Browser {
                 .quick
                 .shown()
                 .is_some_and(|quick| quick.read(cx).menu_open(cx));
-        // A quick view, Settings and the notice that agents moved are cut
-        // out of the pages they lie over, which stay shown around them; more
-        // than one open, the space they span is.
+        // A quick view and Settings are cut out of the pages they lie over,
+        // which stay shown around them; both open, the space they span is.
         let settings = self
             .settings
             .as_ref()
             .and_then(|(settings, _)| settings.read(cx).drawn());
-        let lifted = [self.quick_panel_bounds(), settings, self.moved_bounds()]
+        let lifted = [self.quick_panel_bounds(), settings]
             .into_iter()
             .flatten()
             .reduce(|lifted, over| lifted.union(&over));
@@ -1094,7 +1096,6 @@ impl Render for Browser {
         let content = self.beside_profile_flow(content, cx);
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
-        let moved = self.moved_notice(cx);
         let overlay = self.popover(window, cx);
         let t = design::tokens();
         let body = div()
@@ -1524,7 +1525,6 @@ impl Render for Browser {
                             .flex_col()
                             .child(content)
                             .child(status)
-                            .children(moved)
                             .children(quick),
                     ),
             )

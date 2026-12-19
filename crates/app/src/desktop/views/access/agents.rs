@@ -9,7 +9,10 @@ use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
     name::{NameEvent, NameField},
-    profile_management::secrets::field::{self as masked, Masked},
+    profile_management::secrets::{
+        NAME_LIMIT,
+        field::{self as masked, Masked},
+    },
     views::connections::hinted,
 };
 use agent_interface_roster::{
@@ -354,11 +357,8 @@ impl Pane {
             .text_color(if selected { c.text } else { c.text_2 })
             .when(selected, |el| el.font_weight(t.text.row_selected.weight())),
         )
-        .when(agent.access.mode == Mode::Unsandboxed, |row| {
-            row.child(
-                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                    .child("unsandboxed"),
-            )
+        .when_some(row_mode(agent.access.confinement()), |row, mode| {
+            row.child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(mode))
         })
         .when(unchoosable, |row| row.opacity(c.pane_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
@@ -944,13 +944,29 @@ impl Pane {
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let access = &agent.access;
         let mode = access.mode;
-        let reaches = match mode {
-            Mode::Sandboxed => "OS-confined to its workspace and the grants below.".to_owned(),
-            Mode::Unsandboxed => match model::agent_machine_label(agent) {
-                Some(machine) => format!("Runs without OS confinement on {machine}."),
-                None => "Runs without OS confinement.".to_owned(),
-            },
-            Mode::Unknown => "This version can't change this.".to_owned(),
+        // The setting is the mode of its next start: while a session started
+        // in the other mode still runs, the row says so rather than describe
+        // the setting as what runs now.
+        let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
+        let reaches = match (mode, waiting) {
+            (Mode::Sandboxed, false) => {
+                "OS-confined to its workspace and the grants below.".to_owned()
+            }
+            (Mode::Sandboxed, true) => {
+                "From its next start, OS-confined to its workspace and the grants below.".to_owned()
+            }
+            (Mode::Unsandboxed, _) => {
+                let lead = if waiting {
+                    "From its next start, runs"
+                } else {
+                    "Runs"
+                };
+                match model::agent_machine_label(agent) {
+                    Some(machine) => format!("{lead} without OS confinement on {machine}."),
+                    None => format!("{lead} without OS confinement."),
+                }
+            }
+            (Mode::Unknown, _) => "This version can't change this.".to_owned(),
         };
         let switchable = mode != Mode::Unknown && access.writable();
         let control: AnyElement = if !switchable {
@@ -979,7 +995,7 @@ impl Pane {
             .into_any_element()
         };
         let mut card = fold_card().child(
-            labelled(true, "Mode")
+            labelled(true, if waiting { "Next start" } else { "Mode" })
                 .child(control)
                 .child(end_meta(reaches)),
         );
@@ -1020,10 +1036,15 @@ impl Pane {
                         .to_owned(),
                 }));
         }
+        if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+            card = card.child(attention(format!("{waiting}.")));
+        }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
         }
-        card.child(fold_note("Switching starts a fresh CLI session."))
+        card.child(fold_note(
+            "A switch takes effect when the agent next starts, in a fresh CLI session: a session that runs keeps its mode until then.",
+        ))
     }
 
     /// Weigh switching the agent `name` to `mode`: ask Core what the
@@ -1077,7 +1098,7 @@ impl Pane {
                 if let Some(notice) = &preflight.session_reset_notice {
                     panel = panel.child(meta(notice.clone()));
                 } else if preflight.native_session_resets {
-                    panel = panel.child(meta("Switching starts a fresh CLI session.".into()));
+                    panel = panel.child(meta("Its next start begins a fresh CLI session.".into()));
                 }
                 if preflight.unsandboxed_skip_prompts_cleared {
                     panel = panel.child(meta("Skip prompts will be turned off.".into()));
@@ -1996,7 +2017,7 @@ impl Pane {
         if !self.in_field(window, cx) {
             self.return_focus = window.focused(cx);
         }
-        let name = cx.new(|cx| NameField::bare("", window, cx));
+        let name = cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT));
         let value = cx.new(|cx| Masked::new(window, cx));
         let named =
             cx.subscribe_in(
@@ -2331,7 +2352,7 @@ pub(super) fn labelled(first: bool, label: &'static str) -> Div {
 /// What acting as the owner's account means for the agent: in full while
 /// it does, and as one line while You can still be chosen.
 fn personal_note(github: AgentGitHub) -> Div {
-    use crate::desktop::profile_management::github::PERSONAL;
+    use super::github::PERSONAL;
     let (t, c) = (tokens(), colors());
     let text = if github.mode == identity::Mode::Personal {
         PERSONAL.join(" ")
@@ -2582,6 +2603,26 @@ pub(super) enum Summary {
     Warm,
 }
 
+/// The words an agent's row in the list gives its mode; none for one that is
+/// sandboxed now and from its next start. A session that runs unsandboxed
+/// says so whatever is set, and a mode set that waits for a restart is said
+/// as that, not as the one that runs.
+pub(super) fn row_mode(
+    confinement: agent_interface_roster::profiles::access::Confinement,
+) -> Option<&'static str> {
+    match (
+        confinement.waiting(),
+        confinement.waiting_unseen(),
+        confinement.next,
+    ) {
+        (Some((Mode::Unsandboxed, _)), _, _) => Some("unsandboxed, sandboxed from next start"),
+        (Some(_), _, _) | (None, Some(Mode::Unsandboxed), _) => Some("unsandboxed from next start"),
+        (None, Some(_), _) => Some("sandboxed from next start"),
+        (None, None, Some(Mode::Unsandboxed)) => Some("unsandboxed"),
+        _ => None,
+    }
+}
+
 /// What a closed row says the agent holds, in one line; none for a row
 /// with nothing to show.
 pub(super) fn fold_summary(
@@ -2599,17 +2640,21 @@ pub(super) fn fold_summary(
         }
     };
     Some(match fold {
-        Fold::Runs => match access.mode {
-            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+        Fold::Runs => match (
+            crate::desktop::agent_status::waiting_mode(access.confinement()),
+            access.mode,
+        ) {
+            (Some(waiting), _) => (waiting.into(), Summary::Warm),
+            (None, Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
+            (None, Mode::Unsandboxed) if access.unsandboxed_skip_prompts => (
                 "Unsandboxed · runs commands without asking".into(),
                 Summary::Warm,
             ),
-            Mode::Unsandboxed => (
+            (None, Mode::Unsandboxed) => (
                 "Unsandboxed · asks before running commands".into(),
                 Summary::Warm,
             ),
-            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+            (None, Mode::Unknown) => ("Not known".into(), Summary::Quiet),
         },
         Fold::GitHub => {
             let (reach, tone) = match &access.execution_access.reach {

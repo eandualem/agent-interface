@@ -1,0 +1,148 @@
+{
+  "confined_mac_claude": {
+    "managed": true,
+    "managed_modes": [
+      "sandboxed",
+      "unsandboxed"
+    ],
+    "confinement_reason": null,
+    "opencode_unconfined": null,
+    "caveats": [
+      "keychain_refresh_unsandboxed_macos"
+    ],
+    "sign_in": true,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": true,
+      "reason": null
+    },
+    "pin": true,
+    "quota": true,
+    "reason": null,
+    "installed_version": "2.1.347",
+    "minimum_version": "2.1.347",
+    "remote_sign_in_reason": null
+  },
+  "sandboxless_codex": {
+    "managed": true,
+    "managed_modes": [
+      "unsandboxed"
+    ],
+    "confinement_reason": "confinement_unavailable",
+    "opencode_unconfined": null,
+    "caveats": [],
+    "sign_in": false,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": false,
+      "reason": "confinement_unavailable"
+    },
+    "pin": true,
+    "quota": false,
+    "reason": "confinement_unavailable",
+    "installed_version": "0.177.4",
+    "minimum_version": "0.177.4",
+    "remote_sign_in_reason": null
+  },
+  "no_account": {
+    "managed": true,
+    "managed_modes": [
+      "sandboxed",
+      "unsandboxed"
+    ],
+    "confinement_reason": null,
+    "opencode_unconfined": null,
+    "caveats": [
+      "host_fallback_retired"
+    ],
+    "sign_in": true,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": true,
+      "reason": null
+    },
+    "pin": true,
+    "quota": true,
+    "reason": null,
+    "installed_version": "0.177.4",
+    "minimum_version": "0.177.4",
+    "remote_sign_in_reason": null
+  },
+  "opencode_off": {
+    "managed": false,
+    "managed_modes": [],
+    "confinement_reason": "confinement_unavailable",
+    "opencode_unconfined": {
+      "state": "off",
+      "warning": null
+    },
+    "caveats": [
+      "quota_provider_unsupported"
+    ],
+    "sign_in": false,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": false,
+      "reason": "renew_unsupported"
+    },
+    "pin": true,
+    "quota": false,
+    "reason": "confinement_unavailable",
+    "installed_version": "2.6.3",
+    "minimum_version": "2.5.1",
+    "remote_sign_in_reason": null
+  },
+  "opencode_opted_in": {
+    "managed": true,
+    "managed_modes": [
+      "unsandboxed"
+    ],
+    "confinement_reason": "confinement_unavailable",
+    "opencode_unconfined": {
+      "state": "opted_in",
+      "warning": "loopback_listener"
+    },
+    "caveats": [
+      "quota_provider_unsupported"
+    ],
+    "sign_in": true,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": false,
+      "reason": "renew_unsupported"
+    },
+    "pin": true,
+    "quota": false,
+    "reason": null,
+    "installed_version": "2.6.3",
+    "minimum_version": "2.5.1",
+    "remote_sign_in_reason": null
+  },
+  "opencode_unverified": {
+    "managed": true,
+    "managed_modes": [
+      "unsandboxed"
+    ],
+    "confinement_reason": "confinement_unavailable",
+    "opencode_unconfined": {
+      "state": "unverified",
+      "warning": "loopback_listener"
+    },
+    "caveats": [
+      "quota_provider_unsupported",
+      "listener_unverified"
+    ],
+    "sign_in": true,
+    "remote_sign_in": false,
+    "renew": {
+      "supported": false,
+      "reason": "renew_unsupported"
+    },
+    "pin": true,
+    "quota": false,
+    "reason": null,
+    "installed_version": "2.6.3",
+    "minimum_version": "2.5.1",
+    "remote_sign_in_reason": null
+  }
+}

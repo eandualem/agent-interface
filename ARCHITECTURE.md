@@ -483,6 +483,11 @@ more), as soon as its library has loaded.
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. Each tool card says whether that tool is
 signed in in the profile, will ask for sign-in when it starts, or needs installing.
+Signed in is read from one place, here and on Add agent's cards for this
+machine or another: the chosen machine's `GET /api/runtime-accounts`, as the
+state of the default account an unpinned launch uses. The tool catalogue's
+`authentication` says nothing about a login and only stands in until that
+read arrives.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
@@ -3109,18 +3114,55 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 
 `roster::profiles::runtime_accounts` reads one machine's runtime accounts
 (`GET /api/runtime-accounts?machine=`): each CLI's subscription logins,
-what is left of their session and weekly quota, which account every agent
-uses, and the moves between accounts. Core owns all of it, including quota
-measurement, low-account policy and restarts; the app keeps no copy beyond
-the last snapshot it shows. Every change names the snapshot's
+what is left of their session and weekly quota, and which account every
+agent uses. Core owns all of it, including quota measurement and restarts;
+the app keeps no copy beyond the last snapshot it shows. Every change names the snapshot's
 `config_revision`, so Core refuses one drawn up against an older state,
 and carries a fresh request ID so a retry is not applied twice.
 
 `desktop::views::accounts` draws the Usage view's Accounts and Agents tabs
-for the machine its connection is bound to (the identity's
-`installation_id`). It reads the snapshot every 10 seconds while shown and
+for the bound profile. The connection carries its entry’s display name for
+the header. Settings → Profiles opens Accounts through Open Usage or
+Agents through Assign accounts. Both preserve the requested tab while
+waiting for a workspace to save or connect. Each machine and runtime has
+one configured default. Where Core reports another account as the effective
+default, that changes the account new followers start on without
+transferring the default badge. The binding write names
+a registration and runtime. A null account follows the default, while an
+explicit ID stays fixed even if it currently matches the default. That both
+execution modes share the same list is a claim the Agents tab makes only on
+evidence: every listed machine has a snapshot, and on each every runtime with
+agents reports `capabilities.managed` with both `sandboxed` and `unsandboxed`
+in `managed_modes`; a machine that never answered withholds it. A binding's
+`mode` is the one its agent starts in next. `live_mode` and
+`mode_pending_until_restart` are optional there: a Core that sends neither
+leaves the MODE column showing `mode` alone, which in that Core is the
+running session's. Where sent, `live_mode` is the
+running session's (null while it does not run; any other value this version
+can't read is a mode not known, never a session that does not run), and
+`mode_pending_until_restart` says the two differ. A pending change whose
+running mode is not known is shown as that, with a plain shield, rather than
+as the mode set. Core carries the same three on each `GET /api/agents` item,
+the agent's card and its access record, and `profiles::access::Confinement`
+reads them one way for the pane header's shield, the card's Mode fact, the
+Runs row and the Agents tab's MODE column. What an agent's running session
+can reach, such as whether a dropped file is uploaded or read in place, goes
+by `Confinement::for_files()`, not by the mode it starts in next: the running
+mode, and sandboxed whenever that is not known for sure (a `live_mode` this
+version does not know, or a pending change with no running mode named), so
+only a session known to be unsandboxed is handed a local path. Assignment follows `capabilities.pin`
+independently of launch support. A running account comes from the verified
+binding, never from its next selection.
+The local machine (`installation_id`) is always listed. Failed reads of
+`GET /api/profile/machines` leave the last list and selection in place with
+a retry action. Accounts follows the selected machine and Agents follows
+all online machines. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
-only that the machine's accounts changed. The stream's thread runs only
+only that the machine's accounts changed. The same stream
+(`kinds=account.changed,account.alert,account.strategy,resync`) carries
+each alert whole as it begins, is dismissed or ends, and each agent's
+strategy whole as it is saved or cleared or its move comes further. The
+stream's thread runs only
 while Usage is shown: a closed Usage view stays kept but stops it. A
 snapshot of another schema or naming another machine is refused. A read
 behind an announced revision is made again up to five times a second
@@ -3148,11 +3190,140 @@ starts at `cursor=start`, follows older pages until it finds or passes the
 ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
-`capabilities.sign_in` is set, and signing in to a kept account again only
-where `capabilities.renew` is set too (missing reads as unset). The dialog starts Core's sign-in
-(`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
-reads it every second until it ends. A hidden dialog stops polling at
-expiry and resumes when Usage is shown. What it shows comes only from the
+`capabilities.sign_in` is set, and signing in to a kept account again
+where `capabilities.renew.supported` is set too; `renew` is an object, with
+the `reason` it can't be done, and any other shape fails the read. Each
+account carries the `origin` it was first signed in to from (`usage`,
+`terminal`, `pane` or `migrated`). An `account.changed` event of kind
+`slot` carries that and the `change` (`added`, `renewed`, `renamed` or
+`removed`) when an account was added, renewed, renamed or removed, and
+neither when a CLI's default account changed; the roster reads both as
+optional. While Usage is visible the app reads a listed machine's
+snapshot again on any event at a newer revision than it holds, whatever
+the event says, and skips an older one; hidden, it reads in full once
+shown. Usage words these from the snapshot alone
+(`views::accounts::words`): an account not added in Usage says where it
+came from beside its machine; a signed-out account that can't be signed in
+to again leads with `renew.reason`; and under a CLI's accounts,
+`pool_notes` follows Core's reason with what `confinement_reason`,
+`opencode_unconfined` and `caveats` say of running it there. A caveat this
+version does not know says nothing. Above those notes Usage says what a
+CLI still needs before Core keeps an account for all its agents on the
+machine, from the read-only `GET /api/profile/auth-migration`
+(`Connection::auth_migration`), whose entries cover every machine of the
+profile, online or not. Core takes over no login a CLI had on a machine:
+`user_action` `sign_in_once` means the CLI's agents there have no account
+of Core's, so Usage asks for one sign-in and says whether they keep
+working until then; `pending` means its accounts work and Core has not
+confirmed who each is signed in as, either because older ones lack it,
+which `agent-interface runtimes migrate-sign-ins --apply` on that machine
+records and waiting does not, or because the machine has not reported;
+`migrated` and `none` say nothing. Its states and actions are closed sets,
+so an answer with any other is not read. The route is required: a read
+that fails for any reason drops what was last said and shows one notice
+with Retry, never an old sign-in prompt. It is read as the view is shown
+and on each poll while it is, after a sign-in, on an `account.changed`
+event of kind `slot` and on a resync. Reads are one at a time, and one
+asked for again before it answered, because something changed, is not
+shown, so an answer from before a sign-in can't bring its prompt back; its
+failure still is. A poll never asks for a read under way to be thrown
+away, here or for the alerts and strategies, so a read slower than the
+poll is still shown.
+
+The roster also reads what needs the owner's eye and what each agent does
+about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`).
+`GET /api/runtime-accounts/attention` counts the
+accounts in trouble machine by machine, with whether each machine is
+connected, and `GET /api/runtime-accounts/alerts` lists each one with its
+account, CLI and the agents on it. An alert is the home's own record: one
+about a machine that is away is `stale` and can still be dismissed with
+`POST /api/runtime-accounts/alerts/{id}/dismiss`. A kind or state this
+version does not know reads as unknown, never as one it does.
+Usage shows the alerts that stand in a strip over both tabs, each with
+Dismiss where Core lets it be dismissed. It reads them as the view is
+shown, on each poll and on a resync, and between reads takes each
+`account.alert` as sent: one that stands is held under its ID, and one
+dismissed, ended or in a state not known is let go. Reads are one at a
+time, and one overtaken by the stream or by a dismissal is not shown. A
+read that fails keeps the alerts last held; a dismissal Core did not
+confirm leaves its alert and says so.
+`GET /api/runtime-accounts/strategies` gives every agent's strategy for
+when its account runs low, runs out or is signed out, over the whole
+profile; `PUT /api/agents/{name}/account-strategy` sets one against the
+strategies' revision, sending only the conditions that are set, and
+`DELETE` puts it back to telling the owner only. The strategy kinds are a
+closed set. Core's refusals carry what is needed to answer them: the
+agent's strategy as it stands for an older revision, the field and its
+bounds for a value out of range, and the accounts the agent can move to
+for a target it can't.
+The Agents tab reads the strategies as it is shown, on each poll while it
+is, on a resync, after each save, and on any `account.changed` and
+`account.strategy` event, and says each under its agent's account. That line opens a menu whose every choice is one save: the kind,
+a condition switched on or off, or the grace, with the rest of the
+strategy sent as it stands against the revision last drawn. Choosing a
+kind for a strategy with no condition set sends `exhausted` and
+`expired_login` with it, as the default a strategy starts acting on. That
+is only where it starts: the owner can switch every condition off again,
+and the row then says the strategy never acts. The menu offers only fixed
+percentages and graces within Core's bounds, besides the value already
+set. For a move to another CLI it lists the models Core suggests for each
+account and one entry for any other model, typed into a field that stands
+in for the row; since the field hides the strategy, its save names the
+revision drawn as it opened. A stale save shows the strategy the refusal
+carries, a target refused shows the targets it carries; when the account asked
+for is still among them it names the model as the likely cause, unless the
+agent's row says it now runs another CLI than its move was set for and the
+save kept that move's CLI and account, where the model is not the cause
+and the owner is told to choose the move again;
+and a value out of range
+is said with its bounds. An answer to a save is of one agent: it replaces
+that agent's row unless the list or the stream already showed it at that
+revision or a newer one, never sets the list's revision, and blocks
+every change until the list is read whole again, so no row is sent against a revision it was not read at. An
+`account.strategy` event is taken the same way, and since a move's
+progress leaves the revision as it was, a list read under way as one
+arrives, or as a save is answered, is not shown and is made again. One
+under way as accounts change is shown and then made again, so accounts
+changing all the while can't keep the list from being shown. Core's
+count of a machine's accounts needing the owner moves with its alerts
+while its accounts' revision stays, so a machine whose alerts begin or end,
+by the stream, a dismissal or a changed alerts read, is read again, and on
+each poll until a read asked for after the change answers, while the
+profile lists it. A save or
+a dismissal in flight keeps the pane through a profile switch. The route is required: a read that
+fails shows no strategy and one notice with Retry. An agent on a machine
+listed offline can't be changed.
+
+On another machine, both enrollment
+and renewal also require the target runtime's explicit `remote_sign_in`
+capability; a peer without it renews only on its own machine. Older or
+malformed replies leave it disabled. Each operation uses the bound
+profile connection and selected machine ID. Remote replies must confirm
+that machine, CLI, sign-in ID and deadline. Only Codex and OpenCode device
+codes and Claude's code with state are supported remotely. Clipboard
+access for these flows requires an explicit copy or paste. Core keeps
+the resulting login on the target machine.
+
+The dialog starts Core's sign-in
+(`POST /api/runtime-accounts/sign-ins`, `surface` `usage`), opens its
+`https` page once, and reads it every second until it ends. It sends no
+label: Core names a new account after its CLI, and the owner renames it in
+Usage. That route only adds accounts. Signing in to a kept account again
+has its own: `POST /api/runtime-accounts/{id}/renew` with `{}`, read at
+`GET /api/runtime-accounts/{id}/renew/{sign_in_id}` under the account it
+was started for; its code and its cancel go to the sign-in's ordinary
+routes, and a start whose answer was lost is looked for under that account
+among the machine's sign-ins. Core refuses the start with `409
+stop_required` while agents run on the account, and the dialog names its
+`running_agents` after Core's message. One that ends `different_identity`
+used another provider account's login: `previous_account_id` is the account
+asked for, left as it was, and `account_id` is the new account that holds
+the login. The dialog says so and goes on to who uses the new one, as for
+any new account. A remote reply of that outcome is taken only for a sign-in
+to an account again, when `previous_account_id` is the account the dialog
+asked for and `account_id` names a different one; any other is shown as a
+sign-in that could not be confirmed. A hidden dialog stops polling at
+expiry and resumes when Usage is shown. Local prompts come only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
 CLI's name. For `enter_on_site` an active, visible dialog copies the device
 code once per new code before opening the browser. The owner can copy the
@@ -3171,13 +3342,42 @@ A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's sign-in from the machine's
 list instead of starting another; a new account's never takes one up,
 since nothing ties a running one to the dialog. Past its `expires_at`, a
-sign-in's page and code are no longer offered, nor a terminal login's Keep. Closing cancels one under
+sign-in's page and code are no longer offered. Closing cancels one under
 way; when Core can't confirm the cancel, closing again leaves it to
-expire. A sign-in Core no longer knows (404) ends the dialog. Where
-`capabilities.capture` is set, a login made in an agent's terminal is offered
-to keep (`POST /captures/{id}/keep`, with a label and the configuration
-revision) or dismiss (`DELETE /captures/{id}`). An account a sign-in or a
-kept login made is selected once a read has it. The view has no token or
+expire. A sign-in Core no longer knows (404) ends the dialog. An account a
+sign-in made is selected once a read has it.
+
+A pane's account badge (`views::accounts::pane_account`) offers **Sign in**
+when the agent's account is signed out and its CLI can renew there, or when
+the agent has no account, no pin, and its CLI keeps none on the machine yet
+but can be signed in to. It is a convenience that never stands in for the
+CLI's own login in the terminal. The button opens Usage's Accounts tab on
+the agent's machine and the same dialog (`Dialog::for_agent`), which first
+reads `GET /api/agents/{name}/account`: `409 pin_unavailable` shows Core's
+message and points to the agent's pin in Usage › Agents; `other_agents` or
+`running_agents` are all named before anything starts, and the owner goes
+on from there. Core chooses the account by the agent's name when
+`POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
+again, or its CLI's first on the machine. Stopping an agent can move it to
+the account it is pinned to next, which other agents may share, so going on
+reads the account again and starts only when the registration, machine,
+CLI, account and `other_agents` are the ones shown and nothing runs;
+otherwise it shows what holds now. The reply is checked the same way, on
+this machine too, before any page or code is shown: one for another account
+or other agents is not followed and is cancelled on the machine and under
+the ID its own reply gives, which need not be the machine confirmed. The
+dialog says whether Core confirmed that; when the cancel fails, or the
+reply names no machine, it says the sign-in may run until it expires, and
+either way it starts no other. The account shown is named from the
+machine's accounts each time the pane reads them, and by its ID until it
+has, so two accounts never read alike. A read that fails says so as
+a read, since nothing was written; `pin_unavailable` points to the pin from
+the start as well. The sign-in is read, given its code and cancelled on the ordinary
+`/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine,
+never under the renew route, and a start is never repeated. A first
+account is its CLI's default as Core makes it, so who uses it is not asked;
+`different_identity` goes on as for any renewal. `409 stop_required` shows
+Core's message with its `running_agents`. The view has no token or
 cost table: Usage is accounts and agents only. An agent's card still
 shows that agent's own token usage from `GET /api/usage`.
 
@@ -3189,48 +3389,25 @@ the announced revision is made again up to five times a second apart
 (while the window shows), and
 one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
-account follows a restart onto another account within a read. Its Usage dot shows Core's
-`attention_count` for the whole machine; opening Usage does not clear it.
-Local panes use that read for their account badges. For other machines the
-window keeps one reader per host with a visible agent pane. It reads on
+account follows a restart onto another account within a read. Its Usage dot is Core's own
+count, `GET /api/runtime-accounts/attention` summed over the machines it
+says are connected, read with the snapshot and again at once on each
+`account.alert`; a count that can't be read stands as it was, and opening
+Usage does not clear it.
+Local panes use the snapshot for their account badges. For other machines the
+window keeps one reader per host with a visible agent pane, for that pane's
+badge alone: no machine's snapshot is counted. A reader reads on
 first display, every 30 seconds and on changes from the same stream.
 An announced newer revision hides the old badge while the reader catches
 up with the same five short retries. An older reply cannot replace a newer one.
-Hiding the window or the last pane for a host drops its reader and snapshot.
-Only local readings drive the Usage dot and transition actions.
+Hiding the window drops every reader and snapshot; hiding the last pane for a
+host drops its reader.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next
-account), or "Host login" for a `host` binding. An agent Core has no
-account for shows none. A failed read hides that machine's badges because
-the agents may have moved. The dot keeps its last count.
-
-While a transition in `handoff` or `restarting` lists an agent on this
-machine as `notified` or `saving`, a card over its pane (below the header,
-over the terminal, so the agent's rows do not change) says where it is
-restarting and what is left on the account it leaves, in the window that
-ran low (a figure only for a window Core names). **Restart now** and
-**Keep it here** send
-`POST /transitions/{id}/restart-now` or `/keep` once, with the registration
-and the `config_revision` of the snapshot the card was drawn from (nothing
-unless the latest read still draws that card with its buttons ready); the
-buttons wait until a read shows the revision Core returned, which is read
-for again as an announced one is, and every card waits for a read of the
-owner's choices' revision Core said it has (after an answer or in a
-refusal) and of any revision Core announced, both kept by profile
-connection until its last workspace goes and read for the same quick way; Core's refusal is shown on the card and never sent again. Answers are kept by profile connection, so one on
-its way or refused survives a switch to another profile and back, and one
-taken is read for again on the way back. The card
-keeps to the pane, scrolling when the pane is too short, and is not drawn
-while a session is being chosen in that pane. Only the agents Core lists move: followers, never pinned
-agents. A transition the reads saw under way that a later read shows
-`covering`, `partial` or `done` with agents restarted (the latest by time,
-if several) raises a notice at
-the top right of the panes ("N agents restarted on …", what is left on the
-account left and when it resets), cut out of a native page under it like
-a quick view; **See usage** opens Usage on its Accounts
-tab with the account they moved to. A move never seen under way, as at
-launch, raises none.
+account). An agent Core has confirmed no account for shows none. A failed read hides that machine's badges because
+the agents may have moved, and drops that machine's count from the dot until
+it is read again. A failed read of this machine keeps its last count.
 
 ### Pro
 
@@ -3308,7 +3485,14 @@ discovery listed (`"by": "headless"`), or by a join code, and
 `cancel_join_profile` is the same request with only its action changed. The
 request's ID is the join's ID on this machine: retries repeat the join request
 under the same ID, while cancellation reuses that ID and fields with action
-`cancel_join_profile`. Each result is read by its code, and its
+`cancel_join_profile`. A join may carry `join.root`, the folder the profile's
+work lives in on this machine, which every send of the request repeats. Core
+refuses a join over a root with the result codes `dedicated_root_required`
+(`data.profile` is the profile that lacks one on `data.machine_name`, or null
+when it is the joined profile here), `workspace_root_invalid` and
+`core_internal_path`, each failed with `new_request`: the page asks for a
+folder, or says where a root is missing, and starts the join anew under a new
+ID with what was typed. Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -3357,19 +3541,108 @@ code approves the join, so it has no fingerprint to check.
 A served profile's page in Settings › Profiles has a Terminals section
 (`crates/app/src/desktop/profile_management/terminals.rs`), read through the
 roster crate's `profiles::workspace` module. It shows `GET
-/api/profile/workspace-root` (`{mode, machine, root}`): a Dedicated profile's
-new terminals start in its root on the root's machine (the home folder while
-the root is missing) and in the home folder on others; the app only shows the root (changing it is the root owner's,
-through Core's CLI). For a Flexible profile it reads and sets the
-`shells.default_directory` setting: `PUT /api/config/shells.default_directory`
-with `{"value": path}` or `DELETE` (Use automatic) to let Core pick again; an empty field sends nothing. Core checks only the
-path's form when it is saved (absolute or `~/`); a folder missing on a machine
-falls back to the home folder there, which the section says. A Core without
-the setting answers 404: it starts every terminal in the home folder, so the
-section shows the root and makes no claim about where terminals start. A new profile terminal asks Core for its shell with no folder, so Core's
+/api/profile/workspace-roots` (`{revision, workspace_mode, roots}`, one entry
+per machine with its `root`, whether one is required and why, and a folder
+Core suggests): a Dedicated profile's new terminals start in the root of the
+machine they are on (the home folder while it has none or its folder is
+missing), and the section shows this machine's root. The module also checks a
+root before it is set (`POST /api/profile/workspace-roots/preflight` with
+`{machine_id, root}`: whether the folder exists or can be made, the agents,
+grants and settings it would leave outside with the answers Core takes for
+each, and other profiles' roots it overlaps) and sets it (`POST
+/api/profile/workspace-roots` with the checked `revision` and one answer per
+conflict; `preflight_stale` means check again, as does any failure, since
+Core applies the answers one by one). Choosing a different root is an answer
+made in the app, never sent. The section's **Set a root** or **Change** opens
+a field holding this machine's root, or the folder Core suggests; what Core
+said of a folder stands until the field holds another, and a reply for a
+folder the field has left is dropped. No answer is picked for the person, and
+the root can be set once Core said `ok`, or the folder exists or can be made,
+nothing overlaps and every conflict has an answer Core takes. After a failed
+set the section checks the folder and reads the roots again, keeping each
+answer Core still offers for the same conflict. **Use Flexible**, offered on a
+Dedicated profile while no machine's entry says `root_required`, sends `PUT
+/api/profile/workspace-roots` with `{"mode": "flexible", "machine": null,
+"root": null}` after a confirmation and shows the roots Core answers with;
+Core's refusal is shown in its words. Where new terminals start is not set
+here: a Dedicated profile's start in the machine's root, and a Flexible
+profile's in the machine's own `shell_directory` (below) or, with none, the
+folder its agents share, and in the home folder where that folder is missing
+or the machine has no agents or no folder they share under it, which the
+section says and points to Machines for. A new profile terminal asks Core for its shell with no folder, so Core's
 order applies; a split passes its pane's folder, which wins, unless that folder
 is `/` (the placeholder a new pane saves), so the section says a split
 usually keeps it. The pane header shows where each started.
+
+### A machine's own settings
+
+Each machine row of the Machines section opens that machine's settings
+(`profile_management/machines/settings.rs`, over the roster crate's
+`profiles::machine_settings`): `GET /api/config/machines/{machine_id}` reads
+`toolchains` (`detected`, the folders the machine found with a `label` and
+whether each is `enabled`; `custom`; `disabled`, the found ones turned off,
+kept when no longer found; and `unverified` with a reason when the machine
+could not be asked, `detected` then being empty), `writable_dirs` (each with the `validation` its machine
+gave: `ok`, `refused` or `unverified`, with a reason), `shell_directory`
+(null when Core picks) and `opencode_unconfined` (the owner's choice to run
+OpenCode unsandboxed where the machine can't sandbox it; always given, and
+settings without it are not read), with a `revision` and whether this caller may change
+them (`editable`). They are read only whole, as those of the machine asked
+for, with `scope` `machine` and `contract_version` 1: a change is drawn up
+from them, so a part left out is never filled in. A machine never changed answers with empty settings; a
+`404` coded `not_found` is a machine that is not the profile's, and any other
+`404` a Core without machine settings, and each is said as that. A change is one `PUT` of all of them with
+`expected_revision`, its `toolchains` holding only `custom` and `disabled`
+(Core refuses `detected` there; a found folder is turned off or on by its
+path in `disabled`), so adding a folder sends the rest as read.
+`opencode_unconfined` is the one part left out unless it is the change:
+omitted, Core keeps what it holds, so no other save turns it off. Whether
+the listener OpenCode then opens could be checked is not a refusal of the
+`PUT`; the machine reports it as `capabilities.opencode_unconfined.state`
+in its accounts, which Usage words. Core refuses
+a whole change for one folder it doesn't take, so removals are marked in the
+card and sent together by their own action, and no other change carries the
+marks: each sends only its own. The one exception is chosen by the person:
+removing the marked folders and clearing `shell_directory` in one `PUT`, for
+when Core refuses both a listed folder and the starting folder. An
+answer is taken only by the opening of the card that asked, one field is open
+at a time, and nothing is sent of settings shown as not `editable`.
+`409 stale_revision` carries `current_settings`, which replace what is shown
+beside any folder still typed, and nothing is sent again; when it carries
+none that can be read, or the answer was lost, the settings are read again,
+and stale settings that can't be read again are no longer shown and take no
+change, with what was typed and marked kept for when they are read again. Any other refusal
+(`invalid_request` for a folder, `machine_unreachable`) shows Core's message
+and leaves the field open. A state this version does not know, or none, is said as not known, and a
+reason it does not know is left out. The module adds no dependency.
+
+### A machine's secrets
+
+Each machine row also opens the secrets that machine keeps for its agents'
+programs (`profile_management/machines/secrets.rs`, over the roster crate's
+`profiles::program_secrets`). They are apart from the profile's own secrets
+(`/api/secrets`), which the home keeps. `GET /api/program-secrets?machine=ID`
+lists every name the machine has kept, with whether it is set, and `PUT` and
+`DELETE /api/program-secrets/{name}?machine=ID` change one under a new request
+ID. There is no revision (the last write wins) and no stream event, so the
+list is read on opening and after each change. A Core from before `machine`
+was read ignores it and answers for itself, so an answer is taken only when
+its `machine_id`, and that of every row in it, is the machine asked for. The
+client reads the list that way again just before each change, on this machine
+too, and otherwise sends nothing. Refusals are told apart by `code` and
+`reason`: not the owner, not a member, offline, or a Core too old on the
+machine, on the home (a `404` without `machine_not_found`) or here; an
+`invalid_request`, such as a name Core keeps for itself, shows Core's words.
+`outcome_unknown`, a lost reply and a 5xx without one of those reasons say the
+change may have been made. A value is typed into the same masked field as the
+profile's secrets and overwritten the same way. Core lists only names the
+machine has kept, so the variables agents are granted there
+(`execution_access.grants` in `GET /api/agents`) and that it never kept are
+added as not set; when any agent's grants can't be read the card says some
+may be missing. Add and Set are refused in the app when that last read shows the
+name already set, which leaves overwriting to Replace. Core has no write that
+only creates, so a value set elsewhere between that read and the `PUT` is still
+written over.
 
 ### Adding a machine
 
@@ -3481,34 +3754,11 @@ service did not end is reported in the status bar. These shells are left out of
 session choosers. The app
 sends no environment and never starts a bound tmux server, so the app's launch
 context cannot reach the shell. A profile itself
-has no sign-in; a workspace selects it. A profile's management screen
-has a Sign-in section (`profile_management/accounts.rs`) with a row for Claude Code,
-Codex and Antigravity, and one for the Claude Code login the profile's sandboxed agents
-use, which lives in a store of its own. Every request goes through the profile's bound connection, and
-the app runs no CLI or tmux command for any of it. A row shows whether a login is
-stored (`GET /api/profile/accounts/status?runtime=`), which the service reads from
-metadata without running anything, or the service's message when it can't tell, as for
-Antigravity, whose login every profile on the machine shares. Sign in asks the service
-to start the CLI's own sign-in (`POST /api/profile/accounts/sign-in`) and opens the
-`sign-in-<runtime>` session it returns on the verified socket in a pane, whether it started now or was already
-running, so the person completes the CLI's own sign-in there; when that pane closes, the row reads its stored login again.
-The sandboxed row asks with `sandboxed=true` (status) or `"sandboxed": true` (sign-in),
-gets `sign-in-sandboxed-claude`, and requires the service to echo the store, since both
-Claude Code rows share the profile and runtime. When its status carries
-`replace_available`, the row offers Switch account…, which asks the person to confirm
-before it sends `"replace": true`; the service keeps the current login unless the new
-sign-in succeeds, and the pane says which happened. A refused sign-in's
-`detail.reason` (`replace_not_allowed`, `login_exists`, `login_missing`,
-`sign_in_running`) is worded by the app, and `login_exists` or `login_missing` makes
-the row read its store again, since another client changed it. Check, for Claude
-Code and Codex, asks the CLI itself (`POST /api/profile/accounts/check`, with no request
-ID), which may make the system ask for keychain access, so its button says so. The
-service ends a check after 30 seconds and the app waits up to 35; while one runs, the
-service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
-already running." A result and its time stay only while the section is open; nothing is
-stored. Any other refusal shows the service's message; a lost connection or an unreadable answer
-shows a fixed sentence. GitHub needs no sign-in there. Its row
-(`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
+is selected by its workspace. The CLI accounts section routes to Usage
+over that profile’s workspace. It does not read, replace or delete the
+separate sandbox login store. Open shell remains a separate command.
+Access's GitHub tab
+(`views/access/github.rs`, on `roster::profiles::github_identity`) reads who
 agents act as through Agent Interface Core's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
 `GITHUB_TOKEN` is stored (never its value), whether the GitHub App is ready, and,
@@ -3516,13 +3766,11 @@ from services that report them, the App-wide `app_state` (`none`, `connected`,
 `refused`, `uninstalled`, `suspended`, `unknown`), its verified `bot_login` and a
 `problem` `{code, message}` shown in the app's words for known codes, else Core's. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
-whole read; anyone else sees it without the choice. While shown, the row follows
-`github.identity.changed` and `github.bot_setup.changed` on its own stream worker
-(`kinds=github.identity.changed,github.bot_setup.changed,resync`) and reads again on a
-profile-wide frame, a setup change or a reopened stream; each change it sees or
-makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
-credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
-`rejected`), shown in Agent Interface Core's words under its row. One agent is set apart in Access:
+whole read; anyone else sees the tab without the choice. Settings has no GitHub row and
+its Secrets list pins none for `GITHUB_TOKEN`: a secret the gate reports a `problem`
+on still shows it in Agent Interface Core's words under its row. The list follows
+`github.identity.changed` on the push stream while Settings is open and reads the
+secrets again on each, so a change made in Access is not left stale there. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential (a present malformed field fails closed to `Unknown` and renders
 read-only), and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
@@ -3543,13 +3791,21 @@ doesn't take. Pages it may open are offered only as Core's own on loopback with 
 or HTTPS on `github.com`; key material, paths and callbacks never pass through the app.
 Its fixtures are vendored byte for byte into `github_setup/fixtures/`. Its screens are
 Access's GitHub tab (`views/access/github.rs`, one home for setting the App up and
-signing in; the Settings row keeps its one-line state and points there): while the tab is shown the pane's three-second poll
+signing in): while the tab is shown the pane's three-second poll
 reads the identity, the setup attempt and a pending sign-in, so a device-code sign-in
 is followed without a stream. Changes go one at a time, and a read that started before
 a change's reply is dropped rather than shown over it. A start opens Core's page
 itself; `credential_exists` turns into a replace confirmation naming the existing App
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
-and `home_only` hides every action and names the home machine. Below the rows, Open shell opens a profile shell
+and `home_only` hides every action and names the home machine. The same read carries
+`git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
+set_at}`, `editable_here` and `home` `{name}`; `PUT` and `DELETE
+/api/github/identity/author` `{name, email}` and `/api/github/identity/pat` `{value}`
+change the author and the owner's token on the home alone, and the tab reads the
+identity again rather than trusting a reply. A pasted token is typed into the masked
+secret field and overwritten once sent. With `editable_here` false the tab draws the
+App, token and author as status rows without actions and names the home machine.
+Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
@@ -3717,7 +3973,13 @@ cancellable, and retained catalogs carry their full origin for deferred consumer
 
 Local lifecycle `Operation` owns a prepared create request together with the
 discovery client's captured executable and caller environment. It runs
-`profiles create --starter core-v1 --request-id ID --json -- NAME`; asking again
+`profiles create --starter core-v1 --request-id ID --json -- NAME`, with
+`--root DIR` before `--json` when the request names the new profile's workspace
+root (saved in the request, so a restored one sends it again). A refusal over
+a root is kept as the receipt's category: `dedicated_root_required` when the
+new profile needs one, `profile_root_required` (the app's own word) when a
+profile already on the machine lacks one, and Core's `workspace_root_invalid`
+or `core_internal_path` for a folder it can't take. Asking again
 resends that request under the same ID, which the service answers with its first
 result and never a second profile. Exit 0 with the new profile's entry is
 success. On a first send, exit 1 is a refusal and 3 a service it could not
@@ -3873,9 +4135,9 @@ copies nothing, so once the profile is running the app sets those two in it, as
 for a name and email typed there. Otherwise the mark is omitted, keeping the
 saved request's bytes unchanged, and recovery restores whichever request was
 saved. The orchestrator screen reads the profile's runtime catalog
-and asks `GET /api/profile/accounts/status` once for each installed CLI, so each
-tool card can say whether it is signed in; signed in means a stored sign-in, not a
-working account. Its Start saves and sends setup's `first_agent` request; Add
+and reads this machine's `GET /api/runtime-accounts` once, so each
+tool card can say whether the account an unpinned launch uses is signed in; with
+no such read, none is said to be. Its Start saves and sends setup's `first_agent` request; Add
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands

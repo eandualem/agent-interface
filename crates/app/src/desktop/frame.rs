@@ -144,8 +144,6 @@ impl Browser {
             .flatten();
         let (leaf_states, leaf_agents) = self.tab_leaf_agents(model, &leaves);
         let leaf_accounts = self.tab_leaf_accounts(&leaves, &leaf_agents);
-        let leaf_low = self.tab_leaf_low(&leaves, &leaf_agents);
-        let low_drawn = self.low_drawn();
         // A new pane beside the selected one takes the focus from it.
         let focus = self
             .draft
@@ -172,8 +170,6 @@ impl Browser {
             leaf_states,
             leaf_agents,
             leaf_accounts,
-            leaf_low,
-            low_drawn,
             draft: self.draft.as_ref().map(|draft| {
                 let label = if draft.split.is_some() {
                     "New pane"
@@ -342,7 +338,7 @@ impl Browser {
             String,
             (
                 Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
+                agent_interface_roster::profiles::access::Confinement,
             ),
         >,
     ) {
@@ -381,7 +377,10 @@ impl Browser {
                     return None;
                 }
                 let status = self.active_agents()?.get(&attachment.session);
-                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
+                Some((
+                    leaf.id.clone(),
+                    (status.runtime.clone(), status.confinement),
+                ))
             })
             .collect();
         (leaf_states, leaf_agents)
@@ -397,7 +396,7 @@ impl Browser {
             String,
             (
                 Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
+                agent_interface_roster::profiles::access::Confinement,
             ),
         >,
     ) -> HashMap<String, super::views::PaneAccount> {
@@ -408,7 +407,8 @@ impl Browser {
                 let agents = agents?;
                 let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
                 let session = &leaf.attachment.as_ref()?.session;
-                let snapshot = if agents.runs_here(session) {
+                let local = agents.runs_here(session);
+                let snapshot = if local {
                     self.accounts_read()?
                 } else {
                     self.remote_accounts(&agents.machine(session)?.id)?
@@ -417,39 +417,9 @@ impl Browser {
                     &snapshot,
                     &agents.registration_id(session)?,
                     runtime,
+                    local,
                 )?;
                 Some((leaf.id.clone(), account))
-            })
-            .collect()
-    }
-
-    /// The running-low card over each agent pane of `leaf_agents` whose
-    /// agent saves its place before a restart on another account, by leaf.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn tab_leaf_low(
-        &self,
-        leaves: &[&agent_interface_model::Leaf],
-        leaf_agents: &HashMap<
-            String,
-            (
-                Option<String>,
-                Option<agent_interface_roster::profiles::access::Mode>,
-            ),
-        >,
-    ) -> HashMap<String, super::views::running_low::LowCard> {
-        // Transition actions are only offered on this machine.
-        let agents = self.active_agents();
-        leaves
-            .iter()
-            .filter_map(move |leaf| {
-                let agents = agents?;
-                let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
-                let session = &leaf.attachment.as_ref()?.session;
-                if !agents.runs_here(session) {
-                    return None;
-                }
-                let registration_id = agents.registration_id(session)?;
-                Some((leaf.id.clone(), self.low_card(&registration_id, runtime)?))
             })
             .collect()
     }

@@ -1,0 +1,19 @@
+{
+  "schema_version": 4,
+  "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f7c",
+  "seq": 1,
+  "type": "result",
+  "action": "first_agent",
+  "status": "action_required",
+  "code": "account_required",
+  "message": "The agent's CLI needs a managed account on its machine. Add one in Usage › Accounts.",
+  "data": {
+    "agent_name": "guide",
+    "ready": "not_started",
+    "launch_id": null,
+    "greeting_delivery_id": null,
+    "evidence": ""
+  },
+  "completed_steps": [],
+  "retry": "new_request"
+}

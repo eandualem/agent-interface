@@ -6,11 +6,12 @@
     "managed": false,
     "managed_modes": [],
     "sign_in": false,
-    "renew": false,
+    "renew": {
+      "supported": false,
+      "reason": null
+    },
     "pin": false,
     "quota": false,
-    "capture": false,
-    "auto_restart": false,
     "reason": "runtime_unsupported"
   },
   "items": []

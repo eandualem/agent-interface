@@ -162,6 +162,24 @@ fn reads_cores_result_fixtures() {
         ),
         (
             Action::Join,
+            include_str!("../fixtures/setup-event-join-dedicated-root-required.json"),
+            Outcome::Root(RootRefusal::Required {
+                profile: None,
+                machine: "studio".into(),
+            }),
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-workspace-root-invalid.json"),
+            Outcome::Root(RootRefusal::Invalid),
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-core-internal-path.json"),
+            Outcome::Root(RootRefusal::Internal),
+        ),
+        (
+            Action::Join,
             include_str!("../fixtures/setup-event-approval-required.json"),
             Outcome::AwaitApproval(Pending {
                 join_id: JOIN.into(),
@@ -392,4 +410,46 @@ fn stream_rejects_approval_required_with_foreign_profile_or_bad_fingerprint() {
         }),
     );
     assert!(outcome(&request, Action::Join, &bad_fp).is_err());
+}
+
+#[test]
+fn a_join_carries_its_root_and_reads_cores_refusals_over_one() {
+    let start = Start::Code {
+        code: "eyJ2IjoxLCJwcm9maWxlX2lkIjoiYzBmZmVlIn0".into(),
+    };
+    let rooted = Request::join_in(JOIN, &start, Some(" /Users/sam/team ")).unwrap();
+    assert_eq!(
+        value(rooted.bytes(Action::Join).unwrap())["join"],
+        value(include_bytes!("../fixtures/join-start-code-root.json"))
+    );
+    assert!(Request::join_in(JOIN, &start, Some(" ")).is_err());
+    assert!(
+        value(
+            Request::join(JOIN, &start)
+                .unwrap()
+                .bytes(Action::Join)
+                .unwrap()
+        )["join"]
+            .get("root")
+            .is_none()
+    );
+
+    // Core's fixtures cover the rest; none names another profile.
+    let mut stream = rooted.stream(Action::Join);
+    stream
+        .push(&result(
+            "join_profile",
+            "failed",
+            "dedicated_root_required",
+            "new_request",
+            json!({"profile": "0f3c9a1e77b2", "machine_id": HOME, "machine_name": "studio"}),
+        ))
+        .unwrap();
+    assert_eq!(
+        stream.finish().unwrap().outcome,
+        Some(Outcome::Root(RootRefusal::Required {
+            profile: Some("0f3c9a1e77b2".into()),
+            machine: "studio".into()
+        }))
+    );
 }

@@ -9,6 +9,7 @@ fn service(name: &str) -> Value {
         "step" => include_str!("fixtures/setup-event-step.json"),
         "result" => include_str!("fixtures/setup-event-result.json"),
         "sandbox_unavailable" => include_str!("fixtures/setup-event-sandbox-unavailable.json"),
+        "account_required" => include_str!("fixtures/setup-event-account-required.json"),
         _ => unreachable!("{name}"),
     })
     .unwrap()
@@ -112,6 +113,33 @@ fn a_machine_that_cannot_sandbox_the_tool_is_read_as_setups_refusal() {
             Some("sandbox_unavailable"),
             Some("new_request"),
             Some("the agent's machine cannot sandbox codex: no seatbelt"),
+            None,
+        )
+    );
+}
+
+#[test]
+fn a_cli_without_a_managed_account_is_read_as_setups_refusal() {
+    let mut refused = service("account_required");
+    refused["request_id"] = ID.into();
+    let mut stream = prepared(guide()).stream(Action::FirstAgent);
+    stream.push(format!("{refused}\n").as_bytes()).unwrap();
+    let event = stream.finish().unwrap();
+    assert_eq!(
+        (
+            event.status.as_str(),
+            event.code.as_deref(),
+            event.retry.as_deref(),
+            event.message.as_deref(),
+            event.ready_agent,
+        ),
+        (
+            "action_required",
+            Some("account_required"),
+            Some("new_request"),
+            Some(
+                "The agent's CLI needs a managed account on its machine. Add one in Usage \u{203a} Accounts."
+            ),
             None,
         )
     );

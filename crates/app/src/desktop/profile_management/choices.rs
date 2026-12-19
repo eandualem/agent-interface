@@ -130,8 +130,11 @@ pub(super) struct Form {
     select: Option<String>,
     /// The profile's verified connection, to read which tools are signed in.
     connection: Option<Connection>,
-    /// What each tool last reported about its sign-in, read once.
+    /// Whether each tool of the machine chosen is signed in, read once.
     accounts: BTreeMap<String, Authentication>,
+    /// The latest read of those: an earlier one's answer is dropped, as is
+    /// any asked before another machine was chosen.
+    accounts_read: u64,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
     /// The revision of the start's saved request after which the tools and
@@ -215,6 +218,7 @@ impl Form {
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
+            accounts_read: 0,
             start: None,
             refreshed: None,
             changed: false,
@@ -260,6 +264,8 @@ impl Form {
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
                     form.changed = true;
+                    form.forget_accounts();
+                    form.read_accounts(cx);
                 }
                 form.machines = machines;
                 form.agents = agents;
@@ -302,9 +308,11 @@ impl Form {
             return;
         }
         self.changed = true;
+        self.picked = false;
         self.runtime = None;
         self.model = None;
         self.elsewhere = None;
+        self.forget_accounts();
         // A name the form filled in follows the new choice; a typed one stays.
         if !again {
             let (offers, from) = match self.machine {
@@ -325,6 +333,7 @@ impl Form {
             self.runtime = self
                 .catalog()
                 .and_then(|catalog| first_choice(catalog, false));
+            self.read_accounts(cx);
             cx.notify();
             return;
         };
@@ -348,6 +357,7 @@ impl Form {
                 {
                     return;
                 }
+                let listed = matches!(read, Ok(Tools::Listed { .. }));
                 form.elsewhere = Some(match read {
                     Ok(Tools::Listed {
                         catalog,
@@ -368,6 +378,9 @@ impl Form {
                         Elsewhere::Refused(format!("{name}'s tools could not be read."))
                     }
                 });
+                if listed {
+                    form.read_accounts(cx);
+                }
                 cx.notify();
             });
         })
@@ -500,12 +513,18 @@ impl Form {
         );
     }
 
-    /// Read which installed tools are signed in, once each, so a guide's
-    /// cards can say so. The service reads only whether a login is stored.
+    /// Another machine is chosen: what was read of the last one is never
+    /// shown as its answers, and an answer still on its way is dropped.
+    fn forget_accounts(&mut self) {
+        self.accounts.clear();
+        self.accounts_read += 1;
+    }
+
+    /// Read which tools of the machine chosen are signed in, once each, so
+    /// their cards can say so: from that machine's runtime accounts, the
+    /// one source for this machine and for another.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
-        let (Some(connection), State::Ready { catalog, .. }) =
-            (self.connection.clone(), &self.state)
-        else {
+        let Some(catalog) = self.catalog() else {
             return;
         };
         let ids: Vec<String> = catalog
@@ -517,34 +536,79 @@ impl Form {
         if ids.is_empty() {
             return;
         }
-        let work = cx
-            .background_executor()
-            .spawn(async move { super::read_accounts(&connection, ids) });
+        // This read asks for all an earlier one still owes, so it replaces it.
+        self.accounts_read += 1;
+        let asked = self.accounts_read;
+        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let machine = self.machine.clone();
+        let work = cx.background_executor().spawn(async move {
+            let connection = match held {
+                Some(connection) => connection,
+                None => profile.connect().ok()?,
+            };
+            Some(match machine {
+                Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
+                None => super::read_accounts(&connection, ids),
+            })
+        });
         cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.accounts.extend(read);
-                // Prefer a signed-in tool while the person hasn't chosen and
-                // nothing has started, so Try again matches what is shown.
-                if !form.changed
-                    && !form.picked
-                    && form.start.is_none()
-                    && let State::Ready { catalog, .. } = &form.state
-                    && let Some(id) = catalog
-                        .items()
-                        .iter()
-                        .find(|r| {
-                            eligible(r, form.guide)
-                                && form.accounts.get(&r.id) == Some(&Authentication::Authenticated)
-                        })
-                        .map(|r| r.id.clone())
-                {
-                    form.runtime = Some(id);
+                if let Some(read) = read {
+                    form.accounts_arrived(asked, read, cx);
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The answer of the account read numbered `asked`. Only the latest
+    /// read's counts: an earlier one may arrive after it, or after another
+    /// machine was chosen.
+    fn accounts_arrived(
+        &mut self,
+        asked: u64,
+        read: Vec<(String, Authentication)>,
+        cx: &mut Context<Self>,
+    ) {
+        if asked != self.accounts_read {
+            return;
+        }
+        self.accounts.extend(read);
+        // Prefer a signed-in tool while the person hasn't chosen and
+        // nothing has started, so Try again matches what is shown.
+        // An agent that is not the guide has no start to match.
+        if (!self.changed || !self.guide)
+            && !self.picked
+            && self.start.is_none()
+            && let Some(catalog) = self.catalog()
+            && let Some(id) = catalog
+                .items()
+                .iter()
+                .find(|r| {
+                    eligible(r, self.guide)
+                        && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
+                })
+                .map(|r| r.id.clone())
+        {
+            // Another tool's model is never kept.
+            choose_tool(&mut self.runtime, &mut self.model, &id);
+        }
+        cx.notify();
+    }
+
+    /// Choose `model` of the tool chosen, or its default. Choosing a model
+    /// is choosing its tool: a sign-in read later never moves the choice.
+    fn choose_model(&mut self, model: Option<String>) -> bool {
+        if !self
+            .runtime()
+            .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
+        {
+            return false;
+        }
+        self.model = model;
+        self.picked = true;
+        true
     }
 
     /// The guide's name field, for focus on arrival.
@@ -1224,7 +1288,7 @@ fn guide_card(
             installable.then_some("Install"),
         ),
         None if signed_in => ("Signed in", false, false, None),
-        None => ("Sign in when it starts", false, false, None),
+        None => ("Installed", false, false, None),
     }
 }
 /// Whether an agent can start in `runtime`. Through setup (`setup`), as a
@@ -1242,7 +1306,7 @@ const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 fn card_state(value: Authentication) -> &'static str {
     match value {
         Authentication::Authenticated => "Signed in",
-        Authentication::NotAuthenticated => "Asks you to sign in",
+        Authentication::NotAuthenticated => "May need sign-in",
         _ => "Ready",
     }
 }
