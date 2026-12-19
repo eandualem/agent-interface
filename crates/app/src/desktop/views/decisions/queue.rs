@@ -20,6 +20,8 @@ use crate::desktop::{
 
 /// Said while who asks to join or for a site can't be read.
 const UNREAD: &str = "Couldn't read who is asking to join or to sign in to a site. Trying again.";
+/// The same, over requests read earlier.
+const STALE: &str = "Couldn't read again who is asking to join or to sign in to a site, so what shows here may be out of date. Trying again.";
 
 pub(super) fn queue(
     pane: &mut ViewPane,
@@ -89,11 +91,16 @@ pub(super) fn queue(
         list = list.child(ui::notice("triangle-alert", error, None));
     }
     if read[1..].contains(&Some(false)) {
-        list = list.child(
-            div()
-                .debug_selector(|| "waiting-unread".into())
-                .child(ui::notice("triangle-alert", UNREAD, None)),
-        );
+        let (name, said) = if joining + asking > 0 {
+            ("waiting-stale", STALE)
+        } else {
+            ("waiting-unread", UNREAD)
+        };
+        list = list.child(div().debug_selector(|| name.into()).child(ui::notice(
+            "triangle-alert",
+            said,
+            None,
+        )));
     }
     if read.contains(&None) {
         list = list.child(

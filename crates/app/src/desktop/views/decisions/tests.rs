@@ -346,6 +346,18 @@ mod view_tests {
             assert_eq!(drawn("waiting-none"), none, "{label}");
             assert_eq!(drawn("waiting-unread"), unread, "{label}");
             assert_eq!(drawn("waiting-joins"), joined, "{label}");
+            if joined {
+                // A later read fails: the request stays, said to be out of date.
+                assert!(!drawn("waiting-stale"));
+                h.update(|pane, _, cx| {
+                    let (requests, _) = pane.reports.waiting.joins.as_ref().unwrap();
+                    requests.clone().update(cx, |r, _| r.current = Some(false));
+                    cx.notify();
+                });
+                h.draw();
+                let mut drawn = |selector| h.visual.debug_bounds(selector).is_some();
+                assert!(drawn("waiting-joins") && drawn("waiting-stale"));
+            }
             h.finish();
         }
     }
