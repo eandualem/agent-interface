@@ -500,6 +500,40 @@ fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are
     assert_eq!(words::under(account, true), None);
 }
 
+/// Core's own account of each CLI's earlier login: only one that asks
+/// for a sign-in, or is still being moved, is said.
+#[test]
+fn a_cli_says_what_is_left_of_moving_its_earlier_login() {
+    #[derive(serde::Deserialize)]
+    struct Page {
+        entries: Vec<agent_interface_roster::profiles::runtime_accounts::Migration>,
+    }
+    let page: Page = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/auth-migration.json"
+    ))
+    .unwrap();
+    let said: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| words::migration_note(entry, "srv1", false))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            None,
+            Some(
+                "Agent Interface Core is still moving the login Codex used on srv1 to an account it keeps. Its agents keep working meanwhile."
+                    .to_owned()
+            ),
+            Some(
+                "Sign in to Claude Code once on srv1: the login it used there can’t be carried over to an account Agent Interface Core keeps. Its agents there won’t keep working until you do."
+                    .to_owned()
+            ),
+            None,
+        ]
+    );
+}
+
 /// Core's own capability cases, as a CLI's notes under its accounts.
 #[test]
 fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
@@ -564,14 +598,14 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
         ["OpenCode isn’t installed on srv1.", no_limits]
     );
     let listener = "OpenCode agents run without a sandbox on srv1 and open a listener that other programs on that machine can reach.";
+    // Turned on, its accounts can be added: only the listener is said.
     assert_eq!(
         notes("opencode_opted_in", "opencode"),
-        [cant_add, listener, no_limits]
+        [listener, no_limits]
     );
     assert_eq!(
         notes("opencode_unverified", "opencode"),
         [
-            cant_add.to_owned(),
             format!("{listener} Agent Interface Core couldn’t check that listener."),
             no_limits.to_owned(),
         ]

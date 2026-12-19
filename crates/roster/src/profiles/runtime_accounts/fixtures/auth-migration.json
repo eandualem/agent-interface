@@ -1,0 +1,37 @@
+{
+  "revision": 7,
+  "entries": [
+    {
+      "machine_id": "machine-1",
+      "runtime": "claude",
+      "state": "migrated",
+      "account_label": "Work",
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "machine-1",
+      "runtime": "codex",
+      "state": "pending",
+      "account_label": "Codex",
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "machine-2",
+      "runtime": "claude",
+      "state": "needs_sign_in",
+      "account_label": null,
+      "user_action": "sign_in_once",
+      "agents_keep_working": false
+    },
+    {
+      "machine_id": "machine-2",
+      "runtime": "codex",
+      "state": "none",
+      "account_label": null,
+      "user_action": "none",
+      "agents_keep_working": true
+    }
+  ]
+}

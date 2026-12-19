@@ -10,6 +10,7 @@ fn fixture(name: &str) -> Value {
         "desktop-accounts" => include_str!("fixtures/desktop-accounts.json"),
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
         "agent-sign-ins" => include_str!("fixtures/agent-sign-ins.json"),
+        "auth-migration" => include_str!("fixtures/auth-migration.json"),
         "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
         "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
         "runtime-account-renewals" => include_str!("fixtures/runtime-account-renewals.json"),
@@ -110,7 +111,7 @@ fn cores_snapshot_reads_every_cli_and_agent() {
             ("antigravity", false, false, Some("not_installed"), 0),
             ("claude", true, true, None, 2),
             ("codex", true, true, None, 1),
-            ("opencode", true, false, Some("confinement_unavailable"), 0),
+            ("opencode", true, true, None, 0),
         ]
     );
     // An account is signed in to again where Core says it can be, and
@@ -764,6 +765,84 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
             None => assert_eq!(body, "", "{name}"),
         }
     }
+}
+
+/// Core's own account of each CLI's earlier login, machine by machine: a
+/// login it can't move asks for one sign-in, and a state this version
+/// doesn't know is not read as one it does.
+#[test]
+fn an_earlier_login_says_whether_it_moved_or_needs_one_sign_in() {
+    let mut newer = fixture("auth-migration");
+    newer["entries"][0]["state"] = "compat_keychain".into();
+    let (c, server) = served(vec![(200, fixture("auth-migration")), (200, newer)]);
+    let entries: Vec<_> = c
+        .auth_migration()
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.machine_id,
+                entry.runtime,
+                entry.state,
+                entry.account_label,
+                entry.user_action,
+                entry.agents_keep_working,
+            )
+        })
+        .collect();
+    let entry = |machine: &str, runtime: &str, state, label: Option<&str>, action, keep| {
+        (
+            machine.to_owned(),
+            runtime.to_owned(),
+            state,
+            label.map(str::to_owned),
+            action,
+            keep,
+        )
+    };
+    use MigrationAction::{None as Nothing, SignInOnce};
+    assert_eq!(
+        entries,
+        [
+            entry(
+                "machine-1",
+                "claude",
+                MigrationState::Migrated,
+                Some("Work"),
+                Nothing,
+                true
+            ),
+            entry(
+                "machine-1",
+                "codex",
+                MigrationState::Pending,
+                Some("Codex"),
+                Nothing,
+                true
+            ),
+            entry(
+                "machine-2",
+                "claude",
+                MigrationState::NeedsSignIn,
+                None,
+                SignInOnce,
+                false
+            ),
+            entry(
+                "machine-2",
+                "codex",
+                MigrationState::None,
+                None,
+                Nothing,
+                true
+            ),
+        ]
+    );
+    assert_eq!(c.auth_migration(), Err(Failure::Connection(Error::Invalid)));
+    let requests = server.join().unwrap();
+    let asked =
+        |request: &&String| request.starts_with("GET /api/profile/auth-migration HTTP/1.1\r\n");
+    assert_eq!(requests.iter().filter(asked).count(), 2);
 }
 
 #[test]

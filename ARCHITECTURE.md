@@ -3202,7 +3202,16 @@ came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
 `pool_notes` follows Core's reason with what `confinement_reason`,
 `opencode_unconfined` and `caveats` say of running it there. A caveat this
-version does not know says nothing. On another machine, both enrollment
+version does not know says nothing. Above those notes Usage says what is
+left of moving a CLI's earlier login to an account Core keeps, from the
+read-only `GET /api/profile/auth-migration` (`Connection::auth_migration`),
+whose entries cover every machine of the profile, online or not:
+`user_action` `sign_in_once` asks for one sign-in and says whether the
+CLI's agents keep working, `pending` says the move is under way, and
+`migrated` and `none` say nothing. Its states and actions are closed sets,
+so an answer with any other is not read, and a Core without the route
+leaves the notes out. It is read as the view is shown and after a sign-in.
+On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability; a peer without it renews only on its own machine. Older or
 malformed replies leave it disabled. Each operation uses the bound

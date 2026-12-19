@@ -105,7 +105,7 @@
     "caveats": [
       "quota_provider_unsupported"
     ],
-    "sign_in": false,
+    "sign_in": true,
     "remote_sign_in": false,
     "renew": {
       "supported": false,
@@ -113,7 +113,7 @@
     },
     "pin": true,
     "quota": false,
-    "reason": "confinement_unavailable",
+    "reason": null,
     "installed_version": "2.6.3",
     "minimum_version": "2.5.1",
     "remote_sign_in_reason": null
@@ -132,7 +132,7 @@
       "quota_provider_unsupported",
       "listener_unverified"
     ],
-    "sign_in": false,
+    "sign_in": true,
     "remote_sign_in": false,
     "renew": {
       "supported": false,
@@ -140,7 +140,7 @@
     },
     "pin": true,
     "quota": false,
-    "reason": "confinement_unavailable",
+    "reason": null,
     "installed_version": "2.6.3",
     "minimum_version": "2.5.1",
     "remote_sign_in_reason": null

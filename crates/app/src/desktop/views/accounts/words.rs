@@ -3,8 +3,9 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, Group, NextAction, Origin, Pool, Quota,
-        QuotaState, SignIn, SignInState, Snapshot, Window,
+        Account, Binding, BindingKind, CodeFormat, Failure, Group, Migration, MigrationAction,
+        MigrationState, NextAction, Origin, Pool, Quota, QuotaState, SignIn, SignInState, Snapshot,
+        Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -822,6 +823,35 @@ pub(super) fn pool_reason(pool: &Pool, name: &str, local: bool) -> Option<String
             .filter(|_| !local && !pool.can_sign_in(false))
     })?;
     Some(reason_words(code, pool, &on_machine(name, local)))
+}
+
+/// What is left of moving a CLI's earlier login on a machine to an account
+/// Core keeps, above its other notes: one sign-in where Core can't move
+/// it, or that it is still being moved. Nothing once it is settled.
+pub(super) fn migration_note(entry: &Migration, name: &str, local: bool) -> Option<String> {
+    let (cli, on) = (runtime_label(&entry.runtime), on_machine(name, local));
+    if entry.user_action == MigrationAction::SignInOnce {
+        let agents = if entry.agents_keep_working {
+            ""
+        } else {
+            " Its agents there won\u{2019}t keep working until you do."
+        };
+        return Some(format!(
+            "Sign in to {cli} once on {on}: the login it used there can\u{2019}t be carried \
+             over to an account Agent Interface Core keeps.{agents}"
+        ));
+    }
+    (entry.state == MigrationState::Pending).then(|| {
+        let agents = if entry.agents_keep_working {
+            " Its agents keep working meanwhile."
+        } else {
+            ""
+        };
+        format!(
+            "Agent Interface Core is still moving the login {cli} used on {on} to an account \
+             it keeps.{agents}"
+        )
+    })
 }
 
 /// What to know of a CLI on a machine, under its accounts: why they are

@@ -2189,7 +2189,16 @@ fn empty_pool(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Div {
 fn pool_reason(pane: &Pane, cx: &Context<Pane>, pool: &Pool) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let local = pane.chosen == pane.local();
-    let notes = words::pool_notes(pool, &pane.machine_name(&pane.chosen), local);
+    // What the owner has to do leads what there is to know.
+    let notes: Vec<String> = pane
+        .migration_note(&pool.runtime)
+        .into_iter()
+        .chain(words::pool_notes(
+            pool,
+            &pane.machine_name(&pane.chosen),
+            local,
+        ))
+        .collect();
     if notes.is_empty() {
         return None;
     }

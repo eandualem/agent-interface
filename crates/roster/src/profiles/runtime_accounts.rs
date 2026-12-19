@@ -758,6 +758,49 @@ impl From<Error> for Failure {
     }
 }
 
+/// How a CLI's login from before Core kept accounts stands on a machine,
+/// from `GET /api/profile/auth-migration`. The states and actions are
+/// Core's closed sets: an answer with any other is not read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Migration {
+    /// The machine, by ID.
+    pub machine_id: String,
+    /// The CLI.
+    pub runtime: String,
+    /// How far the login's move to an account Core keeps has come.
+    pub state: MigrationState,
+    /// The account it became or is becoming, as named; none without one.
+    pub account_label: Option<String>,
+    /// What is left for the owner to do.
+    pub user_action: MigrationAction,
+    /// Whether the CLI's agents there go on working as things stand.
+    pub agents_keep_working: bool,
+}
+
+/// How far a login's move to an account Core keeps has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationState {
+    /// It is an account Core keeps.
+    Migrated,
+    /// Core is still moving it.
+    Pending,
+    /// It can't be moved: the owner signs in once instead.
+    NeedsSignIn,
+    /// There was no login to move.
+    None,
+}
+
+/// What a login's move leaves for the owner to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationAction {
+    /// Nothing.
+    None,
+    /// Sign in to the CLI once on that machine.
+    SignInOnce,
+}
+
 /// What an `account.changed` event says changed on a machine; the snapshot
 /// read again says how.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -957,6 +1000,19 @@ impl Connection {
     pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
         self.account_delete(&path, None)
+    }
+
+    /// How each CLI's earlier login stands on each of the profile's
+    /// machines, online or not. Read only; a Core without the route
+    /// refuses it. Runs on an I/O worker.
+    pub fn auth_migration(&self) -> Result<Vec<Migration>, Failure> {
+        #[derive(Deserialize)]
+        struct Page {
+            entries: Vec<Migration>,
+        }
+        let response = self.response("/api/profile/auth-migration", None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode::<Page>(&response.body).map(|page| page.entries)
     }
 
     /// The account `agent` runs on and who shares its login. Core refuses

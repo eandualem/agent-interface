@@ -10,8 +10,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Changed, Failure, QuotaState, Refusal, RestartStatus,
-            Restarted, Selection, Snapshot, Written,
+            Account, Binding, BindingKind, Changed, Failure, Migration, QuotaState, Refusal,
+            RestartStatus, Restarted, Selection, Snapshot, Written,
         },
     },
 };
@@ -216,6 +216,8 @@ pub(in crate::desktop) struct Pane {
     visible: Rc<Cell<bool>>,
     /// The profile's machines.
     machines: Machines,
+    /// How each CLI's earlier login stands on each machine, as last read.
+    migration: Vec<Migration>,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
     /// The machine the Accounts tab shows, by ID.
@@ -302,6 +304,7 @@ impl Pane {
             connection,
             visible,
             machines: Machines::default(),
+            migration: Vec::new(),
             held: HashMap::new(),
             chosen,
             tab: Tab::Accounts,
@@ -513,6 +516,7 @@ impl Pane {
             dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
         self.read_machines(cx);
+        self.read_migration(cx);
         self.read_all(cx);
         self.ask_all(cx);
         if self._poll.is_none() {
@@ -543,6 +547,39 @@ impl Pane {
                 }
             }));
         }
+    }
+
+    /// Read how each CLI's earlier login stands on the profile's machines:
+    /// as the view is shown, and after a sign-in, which settles one. A
+    /// Core that doesn't say leaves what was last read.
+    fn read_migration(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.auth_migration() });
+        cx.spawn(async move |this, cx| {
+            let Ok(entries) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |pane, cx| {
+                if pane.migration != entries {
+                    pane.migration = entries;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What is left of moving `runtime`'s earlier login on the machine
+    /// shown, in words; nothing once it is settled.
+    fn migration_note(&self, runtime: &str) -> Option<String> {
+        let entry = self
+            .migration
+            .iter()
+            .find(|entry| entry.machine_id == self.chosen && entry.runtime == runtime)?;
+        let local = self.chosen == self.local();
+        words::migration_note(entry, &self.machine_name(&self.chosen), local)
     }
 
     /// Read the profile's machines.
@@ -1193,6 +1230,7 @@ impl Pane {
                         pane.showing = account.clone();
                     }
                     pane.read(machine, cx);
+                    pane.read_migration(cx);
                 }
                 sign_in::Ended::Closed => pane.sign_in = None,
                 sign_in::Ended::Apply {
