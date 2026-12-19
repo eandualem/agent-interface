@@ -188,12 +188,11 @@ impl Browser {
                 browser.agent_actions_in_flight.remove(&key);
                 // The person may have moved on: the result still replaces the
                 // notice of what was asked, naming the agent it is about.
-                browser.save_notice =
-                    Some(if browser.selected_origin_is_current(Some(&origin)) {
-                        message
-                    } else {
-                        format!("{elsewhere}: {message}")
-                    });
+                browser.save_notice = Some(if browser.selected_origin_is_current(Some(&origin)) {
+                    message
+                } else {
+                    format!("{elsewhere}: {message}")
+                });
                 cx.notify();
             });
         })
