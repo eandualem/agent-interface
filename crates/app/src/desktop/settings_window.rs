@@ -574,6 +574,28 @@ impl SettingsWindow {
         cx.notify();
         profiles
     }
+
+    #[cfg(test)]
+    pub(super) fn leave_and_return_profiles_for_test(
+        &mut self,
+        detail: gpui::Entity<super::profile_management::Management>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let focus = self.focus.clone();
+        let profiles = cx.new(|cx| {
+            super::settings_profiles::Profiles::with_detail_for_test(focus, detail.clone(), cx)
+        });
+        let id = profiles.entity_id();
+        self.profiles = Some(profiles);
+        self.page = Page::Profiles;
+        self.select_page(Page::General, cx);
+        let kept = self.profiles.as_ref().is_some_and(|p| p.entity_id() == id);
+        self.select_page(Page::Profiles, cx);
+        kept && self
+            .profiles
+            .as_ref()
+            .is_some_and(|p| p.entity_id() == id && p.read(cx).has_detail_for_test(&detail))
+    }
     /// Apply new settings everywhere, then save them.
     fn change(&mut self, update: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut next = Settings::current();
@@ -651,7 +673,15 @@ impl SettingsWindow {
     }
 
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page == Page::Profiles && self.page != page {
+        // Retain Profiles only while a sent change awaits an answer so its
+        // result is still visible on return; ordinary unsent forms drop.
+        if self.page == Page::Profiles
+            && self.page != page
+            && !self
+                .profiles
+                .as_ref()
+                .is_some_and(|profiles| profiles.read(cx).saving(cx))
+        {
             self.leave_profiles(cx);
         }
         // The page is kept while Settings is open, so a sign-up under way

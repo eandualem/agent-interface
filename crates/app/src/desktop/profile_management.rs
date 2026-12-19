@@ -350,7 +350,7 @@ impl Management {
     }
     /// Whether a change sent from one of the page's sections has not been
     /// answered yet: only the open page can say how it ended.
-    fn saving(&self, cx: &gpui::App) -> bool {
+    pub(super) fn saving(&self, cx: &gpui::App) -> bool {
         self.machines
             .as_ref()
             .is_some_and(|section| section.read(cx).saving(cx))
@@ -615,7 +615,7 @@ impl Management {
         cx.notify();
     }
     fn history(&mut self, offset: usize, retain_ids: bool, cx: &mut Context<Self>) {
-        if self.busy || self.setup.is_some() || self.choices.is_some() {
+        if self.busy || self.saving(cx) || self.setup.is_some() || self.choices.is_some() {
             return;
         }
         let Some(controller) = self.controller.clone() else {

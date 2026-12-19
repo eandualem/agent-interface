@@ -243,17 +243,33 @@ fn leaving_the_page_waits_for_the_answer_to_a_change(cx: &mut gpui::TestAppConte
         |_, cx| cx.subscribe(&pane, move |_, _: &Back, _| backs.set(backs.get() + 1))
     });
     let secrets = pane.read_with(cx, |view, _| view.secrets.clone().unwrap());
+    let settings = cx.update(|window, cx| {
+        cx.new(|cx| crate::desktop::settings_window::SettingsWindow::for_test(window, cx))
+    });
     // Sent, and not answered until the test runs what is waiting.
     secrets.update(cx, |section, cx| section.send("TOKEN".into(), None, cx));
     pane.update(cx, |pane, cx| {
         assert!(pane.under_way(cx));
         pane.back(cx);
+        pane.history(0, false, cx);
+        assert!(!pane.busy);
     });
     assert_eq!(backs.get(), 0);
+    // Leaving Profiles while saving retains it so its result shows on return.
+    assert!(settings.update(cx, |settings, cx| {
+        settings.leave_and_return_profiles_for_test(pane.clone(), cx)
+    }));
 
     cx.run_until_parked();
+    // An ordinary unsent secret form is still disposed when leaving Profiles.
+    secrets.update_in(cx, |section, window, cx| section.edit(None, window, cx));
+    assert!(secrets.read_with(cx, |section, _| section.editing()));
+    assert!(!settings.update(cx, |settings, cx| {
+        settings.leave_and_return_profiles_for_test(pane.clone(), cx)
+    }));
     pane.update(cx, |pane, cx| {
         assert!(!pane.under_way(cx));
+        assert!(!matches!(pane.page, Page::History { .. }));
         pane.back(cx);
     });
     cx.run_until_parked();
