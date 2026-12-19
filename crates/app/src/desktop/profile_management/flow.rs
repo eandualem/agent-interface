@@ -988,12 +988,7 @@ impl Flow {
                     }),
             );
         // What its agents commit as: this computer's own, which can change.
-        let locked = self.busy
-            || self.adopted.is_some()
-            || matches!(
-                self.stalled,
-                Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
-            );
+        let locked = self.locked();
         let sent = self.sent();
         if locked && self.root.read(cx).focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -1265,16 +1260,22 @@ impl Flow {
         true
     }
 
-    /// Tab moves between the name and, while open, the Git fields.
-    /// The Git name and email typed for a request already sent, while it
-    /// is pending: shown as they are, not as fields.
-    fn sent(&self) -> Option<(String, String)> {
-        let pending = self.busy
+    /// Whether a create is under way or its outcome is pending, so nothing
+    /// typed for it can change.
+    fn locked(&self) -> bool {
+        self.busy
             || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
-            );
+            )
+    }
+
+    /// Tab moves between the name and, while open, the Git fields.
+    /// The Git name and email typed for a request already sent, while it
+    /// is pending: shown as they are, not as fields.
+    fn sent(&self) -> Option<(String, String)> {
+        let pending = self.locked();
         match &self.chosen {
             Some(Identity::Typed(name, email)) if pending => Some((name.clone(), email.clone())),
             _ => None,
@@ -1289,6 +1290,10 @@ impl Flow {
         if self.git.open && self.sent().is_none() {
             fields.push(self.git.name.read(cx).focus.clone());
             fields.push(self.git.email.read(cx).focus.clone());
+        }
+        // Drawn after Git, and only where a root is asked for.
+        if !self.first && !self.locked() {
+            fields.push(self.root.read(cx).focus.clone());
         }
         let at = fields
             .iter()
@@ -2212,6 +2217,13 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
+            assert!(view.root.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
             assert!(view.name.read(cx).focus.is_focused(window));
         });
 
@@ -2219,7 +2231,12 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
-            assert!(view.git.email.read(cx).focus.is_focused(window));
+            assert!(view.root.read(cx).focus.is_focused(window));
+            // First run draws no root field, so Tab never goes there.
+            view.first = true;
+            window.focus(&view.git.email.read(cx).focus.clone(), cx);
+            assert!(view.tab(false, window, cx));
+            assert!(view.name.read(cx).focus.is_focused(window));
         });
     }
 
