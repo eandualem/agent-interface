@@ -55,8 +55,9 @@ pub(super) struct LocalProfileImpact {
 }
 
 /// Count open panes across all `Browser` windows belonging to `profile_id`.
+/// Windows on one library each hold all its panes, which count once.
 pub(super) fn count_open_panes(profile_id: &str, cx: &App) -> usize {
-    let mut panes = 0usize;
+    let mut panes = std::collections::HashSet::new();
     for handle in cx
         .windows()
         .into_iter()
@@ -71,12 +72,14 @@ pub(super) fn count_open_panes(profile_id: &str, cx: &App) -> usize {
         for space in &layout.model().workspaces {
             if space.profile_id.as_deref() == Some(profile_id) {
                 for tab in &space.tabs {
-                    tab.tree.for_each_leaf(&mut |_| panes += 1);
+                    tab.tree.for_each_leaf(&mut |leaf| {
+                        panes.insert((&browser.directory, &space.id, &leaf.id));
+                    });
                 }
             }
         }
     }
-    panes
+    panes.len()
 }
 
 pub(super) fn local_profile_impact(profile_id: &str, cx: &App) -> LocalProfileImpact {

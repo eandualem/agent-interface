@@ -165,6 +165,10 @@ fn destination_generation_validation_and_upgrade_attempt_tracking() {
     };
     let mut unknown = member.clone();
     unknown.machine.home = None;
+    let mut unlisted = member.clone();
+    unlisted.membership_generation = None;
+    assert!(!destination_generation_matches(&unlisted, Some(GEN_4)));
+    assert!(!destination_generation_matches(&unlisted, None));
 
     assert!(destination_generation_matches(&home, None));
     assert!(!destination_generation_matches(&home, Some(GEN_4)));
@@ -404,7 +408,7 @@ fn member_leave_and_offline_work_independent_of_home_and_poll_unknown_to_404(
 
     // Offline status loaded independently even though Home's machines returned 503.
     section.read_with(cx, |s, _| {
-        assert!(s.list_unavailable());
+        assert!(s.list_unavailable() && s.leave_needs_card());
         let status = s.offline.status.as_ref().unwrap();
         assert_eq!(status.state, OfflineState::Disconnected);
         assert!(status.can_continue_offline());
@@ -791,6 +795,7 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
     // Disconnected member blocks retry and sends zero replace POSTs.
     reopened.update(vcx2, |s, cx| {
         assert_eq!(s.replace_availability(), Some(false));
+        assert_eq!(s.replace_blocked_by(), "Home can\u{2019}t be reached");
         assert!(s.pending_replace(cx).is_some());
         s.retry_pending_replace(cx);
     });
@@ -923,6 +928,8 @@ fn offline_get_failure_blocks_stale_continue_and_409_preserves_refusal_text(
     cx.run_until_parked();
     section.read_with(cx, |s, _| {
         assert_eq!(s.replace_availability(), Some(false));
+        assert!(s.replace_blocked_by().contains("isn\u{2019}t confirmed"));
+        assert!(!s.leave_needs_card());
     });
 
     // Verified departure retires absent generation too until a newer generation rejoins.
@@ -1147,6 +1154,7 @@ fn reopened_section_reconciles_direct_acknowledged_leave_after_drop_and_retires_
         );
         assert!(s.leave.is_departed_or_unverified(&local_id, Some(GEN_1)));
         assert_eq!(s.replace_availability(), Some(false));
+        assert_eq!(s.replace_blocked_by(), "This machine left the profile");
     });
     service_thread.join().unwrap();
 }

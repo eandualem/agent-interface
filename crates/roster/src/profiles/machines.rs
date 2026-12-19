@@ -861,6 +861,7 @@ impl Machine {
             let reply: LeaveResult =
                 serde_json::from_slice(&response.body).map_err(|_| ActionError::Unknown)?;
             if reply.profile_id != profile_id
+                || reply.machine_id.is_empty()
                 || reply.operation_id != operation_id
                 || reply.membership_generation != expected_membership_generation
             {

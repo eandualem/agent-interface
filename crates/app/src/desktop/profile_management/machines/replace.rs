@@ -111,22 +111,18 @@ impl ReplaceFlow {
 /// the chosen destination's verified role and known generation:
 /// - Home (`Some(true)`) must have `None` (explicit `null`).
 /// - Member (`Some(false)`) must have `Some(gen)` matching the known
-///   `MachineEntry.membership_generation` when known.
-/// - Unknown role (`None`) fails closed.
+///   `MachineEntry.membership_generation`.
+/// - Unknown role or unknown member generation (`None`) fails closed.
 pub(super) fn destination_generation_matches(
     destination: &MachineEntry,
     preview_generation: Option<&str>,
 ) -> bool {
     match destination.machine.home {
         Some(true) => preview_generation.is_none(),
-        Some(false) => match (
-            destination.membership_generation.as_deref(),
-            preview_generation,
-        ) {
-            (Some(expected), Some(actual)) => expected == actual,
-            (None, Some(actual)) => !actual.trim().is_empty(),
-            (_, None) => false,
-        },
+        Some(false) => {
+            destination.membership_generation.is_some()
+                && destination.membership_generation.as_deref() == preview_generation
+        }
         None => false,
     }
 }
@@ -317,10 +313,7 @@ impl Section {
             return;
         }
         if self.replace_availability() != Some(true) {
-            self.replace.note = Some(
-                "Home can\u{2019}t be reached, so replacing an agent\u{2019}s machine isn\u{2019}t available right now."
-                    .into(),
-            );
+            self.replace.note = Some(self.replace_unavailable());
             cx.notify();
             return;
         }
@@ -419,10 +412,7 @@ impl Section {
             return;
         }
         if self.replace_availability() != Some(true) {
-            self.replace.note = Some(
-                "Home can\u{2019}t be reached, so replacing an agent\u{2019}s machine isn\u{2019}t available right now."
-                    .into(),
-            );
+            self.replace.note = Some(self.replace_unavailable());
             cx.notify();
             return;
         }
@@ -500,10 +490,10 @@ impl Section {
             return;
         }
         if self.replace_availability() != Some(true) {
-            self.replace.note = Some(
-                "Home can\u{2019}t be reached right now. Keep this pending replacement and retry with the same request once connected."
-                    .into(),
-            );
+            self.replace.note = Some(format!(
+                "{}. Keep this pending replacement and retry with the same request once connected.",
+                self.replace_blocked_by()
+            ));
             cx.notify();
             return;
         }
@@ -661,6 +651,35 @@ impl Section {
         }
     }
 
+    /// Whether this machine left the profile, by its listed membership.
+    fn local_departed(&self) -> bool {
+        self.local_machine_record().is_some_and(|local| {
+            self.leave.is_departed_or_unverified(
+                &local.machine.id,
+                local.membership_generation.as_deref(),
+            )
+        })
+    }
+
+    /// What keeps this member from replacing: Home is said to be out of reach
+    /// only when this machine's own service just reported that.
+    pub(super) fn replace_blocked_by(&self) -> &'static str {
+        if self.local_departed() {
+            "This machine left the profile"
+        } else if self.offline.home_reachable() == Some(false) {
+            "Home can\u{2019}t be reached"
+        } else {
+            "This machine\u{2019}s connection to Home isn\u{2019}t confirmed"
+        }
+    }
+
+    fn replace_unavailable(&self) -> String {
+        format!(
+            "{}, so replacing an agent\u{2019}s machine isn\u{2019}t available right now.",
+            self.replace_blocked_by()
+        )
+    }
+
     pub(super) fn replace_card(
         &mut self,
         window: &mut Window,
@@ -692,8 +711,10 @@ impl Section {
             }
             let can_retry = !self.replace.executing && self.replace_availability() == Some(true);
             let blocked_note = (self.replace_availability() != Some(true)).then(|| {
-                "Home can\u{2019}t be reached right now. Retry with the same request once connected."
-                    .to_owned()
+                format!(
+                    "{}. Retry with the same request once connected.",
+                    self.replace_blocked_by()
+                )
             });
             return Some(
                 ui::info_card()
@@ -727,12 +748,13 @@ impl Section {
 
         let availability = self.replace_availability()?;
         if !availability {
+            // A machine that left has nothing more to offer here.
+            if self.local_departed() {
+                return None;
+            }
             return Some(
                 ui::info_card()
-                    .child(meta(
-                        "Home can\u{2019}t be reached, so replacing an agent\u{2019}s machine isn\u{2019}t available right now."
-                            .into(),
-                    ))
+                    .child(meta(self.replace_unavailable()))
                     .into_any_element(),
             );
         }

@@ -334,6 +334,12 @@ impl Section {
         .detach();
     }
 
+    /// Whether the machine list draws no Leave for this machine: not read yet,
+    /// not readable, or without this machine in it.
+    pub(super) fn leave_needs_card(&self) -> bool {
+        self.connection.is_none() || self.local_machine_record().is_none()
+    }
+
     pub(super) fn offline_card(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (t, c) = (tokens(), colors());
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
@@ -404,9 +410,9 @@ impl Section {
             card = card.child(meta(reason.to_owned()));
         }
 
-        // When Home's machine list could not be read, a confirmed non-departed
-        // member still has access to Leave on its own local socket.
-        if self.list_unavailable() && !departed && self.pending_leave(cx).is_none() {
+        // Where no row offers it, a confirmed non-departed member still has
+        // access to Leave on its own local socket.
+        if self.leave_needs_card() && !departed && self.pending_leave(cx).is_none() {
             card = card.child(
                 div().flex().flex_wrap().gap(px(t.space.s8)).child(
                     ui::button(
