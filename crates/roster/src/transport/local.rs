@@ -452,6 +452,315 @@ fn exchange_if(
 /// How long a stopped reader may take to notice.
 const STEP: Duration = Duration::from_millis(250);
 
+/// How long a streamed transfer waits for Core to deliver the next byte before
+/// giving up. The clock restarts after the caller's chunk callback returns so
+/// only time spent waiting for Core counts. There is no whole-transfer
+/// deadline: a large download that keeps making progress may run as long as it
+/// needs.
+pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(95);
+
+/// Maximum error response body buffered for structured refusal parsing on a
+/// non-2xx transfer reply.
+const TRANSFER_ERROR_BODY_LIMIT: usize = 16 * 1024;
+
+/// HTTP method supported by [`profile_transfer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransferMethod {
+    Get,
+    Head,
+}
+
+impl TransferMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+        }
+    }
+}
+
+/// Verified status and single-valued headers inspected before any transfer
+/// body is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TransferHead {
+    pub status: u16,
+    pub content_length: Option<u64>,
+    pub content_range: Option<String>,
+    pub etag: Option<String>,
+    pub accept_ranges: Option<String>,
+}
+
+/// Failure from [`profile_transfer`].
+#[derive(Debug)]
+pub(crate) enum TransferError<E> {
+    /// Local socket unavailable, peer check failed, or connection broke before
+    /// a response arrived.
+    Unavailable,
+    /// Stopped by `cancel` or `live`.
+    Cancelled,
+    /// No byte arrived within the stall guard window.
+    Stalled,
+    /// The HTTP stream broke before the response body completed.
+    Incomplete,
+    /// Response violated the transfer contract (redirect, non-identity
+    /// `Content-Encoding`, `Transfer-Encoding` or missing `Content-Length` on
+    /// success, duplicate/malformed header, or oversized error body).
+    Invalid,
+    /// Non-2xx, non-3xx HTTP reply (4xx/5xx), with its parsed headers and
+    /// bounded body (always empty for `HEAD`).
+    Http { head: TransferHead, body: Vec<u8> },
+    /// Caller's `on_head` or `on_chunk` callback rejected the transfer.
+    Callback(E),
+}
+
+enum WaitOutcome<T> {
+    Done(T),
+    Cancelled,
+    Stalled,
+}
+
+/// Poll `fut` until completion, immediate `cancel`, `live` turning false
+/// (checked every [`STEP`]), or `stall_timeout` elapsing.
+async fn wait_step<F: Future>(
+    cancel: Option<&Cancel>,
+    live: &dyn Fn() -> bool,
+    stall_timeout: Duration,
+    fut: F,
+) -> WaitOutcome<F::Output> {
+    let mut fut = std::pin::pin!(fut);
+    let deadline = tokio::time::Instant::now() + stall_timeout;
+    loop {
+        if !live() || cancel.is_some_and(Cancel::is_stopped) {
+            return WaitOutcome::Cancelled;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return WaitOutcome::Stalled;
+        }
+        let step = deadline.min(now + STEP);
+        let timed = tokio::time::timeout_at(step, &mut fut);
+        let stepped = match cancel {
+            Some(cancel) => or_cancel(cancel, timed).await,
+            None => Select::Done(timed.await),
+        };
+        match stepped {
+            Select::Cancelled => return WaitOutcome::Cancelled,
+            Select::Done(Ok(output)) => return WaitOutcome::Done(output),
+            Select::Done(Err(_)) => {
+                if !live() || cancel.is_some_and(Cancel::is_stopped) {
+                    return WaitOutcome::Cancelled;
+                }
+                if step == deadline {
+                    return WaitOutcome::Stalled;
+                }
+            }
+        }
+    }
+}
+
+/// Parse an unsigned 64-bit decimal integer consisting solely of ASCII digits.
+fn parse_ascii_u64(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+fn single_header<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn parse_transfer_head(status: u16, headers: &hyper::HeaderMap) -> Result<TransferHead, ()> {
+    for value in headers.get_all("content-encoding") {
+        let text = value.to_str().map_err(|_| ())?.trim();
+        if !text.eq_ignore_ascii_case("identity") {
+            return Err(());
+        }
+    }
+    let success = (200..300).contains(&status);
+    if success && headers.contains_key("transfer-encoding") {
+        return Err(());
+    }
+    let content_length = match single_header(headers, "content-length")? {
+        Some(raw) => Some(parse_ascii_u64(raw.trim()).ok_or(())?),
+        None => None,
+    };
+    if success && content_length.is_none() {
+        return Err(());
+    }
+    let content_range = single_header(headers, "content-range")?.map(str::to_owned);
+    let etag = single_header(headers, "etag")?.map(str::to_owned);
+    let accept_ranges = single_header(headers, "accept-ranges")?.map(str::to_owned);
+    Ok(TransferHead {
+        status,
+        content_length,
+        content_range,
+        etag,
+        accept_ranges,
+    })
+}
+
+async fn read_transfer_body<E, F>(
+    mut body: hyper::body::Incoming,
+    stall_timeout: Duration,
+    cancel: Option<&Cancel>,
+    live: &dyn Fn() -> bool,
+    mut on_chunk: F,
+) -> Result<(), TransferError<E>>
+where
+    F: FnMut(&[u8]) -> Result<(), TransferError<E>>,
+{
+    let mut last_byte = tokio::time::Instant::now();
+    loop {
+        let remaining = stall_timeout.saturating_sub(last_byte.elapsed());
+        match wait_step(cancel, live, remaining, body.frame()).await {
+            WaitOutcome::Cancelled => return Err(TransferError::Cancelled),
+            WaitOutcome::Stalled => return Err(TransferError::Stalled),
+            WaitOutcome::Done(None) => return Ok(()),
+            WaitOutcome::Done(Some(Err(_))) => return Err(TransferError::Incomplete),
+            WaitOutcome::Done(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data()
+                    && !data.is_empty()
+                {
+                    on_chunk(&data)?;
+                    last_byte = tokio::time::Instant::now();
+                }
+            }
+        }
+    }
+}
+
+/// Stream one authenticated `GET` or `HEAD` transfer on `socket` without a
+/// whole-transfer deadline. Refuses redirects, non-identity `Content-Encoding`,
+/// and any 2xx response missing `Content-Length` or carrying `Transfer-Encoding`.
+/// Inspects status and headers via `on_head` before reading the body, then
+/// passes each non-empty body chunk to `on_chunk`. Stops immediately on
+/// `cancel`, within [`STEP`] on `!live()`, or if no byte arrives for
+/// `stall_timeout`. Dropping the scoped runtime closes the socket on every exit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn profile_transfer<E>(
+    socket: &str,
+    method: TransferMethod,
+    path: &str,
+    profile_id: &str,
+    headers: &[(&str, &str)],
+    stall_timeout: Duration,
+    cancel: Option<&Cancel>,
+    live: &dyn Fn() -> bool,
+    on_head: &mut dyn FnMut(&TransferHead) -> Result<(), E>,
+    on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), TransferError<E>> {
+    if !live() || cancel.is_some_and(Cancel::is_stopped) {
+        return Err(TransferError::Cancelled);
+    }
+    let socket = Path::new(socket);
+    let uid = owned(socket).map_err(|_| TransferError::Unavailable)?;
+    // Dropping the runtime closes the connection and ends its tasks on every exit path.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| TransferError::Unavailable)?;
+    runtime.block_on(async {
+        let open = async {
+            let stream = UnixStream::connect(socket).await.map_err(|error| {
+                tracing::debug!(
+                    event = "provider_socket_connect_failed",
+                    error_kind = ?error.kind(),
+                    os_error = error.raw_os_error(),
+                    "Provider socket connection failed"
+                );
+                TransferError::Unavailable
+            })?;
+            if stream
+                .peer_cred()
+                .map_err(|_| TransferError::Unavailable)?
+                .uid()
+                != uid
+            {
+                tracing::debug!(
+                    event = "provider_peer_rejected",
+                    "Provider peer identity rejected"
+                );
+                return Err(TransferError::Unavailable);
+            }
+            let mut builder = Request::builder()
+                .method(method.as_str())
+                .uri(path)
+                .header("Host", "localhost")
+                .header("Connection", "close")
+                .header("Accept-Encoding", "identity")
+                .header("X-Agent-Interface-Profile-ID", profile_id);
+            for &(name, value) in headers {
+                builder = builder.header(name, value);
+            }
+            let request = builder
+                .body(Full::new(Bytes::new()))
+                .map_err(|_| TransferError::Invalid)?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(|_| TransferError::Unavailable)?;
+            tokio::spawn(connection);
+            if !live() || cancel.is_some_and(Cancel::is_stopped) {
+                return Err(TransferError::Cancelled);
+            }
+            let response = sender.send_request(request).await.map_err(|error| {
+                if error.is_parse() {
+                    TransferError::Invalid
+                } else {
+                    TransferError::Unavailable
+                }
+            })?;
+            Ok::<_, TransferError<E>>((sender, response))
+        };
+        let (_sender, response) = match wait_step(cancel, live, stall_timeout, open).await {
+            WaitOutcome::Cancelled => return Err(TransferError::Cancelled),
+            WaitOutcome::Stalled => return Err(TransferError::Stalled),
+            WaitOutcome::Done(result) => result?,
+        };
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) && status < 400 {
+            return Err(TransferError::Invalid);
+        }
+        let head =
+            parse_transfer_head(status, response.headers()).map_err(|()| TransferError::Invalid)?;
+        if !(200..300).contains(&status) {
+            if method == TransferMethod::Head {
+                return Err(TransferError::Http {
+                    head,
+                    body: Vec::new(),
+                });
+            }
+            let mut bytes = Vec::new();
+            read_transfer_body(response.into_body(), stall_timeout, cancel, live, |data| {
+                if bytes.len().saturating_add(data.len()) > TRANSFER_ERROR_BODY_LIMIT {
+                    return Err(TransferError::Invalid);
+                }
+                bytes.extend_from_slice(data);
+                Ok(())
+            })
+            .await?;
+            return Err(TransferError::Http { head, body: bytes });
+        }
+
+        on_head(&head).map_err(TransferError::Callback)?;
+        if method == TransferMethod::Head {
+            return Ok(());
+        }
+        read_transfer_body(response.into_body(), stall_timeout, cancel, live, |data| {
+            on_chunk(data).map_err(TransferError::Callback)
+        })
+        .await
+    })
+}
+
 /// Connect to `socket`, check that its peer is `uid`, and ask for the event
 /// stream at `path`. The sender is returned with the response, to keep the
 /// connection open while the body is read.
@@ -829,5 +1138,346 @@ mod tests {
 
         assert!(result.is_ok());
         assert_eq!(received, b"data: ping\n\n");
+    }
+
+    #[test]
+    fn profile_transfer_streams_pieces_and_enforces_header_and_encoding_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "transfer-rules.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+
+        let replies: Vec<Vec<u8>> = vec![
+            // 1. Valid GET with identity encoding and Content-Length.
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Length: 10\r\nETag: \"abc\"\r\nConnection: close\r\n\r\nhello"
+                .to_vec(),
+            // 2. Redirect 302 refused before body.
+            b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            // 3. Non-identity Content-Encoding refused before body.
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345"
+                .to_vec(),
+            // 4. Transfer-Encoding on 2xx refused before body.
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+                .to_vec(),
+            // 5. Missing Content-Length on 2xx refused before body.
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello".to_vec(),
+            // 6. Premature EOF before Content-Length bytes -> Incomplete.
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort".to_vec(),
+            // 7. on_head rejection stops before any body bytes are passed to on_chunk.
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+            // 8. Oversized error body (> TRANSFER_ERROR_BODY_LIMIT) -> Invalid.
+            format!(
+                "HTTP/1.1 503 Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                TRANSFER_ERROR_BODY_LIMIT + 1,
+                "x".repeat(TRANSFER_ERROR_BODY_LIMIT + 1)
+            )
+            .into_bytes(),
+            // 9. HEAD 503 with non-zero Content-Length returns Http with empty body (does not read body).
+            b"HTTP/1.1 503 Unavailable\r\nContent-Length: 128\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        ];
+
+        let server = thread::spawn(move || {
+            let mut request_headers = Vec::new();
+            for (index, reply) in replies.into_iter().enumerate() {
+                let mut stream =
+                    unix_http::accept(&listener, Duration::from_secs(5), "transfer rule").unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
+                if index == 0 {
+                    request_headers.push(headers.to_ascii_lowercase());
+                    stream.write_all(&reply).unwrap();
+                    stream.flush().unwrap();
+                    thread::sleep(Duration::from_millis(20));
+                    stream.write_all(b"world").unwrap();
+                    stream.flush().unwrap();
+                } else {
+                    let _ = stream.write_all(&reply);
+                    let _ = stream.flush();
+                }
+            }
+            request_headers
+        });
+
+        // 1. Valid streamed GET.
+        let mut seen_head = None;
+        let mut body = Vec::new();
+        let res: Result<(), TransferError<&'static str>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/api/documents/44/html",
+            "0a1b2c3d4e5f",
+            &[("If-Match", "\"abc\"")],
+            Duration::from_secs(5),
+            None,
+            &|| true,
+            &mut |head| {
+                seen_head = Some(head.clone());
+                Ok(())
+            },
+            &mut |chunk| {
+                body.extend_from_slice(chunk);
+                Ok(())
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(body, b"helloworld");
+        assert_eq!(seen_head.unwrap().etag.as_deref(), Some("\"abc\""));
+
+        // 2-5. Invalid contract replies refused without calling on_head or on_chunk.
+        for case in 0..4 {
+            let mut head_called = false;
+            let mut chunk_called = false;
+            let res: Result<(), TransferError<()>> = profile_transfer(
+                &socket,
+                TransferMethod::Get,
+                "/api/documents/44/html",
+                "0a1b2c3d4e5f",
+                &[],
+                Duration::from_secs(5),
+                None,
+                &|| true,
+                &mut |_| {
+                    head_called = true;
+                    Ok(())
+                },
+                &mut |_| {
+                    chunk_called = true;
+                    Ok(())
+                },
+            );
+            assert!(
+                matches!(res, Err(TransferError::Invalid)),
+                "case {case} expected Invalid, got {res:?}"
+            );
+            assert!(!head_called && !chunk_called, "case {case}");
+        }
+
+        // 6. Short body -> Incomplete.
+        let mut short_body = Vec::new();
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/api/documents/44/html",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(5),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |chunk| {
+                short_body.extend_from_slice(chunk);
+                Ok(())
+            },
+        );
+        assert!(matches!(res, Err(TransferError::Incomplete)));
+        assert_eq!(short_body, b"short");
+
+        // 7. on_head rejection returns Callback without invoking on_chunk.
+        let mut chunk_called = false;
+        let res: Result<(), TransferError<&'static str>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/api/documents/44/html",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(5),
+            None,
+            &|| true,
+            &mut |_| Err("wrong-etag"),
+            &mut |_| {
+                chunk_called = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(res, Err(TransferError::Callback("wrong-etag"))));
+        assert!(!chunk_called);
+
+        // 8. Oversized error body is refused as Invalid.
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/api/documents/44/html",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(5),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(res, Err(TransferError::Invalid)));
+
+        // 9. HEAD error returns Http with empty body even when Content-Length is non-zero.
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Head,
+            "/api/documents/44/media/abc",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(5),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(
+            res,
+            Err(TransferError::Http { head, body }) if head.status == 503 && body.is_empty()
+        ));
+
+        let headers = server.join().unwrap();
+        assert!(headers[0].contains("accept-encoding: identity\r\n"));
+        assert!(headers[0].contains("x-agent-interface-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(headers[0].contains("if-match: \"abc\"\r\n"));
+    }
+
+    #[test]
+    fn profile_transfer_stall_guard_resets_on_progress_and_cancel_and_live_stop_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, listener) = unix_http::bind_private(dir.path(), "transfer-stall.sock").unwrap();
+        let socket = path.to_str().unwrap().to_owned();
+        let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        let (slow_tx, slow_rx) = mpsc::channel::<()>();
+
+        let server = thread::spawn(move || {
+            // 1. Steady progress across 5 intervals totaling > 1 s stall_timeout succeeds.
+            {
+                let mut stream =
+                    unix_http::accept(&listener, Duration::from_secs(5), "progress").unwrap();
+                let _ = unix_http::read_headers(&mut stream).unwrap();
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                for byte in [b"a", b"b", b"c", b"d", b"e"] {
+                    thread::sleep(Duration::from_millis(250));
+                    stream.write_all(byte).unwrap();
+                    stream.flush().unwrap();
+                }
+            }
+            // 2. Slow consumer pausing longer than the stall guard still receives remaining bytes.
+            {
+                let mut stream =
+                    unix_http::accept(&listener, Duration::from_secs(5), "slow-consumer").unwrap();
+                let _ = unix_http::read_headers(&mut stream).unwrap();
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab",
+                    )
+                    .unwrap();
+                stream.flush().unwrap();
+                slow_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                stream.write_all(b"cd").unwrap();
+                stream.flush().unwrap();
+            }
+            // 3. Stalled mid-body hits Stalled.
+            {
+                let mut stream =
+                    unix_http::accept(&listener, Duration::from_secs(5), "stall").unwrap();
+                let _ = unix_http::read_headers(&mut stream).unwrap();
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhi",
+                    )
+                    .unwrap();
+                stream.flush().unwrap();
+                let _ = hold_rx.recv_timeout(Duration::from_secs(5));
+            }
+            // 4. live() turning false stops waiting promptly.
+            {
+                let mut stream =
+                    unix_http::accept(&listener, Duration::from_secs(5), "live-stop").unwrap();
+                let _ = unix_http::read_headers(&mut stream).unwrap();
+                let _ = hold_rx.recv_timeout(Duration::from_secs(5));
+            }
+        });
+
+        // 1. 5 x 250ms = 1.25s total > 1s stall_timeout: succeeds because bytes keep arriving.
+        let mut out = Vec::new();
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/slow-but-moving",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(1),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |chunk| {
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(out, b"abcde");
+
+        // 2. Consumer pauses 1.5 s (> 1 s stall guard) on the first chunk; stall clock
+        // restarts after on_chunk returns, so the remaining bytes still arrive.
+        let mut slow_out = Vec::new();
+        let mut paused = false;
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/slow-consumer",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(1),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |chunk| {
+                slow_out.extend_from_slice(chunk);
+                if !paused {
+                    paused = true;
+                    thread::sleep(Duration::from_millis(1500));
+                    let _ = slow_tx.send(());
+                }
+                Ok(())
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(slow_out, b"abcd");
+
+        // 3. Stalled mid-body returns Stalled.
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/stalled",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_millis(100),
+            None,
+            &|| true,
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(res, Err(TransferError::Stalled)));
+        let _ = hold_tx.send(());
+
+        // 4. live() turning false stops without waiting for the 30s stall timeout.
+        let live = Arc::new(AtomicBool::new(true));
+        let stop_live = Arc::clone(&live);
+        let flipper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            stop_live.store(false, Ordering::Release);
+        });
+        let started = std::time::Instant::now();
+        let res: Result<(), TransferError<()>> = profile_transfer(
+            &socket,
+            TransferMethod::Get,
+            "/live-stopped",
+            "0a1b2c3d4e5f",
+            &[],
+            Duration::from_secs(30),
+            None,
+            &|| live.load(Ordering::Acquire),
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        );
+        flipper.join().unwrap();
+        let _ = hold_tx.send(());
+        server.join().unwrap();
+        assert!(matches!(res, Err(TransferError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

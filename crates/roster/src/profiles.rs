@@ -382,6 +382,15 @@ impl Connection {
         self.local_machine.name.as_deref()
     }
 
+    /// Whether the connected Core listed `document_streams_v1` in
+    /// `GET /api/profile`'s `capabilities`. Set only in [`Profile::connect`]
+    /// from the reply whose `instance_id` matched, and never carried over to
+    /// another connection. A connection held across a Core restart keeps its
+    /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
+    pub fn document_streams_listed(&self) -> bool {
+        self.local_machine.document_streams_listed
+    }
+
     /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path
@@ -826,6 +835,38 @@ impl Connection {
         .map_err(|_| Error::Unavailable)?;
         check_response(response, limit)
     }
+
+    /// Stream one `GET` or `HEAD` transfer on this verified profile binding
+    /// without a whole-transfer deadline. Stops on `cancel`, `live`, or when
+    /// no byte arrives for `stall_timeout`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn transfer<E>(
+        &self,
+        method: local::TransferMethod,
+        path: &str,
+        headers: &[(&str, &str)],
+        stall_timeout: Duration,
+        cancel: Option<&local::Cancel>,
+        live: &dyn Fn() -> bool,
+        on_head: &mut dyn FnMut(&local::TransferHead) -> Result<(), E>,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), local::TransferError<E>> {
+        let Some(socket) = self.socket.to_str() else {
+            return Err(local::TransferError::Invalid);
+        };
+        local::profile_transfer(
+            socket,
+            method,
+            path,
+            &self.identity.profile_id,
+            headers,
+            stall_timeout,
+            cancel,
+            live,
+            on_head,
+            on_chunk,
+        )
+    }
 }
 
 /// Refuse a response over `limit` bytes or one the binding refused; otherwise
@@ -931,8 +972,8 @@ fn removal_step(response: &local::Response) -> Result<(), Error> {
     successful(response)
 }
 
-fn binding_refusal(response: &local::Response) -> Option<Error> {
-    if response.status == 409 {
+pub(crate) fn binding_refusal_for(status: u16, body: &[u8]) -> Option<Error> {
+    if status == 409 {
         #[derive(Deserialize)]
         struct Refusal {
             detail: Detail,
@@ -941,7 +982,7 @@ fn binding_refusal(response: &local::Response) -> Option<Error> {
         struct Detail {
             code: String,
         }
-        if let Ok(refusal) = serde_json::from_slice::<Refusal>(&response.body) {
+        if let Ok(refusal) = serde_json::from_slice::<Refusal>(body) {
             match refusal.detail.code.as_str() {
                 "binding_required" => return Some(Error::BindingRequired),
                 "binding_mismatch" => return Some(Error::BindingMismatch),
@@ -950,6 +991,10 @@ fn binding_refusal(response: &local::Response) -> Option<Error> {
         }
     }
     None
+}
+
+fn binding_refusal(response: &local::Response) -> Option<Error> {
+    binding_refusal_for(response.status, &response.body)
 }
 
 fn schema(version: u32) -> Result<(), Error> {
