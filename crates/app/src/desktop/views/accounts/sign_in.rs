@@ -247,6 +247,13 @@ pub(super) struct Dialog {
     /// A code picked up from the clipboard, waiting for the owner.
     picked: Option<String>,
     typing: Option<(Entity<NameField>, Subscription)>,
+    /// A typed code Core didn't take, to correct in the field.
+    draft: Option<String>,
+    /// The owner closed the code field: it opens again only on their asking.
+    declined: bool,
+    /// What had the keyboard as the dialog opened: a field that opens by
+    /// itself takes it from nothing else.
+    keys: Option<gpui::FocusHandle>,
     /// The page last opened in the browser.
     opened: Option<String>,
     _poll: Option<Task<()>>,
@@ -273,7 +280,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let scoped = runtime.is_some();
-        let mut dialog = Self::with(connection, place, visible, runtime, scoped, window);
+        let mut dialog = Self::with(connection, place, visible, runtime, scoped, window, cx);
         dialog.machines = machines;
         if let Some((snapshot, writable)) = snapshot {
             dialog.sync(snapshot, writable, true, cx);
@@ -300,6 +307,7 @@ impl Dialog {
             Some(account.runtime.clone()),
             true,
             window,
+            cx,
         );
         dialog.machines = machines;
         if let Some((snapshot, writable)) = snapshot {
@@ -331,7 +339,7 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut dialog = Self::with(connection, place, visible, Some(runtime), true, window);
+        let mut dialog = Self::with(connection, place, visible, Some(runtime), true, window, cx);
         dialog.machines = machines;
         dialog.agent = Some(agent);
         if let Some((snapshot, writable)) = snapshot {
@@ -501,6 +509,7 @@ impl Dialog {
         runtime: Option<String>,
         scoped: bool,
         window: &Window,
+        cx: &gpui::App,
     ) -> Self {
         Self {
             selection: Default::default(),
@@ -539,6 +548,9 @@ impl Dialog {
             clipboard: None,
             picked: None,
             typing: None,
+            draft: None,
+            declined: false,
+            keys: window.focused(cx),
             opened: None,
             _poll: None,
         }
@@ -995,6 +1007,7 @@ impl Dialog {
         self.stage = Stage::Running(action);
         if !self.wants_code() {
             self.picked = None;
+            self.draft = None;
             self.stop_typing(cx);
         }
         if state == SignInState::SignedIn {
@@ -1305,8 +1318,10 @@ impl Dialog {
         if !self.wants_code() || self.typing.is_some() {
             return;
         }
+        let draft = self.draft.take().unwrap_or_default();
+        self.declined = false;
         let field = cx.new(|cx| {
-            NameField::new("", window, cx)
+            NameField::new(&draft, window, cx)
                 .with_limit(CODE_LIMIT)
                 .without_cancel_on_blur()
         });
@@ -1316,6 +1331,7 @@ impl Dialog {
                 dialog.send_code(code, cx);
             }
             NameEvent::Cancel => {
+                dialog.declined = true;
                 dialog.stop_typing(cx);
                 cx.notify();
             }
@@ -1324,6 +1340,24 @@ impl Dialog {
         self.picked = None;
         self.typing = Some((field, events));
         cx.notify();
+    }
+
+    /// Open the code field by itself where typing is the only way to bring
+    /// the code back, and with the code Core didn't take.
+    fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing.is_some()
+            || self.declined
+            || (self.here() && self.draft.is_none())
+            || !self.wants_code()
+            || !self.eligible(cx)
+        {
+            return;
+        }
+        let before = window.focused(cx);
+        self.type_code(window, cx);
+        if let Some(before) = before.filter(|before| self.keys.as_ref() != Some(before)) {
+            window.focus(&before, cx);
+        }
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -1374,6 +1408,7 @@ impl Dialog {
         let generation = self.generation;
         self.note = None;
         self.picked = None;
+        let draft = self.typing.is_some().then(|| code.clone());
         self.stop_typing(cx);
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let sent = cx
@@ -1416,6 +1451,7 @@ impl Dialog {
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
                                 if refusal.reason.as_deref() == Some("code_not_expected"));
+                        dialog.draft = draft;
                         dialog.note = Some(dialog.refusal(failure));
                     }
                 }
@@ -1678,9 +1714,10 @@ fn web_page(url: &str) -> bool {
 }
 
 impl Render for Dialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A redraw can cross the deadline before the next poll.
         self.clear_inactive_field(cx);
+        self.ask_for_code(window, cx);
         selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
     }
 }
@@ -2395,7 +2432,7 @@ impl Dialog {
                         if self.here() {
                             "If the page shows you a code, copy it and come back. You can confirm it here before sending."
                         } else {
-                            "Enter the code here and choose Send code to finish on the selected machine."
+                            "Choose Enter code to finish on the selected machine."
                         },
                         cx,
                     ),

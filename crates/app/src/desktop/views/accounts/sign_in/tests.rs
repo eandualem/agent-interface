@@ -3248,3 +3248,61 @@ fn a_sign_in_held_back_by_running_agents_is_tried_again(cx: &mut gpui::TestAppCo
     }
     harness.finish();
 }
+
+/// Nothing is read from the clipboard for another machine, so its code
+/// field opens by itself, without taking the keyboard from elsewhere, and
+/// keeps a code Core refuses. Closed by the owner, it stays closed.
+#[gpui::test]
+fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut action = sign_in(
+        "field",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::ok(&action),
+    );
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/field/code"),
+        FakeReply::refused(422, "invalid_request", "That is not the whole code."),
+    );
+    let elsewhere = harness.update(|_, window, cx| {
+        let elsewhere = cx.focus_handle();
+        window.focus(&elsewhere, cx);
+        dialog.update(cx, |d, cx| d.continue_in_browser(cx));
+        elsewhere
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness.draw();
+    assert!(harness.update(|_, window, _| elsewhere.is_focused(window)));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.typing.is_some());
+            d.send_code("example-code".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("the refused code").0.clone();
+            assert_eq!(field.read(cx).value(), "example-code");
+            field.update(cx, |_, cx| cx.emit(super::NameEvent::Cancel));
+        })
+    });
+    harness.draw();
+    assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none() && dialog.read(cx).wants_code()));
+    harness.finish();
+}

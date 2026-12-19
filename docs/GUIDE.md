@@ -562,8 +562,9 @@ machine, such as running without a sandbox or not reporting usage limits. Check 
 shown in the dialog. The login stays on that machine. You can add Claude
 Code, Codex or OpenCode accounts remotely when both machines support it.
 For remote Codex or OpenCode, enter the device code on the provider’s page.
-For remote Claude Code, choose **Enter code**, paste the complete code with
-the `#` in the middle and choose **Send code**. Remote sign-in never reads
+For remote Claude Code, paste the complete code with the `#` in the middle
+into the code field and choose **Send code**. If it isn't accepted, the code
+stays in the field to correct. Remote sign-in never reads
 the clipboard automatically. To renew an existing account, open Usage and
 select its machine. If the CLI supports renewing an existing login, choose
 **Renew login** or, if signed out, **Sign in again**. You can do this
