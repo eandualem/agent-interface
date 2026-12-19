@@ -19,10 +19,6 @@ use agent_interface_roster::profiles::{
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 use std::collections::BTreeMap;
 
-/// The longest path the field takes; a longer paste empties it rather than
-/// being cut to another folder.
-const PATH_LIMIT: usize = 1024;
-
 enum Read {
     Loading,
     Unavailable(String),
@@ -158,11 +154,7 @@ impl Section {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field = cx.new(|cx| {
-            NameField::bare(current, window, cx)
-                .without_cancel_on_blur()
-                .with_limit(PATH_LIMIT)
-        });
+        let field = cx.new(|cx| NameField::bare(current, window, cx).without_cancel_on_blur());
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe_in(&field, window, |section, _, event, _, cx| match event {
             NameEvent::Save => section.check(cx),

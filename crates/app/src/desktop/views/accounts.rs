@@ -1176,9 +1176,7 @@ impl Pane {
         if !self.plannable(registration_id) {
             return;
         }
-        // One more than is taken, so a longer name is refused, never cut.
-        let field =
-            cx.new(|cx| NameField::new(model, window, cx).with_limit(words::MODEL_LIMIT + 1));
+        let field = cx.new(|cx| NameField::new(model, window, cx));
         let events = cx.subscribe(&field, |pane, field, event, cx| match event {
             NameEvent::Save => {
                 let model = field.read(cx).value().trim().to_owned();

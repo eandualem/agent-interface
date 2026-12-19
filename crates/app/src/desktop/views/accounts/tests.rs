@@ -1201,15 +1201,31 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
     let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let mut snapshot: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = "machine-work".into();
+    snapshot["agents"][0]["registration_id"] = GUIDE.into();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
-        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        |core| {
+            core.route("GET", ROUTE, FakeReply::ok(&strategies));
+            core.route(
+                "GET",
+                "/api/runtime-accounts?machine=machine-work",
+                FakeReply::ok(snapshot),
+            );
+        },
         cx,
     );
     let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
     harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
-    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 4);
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.snapshot().is_some() && pane.strategies.list.len() == 4
+    });
     harness.draw();
 
     let codex: ValidTarget =
@@ -1235,12 +1251,29 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
             pane.finish_model(String::new(), cx);
             assert!(pane.modelling.is_none());
             pane.name_model(GUIDE, &codex, "", window, cx);
-            // One too long is said to be, and the field stays open.
-            pane.finish_model("m".repeat(words::MODEL_LIMIT + 1), cx);
-            assert!(pane.modelling.is_some());
+        })
+    });
+    harness.draw();
+    // One too long pasted into the field keeps its full draft open and shows MODEL_LONG.
+    let too_long = "m".repeat(words::MODEL_LIMIT + 500);
+    harness
+        .visual
+        .write_to_clipboard(gpui::ClipboardItem::new_string(too_long.clone()));
+    harness.visual.simulate_keystrokes("secondary-v");
+    harness.visual.simulate_keystrokes("enter");
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let modelling = pane.modelling.as_ref().expect("model field stays open");
+            assert_eq!(modelling.field.read(cx).value(), too_long.as_str());
             assert_eq!(pane.notice.take().as_deref(), Some(words::MODEL_LONG));
         })
     });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "PUT" && request.path == put)
+    );
     // A poll shows a newer revision while the field is open.
     let mut later = strategies.clone();
     later["revision"] = json!(7);

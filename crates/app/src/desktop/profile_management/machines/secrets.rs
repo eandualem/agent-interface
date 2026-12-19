@@ -5,7 +5,7 @@
 //! change its own instead.
 
 use super::super::secrets::{
-    CHANGED, NAME_LIMIT,
+    CHANGED,
     field::{Event, Masked, wipe},
 };
 use super::ui;
@@ -149,7 +149,7 @@ impl Card {
             .any(|held| name.as_ref() == Some(&held.name) && held.set);
         let naming = name
             .is_none()
-            .then(|| cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT)));
+            .then(|| cx.new(|cx| NameField::bare("", window, cx)));
         let value = cx.new(|cx| Masked::new(window, cx));
         let mut events = vec![cx.subscribe(&value, |card, _, event, cx| match event {
             Event::Save => card.save(cx),
@@ -628,7 +628,8 @@ mod tests {
     #[gpui::test]
     fn a_long_name_pasted_is_sent_whole_or_not_at_all(cx: &mut gpui::TestAppContext) {
         let server = FakeCore::start("machine-secrets-long");
-        let (prefix, long) = ("A".repeat(80), "A".repeat(81));
+        let (prefix, long) = ("A".repeat(80), "A".repeat(1200));
+        let invalid = format!("{long}!");
         server.route(
             "GET",
             LIST,
@@ -645,7 +646,7 @@ mod tests {
             })),
         );
         let (card, cx) = open(&server, cx);
-        for name in [long, "A".repeat(NAME_LIMIT + 1)] {
+        for name in [long, invalid.clone()] {
             card.update_in(cx, |card, window, cx| card.edit(None, window, cx));
             cx.run_until_parked();
             cx.refresh().unwrap();
@@ -665,9 +666,20 @@ mod tests {
         puts.retain(|sent| sent.method == "PUT");
         assert_eq!(puts.len(), 1);
         assert_eq!(puts[0].path, path);
-        card.read_with(cx, |card, _| {
+        card.read_with(cx, |card, cx| {
             assert!(card.editing());
             assert!(card.note.as_deref().unwrap().contains("A name is"));
+            assert_eq!(
+                card.edit
+                    .as_ref()
+                    .unwrap()
+                    .naming
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value(),
+                invalid.as_str()
+            );
         });
     }
 

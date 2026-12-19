@@ -226,7 +226,7 @@ impl Flow {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let git_name = cx.new(|cx| NameField::bare("", window, cx));
         let git_email = cx.new(|cx| NameField::bare("", window, cx));
-        let root = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
+        let root = cx.new(|cx| NameField::bare("", window, cx));
         let fields = [&name, &git_name, &git_email, &root]
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
@@ -523,7 +523,16 @@ impl Flow {
             && self.profile.is_none()
             && matches!(self.stalled, None | Some(Stalled::Failed))
         {
-            self.chosen = Some(self.identity(cx));
+            let chosen = self.identity(cx);
+            if self.directory.is_none()
+                && let Identity::Typed(name, email) = &chosen
+                && !crate::desktop::settings::setup_identity_fits(name, email)
+            {
+                self.error = Some("That Git name or email is too long to save.".into());
+                cx.notify();
+                return;
+            }
+            self.chosen = Some(chosen);
             return self.set_up_first(display, cx);
         }
         let resume = self.stalled.take();
@@ -2602,5 +2611,67 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         assert!(!closed.get());
+    }
+
+    #[gpui::test]
+    fn oversized_first_run_identity_is_refused_before_set_up_and_keeps_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let called = calls.clone();
+        let setup = FirstRunSetup {
+            set_up: std::sync::Arc::new(move |_| {
+                called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("setup blocked in test".into())
+            }),
+            ready: std::sync::Arc::new(|_| Ok(())),
+        };
+        let huge = "A".repeat(70 * 1024);
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            let mut flow = Flow::for_test(
+                client,
+                None,
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            );
+            flow.for_first_run(Some(setup), cx);
+            flow
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update(cx, |view, cx| {
+            view.git.open = true;
+            view.git
+                .name
+                .update(cx, |field, cx| field.set_value(&huge, cx));
+            view.create(cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        flow.read_with(cx, |view, cx| {
+            assert!(!view.busy);
+            assert_eq!(view.git.name.read(cx).value(), huge.as_str());
+            assert!(
+                view.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("too long to save"))
+            );
+        });
+
+        // Explicit --data-dir bypasses global settings preflight and reaches set_up.
+        flow.update(cx, |view, cx| {
+            view.directory = Some(root);
+            view.create(cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

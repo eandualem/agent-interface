@@ -55,12 +55,10 @@ pub(super) struct Text {
     pub(super) cursor: usize,
     pub(super) marked: Option<Range<usize>>,
     search: bool,
-    /// Line breaks and tabs are text, and there is no length limit.
+    /// Line breaks and tabs are text.
     pub(super) feedback: bool,
     /// A chat message: Enter sends and Shift+Enter starts a new line.
     chat: bool,
-    /// The most characters a one-line field takes, when not the usual 80.
-    limit: Option<usize>,
 }
 
 /// What Enter does in a field.
@@ -109,7 +107,7 @@ fn enter(text: &Text, mods: gpui::Modifiers) -> Option<Enter> {
 }
 
 impl Text {
-    /// Multiline text with no length limit, the caret at its start.
+    /// Multiline text, the caret at its start.
     pub(super) fn multiline(value: &str) -> Self {
         Self {
             value: value.to_owned(),
@@ -157,24 +155,6 @@ impl Text {
             .map(|range| self.bytes(range))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        let remaining =
-            self.value[..range.start].chars().count() + self.value[range.end..].chars().count();
-        // A field with its own limit, such as a join code's, takes a paste's
-        // text without its surrounding spaces, though a typed space stays,
-        // and an edit that doesn't fit empties the field rather than being
-        // cut, so what was there before isn't submitted in its place.
-        let text = if self.limit.is_some() && text.chars().count() > 1 {
-            text.trim()
-        } else {
-            text
-        };
-        if let Some(limit) = self.limit
-            && remaining + text.chars().count() > limit
-        {
-            self.value.clear();
-            (self.anchor, self.cursor, self.marked) = (0, 0, None);
-            return 0..0;
-        }
         let inserted: String = text
             .chars()
             .filter(|ch| {
@@ -185,11 +165,6 @@ impl Text {
                             ch.general_category_group(),
                             GeneralCategoryGroup::Other | GeneralCategoryGroup::Separator
                         ))
-            })
-            .take(if self.feedback {
-                usize::MAX
-            } else {
-                self.limit.unwrap_or(80).saturating_sub(remaining)
             })
             .collect();
         let end = range.start + inserted.len();
@@ -365,12 +340,6 @@ impl NameField {
     /// field or Apply button), while still emitting [`NameEvent::Cancel`] on Escape.
     pub fn without_cancel_on_blur(mut self) -> Self {
         self.cancel_on_blur = false;
-        self
-    }
-
-    /// The same field taking up to `limit` characters instead of 80.
-    pub fn with_limit(mut self, limit: usize) -> Self {
-        self.text.limit = Some(limit);
         self
     }
 
@@ -1135,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn editing_preserves_unicode_boundaries_and_limits_replacements() {
+    fn editing_preserves_unicode_boundaries_without_truncating_single_line_text() {
         let mut text = Text {
             value: "A😀e\u{301}Z".into(),
             cursor: 8,
@@ -1153,21 +1122,21 @@ mod tests {
         text.anchor = 0;
         text.cursor = text.value.len();
         text.replace(None, &"😀".repeat(90), false);
-        assert_eq!(text.value.chars().count(), 80);
-        assert_eq!(text.cursor, 320);
+        assert_eq!(text.value.chars().count(), 90);
+        assert_eq!(text.cursor, 360);
         text.anchor = 0;
         text.cursor = 4;
         text.replace(None, "ab", false);
-        assert!(text.value.starts_with("a😀"));
-        assert_eq!(text.value.chars().count(), 80);
+        assert!(text.value.starts_with("ab😀"));
+        assert_eq!(text.value.chars().count(), 91);
         text.search = true;
         text.anchor = 0;
         text.cursor = text.value.len();
         text.replace(None, &"query".repeat(20), false);
         assert_eq!(
             text.value.chars().count(),
-            80,
-            "search fields retain the reference filter limit"
+            100,
+            "search fields keep long queries intact"
         );
         text.anchor = 0;
         text.cursor = text.value.len();
@@ -1176,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn multiline_chat_and_limited_fields_enforce_enter_filtering_and_overflow_clearing() {
+    fn multiline_and_chat_fields_enforce_enter_and_control_filtering() {
         let plain = gpui::Modifiers::none();
         let shift = gpui::Modifiers {
             shift: true,
@@ -1198,10 +1167,15 @@ mod tests {
             ..command
         };
 
-        let single = Text::default();
+        let mut single = Text::default();
         assert_eq!(enter(&single, plain), Some(Enter::Send));
         assert_eq!(enter(&single, shift), None);
         assert_eq!(enter(&single, command), None);
+
+        // Single-line strips control characters while keeping long drafts intact.
+        let long_single = format!("  {}\n\t\r\x07  ", "a".repeat(2500));
+        single.replace(None, &long_single, false);
+        assert_eq!(single.value, format!("  {}  ", "a".repeat(2500)));
 
         let mut multi = Text::multiline("first");
         assert_eq!(enter(&multi, plain), Some(Enter::Newline));
@@ -1209,7 +1183,7 @@ mod tests {
         assert_eq!(enter(&multi, command), Some(Enter::Send));
         assert_eq!(enter(&multi, command_alt), None);
 
-        // Multiline keeps newlines and tabs, strips other control characters, and has no 80-char cap.
+        // Multiline keeps newlines and tabs and strips other control characters.
         let long = format!("\n\t{}\r\x07", "x".repeat(100));
         multi.cursor = multi.value.len();
         multi.anchor = multi.cursor;
@@ -1224,20 +1198,6 @@ mod tests {
         assert_eq!(enter(&chat, plain), Some(Enter::Send));
         assert_eq!(enter(&chat, shift), Some(Enter::Newline));
         assert_eq!(enter(&chat, command), Some(Enter::Send));
-
-        // A limited field trims multi-character pastes, keeps a single typed space,
-        // and clears the entire value instead of truncating on overflow.
-        let mut limited = Text {
-            limit: Some(6),
-            ..Text::default()
-        };
-        limited.replace(None, "  ab12  ", false);
-        assert_eq!(limited.value, "ab12");
-        limited.replace(None, " ", false);
-        assert_eq!(limited.value, "ab12 ");
-        limited.replace(None, "too-long", false);
-        assert_eq!(limited.value, "");
-        assert_eq!((limited.anchor, limited.cursor), (0, 0));
     }
 
     #[test]
