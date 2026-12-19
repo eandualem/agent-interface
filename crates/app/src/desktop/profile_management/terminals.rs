@@ -12,6 +12,7 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error, Profile,
     access::Failure,
+    operations,
     workspace::{
         Conflict, ConflictKind, Mode, PREFLIGHT_STALE, Preflight, Required, Resolution, Roots,
     },
@@ -200,6 +201,13 @@ impl Section {
         let root = rooting.field.read(cx).value().trim().to_owned();
         if root.is_empty() {
             self.note = Some("Type a full folder path.".into());
+            cx.notify();
+            return;
+        }
+        if rooting.machine_id == connection.identity().installation_id
+            && let Err(limit) = operations::check_local_path_length(&root)
+        {
+            self.note = Some(crate::desktop::profile_join::path_too_long_note(limit).to_string());
             cx.notify();
             return;
         }

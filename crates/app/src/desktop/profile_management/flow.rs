@@ -19,7 +19,7 @@ use crate::{
 };
 use agent_interface_roster::profiles::{
     Accounts, Connection, Profile,
-    operations::{Prepared, Receipt, Status},
+    operations::{Prepared, Receipt, Status, check_local_path_length},
 };
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window,
@@ -558,7 +558,10 @@ impl Flow {
                 } else if let Ok(rooted) = named.with_root(&root) {
                     Some(rooted)
                 } else {
-                    self.error = Some("That folder can\u{2019}t be a workspace root.".into());
+                    self.error = Some(match check_local_path_length(&root) {
+                        Err(limit) => crate::desktop::profile_join::path_too_long_note(limit),
+                        Ok(()) => "That folder can\u{2019}t be a workspace root.".into(),
+                    });
                     cx.notify();
                     return;
                 }

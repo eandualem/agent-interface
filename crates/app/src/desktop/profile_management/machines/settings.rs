@@ -13,6 +13,7 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Error,
     machine_settings::{Change, Checked, Failure, Reason, Settings, Unread, Validation},
+    operations,
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -240,6 +241,16 @@ impl Section {
         let typed = editing.field.read(cx).value().trim().to_owned();
         if typed.is_empty() {
             open.note = Some("Type a full folder path.".into());
+            cx.notify();
+            return;
+        }
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(|connection| open.machine_id == connection.identity().installation_id)
+            && let Err(limit) = operations::check_local_path_length(&typed)
+        {
+            open.note = Some(crate::desktop::profile_join::path_too_long_note(limit).to_string());
             cx.notify();
             return;
         }
@@ -1115,6 +1126,62 @@ mod tests {
             );
         });
         assert_eq!(puts().len(), 9);
+
+        // Local machine settings enforce this OS's UTF-8 byte path limit without sending PUT;
+        // a remote machine (machine-1 != installation_id) defers to Core and preserves its refusal.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let limit = if cfg!(target_os = "macos") {
+                1023
+            } else {
+                4095
+            };
+            let over = format!("/{}a", "é".repeat((limit - 1) / 2));
+            let local_id = server.connection().identity().installation_id.clone();
+            let local_route = format!("/api/config/machines/{local_id}");
+            let mut local_held: Value = serde_json::from_str(HELD).unwrap();
+            local_held["machine_id"] = json!(local_id);
+            server.route("GET", &local_route, FakeReply::ok(&local_held));
+            section.update(cx, |section, cx| {
+                section.open_settings(local_id, "local".into(), cx)
+            });
+            cx.run_until_parked();
+            section.update_in(cx, |section, window, cx| {
+                section.edit_setting(What::Shell, &over, window, cx);
+                section.submit_setting(cx);
+            });
+            cx.run_until_parked();
+            assert!(
+                !server
+                    .requests()
+                    .iter()
+                    .any(|r| r.method == "PUT" && r.path == local_route)
+            );
+            section.read_with(cx, |section, cx| {
+                let open = section.settings.as_ref().unwrap();
+                assert!(open.note.as_deref().unwrap().contains("too long"));
+                assert_eq!(open.editing.as_ref().unwrap().field.read(cx).value(), over);
+            });
+
+            server.enqueue("PUT", one, FakeReply::raw(422, REFUSED));
+            section.update(cx, |section, cx| {
+                section.close(cx);
+                section.open_settings("machine-1".into(), "laptop".into(), cx);
+            });
+            cx.run_until_parked();
+            section.update_in(cx, |section, window, cx| {
+                section.edit_setting(What::Shell, &over, window, cx);
+                section.submit_setting(cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(puts().len(), 10);
+            assert_eq!(puts()[9]["shell_directory"], json!(over));
+            section.read_with(cx, |section, cx| {
+                let open = section.settings.as_ref().unwrap();
+                assert!(open.note.as_deref().unwrap().contains("lies outside"));
+                assert_eq!(open.editing.as_ref().unwrap().field.read(cx).value(), over);
+            });
+        }
     }
 
     #[gpui::test]
