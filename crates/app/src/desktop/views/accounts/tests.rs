@@ -78,7 +78,7 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     // Its row reads the same window beside the warning, the week after it.
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
     let work = snapshot.account("b").unwrap();
-    let caption = words::caption(work, &snapshot, now);
+    let caption = words::caption(work, now);
     assert_eq!(
         (
             words::state_tag(&work.quota),
@@ -282,12 +282,10 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
     let mut nowhere = editor.clone();
     nowhere.next_account_id = None;
     assert!(!super::restartable(&snapshot, &nowhere));
-    // While Work Max covers, the group names it and the default it covers.
-    let mut covered = snapshot.clone();
-    covered.runtimes[0].effective_default_account_id = Some("b".into());
+    // The group names its CLI's default.
     assert_eq!(
-        words::default_note(&covered.runtimes[0], &covered),
-        "Default · Personal (covered by Work Max)"
+        words::default_note(&snapshot.runtimes[0], &snapshot),
+        "Default · Personal"
     );
 }
 
@@ -642,6 +640,140 @@ fn a_read_of_needed_sign_ins_overtaken_by_a_newer_ask_is_not_shown(cx: &mut gpui
     harness.read(|_, cx| {
         let pane = accounts.read(cx);
         assert!(!pane.migration.unread && pane.migration_note("claude").is_none());
+    });
+    harness.finish();
+}
+
+/// Core's own alerts, as the strip over both tabs says each: whose
+/// account, where, what is the matter with it, and who uses it.
+#[test]
+fn an_alert_says_whose_account_where_and_what_is_the_matter() {
+    let page: agent_interface_roster::profiles::runtime_accounts::Alerts =
+        serde_json::from_str(ALERTS).unwrap();
+    let said: Vec<_> = page
+        .alerts
+        .iter()
+        .map(|alert| words::alert(alert, "srv1", false))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Backup (Claude Code) on srv1 is signed out. As last known: the machine is away.",
+            "Work (Claude Code) on srv1 is running low this week. Used by guide.",
+            "Default (Codex) on srv1 has nothing left this session. Used by builder.",
+            "Personal (Claude Code) on srv1 couldn’t be checked.",
+        ]
+    );
+    // An account never named is said by its CLI.
+    let mut unnamed = page.alerts[3].clone();
+    unnamed.account_label = None;
+    assert!(words::alert(&unnamed, "srv1", false).starts_with("A Claude Code account on srv1 "));
+}
+
+const ALERTS: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-alerts.json"
+);
+
+/// The alerts that stand show over the tabs with Dismiss. One dismissed
+/// here is let go once Core says so, and stays when Core's answer is not
+/// known; one the stream says began is held, and one it says was dismissed
+/// or ended is let go.
+#[gpui::test]
+fn alerts_show_until_dismissed_or_ended(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Alert;
+    use serde_json::Value;
+    const ROUTE: &str = "/api/runtime-accounts/alerts";
+    const LOW: &str = "019c2d3e4f5a7b6c8d7e8f90a1b2c301";
+    const SIGNED_OUT: &str = "019c2d3e4f5a7b6c8d7e8f90a1b2c303";
+    let alerts: Value = serde_json::from_str(ALERTS).unwrap();
+    let dismissal: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-alert-dismissal.json"
+    ))
+    .unwrap();
+    let frames: Vec<Alert> = serde_json::from_str::<Value>(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-alert.json"
+    ))
+    .unwrap()
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|frame| serde_json::from_value(frame["data"].clone()).unwrap())
+    .collect();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&alerts)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).alerts.list.len() == 4);
+    harness.draw();
+    assert!(
+        harness
+            .visual
+            .debug_bounds("alert-dismiss-019c2d3e4f5a7b6c8d7e8f90a1b2c301")
+            .is_some()
+    );
+
+    // Core lists what stands: one dismissed is gone from its list too.
+    let mut left = alerts.clone();
+    left["alerts"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|alert| alert["id"] != LOW);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&left));
+    let path = dismissal["path"].as_str().unwrap();
+    harness
+        .core
+        .route("POST", path, FakeReply::ok(&dismissal["reply"]));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.dismiss_alert(LOW.into(), cx)));
+    harness.drive_until_request(since, "POST", path);
+    harness.wait_until(|_, cx| {
+        let alerts = &accounts.read(cx).alerts;
+        alerts.dismissing.is_empty() && alerts.list.iter().all(|alert| alert.id != LOW)
+    });
+
+    // Core's answer not known, the alert stays, and the pane says so.
+    harness.core.route(
+        "POST",
+        &format!("{ROUTE}/{SIGNED_OUT}/dismiss"),
+        FakeReply::raw(500, ""),
+    );
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| pane.dismiss_alert(SIGNED_OUT.into(), cx))
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.alerts.dismissing.is_empty() && pane.notice.is_some()
+    });
+    assert!(harness.read(|_, cx| {
+        let alerts = &accounts.read(cx).alerts.list;
+        alerts.iter().any(|alert| alert.id == SIGNED_OUT)
+    }));
+
+    // The stream sends an alert whole, under its ID.
+    harness.wait_until(|_, cx| !accounts.read(cx).alerts.reading);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let held = |pane: &super::Pane| {
+                let ids = pane
+                    .alerts
+                    .list
+                    .iter()
+                    .map(|alert| alert.id[30..].to_owned());
+                ids.collect::<Vec<_>>()
+            };
+            assert_eq!(held(pane), ["03", "02", "04"]);
+            pane.take_alert(frames[0].clone(), cx);
+            assert_eq!(held(pane), ["03", "02", "04", "01"]);
+            pane.take_alert(frames[1].clone(), cx);
+            pane.take_alert(frames[3].clone(), cx);
+            assert_eq!(held(pane), ["03", "04"]);
+        })
     });
     harness.finish();
 }
@@ -1730,17 +1862,13 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
 }
 
 #[test]
-fn the_default_badge_survives_low_quota_and_temporary_coverage() {
+fn the_default_badge_survives_low_quota() {
     let mut snapshot = snapshot();
     let tag = |snapshot: &Snapshot, id: &str| {
         words::row_tag(snapshot.account(id).unwrap(), &snapshot.runtimes[0])
     };
     // Personal is in use and under 20% left.
     assert_eq!(tag(&snapshot, "a"), Some(("Default", true)));
-    snapshot.runtimes[0].effective_default_account_id = Some("b".into());
-    assert_eq!(tag(&snapshot, "a"), Some(("Default", true)));
-    assert_eq!(tag(&snapshot, "b"), Some(("Covering", false)));
-    snapshot.runtimes[0].effective_default_account_id = Some("a".into());
     assert_eq!(tag(&snapshot, "b"), None);
     snapshot.runtimes[0].items[0].quota.week_used_pct = Some(40.0);
     assert_eq!(tag(&snapshot, "a"), Some(("Default", false)));
@@ -1761,7 +1889,7 @@ fn a_limited_account_with_no_spent_window_names_no_reset() {
         format!(
             "{} | {}",
             words::row_figure(&account.quota),
-            words::caption(account, snapshot, now).text
+            words::caption(account, now).text
         )
     };
     snapshot.runtimes[0].items[1].quota.state = QuotaState::Limited;
@@ -1779,8 +1907,7 @@ fn a_limited_account_with_no_spent_window_names_no_reset() {
 fn a_caption_names_a_session_only_when_the_subscription_has_one() {
     let mut snapshot = snapshot();
     let now = Utc.with_ymd_and_hms(2026, 12, 14, 10, 0, 0).unwrap();
-    let caption =
-        |snapshot: &Snapshot| words::caption(snapshot.account("b").unwrap(), snapshot, now);
+    let caption = |snapshot: &Snapshot| words::caption(snapshot.account("b").unwrap(), now);
     assert_eq!(
         caption(&snapshot),
         words::Caption {
@@ -1805,13 +1932,9 @@ fn a_caption_names_a_session_only_when_the_subscription_has_one() {
         words::row_figure(&snapshot.account("b").unwrap().quota),
         "78% left"
     );
-    // So does a session read alone, and an account covering for another.
+    // So does a session read alone.
     snapshot.runtimes[0].items[1].quota.week_used_pct = None;
     assert_eq!(caption(&snapshot).text, "last known 1 h ago");
-    snapshot.runtimes[0].items[1].quota.week_used_pct = Some(22.0);
-    snapshot.runtimes[0].items[1].covering_for = vec!["a".into()];
-    assert!(caption(&snapshot).text.ends_with(" · last known 1 h ago"));
-    snapshot.runtimes[0].items[1].covering_for.clear();
     // Nothing reported: no bar, no figure that reads as 0%.
     let quota = &mut snapshot.runtimes[0].items[1].quota;
     (
@@ -1870,7 +1993,6 @@ fn zero_or_one_account_preserves_the_choice_in_either_mode() {
     let pool = &mut data.runtimes[0];
     pool.items.clear();
     pool.default_account_id = None;
-    pool.effective_default_account_id = None;
     assert_eq!(
         words::default_note(&data.runtimes[0], &data),
         "No managed accounts"
@@ -2161,7 +2283,6 @@ fn both_modes_can_fix_todays_default_and_reset_after_it_changes(cx: &mut gpui::T
                 fixture["config_revision"] = (expected + 2).into();
                 let pool = &mut fixture["runtimes"][0];
                 pool["default_account_id"] = new.into();
-                pool["effective_default_account_id"] = new.into();
                 for item in pool["items"].as_array_mut().unwrap() {
                     item["is_default"] = (item["id"] == new).into();
                 }
@@ -2328,7 +2449,7 @@ fn every_window_of_every_group_is_shown_and_the_least_left_counts() {
         (
             words::state_tag(quota),
             words::row_figure(quota),
-            words::caption(&account, &snapshot, now).text,
+            words::caption(&account, now).text,
         )
     };
     let said = |quota: &Quota| {
@@ -2448,7 +2569,7 @@ fn a_reading_that_could_not_be_had_says_why() {
         let account = account.clone();
         (
             words::row_figure(&account.quota),
-            words::caption(&account, &snapshot, now).text,
+            words::caption(&account, now).text,
             words::nothing_reported(&account),
         )
     };
@@ -2646,7 +2767,7 @@ fn row_said(now: chrono::DateTime<Utc>, runtime: &str, quota: serde_json::Value)
         "{} | {} | {} | {}",
         words::state_tag(&account.quota).unwrap_or("-"),
         words::row_figure(&account.quota),
-        words::caption(&account, &snapshot, now).text,
+        words::caption(&account, now).text,
         words::unavailable(&account).unwrap_or_default()
     )
 }

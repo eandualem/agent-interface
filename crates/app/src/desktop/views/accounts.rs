@@ -10,14 +10,19 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Changed, Failure, Migration, QuotaState, Refusal,
-            RestartStatus, Restarted, Selection, Snapshot, Written,
+            Account, AccountEvent, Alert, AlertState, Binding, BindingKind, Failure, Migration,
+            QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
         },
     },
 };
 use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, EventEmitter, Task};
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 mod render;
 mod sign_in;
@@ -220,6 +225,21 @@ struct Migrations {
     again: bool,
 }
 
+/// The accounts that need the owner's eye over the profile's machines,
+/// those away too, as Core's alerts say: read as the view is shown and
+/// while it is, and kept by the stream between reads.
+#[derive(Default)]
+struct Alerts {
+    /// Those that stand, in Core's order, then as they began.
+    list: Vec<Alert>,
+    reading: bool,
+    /// Asked for again, or changed by the stream or a dismissal, while
+    /// reading: that read may be older than what is held.
+    again: bool,
+    /// Those being dismissed, by ID.
+    dismissing: HashSet<String>,
+}
+
 /// The pane's Accounts and Agents tabs over the profile's machines'
 /// accounts.
 pub(in crate::desktop) struct Pane {
@@ -229,6 +249,7 @@ pub(in crate::desktop) struct Pane {
     /// The profile's machines.
     machines: Machines,
     migration: Migrations,
+    alerts: Alerts,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
     /// The machine the Accounts tab shows, by ID.
@@ -284,8 +305,7 @@ impl EventEmitter<ShowTab> for Pane {}
 
 impl EventEmitter<super::KeysBack> for Pane {}
 
-/// The `account.changed` stream, followed on an I/O worker while the pane
-/// lives.
+/// The accounts' stream, followed on an I/O worker while the pane lives.
 struct Stream {
     live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
@@ -316,6 +336,7 @@ impl Pane {
             visible,
             machines: Machines::default(),
             migration: Migrations::default(),
+            alerts: Alerts::default(),
             held: HashMap::new(),
             chosen,
             tab: Tab::Accounts,
@@ -528,6 +549,7 @@ impl Pane {
         }
         self.read_machines(cx);
         self.read_migration(cx);
+        self.read_alerts(cx);
         self.read_all(cx);
         self.ask_all(cx);
         if self._poll.is_none() {
@@ -542,6 +564,7 @@ impl Pane {
                         }
                         pane.read_machines(cx);
                         pane.read_migration(cx);
+                        pane.read_alerts(cx);
                         // The Agents tab shows every machine; the Accounts
                         // tab one, the others' counts kept by the stream.
                         match pane.tab {
@@ -592,6 +615,95 @@ impl Pane {
                     pane.migration.unread = unread;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Read the alerts that stand: as the view is shown and while it is,
+    /// and when the stream may have missed some. One read at a time, and
+    /// one overtaken by the stream or a dismissal is not shown: another
+    /// follows. A read that fails keeps what was last held, which the
+    /// next one puts right.
+    fn read_alerts(&mut self, cx: &mut Context<Self>) {
+        if self.alerts.reading {
+            self.alerts.again = true;
+            return;
+        }
+        self.alerts.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.account_alerts() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.alerts.reading = false;
+                if std::mem::take(&mut pane.alerts.again) {
+                    pane.read_alerts(cx);
+                    return;
+                }
+                let Ok(read) = read else {
+                    return;
+                };
+                let list: Vec<Alert> = read
+                    .alerts
+                    .into_iter()
+                    .filter(|alert| alert.state == AlertState::Active)
+                    .collect();
+                if pane.alerts.list != list {
+                    pane.alerts.list = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Take `alert` as the stream or its dismissal gave it: one that
+    /// stands is held, as it is now; one dismissed or ended is let go.
+    fn take_alert(&mut self, alert: Alert, cx: &mut Context<Self>) {
+        // A read under way may be older than this.
+        self.alerts.again |= self.alerts.reading;
+        let at = self.alerts.list.iter().position(|held| held.id == alert.id);
+        match (alert.state == AlertState::Active, at) {
+            (true, Some(at)) if self.alerts.list[at] == alert => return,
+            (true, Some(at)) => self.alerts.list[at] = alert,
+            (true, None) => self.alerts.list.push(alert),
+            (false, Some(at)) => {
+                self.alerts.list.remove(at);
+            }
+            (false, None) => return,
+        }
+        cx.notify();
+    }
+
+    /// Dismiss the alert `id`: Core keeps it dismissed until the trouble
+    /// ends, for a machine that is away too.
+    fn dismiss_alert(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.alerts.dismissing.insert(id.clone()) {
+            return;
+        }
+        cx.notify();
+        let connection = self.connection.clone();
+        let of = id.clone();
+        let sent = cx
+            .background_executor()
+            .spawn(async move { connection.dismiss_alert(&of) });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.alerts.dismissing.remove(&id);
+                match sent {
+                    Ok(alert) => pane.take_alert(alert, cx),
+                    Err(failure) => {
+                        pane.notice = Some(words::refusal(failure, None));
+                        pane.unseen = true;
+                        // Whatever Core answered, its list says what stands.
+                        pane.read_alerts(cx);
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1704,18 +1816,18 @@ pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
         })
 }
 
-/// Follow `account.changed` on an I/O worker of its own until the returned
-/// token is stopped, opening the stream again two seconds after it ends,
-/// unless Core has none. Each change is sent on, or `None` when changes may
-/// have been missed, so the snapshot is read again.
+/// Follow the accounts' stream on an I/O worker of its own until the
+/// returned token is stopped, opening the stream again two seconds after it
+/// ends, unless Core has none. Each change and alert is sent on, or `None`
+/// when some may have been missed, so what they are about is read again.
 pub(in crate::desktop) fn follow_accounts(
     connection: Connection,
 ) -> (
     agent_interface_roster::StreamCancel,
-    futures::channel::mpsc::UnboundedReceiver<Option<Changed>>,
+    futures::channel::mpsc::UnboundedReceiver<Option<AccountEvent>>,
 ) {
     let live = agent_interface_roster::StreamCancel::new();
-    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<Changed>>();
+    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<AccountEvent>>();
     let following = live.clone();
     let started = std::thread::Builder::new()
         .name("runtime accounts stream".into())
@@ -1739,8 +1851,9 @@ pub(in crate::desktop) fn follow_accounts(
 }
 
 impl Stream {
-    /// Follow `account.changed` while the pane lives: a change for a
-    /// machine at a newer revision than held, or a resync, reads again.
+    /// Follow the stream while the pane lives: a change for a machine at a
+    /// newer revision than held, or a resync, reads again; an alert is
+    /// taken as sent.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let (live, mut changes) = follow_accounts(connection);
         let task = cx.spawn(async move |this, cx| {
@@ -1751,7 +1864,8 @@ impl Stream {
                         return;
                     }
                     match change {
-                        Some(change) => {
+                        Some(AccountEvent::Alert(alert)) => pane.take_alert(alert, cx),
+                        Some(AccountEvent::Changed(change)) => {
                             let machine = change.machine;
                             // A machine left out of the profile's list
                             // isn't followed.
@@ -1772,6 +1886,7 @@ impl Stream {
                                 dialog.update(cx, |dialog, cx| dialog.hold(cx));
                             }
                             pane.read_migration(cx);
+                            pane.read_alerts(cx);
                             pane.read_all(cx);
                         }
                     }

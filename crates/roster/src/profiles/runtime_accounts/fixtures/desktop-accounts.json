@@ -8,7 +8,6 @@
     {
       "runtime": "codex",
       "default_account_id": "a",
-      "effective_default_account_id": "a",
       "capabilities": {
         "managed": true,
         "managed_modes": [
@@ -31,7 +30,6 @@
           "label": "Personal",
           "hint": "p•••@example.org",
           "is_default": true,
-          "covering_for": [],
           "quota": {
             "state": "healthy",
             "week_used_pct": 91,
@@ -64,7 +62,6 @@
           "label": "Work Max",
           "hint": null,
           "is_default": false,
-          "covering_for": [],
           "quota": {
             "state": "healthy",
             "week_used_pct": 22,

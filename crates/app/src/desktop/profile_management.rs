@@ -92,10 +92,7 @@ fn read_machine_accounts(
 ) -> Vec<(String, Authentication)> {
     use agent_interface_roster::profiles::runtime_accounts::{Pool, QuotaState};
     fn pool_authentication(pool: &Pool) -> Authentication {
-        let active_id = pool
-            .effective_default_account_id
-            .as_deref()
-            .or(pool.default_account_id.as_deref());
+        let active_id = pool.default_account_id.as_deref();
         let active = active_id
             .and_then(|id| pool.items.iter().find(|account| account.id == id))
             .or_else(|| {

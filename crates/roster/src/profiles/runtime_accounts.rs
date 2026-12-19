@@ -77,10 +77,6 @@ pub struct Pool {
     /// The account its agents follow unless pinned.
     #[serde(default)]
     pub default_account_id: Option<String>,
-    /// The account new followers start on now: another while it covers for
-    /// the default.
-    #[serde(default)]
-    pub effective_default_account_id: Option<String>,
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
@@ -223,9 +219,6 @@ pub struct Account {
     /// Whether its CLI's agents follow it.
     #[serde(default)]
     pub is_default: bool,
-    /// The accounts it stands in for while they are low.
-    #[serde(default)]
-    pub covering_for: Vec<String>,
     /// What is left on it.
     #[serde(default)]
     pub quota: Quota,
@@ -831,6 +824,15 @@ pub enum MigrationAction {
     SignInOnce,
 }
 
+/// What the accounts' stream says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountEvent {
+    /// A machine's accounts changed.
+    Changed(Changed),
+    /// An alert began, was dismissed or ended: sent whole, under its ID.
+    Alert(Alert),
+}
+
 /// What an `account.changed` event says changed on a machine; the snapshot
 /// read again says how.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1141,22 +1143,28 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed` on the push stream until `cancel` is
-    /// stopped, calling `changed` with each change, or with `None` when
-    /// changes may have been missed (a stream opened again, or a resync), so
-    /// the snapshot is read again. A service without the stream is
+    /// Follow `account.changed` and `account.alert` on the push stream
+    /// until `cancel` is stopped, calling `event` with each one, or with
+    /// `None` when some may have been missed (a stream opened again, a
+    /// resync, or one this version can't read), so the snapshot and the
+    /// alerts are read again. A service without the stream is
     /// `Unsupported`. Blocks its caller, an I/O worker of its own.
     pub fn watch_accounts_with_cancel(
         &self,
         cancel: &crate::StreamCancel,
-        changed: &mut dyn FnMut(Option<Changed>),
+        event: &mut dyn FnMut(Option<AccountEvent>),
     ) -> Result<(), Error> {
         self.watch_frames(
-            "/api/stream?kinds=account.changed,resync",
+            "/api/stream?kinds=account.changed,account.alert,resync",
             cancel,
             &mut |kind, data| match kind {
-                b"hello" | b"resync" => changed(None),
-                b"account.changed" => changed(serde_json::from_slice(data).ok()),
+                b"hello" | b"resync" => event(None),
+                b"account.changed" => {
+                    event(serde_json::from_slice(data).ok().map(AccountEvent::Changed))
+                }
+                b"account.alert" => {
+                    event(serde_json::from_slice(data).ok().map(AccountEvent::Alert))
+                }
                 _ => {}
             },
         )

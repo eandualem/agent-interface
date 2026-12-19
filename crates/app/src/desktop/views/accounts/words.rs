@@ -3,9 +3,9 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Binding, BindingKind, CodeFormat, Failure, Group, Migration, MigrationAction,
-        MigrationState, NextAction, Origin, Pool, Quota, QuotaState, SignIn, SignInState, Snapshot,
-        Window,
+        Account, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group, Migration,
+        MigrationAction, MigrationState, NextAction, Origin, Pool, Quota, QuotaState, SignIn,
+        SignInState, Snapshot, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -457,13 +457,9 @@ pub(super) fn reset_at(at: Option<&str>) -> Option<String> {
         .map(|at| at.format("%a %-d %b, %H:%M UTC").to_string())
 }
 
-/// A temporary substitute never inherits the default badge.
-fn role(account: &Account, pool: &Pool) -> Option<&'static str> {
-    let default = pool.default_account_id.as_deref()?;
-    if default == account.id {
-        return Some("Default");
-    }
-    (pool.effective_default_account_id.as_deref() == Some(&account.id)).then_some("Covering")
+/// Whether the account is the one its CLI's agents follow.
+fn is_default(account: &Account, pool: &Pool) -> bool {
+    pool.default_account_id.as_deref() == Some(&account.id)
 }
 
 /// Where an account stands, when the person should know: "Signed out",
@@ -482,27 +478,15 @@ pub(super) fn state_tag(quota: &Quota) -> Option<&'static str> {
 
 /// Keep the default visible even when its quota needs attention.
 pub(super) fn row_tag(account: &Account, pool: &Pool) -> Option<(&'static str, bool)> {
-    let role = role(account, pool);
     let state = state_tag(&account.quota);
-    if role == Some("Default") {
+    if is_default(account, pool) {
         return Some(("Default", state.is_some()));
     }
-    state
-        .map(|state| (state, true))
-        .or_else(|| role.map(|tag| (tag, false)))
+    state.map(|state| (state, true))
 }
 
-pub(super) fn role_long(account: &Account, pool: &Pool, snapshot: &Snapshot) -> Option<String> {
-    let role = role(account, pool);
-    if role != Some("Default") && !account.covering_for.is_empty() {
-        let names: Vec<_> = account
-            .covering_for
-            .iter()
-            .map(|id| label(snapshot, id))
-            .collect();
-        return Some(format!("Covering for {}", names.join(", ")));
-    }
-    role.map(|role| format!("{role} for {}", runtime_label(&account.runtime)))
+pub(super) fn role_long(account: &Account, pool: &Pool) -> Option<String> {
+    is_default(account, pool).then(|| format!("Default for {}", runtime_label(&account.runtime)))
 }
 
 /// Core asked the provider and got no reading, which is not the provider
@@ -591,7 +575,7 @@ pub(super) struct Caption {
     pub session_low: bool,
 }
 
-pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>) -> Caption {
+pub(super) fn caption(account: &Account, now: DateTime<Utc>) -> Caption {
     let read = tightest(&account.quota);
     let (quota, group, period) = (&*read.quota, read.group, &*read.period);
     let plain = |text: String| Caption {
@@ -627,20 +611,7 @@ pub(super) fn caption(account: &Account, snapshot: &Snapshot, now: DateTime<Utc>
         Some(at) => format!("last known {}", ago(at, now)),
         None => "last known".into(),
     };
-    let text = if let Some(first) = account.covering_for.first() {
-        let until = snapshot
-            .account(first)
-            .and_then(|covered| covered.quota.week_resets_at.as_deref())
-            .and_then(parse)
-            .map(|at| format!(" until {}", at.format("%a %-d %b")))
-            .unwrap_or_default();
-        let covering = format!("covering for {}{until}", label(snapshot, first));
-        if quota.fresh {
-            covering
-        } else {
-            format!("{covering} · {}", last_known())
-        }
-    } else if !quota.fresh {
+    let text = if !quota.fresh {
         last_known()
     } else if let Some(at) = week_reset {
         let soon = reset_in(quota.week_resets_at.as_deref(), now);
@@ -1096,6 +1067,42 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
     }
 }
 
+/// What an alert says: the account, where it is and what is the matter
+/// with it, whether that is only as last known, and the agents that use
+/// the account.
+pub(super) fn alert(alert: &Alert, machine: &str, local: bool) -> String {
+    let cli = runtime_label(&alert.runtime);
+    let account = match alert.account_label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => format!("{label} ({cli})"),
+        _ => format!("{} {cli} account", article(cli).replacen('a', "A", 1)),
+    };
+    let window = match alert.window_id.as_deref() {
+        Some(named @ ("session" | "week" | "month")) => format!(" this {named}"),
+        Some(other) => format!(" in its {other} window"),
+        None => String::new(),
+    };
+    let trouble = match alert.kind {
+        AlertKind::Low => format!("is running low{window}"),
+        AlertKind::Exhausted => format!("has nothing left{window}"),
+        AlertKind::SignedOut => "is signed out".into(),
+        AlertKind::CheckFailed => "couldn\u{2019}t be checked".into(),
+        AlertKind::Unknown => "needs a look".into(),
+    };
+    let mut text = format!("{account} on {} {trouble}.", on_machine(machine, local));
+    if alert.stale {
+        text.push_str(" As last known: the machine is away.");
+    }
+    if !alert.dependents.is_empty() {
+        let agents: Vec<&str> = alert
+            .dependents
+            .iter()
+            .map(|dependent| dependent.agent.as_str())
+            .collect();
+        text.push_str(&format!(" Used by {}.", named(&agents)));
+    }
+    text
+}
+
 /// A few names, so a notice stays short enough to leave the controls in
 /// view.
 fn named(names: &[&str]) -> String {
@@ -1400,21 +1407,12 @@ pub(super) fn offline_cached(name: &str) -> String {
     format!("{name} is offline. Its agents as last read; nothing can be changed until it is back.")
 }
 
-/// The saved default and any temporary substitute.
+/// The account the CLI's agents follow unless pinned.
 pub(super) fn default_note(pool: &Pool, snapshot: &Snapshot) -> String {
-    let (default, effective) = (
-        pool.default_account_id.as_deref(),
-        pool.effective_default_account_id.as_deref(),
-    );
-    match (default, effective) {
-        (Some(default), Some(covering)) if covering != default => format!(
-            "Default · {} (covered by {})",
-            label(snapshot, default),
-            label(snapshot, covering)
-        ),
-        (Some(id), _) => format!("Default · {}", label(snapshot, id)),
-        (None, _) if pool.items.is_empty() => "No managed accounts".into(),
-        (None, _) => "No default set".into(),
+    match pool.default_account_id.as_deref() {
+        Some(id) => format!("Default · {}", label(snapshot, id)),
+        None if pool.items.is_empty() => "No managed accounts".into(),
+        None => "No default set".into(),
     }
 }
 

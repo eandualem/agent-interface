@@ -867,7 +867,6 @@ fn with_new_account(default: bool) -> Value {
     if default {
         pool["items"] = json!([account]);
         pool["default_account_id"] = "c".into();
-        pool["effective_default_account_id"] = "c".into();
     } else {
         pool["items"].as_array_mut().unwrap().push(account);
     }
@@ -1593,7 +1592,7 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,resync",
+                "/api/stream?kinds=account.changed,account.alert,resync",
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -1726,7 +1725,7 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,resync",
+                "/api/stream?kinds=account.changed,account.alert,resync",
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -1830,7 +1829,6 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
         "runtimes": [{
             "runtime": "claude",
             "default_account_id": "old",
-            "effective_default_account_id": "old",
             "capabilities": {"sign_in": true, "remote_sign_in": true, "pin": true},
             "items": [{"id": "old", "runtime": "claude", "label": "Old", "is_default": true}]
         }]
@@ -1840,7 +1838,6 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
         "runtimes": [{
             "runtime": "claude",
             "default_account_id": "old",
-            "effective_default_account_id": "old",
             "capabilities": {"sign_in": true, "remote_sign_in": true, "pin": true},
             "items": [
                 {"id": "old", "runtime": "claude", "label": "Old", "is_default": true},
@@ -1875,7 +1872,7 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,resync",
+                "/api/stream?kinds=account.changed,account.alert,resync",
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -2486,7 +2483,6 @@ fn remote_renewal(
         "runtimes": [{
             "runtime": "claude",
             "default_account_id": "acc-1",
-            "effective_default_account_id": "acc-1",
             "items": [{
                 "id": "acc-1",
                 "runtime": "claude",

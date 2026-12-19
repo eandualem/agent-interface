@@ -501,9 +501,9 @@ The account is shown by its name, or by its ID until Usage has read that
 machine's accounts. If Core then starts a sign-in for yet another account,
 the dialog shows nothing of it and says whether Core confirmed cancelling
 it; one it couldn't confirm may run until it expires. If the agent is pinned to an account its machine
-doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on this machine and on
-every other machine of the profile that is online; a machine listed offline
-is left out, even while one of its agents' panes is still shown.
+doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on the profile's machines
+that are connected; a machine that is away is left out, even while one of
+its agents' panes is still shown.
 Every agent runs on a managed account, sandboxed or not. On the Agents tab,
 an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
@@ -565,11 +565,16 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
-A dot beside **Usage** in the status row means an account is nearly used
-up: Agent Interface Core counts each account whose current reading shows a
-window in force at least 90% used. A signed-out account alone does not light
-it, and another account with room does not hide it. It clears once the
-reading does, not when you open Usage.
+A dot beside **Usage** in the status row means accounts on connected
+machines need you, as Agent Interface Core counts them. Another account
+with room does not hide it, and it clears once Core's count does, not when
+you open Usage.
+
+Usage lists each account in trouble above its tabs, on any machine of the
+profile: one running low, one with nothing left, one signed out, or one
+Core couldn't check, with the agents that use it. One on a machine that is
+away is shown as last known. **Dismiss** hides an alert until its trouble
+ends; if the same trouble begins again, it is a new alert.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,

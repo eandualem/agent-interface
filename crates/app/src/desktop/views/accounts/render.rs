@@ -150,6 +150,7 @@ impl Pane {
                     Some(retry),
                 ))
             }))
+            .children((!self.alerts.list.is_empty()).then(|| self.alerts_strip(cx)))
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {
@@ -165,6 +166,45 @@ impl Pane {
                     )))
             }))
             .child(body)
+    }
+}
+
+impl Pane {
+    /// The alerts that stand, each with Dismiss where Core lets it be
+    /// dismissed: over both tabs, since they are about every machine. At
+    /// most a third of the pane, scrolling.
+    fn alerts_strip(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("accounts-alerts")
+            .debug_selector(|| "accounts-alerts".into())
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .max_h(relative(0.34))
+            .overflow_y_scroll()
+            .children(self.alerts.list.iter().map(|alert| {
+                let text = words::alert(
+                    alert,
+                    &self.machine_name(&alert.machine_id),
+                    alert.machine_id == self.local(),
+                );
+                let dismissing = self.alerts.dismissing.contains(&alert.id);
+                let dismiss = (alert.dismissible && !dismissing).then(|| {
+                    let (id, selector) = (alert.id.clone(), format!("alert-dismiss-{}", alert.id));
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .child("Dismiss")
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.dismiss_alert(id.clone(), cx)),
+                        )
+                });
+                ui::column_strip(ui::notice_with(
+                    "triangle-alert",
+                    selection::text(self, &text, cx),
+                    dismiss,
+                ))
+            }))
     }
 }
 
@@ -903,7 +943,7 @@ impl Pane {
             }
             _ => track(t.space.s4),
         };
-        let caption = words::caption(account, snapshot, chrono::Utc::now());
+        let caption = words::caption(account, chrono::Utc::now());
         let tag = words::row_tag(account, pool).map(|(tag, attention)| {
             ui::tag(
                 tag,
@@ -1074,7 +1114,7 @@ impl Pane {
             .min_h(px(t.size.view_toolbar))
             .child(name)
             .children(
-                pool.and_then(|pool| words::role_long(account, pool, snapshot))
+                pool.and_then(|pool| words::role_long(account, pool))
                     .map(|tag| ui::tag(tag, Tone::Tag)),
             )
             .children(words::state_tag(&account.quota).map(|tag| ui::tag(tag, Tone::Attention)))

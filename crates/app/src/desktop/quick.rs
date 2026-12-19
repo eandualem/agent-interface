@@ -15,7 +15,10 @@ use std::{
 
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::{
-    profiles::{Connection, ConnectionKey, Identity, runtime_accounts::Snapshot},
+    profiles::{
+        Connection, ConnectionKey, Identity,
+        runtime_accounts::{AccountEvent, Snapshot},
+    },
     views::{
         Data, ReportPage, ReportQuery, Request,
         decisions::{DecisionQuery, DecisionState},
@@ -337,16 +340,16 @@ struct Counts {
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
     /// This machine's accounts, as last read, and whether the latest read
-    /// failed: the count stands, but panes name no account from it.
+    /// failed: panes name no account from one that did.
     accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
     accounts_failed: Rc<Cell<bool>>,
-    /// The profile's other online machines and any hosting a visible pane:
-    /// counted in the status row, never used for actions.
+    /// How many accounts need the owner on the profile's machines that are
+    /// connected, as Core last counted them: the status row's count. A
+    /// read that fails keeps it.
+    attention: Rc<Cell<usize>>,
+    /// The other machines hosting a visible pane, read for the pane's
+    /// account: never counted, never used for actions.
     remote: HashMap<String, RemoteAccounts>,
-    /// The machines listed online, which alone are counted in the status
-    /// row. One listed offline, in a state not known or no longer listed
-    /// keeps its reader while it hosts a visible pane, for the pane.
-    online: HashSet<String>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
     accounts_wake: mpsc::UnboundedSender<()>,
@@ -463,12 +466,14 @@ impl Counts {
         });
         let accounts = Rc::new(RefCell::new(None));
         let accounts_failed = Rc::new(Cell::new(false));
+        let attention = Rc::new(Cell::new(0));
         let accounts_active = Rc::new(Cell::new(false));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
             accounts.clone(),
             accounts_failed.clone(),
+            attention.clone(),
             accounts_active.clone(),
             wanted.clone(),
             accounts_woken,
@@ -490,8 +495,8 @@ impl Counts {
             responses_page: None,
             accounts,
             accounts_failed,
+            attention,
             remote: HashMap::new(),
-            online: HashSet::new(),
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
@@ -503,12 +508,13 @@ impl Counts {
     }
 
     /// Read the local machine's accounts every half minute while active,
-    /// and at once when woken. Core's `attention_count` is the whole
-    /// machine's, so the snapshot is read for every CLI.
+    /// and at once when woken; with them, how many accounts need the owner
+    /// on the machines that are connected, which Core counts.
     fn read_accounts(
         connection: Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
         failed: Rc<Cell<bool>>,
+        attention: Rc<Cell<usize>>,
         active: Rc<Cell<bool>>,
         wanted: Rc<Cell<u64>>,
         mut woken: mpsc::UnboundedReceiver<()>,
@@ -540,12 +546,22 @@ impl Counts {
                 }
                 let machine = connection.identity().installation_id.clone();
                 let connection = connection.clone();
-                let read = cx
+                let (read, needing) = cx
                     .background_executor()
-                    .spawn(async move { connection.runtime_accounts(&machine, None) })
+                    .spawn(async move {
+                        (
+                            connection.runtime_accounts(&machine, None),
+                            connection.account_attention(),
+                        )
+                    })
                     .await;
-                // A failed read keeps the last count; an agent may have
-                // moved since, so panes stop naming its account.
+                // A count that could not be read stands as it was.
+                let counted = needing.is_ok_and(|needing| {
+                    let online = needing.online() as usize;
+                    attention.replace(online) != online
+                });
+                // After a failed read an agent may have moved, so panes
+                // stop naming its account.
                 let changed = match read {
                     Ok(snapshot) => {
                         // An older snapshot than the one shown is ignored.
@@ -576,7 +592,7 @@ impl Counts {
                     wanted.set(0);
                 }
                 again = behind > 0 && behind <= views::BEHIND_TRIES;
-                if changed
+                if (changed || counted)
                     && browser
                         .update(cx, |browser, cx| {
                             if !browser.window_hidden {
@@ -592,7 +608,8 @@ impl Counts {
     }
 
     /// Wake the accounts' read when Core says this machine's accounts moved
-    /// past the shown revision, or that changes may have been missed.
+    /// past the shown revision, that an alert began, was dismissed or ended
+    /// on any machine, or that some of either may have been missed.
     fn follow_accounts(
         connection: &Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
@@ -603,7 +620,18 @@ impl Counts {
         let machine = connection.identity().installation_id.clone();
         let (live, mut changes) = views::follow_accounts(connection.clone());
         let task = cx.spawn(async move |browser, cx| {
-            while let Some(change) = changes.next().await {
+            while let Some(event) = changes.next().await {
+                let change = match event {
+                    // The count may have moved with it.
+                    Some(AccountEvent::Alert(_)) => {
+                        if wake.unbounded_send(()).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Some(AccountEvent::Changed(change)) => Some(change),
+                    None => None,
+                };
                 if change
                     .as_ref()
                     .is_none_or(|change| change.machine != machine)
@@ -1124,9 +1152,8 @@ impl Browser {
             .clone()
     }
 
-    /// Keep one independent reader per other online machine of the profile
-    /// and per visible remote host. Dropping its task also discards its
-    /// snapshot.
+    /// Keep one independent reader per visible remote host. Dropping its
+    /// task also discards its snapshot.
     pub(super) fn follow_remote_accounts(
         &mut self,
         drawn: &[agent_interface_model::Leaf],
@@ -1134,7 +1161,6 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let mut hosts = HashSet::new();
-        let mut online = HashSet::new();
         if !self.window_hidden
             && let Some(agents) = self.active_agents()
         {
@@ -1153,19 +1179,8 @@ impl Browser {
                     hosts.insert(machine.id);
                 }
             }
-            let local = agents.local_machine_id();
-            for machine in agents.machines().0 {
-                if Some(&machine.id) == local.as_ref() {
-                    continue;
-                }
-                if machine.state == agent_interface_roster::MachineState::Online {
-                    hosts.insert(machine.id.clone());
-                    online.insert(machine.id);
-                }
-            }
         }
         if let Some(counts) = &mut self.quick.counts {
-            counts.online = online;
             counts.remote.retain(|machine, _| hosts.contains(machine));
             for machine in hosts {
                 counts.remote.entry(machine.clone()).or_insert_with(|| {
@@ -1244,22 +1259,7 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
-            Quick::Usage => {
-                let local = counts.accounts.borrow();
-                // A machine not listed online may still hold a pane's
-                // reader: what it last said is the pane's, not the row's.
-                let remote = counts
-                    .remote
-                    .iter()
-                    .filter(|(machine, _)| counts.online.contains(*machine))
-                    .filter_map(|(_, remote)| remote.shown.as_deref());
-                local
-                    .as_deref()
-                    .into_iter()
-                    .chain(remote)
-                    .map(|snapshot| snapshot.attention_count as usize)
-                    .sum()
-            }
+            Quick::Usage => counts.attention.get(),
             _ => 0,
         }
     }

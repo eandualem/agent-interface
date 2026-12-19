@@ -3157,7 +3157,9 @@ The local machine (`installation_id`) is always listed. Failed reads of
 a retry action. Accounts follows the selected machine and Agents follows
 all online machines. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
-only that the machine's accounts changed. The stream's thread runs only
+only that the machine's accounts changed. The same stream
+(`kinds=account.changed,account.alert,resync`) carries each alert whole as
+it begins, is dismissed or ends. The stream's thread runs only
 while Usage is shown: a closed Usage view stays kept but stops it. A
 snapshot of another schema or naming another machine is refused. A read
 behind an announced revision is made again up to five times a second
@@ -3223,14 +3225,22 @@ asked for again before it answered is not shown, so an answer from before
 a sign-in can't bring its prompt back.
 
 The roster also reads what needs the owner's eye and what each agent does
-about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`);
-no view shows them yet. `GET /api/runtime-accounts/attention` counts the
+about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`).
+`GET /api/runtime-accounts/attention` counts the
 accounts in trouble machine by machine, with whether each machine is
 connected, and `GET /api/runtime-accounts/alerts` lists each one with its
 account, CLI and the agents on it. An alert is the home's own record: one
 about a machine that is away is `stale` and can still be dismissed with
 `POST /api/runtime-accounts/alerts/{id}/dismiss`. A kind or state this
 version does not know reads as unknown, never as one it does.
+Usage shows the alerts that stand in a strip over both tabs, each with
+Dismiss where Core lets it be dismissed. It reads them as the view is
+shown, on each poll and on a resync, and between reads takes each
+`account.alert` as sent: one that stands is held under its ID, and one
+dismissed, ended or in a state not known is let go. Reads are one at a
+time, and one overtaken by the stream or by a dismissal is not shown. A
+read that fails keeps the alerts last held; a dismissal Core did not
+confirm leaves its alert and says so.
 `GET /api/runtime-accounts/strategies` gives every agent's strategy for
 when its account runs low, runs out or is signed out, over the whole
 profile; `PUT /api/agents/{name}/account-strategy` sets one against the
@@ -3336,21 +3346,19 @@ the announced revision is made again up to five times a second apart
 (while the window shows), and
 one older than the snapshot shown is ignored, as in Usage. That stream's
 thread runs for as long as the counts follow the profile, so a pane's
-account follows a restart onto another account within a read. Its Usage dot sums Core's
-`attention_count` over this machine and every other machine the profile lists
-online; opening Usage does not clear it.
-Local panes use that read for their account badges. For other machines the
-window keeps one reader per machine listed online and per host with a visible
-agent pane. Being counted and being read are separate: a machine listed offline
-keeps its reader and cached snapshot while one of its panes is shown, for that
-pane's badge alone, and is left out of the sum. A reader reads on
+account follows a restart onto another account within a read. Its Usage dot is Core's own
+count, `GET /api/runtime-accounts/attention` summed over the machines it
+says are connected, read with the snapshot and again at once on each
+`account.alert`; a count that can't be read stands as it was, and opening
+Usage does not clear it.
+Local panes use the snapshot for their account badges. For other machines the
+window keeps one reader per host with a visible agent pane, for that pane's
+badge alone: no machine's snapshot is counted. A reader reads on
 first display, every 30 seconds and on changes from the same stream.
 An announced newer revision hides the old badge while the reader catches
 up with the same five short retries. An older reply cannot replace a newer one.
 Hiding the window drops every reader and snapshot; hiding the last pane for a
-host drops its reader unless the machine is listed online. A machine in a
-state not known, or no longer listed, is not counted either: only one listed
-online is.
+host drops its reader.
 Each badge follows the binding
 for the agent's registration and CLI, by its `effective_account_id` (the
 account its running launch was verified on, never the default or the next

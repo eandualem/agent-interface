@@ -951,7 +951,7 @@ fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
 }
 
 #[test]
-fn read_accounts_checks_effective_and_configured_default_and_refuses_a_schema_mismatch() {
+fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, _profile, connection, _client) =
@@ -959,7 +959,7 @@ fn read_accounts_checks_effective_and_configured_default_and_refuses_a_schema_mi
 
     // Mixed pools:
     // - codex: signed-out default + healthy secondary -> NotAuthenticated (default is used on launch)
-    // - claude: signed-out configured default, healthy effective_default covering -> Authenticated
+    // - claude: healthy configured default + signed-out secondary -> Authenticated
     // - opencode: healthy secondary with NO configured default -> NotAuthenticated
     server.route(
         "GET",
@@ -982,11 +982,10 @@ fn read_accounts_checks_effective_and_configured_default_and_refuses_a_schema_mi
                 {
                     "runtime": "claude",
                     "default_account_id": "claude-default",
-                    "effective_default_account_id": "claude-cover",
                     "capabilities": {"sign_in": true},
                     "items": [
-                        {"id": "claude-default", "runtime": "claude", "label": "Default", "is_default": true, "quota": {"state": "signed_out"}},
-                        {"id": "claude-cover", "runtime": "claude", "label": "Cover", "quota": {"state": "ok"}}
+                        {"id": "claude-default", "runtime": "claude", "label": "Default", "is_default": true, "quota": {"state": "ok"}},
+                        {"id": "claude-spare", "runtime": "claude", "label": "Spare", "quota": {"state": "signed_out"}}
                     ]
                 },
                 {

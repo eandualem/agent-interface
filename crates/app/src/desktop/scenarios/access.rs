@@ -780,7 +780,13 @@ impl AgentPane {
     }
 }
 
-const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,resync";
+const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,account.alert,resync";
+
+const ATTENTION: &str = "/api/runtime-accounts/attention";
+
+const ATTENTION_FIXTURE: &str = include_str!(
+    "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-attention.json"
+);
 
 const ACCOUNTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json");
@@ -831,7 +837,6 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-remote", ACCOUNTS_FIXTURE, cx);
     let mut remote = agent.accounts.clone();
     remote["machine"] = "member".into();
-    remote["attention_count"] = 9.into();
     remote["runtimes"][0]["items"][0]["label"] = "Remote".into();
     let path = "/api/runtime-accounts?machine=member";
     agent.core.route("GET", path, FakeReply::ok(&remote));
@@ -839,7 +844,6 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     agents["items"][0]["machine"]["id"] = "member".into();
     let mut snapshot = agent_interface_roster::Snapshot::default();
     snapshot.update(&serde_json::to_vec(&agents).unwrap());
-    // The status row counts only machines listed online.
     snapshot.machines = vec![agent_interface_roster::ProfileMachine {
         id: "member".into(),
         name: "Member".into(),
@@ -869,7 +873,6 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
             let (_, names) = browser.tab_leaf_agents(model, &leaves);
             let badges = browser.tab_leaf_accounts(&leaves, &names);
             assert_eq!(badges[&agent.pane_id].label, "Remote");
-            assert_eq!(browser.quick_count(Quick::Usage, cx), 10);
         })
         .unwrap();
 
@@ -935,7 +938,7 @@ fn a_remote_pane_uses_its_hosts_account(cx: &mut TestAppContext) {
     wait_until(&mut agent.vcx, agent.window, |browser, _| {
         browser.remote_accounts("member").is_some()
     });
-    // No longer listed online, the member is read only for its pane.
+    // The member is read only for its pane, listed online or not.
     let mut unlisted = agent_interface_roster::Snapshot::default();
     unlisted.update(&serde_json::to_vec(&agents).unwrap());
     agent
@@ -1028,54 +1031,67 @@ fn an_announced_revision_is_still_wanted_after_another_profile_was_shown(cx: &mu
     two.close();
 }
 
+/// The status row counts what Core counts on the machines that are
+/// connected, and reads it again when an alert begins, is dismissed or
+/// ends, without waiting for the half-minute read.
 #[gpui::test]
-fn the_status_row_counts_what_accounts_need_on_every_online_machine(cx: &mut TestAppContext) {
+fn the_status_row_counts_what_core_counts_on_connected_machines(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-machines", ACCOUNTS_FIXTURE, cx);
-    let mut remote = agent.accounts.clone();
-    remote["machine"] = "member".into();
-    remote["attention_count"] = 9.into();
-    let path = "/api/runtime-accounts?machine=member";
-    agent.core.route("GET", path, FakeReply::ok(&remote));
-    // No pane runs on the member: being listed online is enough.
-    let list = |agent: &mut AgentPane, state| {
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(AGENTS_FIXTURE.as_bytes());
-        snapshot.machines = vec![agent_interface_roster::ProfileMachine {
-            id: "member".into(),
-            name: "Member".into(),
-            home: false,
-            state,
-            joined_at: None,
-            last_seen: None,
-        }];
-        snapshot.machines_read = true;
-        agent
-            .window
-            .update(&mut agent.vcx, |browser, _, cx| {
-                let live = browser.active_agents().unwrap();
-                live.stop_updates();
-                live.update(snapshot);
-                cx.notify();
-            })
-            .unwrap();
-    };
-    list(&mut agent, agent_interface_roster::MachineState::Online);
+    let mut attention: Value = serde_json::from_str(ATTENTION_FIXTURE).unwrap();
+    agent
+        .core
+        .route("GET", ATTENTION, FakeReply::ok(&attention));
+    agent.read_again();
+    // Two on the machine connected; the one on the machine away is as
+    // last known, and not counted.
     wait_until(&mut agent.vcx, agent.window, |browser, cx| {
-        browser.quick_count(Quick::Usage, cx) == 10
+        browser.quick_count(Quick::Usage, cx) == 2
     });
-    list(&mut agent, agent_interface_roster::MachineState::Offline);
+
+    attention["by_machine"][1]["online"] = true.into();
+    agent
+        .core
+        .route("GET", ATTENTION, FakeReply::ok(&attention));
+    let frames: Value = serde_json::from_str(include_str!(
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-alert.json"
+    ))
+    .unwrap();
+    let since = agent.core.request_cursor();
+    agent.core.route(
+        "GET",
+        ACCOUNTS_STREAM,
+        FakeReply::raw(
+            200,
+            format!("event: account.alert\ndata: {}\n\n", frames[0]["data"]),
+        ),
+    );
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", ATTENTION);
     wait_until(&mut agent.vcx, agent.window, |browser, cx| {
-        browser.quick_count(Quick::Usage, cx) == 1
+        browser.quick_count(Quick::Usage, cx) == 3
     });
+
+    // A count that can't be read stands as it was.
+    let since = agent.core.request_cursor();
+    agent
+        .core
+        .route("GET", ATTENTION, FakeReply::raw(500, "unavailable"));
+    agent.read_again();
+    wait_for_request(&agent.core, &mut agent.vcx, since, "GET", ATTENTION);
+    agent.vcx.run_until_parked();
+    agent
+        .window
+        .update(&mut agent.vcx, |browser, _, cx| {
+            assert_eq!(browser.quick_count(Quick::Usage, cx), 3);
+        })
+        .unwrap();
     agent.close();
 }
 
 #[gpui::test]
-fn an_offline_machine_is_not_counted_while_its_pane_keeps_its_account(cx: &mut TestAppContext) {
+fn a_pane_keeps_its_account_while_its_host_is_listed_offline(cx: &mut TestAppContext) {
     let mut agent = AgentPane::open("acc-offline", ACCOUNTS_FIXTURE, cx);
     let mut remote = agent.accounts.clone();
     remote["machine"] = "member".into();
-    remote["attention_count"] = 9.into();
     let path = "/api/runtime-accounts?machine=member";
     agent.core.route("GET", path, FakeReply::ok(&remote));
     // The pane's agent runs on the member, whatever the machines list says.
@@ -1104,19 +1120,9 @@ fn an_offline_machine_is_not_counted_while_its_pane_keeps_its_account(cx: &mut T
             })
             .unwrap();
     };
-    list(&mut agent, agent_interface_roster::MachineState::Online);
-    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
-        browser.quick_count(Quick::Usage, cx) == 10
-    });
     list(&mut agent, agent_interface_roster::MachineState::Offline);
-    wait_until(&mut agent.vcx, agent.window, |browser, cx| {
-        browser.quick_count(Quick::Usage, cx) == 1
+    wait_until(&mut agent.vcx, agent.window, |browser, _| {
+        browser.remote_accounts("member").is_some()
     });
-    agent
-        .window
-        .update(&mut agent.vcx, |browser, _, _| {
-            assert!(browser.remote_accounts("member").is_some());
-        })
-        .unwrap();
     agent.close();
 }

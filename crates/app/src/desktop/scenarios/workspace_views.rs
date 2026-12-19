@@ -1954,8 +1954,9 @@ fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profile
     close_browser(window, &mut vcx);
 }
 
-/// The status row marks Usage with a dot while the machine's accounts need
-/// the owner, as Core counts it, and clears it once they do not.
+/// The status row marks Usage with a dot while accounts on the machines
+/// that are connected need the owner, as Core counts them, and clears it
+/// once none does.
 #[gpui::test]
 fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
@@ -1967,7 +1968,15 @@ fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext
     .unwrap();
     snapshot["machine"] = "machine-usage-dot".into();
     let path = "/api/runtime-accounts?machine=machine-usage-dot";
-    core.route("GET", path, FakeReply::ok(snapshot.clone()));
+    core.route("GET", path, FakeReply::ok(snapshot));
+    let attention = |count: u32| {
+        FakeReply::ok(
+            serde_json::json!({"revision": 1, "total": count, "by_machine": [
+                {"machine_id": "machine-usage-dot", "attention_count": count, "online": true}
+            ]}),
+        )
+    };
+    core.route("GET", "/api/runtime-accounts/attention", attention(1));
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let usage_count = |vcx: &mut VisualTestContext, want: usize| {
         for _ in 0..40 {
@@ -1985,8 +1994,7 @@ fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext
     };
     usage_count(&mut vcx, 1);
 
-    snapshot["attention_count"] = 0.into();
-    core.route("GET", path, FakeReply::ok(snapshot));
+    core.route("GET", "/api/runtime-accounts/attention", attention(0));
     usage_count(&mut vcx, 0);
     close_browser(window, &mut vcx);
 }
