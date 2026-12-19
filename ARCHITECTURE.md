@@ -3627,8 +3627,9 @@ lists every name the machine has kept, with whether it is set, and `PUT` and
 ID. There is no revision (the last write wins) and no stream event, so the
 list is read on opening and after each change. A Core from before `machine`
 was read ignores it and answers for itself, so an answer is taken only when
-its `machine_id` is the machine asked for, and nothing can be changed until
-the list has been read that way. Refusals are told apart by `code` and
+its `machine_id`, and that of every row in it, is the machine asked for. The
+client reads the list that way again just before each change, on this machine
+too, and otherwise sends nothing. Refusals are told apart by `code` and
 `reason`: not the owner, not a member, offline, or a Core too old on the
 machine, on the home (a `404` without `machine_not_found`) or here; an
 `invalid_request`, such as a name Core keeps for itself, shows Core's words.
@@ -3637,9 +3638,11 @@ change may have been made. A value is typed into the same masked field as the
 profile's secrets and overwritten the same way. Core lists only names the
 machine has kept, so the variables agents are granted there
 (`execution_access.grants` in `GET /api/agents`) and that it never kept are
-added as not set; when the agents can't be read the card says some may be
-missing. Adding a name that is already
-set is refused in the app, so only Replace overwrites.
+added as not set; when any agent's grants can't be read the card says some
+may be missing. Add and Set are refused in the app when that last read shows the
+name already set, which leaves overwriting to Replace. Core has no write that
+only creates, so a value set elsewhere between that read and the `PUT` is still
+written over.
 
 ### Adding a machine
 

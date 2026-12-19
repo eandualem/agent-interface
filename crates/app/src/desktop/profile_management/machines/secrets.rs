@@ -15,7 +15,8 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    program_secrets::{self as service, Change, Failure, Secrets},
+    program_secrets::{Change, Failure, Secrets},
+    secrets::is_name,
 };
 use gpui::{
     Context, Entity, EventEmitter, SharedString, Subscription, Window, div, prelude::*, px,
@@ -23,6 +24,9 @@ use gpui::{
 
 /// How wide a new secret's name field is.
 const NAME_WIDTH: f32 = 200.;
+/// The longest name its field takes. A longer paste empties the field: a name
+/// cut short is another secret's.
+const NAME_LIMIT: usize = 1024;
 
 /// Close was chosen.
 pub(super) struct Closed;
@@ -38,8 +42,17 @@ enum Read {
 struct Edit {
     name: Option<String>,
     naming: Option<Entity<NameField>>,
+    /// Whether the secret had a value when Replace was chosen; otherwise one
+    /// set since is not written over.
+    replace: bool,
     value: Entity<Masked>,
     _events: Vec<Subscription>,
+}
+
+/// What to do with a secret.
+enum Send {
+    Set { value: String, replace: bool },
+    Remove,
 }
 
 pub(super) struct Card {
@@ -122,12 +135,19 @@ impl Card {
 
     /// Type a value for `name`, or for a new secret when there is none.
     fn edit(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !matches!(self.read, Read::Shown(_)) {
+        let Read::Shown(secrets) = &self.read else {
+            return;
+        };
+        if self.busy {
             return;
         }
+        let replace = secrets
+            .names
+            .iter()
+            .any(|held| name.as_ref() == Some(&held.name) && held.set);
         let naming = name
             .is_none()
-            .then(|| cx.new(|cx| NameField::bare("", window, cx)));
+            .then(|| cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT)));
         let value = cx.new(|cx| Masked::new(window, cx));
         let mut events = vec![cx.subscribe(&value, |card, _, event, cx| match event {
             Event::Save => card.save(cx),
@@ -144,6 +164,7 @@ impl Card {
         self.edit = Some(Edit {
             name,
             naming,
+            replace,
             value,
             _events: events,
         });
@@ -170,9 +191,9 @@ impl Card {
             (None, Some(naming)) => naming.read(cx).value().trim().to_owned(),
             (None, None) => return,
         };
-        let wrong = if !service::is_name(&name) {
+        let wrong = if !is_name(&name) {
             Some(
-                "A name is letters, digits and _, not starting with a digit, such as API_KEY."
+                "A name is capital letters, digits and _, starting with a letter, such as API_KEY."
                     .into(),
             )
         } else if edit.name.is_none()
@@ -181,7 +202,7 @@ impl Card {
                 .iter()
                 .any(|held| held.name == name && held.set)
         {
-            // Adding never overwrites what is set: Replace does.
+            // Adding does not overwrite what is set: Replace does.
             Some(format!(
                 "{name} is already set on this machine. Choose Replace on its row to change it."
             ))
@@ -195,14 +216,15 @@ impl Card {
             cx.notify();
             return;
         }
+        let replace = edit.replace;
         let value = edit.value.update(cx, |field, _| field.take());
         self.edit = None;
-        self.send(name, Some(value), cx);
+        self.send(name, Send::Set { value, replace }, cx);
     }
 
-    /// Set `name` to `value`, or remove it when there is no value, then read
-    /// the secrets again: what they are now is never guessed.
-    fn send(&mut self, name: String, value: Option<String>, cx: &mut Context<Self>) {
+    /// Set or remove `name`, then read the secrets again: what they are now
+    /// is never guessed.
+    fn send(&mut self, name: String, what: Send, cx: &mut Context<Self>) {
         self.busy = true;
         self.removing = None;
         self.note = None;
@@ -211,14 +233,19 @@ impl Card {
         let request = uuid::Uuid::now_v7().simple().to_string();
         let sent = name.clone();
         let work = cx.background_executor().spawn(async move {
-            let changed = match value {
-                Some(value) => {
-                    let changed =
-                        connection.set_program_secret(&machine_id, &sent, &value, &request);
+            let changed = match what {
+                Send::Set { value, replace } => {
+                    let changed = connection.set_program_secret(
+                        &machine_id,
+                        &sent,
+                        &value,
+                        replace,
+                        &request,
+                    );
                     wipe(value);
                     changed
                 }
-                None => connection.remove_program_secret(&machine_id, &sent, &request),
+                Send::Remove => connection.remove_program_secret(&machine_id, &sent, &request),
             };
             (changed, connection.program_secrets(&machine_id))
         });
@@ -278,8 +305,9 @@ fn unread(failure: Failure, own: bool) -> String {
                 .into()
         }
         Failure::Refused(message) => message,
+        Failure::NotSent(failure) => unread(*failure, own),
         Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => CHANGED.into(),
-        Failure::Unconfirmed | Failure::Connection(_) => {
+        Failure::Unconfirmed | Failure::AlreadySet | Failure::Connection(_) => {
             "Couldn\u{2019}t read this machine\u{2019}s secrets.".into()
         }
     }
@@ -294,6 +322,12 @@ fn undone(failure: Failure, name: &str, own: bool) -> String {
             format!(
                 "The change to {name} wasn\u{2019}t confirmed and may have been made. Check it here before trying again."
             )
+        }
+        Failure::AlreadySet => format!(
+            "{name} was set on this machine in the meantime, so it wasn\u{2019}t changed. Choose Replace on its row to change it."
+        ),
+        Failure::NotSent(failure) => {
+            format!("{name} wasn\u{2019}t changed. {}", unread(*failure, own))
         }
         Failure::OtherMachine => format!(
             "Agent Interface Core answered for another machine, so {name} may have changed there instead."
@@ -394,7 +428,7 @@ impl Render for Card {
                                     ui::Button::Danger,
                                 )
                                 .on_click(cx.listener(
-                                    move |card, _, _, cx| card.send(name.clone(), None, cx),
+                                    move |card, _, _, cx| card.send(name.clone(), Send::Remove, cx),
                                 )),
                             )
                             .child(
@@ -452,7 +486,7 @@ impl Render for Card {
                 }
                 if !secrets.grants_read {
                     card = card.child(row().child(meta(
-                        "Couldn\u{2019}t read what agents are granted, so a secret they need that was never set here may be missing from this list.".into(),
+                        "Couldn\u{2019}t read all that agents are granted, so a secret they need that was never set here may be missing from this list.".into(),
                     )));
                 }
                 match &self.edit {
@@ -514,11 +548,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let server = FakeCore::start("machine-secrets");
-        server.enqueue(
-            "GET",
-            LIST,
-            FakeReply::ok(json!({"machine_id": "machine-2", "secrets": []})),
-        );
+        // On opening, and again before it is sent.
+        for _ in 0..2 {
+            server.enqueue(
+                "GET",
+                LIST,
+                FakeReply::ok(json!({"machine_id": "machine-2", "secrets": []})),
+            );
+        }
         server.route("GET", LIST, FakeReply::raw(200, HELD));
         server.route("PUT", KEY, FakeReply::raw(200, ADDED));
         let (card, cx) = open(&server, cx);
@@ -563,6 +600,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_secret_set_elsewhere_since_is_not_written_over(cx: &mut gpui::TestAppContext) {
+        let server = FakeCore::start("machine-secrets-since");
+        server.enqueue(
+            "GET",
+            LIST,
+            FakeReply::ok(json!({"machine_id": "machine-2", "secrets": []})),
+        );
+        server.route("GET", LIST, FakeReply::raw(200, HELD));
+        let (card, cx) = open(&server, cx);
+        let add = Send::Set {
+            value: "key-123".into(),
+            replace: false,
+        };
+        card.update(cx, |card, cx| card.send("API_KEY".into(), add, cx));
+        cx.run_until_parked();
+        assert!(server.requests().iter().all(|sent| sent.method != "PUT"));
+        card.read_with(cx, |card, _| {
+            assert!(card.note.as_deref().unwrap().contains("in the meantime"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_long_name_pasted_is_sent_whole_or_not_at_all(cx: &mut gpui::TestAppContext) {
+        let server = FakeCore::start("machine-secrets-long");
+        let (prefix, long) = ("A".repeat(80), "A".repeat(81));
+        server.route(
+            "GET",
+            LIST,
+            FakeReply::ok(json!({"machine_id": "machine-2", "secrets": [
+                {"name": prefix, "set": false, "machine_id": "machine-2"}
+            ]})),
+        );
+        let path = format!("/api/program-secrets/{long}?machine=machine-2");
+        server.route(
+            "PUT",
+            &path,
+            FakeReply::ok(json!({
+                "machine_id": "machine-2", "name": long, "set": true, "was_set": false
+            })),
+        );
+        let (card, cx) = open(&server, cx);
+        for name in [long, "A".repeat(NAME_LIMIT + 1)] {
+            card.update_in(cx, |card, window, cx| card.edit(None, window, cx));
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(name));
+            cx.simulate_keystrokes("secondary-v");
+            card.update_in(cx, |card, window, cx| {
+                let value = &card.edit.as_ref().unwrap().value;
+                window.focus(&value.read(cx).focus.clone(), cx);
+            });
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.simulate_input("key-123");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        let mut puts = server.requests();
+        puts.retain(|sent| sent.method == "PUT");
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].path, path);
+        card.read_with(cx, |card, _| {
+            assert!(card.editing());
+            assert!(card.note.as_deref().unwrap().contains("A name is"));
+        });
+    }
+
+    #[gpui::test]
     fn nothing_can_be_changed_until_core_answers_for_this_machine(cx: &mut gpui::TestAppContext) {
         // An older Core ignores the machine asked for and answers for its own.
         let server = FakeCore::start("machine-secrets-old");
@@ -588,7 +693,7 @@ mod tests {
         server.route("DELETE", KEY, FakeReply::raw(504, UNKNOWN));
         let (card, cx) = open(&server, cx);
         let before = server.request_cursor();
-        card.update(cx, |card, cx| card.send("API_KEY".into(), None, cx));
+        card.update(cx, |card, cx| card.send("API_KEY".into(), Send::Remove, cx));
         cx.run_until_parked();
         server.wait_for_request(before, "GET", LIST);
         card.read_with(cx, |card, _| {

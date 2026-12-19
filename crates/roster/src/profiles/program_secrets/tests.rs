@@ -16,7 +16,9 @@ fn a_machines_secrets_are_read_and_changed_on_that_machine() {
     let (connection, server) = served(vec![
         (200, fixture!("program-secrets")),
         (503, json!({})),
+        (200, fixture!("program-secrets")),
         (200, fixture!("program-secret-changed")),
+        (200, fixture!("program-secrets")),
         (200, fixture!("program-secret-removed")),
     ]);
     let secret = |name: &str, set| Secret {
@@ -36,7 +38,7 @@ fn a_machines_secrets_are_read_and_changed_on_that_machine() {
         was_set: !set,
     };
     assert_eq!(
-        connection.set_program_secret("machine-2", "API_KEY", " value ", REQUEST),
+        connection.set_program_secret("machine-2", "API_KEY", " value ", true, REQUEST),
         Ok(change(true))
     );
     assert_eq!(
@@ -47,12 +49,14 @@ fn a_machines_secrets_are_read_and_changed_on_that_machine() {
     for (request, line) in requests[1..].iter().zip([
         "GET /api/program-secrets?machine=machine-2 HTTP/1.1\r\n",
         "GET /api/agents HTTP/1.1\r\n",
+        "GET /api/program-secrets?machine=machine-2 HTTP/1.1\r\n",
         "PUT /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
+        "GET /api/program-secrets?machine=machine-2 HTTP/1.1\r\n",
         "DELETE /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
     ]) {
         assert!(request.starts_with(line), "{request}");
     }
-    assert!(requests[3].ends_with(r#"{"value":"value"}"#));
+    assert!(requests[4].ends_with(r#"{"value":"value"}"#));
 }
 
 #[test]
@@ -99,26 +103,69 @@ fn a_secret_granted_on_the_machine_but_never_kept_there_is_listed_without_a_valu
 }
 
 #[test]
-fn an_answer_for_another_machine_or_for_none_is_not_taken() {
+fn grants_that_cannot_all_be_read_say_so_and_keep_the_names_that_can() {
+    let agent = |grants: Json| json!({"machine": {"id": "machine-2"}, "execution_access": {"grants": grants}});
+    let named = json!({"grant": {"kind": "secret_variable", "name": "NEW_KEY"}});
+    let read = |other: Json| {
+        let body = json!({"items": [agent(json!([named])), other]});
+        let (names, all) = granted_on("machine-2", &serde_json::to_vec(&body).unwrap());
+        assert!(names.iter().eq(["NEW_KEY"]), "{body}");
+        all
+    };
+    // A kind this version does not know grants no variable.
+    assert!(read(agent(json!([{"grant": {"kind": "newer"}}]))));
+    assert!(read(json!({"configured": false})));
+    for unread in [
+        json!("not an agent"),
+        agent(json!("not grants")),
+        agent(json!([{"grant": {}}])),
+        agent(json!([{"grant": {"kind": "secret_variable", "name": 7}}])),
+    ] {
+        assert!(!read(unread));
+    }
+}
+
+#[test]
+fn nothing_is_sent_unless_the_list_read_just_before_is_the_machines_own() {
     // A Core that doesn't read `machine` answers for itself.
     let mut unnamed = fixture!("program-secrets");
     unnamed.as_object_mut().unwrap().remove("machine_id");
-    let (connection, server) = served(vec![
-        (200, fixture!("program-secrets")),
-        (200, unnamed),
-        (200, fixture!("program-secret-changed")),
-    ]);
-    for _ in 0..2 {
+    let mut mixed = fixture!("program-secrets");
+    mixed["secrets"][0]["machine_id"] = json!("machine-3");
+    // The connection's own machine is no exception.
+    for (machine, list) in [
+        ("machine-3", fixture!("program-secrets")),
+        ("5f2c9e0d1b7a4e38", unnamed),
+        ("machine-2", mixed),
+    ] {
+        let (connection, server) = served(vec![(200, list); 3]);
+        let not_sent = || Err(Failure::NotSent(Box::new(Failure::OtherMachine)));
         assert_eq!(
-            connection.program_secrets("machine-3"),
+            connection.program_secrets(machine),
             Err(Failure::OtherMachine)
         );
+        assert_eq!(
+            connection.set_program_secret(machine, "API_KEY", "value", true, REQUEST),
+            not_sent()
+        );
+        assert_eq!(
+            connection.remove_program_secret(machine, "API_KEY", REQUEST),
+            not_sent()
+        );
+        let requests = server.join().unwrap();
+        assert!(requests.iter().all(|request| request.starts_with("GET ")));
     }
+}
+
+#[test]
+fn one_set_since_is_not_written_over_unless_it_is_replaced() {
+    let (connection, server) = served(vec![(200, fixture!("program-secrets"))]);
     assert_eq!(
-        connection.set_program_secret("machine-3", "API_KEY", "value", REQUEST),
-        Err(Failure::OtherMachine)
+        connection.set_program_secret("machine-2", "API_KEY", "value", false, REQUEST),
+        Err(Failure::AlreadySet)
     );
-    server.join().unwrap();
+    let requests = server.join().unwrap();
+    assert!(requests.iter().all(|request| request.starts_with("GET ")));
 }
 
 #[test]
@@ -159,7 +206,10 @@ fn each_refusal_is_told_apart_by_its_code_and_reason() {
             Failure::Unsupported,
         ),
     ];
-    let replies = cases.iter().map(|(s, b, _)| (*s, b.clone())).collect();
+    let replies = cases
+        .iter()
+        .flat_map(|(s, b, _)| [(200, fixture!("program-secrets")), (*s, b.clone())])
+        .collect();
     let (connection, server) = served(replies);
     for (_, body, failure) in &cases {
         assert_eq!(

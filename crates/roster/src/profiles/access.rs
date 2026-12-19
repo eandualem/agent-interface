@@ -1197,7 +1197,7 @@ pub(crate) fn refusal(response: &local::Response) -> Result<(), Failure> {
 /// Configured agents from an agents reply. An item that cannot be read or
 /// one Core does not manage is left out; the reply itself must be
 /// readable.
-pub(super) fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
+fn decode_agents(body: &[u8]) -> Option<Vec<Agent>> {
     #[derive(Deserialize)]
     struct Document<'a> {
         #[serde(borrow)]
