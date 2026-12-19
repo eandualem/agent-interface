@@ -132,6 +132,7 @@ impl Pane {
                 ui::chip("access-bulk-open", "Bulk edit", self.bulk.is_some()).on_click(
                     cx.listener(|pane, _, window, cx| {
                         if pane.bulk.take().is_none() {
+                            pane.restart.clear_draft();
                             pane.open_bulk(window, cx);
                         }
                         cx.notify();
@@ -376,6 +377,7 @@ impl Pane {
         if self.selected.as_deref() != Some(name.as_str()) {
             self.save_add_draft(cx);
             self.selected = Some(name.clone());
+            self.restart.clear_draft();
             self.read_record(name, cx);
             self.newest_due = true;
             self.read_newest(cx);
@@ -445,7 +447,8 @@ impl Pane {
         let open = self.fold;
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
-            let Some((summary, tone)) = fold_summary(fold, agent, model) else {
+            let refreshing = self.restart.is_refreshing(agent);
+            let Some((summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
                 continue;
             };
             let is_open = open == Some(fold);
@@ -499,6 +502,7 @@ impl Pane {
                     .pb(px(t.space.s20))
                     .child(header)
                     .child(div().border_t(px(t.size.hairline)).border_color(c.line))
+                    .children(self.restart_card(agent, cx))
                     .child(folds)
                     .when(!agent.access.writable(), |el| {
                         el.child(
@@ -935,30 +939,8 @@ impl Pane {
     fn confinement(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let access = &agent.access;
         let mode = access.mode;
-        // The setting is the mode of its next start: while a session started
-        // in the other mode still runs, the row says so rather than describe
-        // the setting as what runs now.
-        let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
-        let reaches = match (mode, waiting) {
-            (Mode::Sandboxed, false) => {
-                "OS-confined to its workspace and the grants below.".to_owned()
-            }
-            (Mode::Sandboxed, true) => {
-                "From its next start, OS-confined to its workspace and the grants below.".to_owned()
-            }
-            (Mode::Unsandboxed, _) => {
-                let lead = if waiting {
-                    "From its next start, runs"
-                } else {
-                    "Runs"
-                };
-                match model::agent_machine_label(agent) {
-                    Some(machine) => format!("{lead} without OS confinement on {machine}."),
-                    None => format!("{lead} without OS confinement."),
-                }
-            }
-            (Mode::Unknown, _) => "This version can't change this.".to_owned(),
-        };
+        let refreshing = self.restart.is_refreshing(agent);
+        let (mode_row_label, reaches) = confinement_mode_copy(agent, refreshing);
         let switchable = mode != Mode::Unknown && access.writable();
         let control: AnyElement = if !switchable {
             ui::tag(mode_label(mode), Tone::Quiet).into_any_element()
@@ -985,7 +967,7 @@ impl Pane {
             .into_any_element()
         };
         let mut card = fold_card().child(
-            labelled(true, if waiting { "Next start" } else { "Mode" })
+            labelled(true, mode_row_label)
                 .child(control)
                 .child(end_meta(reaches)),
         );
@@ -1011,8 +993,22 @@ impl Pane {
             } else {
                 ui::tag(if on { "On" } else { "Off" }, Tone::Quiet).into_any_element()
             };
+            let skip_label = match (
+                access.restart_context.as_deref(),
+                access.skip_prompts_pending_until_restart,
+            ) {
+                (Some(ctx), _)
+                    if ctx.launch_state
+                        == agent_interface_roster::profiles::access::LaunchState::Stopped =>
+                {
+                    "Skip prompts (next start)"
+                }
+                (_, Some(true)) => "Skip prompts (next start)",
+                _ if refreshing => "Skip prompts (next start)",
+                _ => "Skip prompts",
+            };
             card = card
-                .child(labelled(false, "Skip prompts").child(control))
+                .child(labelled(false, skip_label).child(control))
                 .child(attention(match model::agent_machine_label(agent) {
                     Some(machine) => format!(
                         "With it on, its CLI runs commands without asking, and neither OS \
@@ -1022,9 +1018,19 @@ impl Pane {
                              OS confinement nor permission prompts protect its machine."
                         .to_owned(),
                 }));
+            if let Some(note) = skip_prompts_state_note(access, refreshing) {
+                card = card.child(attention(note));
+            }
         }
         if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
             card = card.child(attention(format!("{waiting}.")));
+        } else if let Some(ctx) = access.restart_context.as_deref()
+            && ctx.launch_state != agent_interface_roster::profiles::access::LaunchState::Stopped
+            && access.mode_pending_until_restart.is_none()
+        {
+            card = card.child(attention(
+                "Whether the running launch matches this execution mode is not known.",
+            ));
         }
         if let Some(warning) = &access.warning {
             card = card.child(attention(selection::text(self, warning, cx)));
@@ -2622,6 +2628,7 @@ pub(super) fn fold_summary(
     fold: Fold,
     agent: &Agent,
     model: &model::Model,
+    refreshing: bool,
 ) -> Option<(String, Summary)> {
     let access = &agent.access;
     let grants = model::grants(agent);
@@ -2633,22 +2640,7 @@ pub(super) fn fold_summary(
         }
     };
     Some(match fold {
-        Fold::Runs => match (
-            crate::desktop::agent_status::waiting_mode(access.confinement()),
-            access.mode,
-        ) {
-            (Some(waiting), _) => (waiting.into(), Summary::Warm),
-            (None, Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
-            (None, Mode::Unsandboxed) if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · runs commands without asking".into(),
-                Summary::Warm,
-            ),
-            (None, Mode::Unsandboxed) => (
-                "Unsandboxed · asks before running commands".into(),
-                Summary::Warm,
-            ),
-            (None, Mode::Unknown) => ("Not known".into(), Summary::Quiet),
-        },
+        Fold::Runs => runs_summary(agent, refreshing),
         Fold::GitHub => {
             let (reach, tone) = match &access.execution_access.reach {
                 Reach::Profile { .. } => ("Every repository".to_owned(), Summary::Plain),
@@ -2814,4 +2806,250 @@ pub(super) fn fold_summary(
             Summary::Plain,
         ),
     })
+}
+
+/// Label and description for the execution-mode row inside the Runs fold.
+/// Uses "Next start" phrasing whenever a mode switch is pending, while
+/// refreshing after a restart result, or when live evidence / `restart_context`
+/// does not confirm the running mode matches the saved mode.
+pub(super) fn confinement_mode_copy(agent: &Agent, refreshing: bool) -> (&'static str, String) {
+    use agent_interface_roster::profiles::access::LaunchState;
+
+    let access = &agent.access;
+    let mode = access.mode;
+    if mode == Mode::Unknown {
+        return ("Mode", "This version can't change this.".to_owned());
+    }
+    let waiting = crate::desktop::agent_status::waiting_mode(access.confinement()).is_some();
+    let has_live_fields = access.live_unsandboxed_skip_prompts.is_some()
+        || access.skip_prompts_pending_until_restart.is_some();
+    let next_start_only = waiting
+        || refreshing
+        || access.restart_context.as_deref().is_some_and(|ctx| {
+            ctx.launch_state != LaunchState::Running
+                || !ctx.has_identifiable_running_launch()
+                || access.mode_pending_until_restart != Some(false)
+                || access.live_mode != Some(mode)
+        })
+        || (access.restart_context.is_none()
+            && has_live_fields
+            && (access.mode_pending_until_restart != Some(false)
+                || access.live_mode != Some(mode)));
+    let reaches = match (mode, next_start_only) {
+        (Mode::Sandboxed, false) => "OS-confined to its workspace and the grants below.".to_owned(),
+        (Mode::Sandboxed, true) => {
+            "From its next start, OS-confined to its workspace and the grants below.".to_owned()
+        }
+        (Mode::Unsandboxed, _) => {
+            let lead = if next_start_only {
+                "From its next start, runs"
+            } else {
+                "Runs"
+            };
+            match model::agent_machine_label(agent) {
+                Some(machine) => format!("{lead} without OS confinement on {machine}."),
+                None => format!("{lead} without OS confinement."),
+            }
+        }
+        (Mode::Unknown, _) => "This version can't change this.".to_owned(),
+    };
+    (
+        if next_start_only {
+            "Next start"
+        } else {
+            "Mode"
+        },
+        reaches,
+    )
+}
+
+fn live_skip_prompts_summary(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+) -> (String, Summary) {
+    match (
+        access.live_unsandboxed_skip_prompts,
+        access.unsandboxed_skip_prompts,
+        access.skip_prompts_pending_until_restart,
+    ) {
+        (Some(false), true, Some(true)) => (
+            "Unsandboxed · asks now, skips prompts on next start".into(),
+            Summary::Warm,
+        ),
+        (Some(true), false, Some(true)) => (
+            "Unsandboxed · runs commands without asking now, asks on next start".into(),
+            Summary::Warm,
+        ),
+        (Some(true), true, Some(false)) => (
+            "Unsandboxed · runs commands without asking".into(),
+            Summary::Warm,
+        ),
+        (Some(false), false, Some(false)) => (
+            "Unsandboxed · asks before running commands".into(),
+            Summary::Warm,
+        ),
+        (Some(false), false, Some(true)) => (
+            "Unsandboxed · asks now, change pending".into(),
+            Summary::Warm,
+        ),
+        (Some(true), true, Some(true)) => (
+            "Unsandboxed · runs commands without asking, change pending".into(),
+            Summary::Warm,
+        ),
+        _ => (
+            "Unsandboxed · live skip-prompts state unknown".into(),
+            Summary::Warm,
+        ),
+    }
+}
+
+/// Summary line for the Runs row. Displays live state only from `live_mode`
+/// and `live_unsandboxed_skip_prompts`, and next-start settings only from
+/// top-level `mode` and `unsandboxed_skip_prompts` (never from
+/// `restart_context.mode`). Keeps legacy wording only when neither
+/// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
+pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary) {
+    use agent_interface_roster::profiles::access::LaunchState;
+
+    let access = &agent.access;
+    if let Some(waiting) = crate::desktop::agent_status::waiting_mode(access.confinement()) {
+        return (waiting.into(), Summary::Warm);
+    }
+    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
+        || access.skip_prompts_pending_until_restart.is_some();
+    let Some(ctx) = access.restart_context.as_deref() else {
+        if has_live_skip && access.live_mode == Some(Mode::Unsandboxed) {
+            return live_skip_prompts_summary(access);
+        }
+        if refreshing {
+            return match access.mode {
+                Mode::Sandboxed => (
+                    "Sandboxed on next start · live state unknown".into(),
+                    Summary::Warm,
+                ),
+                Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+                    "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+                    Summary::Warm,
+                ),
+                Mode::Unsandboxed => (
+                    "Unsandboxed · asks on next start (live state unknown)".into(),
+                    Summary::Warm,
+                ),
+                Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+            };
+        }
+        return match access.mode {
+            Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+                "Unsandboxed · runs commands without asking".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => (
+                "Unsandboxed · asks before running commands".into(),
+                Summary::Warm,
+            ),
+            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+        };
+    };
+    if ctx.launch_state == LaunchState::Unknown
+        || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+    {
+        return match access.mode {
+            Mode::Sandboxed => (
+                "Sandboxed on next start · live state unknown".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+                "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => (
+                "Unsandboxed · asks on next start (live state unknown)".into(),
+                Summary::Warm,
+            ),
+            Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+        };
+    }
+    if ctx.launch_state == LaunchState::Stopped {
+        return match access.mode {
+            Mode::Sandboxed => ("Sandboxed · next start".into(), Summary::Plain),
+            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+                "Unsandboxed · skips prompts on next start".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => ("Unsandboxed · asks on next start".into(), Summary::Warm),
+            Mode::Unknown => ("Not known".into(), Summary::Quiet),
+        };
+    }
+    if access.mode_pending_until_restart.is_none() {
+        return match access.mode {
+            Mode::Sandboxed => (
+                "Sandboxed on next start · live mode unknown".into(),
+                Summary::Warm,
+            ),
+            Mode::Unsandboxed => (
+                "Unsandboxed on next start · live mode unknown".into(),
+                Summary::Warm,
+            ),
+            Mode::Unknown => ("Live mode unknown".into(), Summary::Quiet),
+        };
+    }
+    match access.live_mode {
+        Some(Mode::Sandboxed) => ("Sandboxed".into(), Summary::Plain),
+        Some(Mode::Unsandboxed) => live_skip_prompts_summary(access),
+        Some(Mode::Unknown) | None => (
+            match access.mode {
+                Mode::Sandboxed => "Sandboxed on next start · live mode unknown".into(),
+                Mode::Unsandboxed => "Unsandboxed on next start · live mode unknown".into(),
+                Mode::Unknown => "Live mode unknown".into(),
+            },
+            Summary::Warm,
+        ),
+    }
+}
+
+/// Inline Skip prompts live-vs-next-start note inside the Runs fold.
+pub(super) fn skip_prompts_state_note(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+    refreshing: bool,
+) -> Option<&'static str> {
+    use agent_interface_roster::profiles::access::LaunchState;
+
+    let has_live_skip = access.live_unsandboxed_skip_prompts.is_some()
+        || access.skip_prompts_pending_until_restart.is_some();
+    if let Some(ctx) = access.restart_context.as_deref() {
+        if ctx.launch_state == LaunchState::Stopped {
+            return Some("Saved for the agent's next start.");
+        }
+        if ctx.launch_state == LaunchState::Unknown
+            || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
+        {
+            return Some(
+                "Whether the running launch matches this Skip prompts setting is not known.",
+            );
+        }
+    } else if !has_live_skip {
+        return refreshing.then_some(
+            "Whether the running launch matches this Skip prompts setting is not known.",
+        );
+    }
+    match (
+        access.live_unsandboxed_skip_prompts,
+        access.unsandboxed_skip_prompts,
+        access.skip_prompts_pending_until_restart,
+    ) {
+        (Some(false), true, Some(true)) => Some(
+            "Running launch still asks before running commands. Skip prompts will turn on at next restart.",
+        ),
+        (Some(true), false, Some(true)) => Some(
+            "Running launch still runs commands without asking. Skip prompts will turn off at next restart.",
+        ),
+        (None, _, Some(true)) => {
+            Some("This Skip prompts change waits for a restart; current launch state is not known.")
+        }
+        (_, _, Some(true)) => Some("This Skip prompts change waits for the agent to restart."),
+        (None, _, _) | (_, _, None) => {
+            Some("Whether the running launch matches this Skip prompts setting is not known.")
+        }
+        _ => None,
+    }
 }

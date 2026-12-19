@@ -1320,10 +1320,36 @@ launch)** (for launch-carried grants such as folders, secrets and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
-Revoking active access excludes it from future launches and can stop the running
-agent. A revocation Agent Interface Core can't complete at once shows
-**Revocation pending** with its reason, and one it hasn't said is done shows
-**Revocation not confirmed yet**.
+Repository changes and browser holds apply live. Revoking launch-carried access
+excludes it from future launches and immediately starts stopping affected
+running launches. While a stop is still in progress, **Access** shows a
+**Revocation pending** card above the agent's rows and hides restart choices
+until Agent Interface Core confirms the launch has cleared. Revocations never
+appear in the pending changes list and never offer **Apply on next restart**. A
+revocation Agent Interface Core hasn't said is done shows **Revocation not
+confirmed yet**.
+
+When saved changes need a restart on a running agent (such as execution mode,
+**Skip prompts**, account selection, or launch-carried grants), **Access**
+lists all pending changes together above the agent's rows and offers three
+choices. **Apply on next restart** keeps the saved settings and sends no
+restart request. **Ask agent to restart** sends a message to the running agent
+and marks the request as asked, never as done. If the agent was re-registered
+first, nothing is delivered and **Access** refreshes. If delivery cannot be
+confirmed, **Access** tells you the request may have arrived and does not retry
+on its own. **Restart now** shows all pending changes together, asks for a
+short reason (1 to 500 characters, required by Agent Interface Core), and
+restarts the agent into a fresh session. If pending changes or the running
+launch changed first, or if the answer is lost, **Access** closes the
+confirmation, refreshes the record, and asks you to confirm again without
+resending on its own. An accepted restart stays in progress until it completes,
+fails, or becomes unknown, and **Access** refreshes the agent afterward to show
+whether the new settings are live.
+
+Live changes apply at once and offer no restart. Stopped agents note that saved
+changes take effect on the next start. When the running state or pending status
+is unknown, **Access** reports it as unknown (never as stopped or unchanged)
+and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
@@ -1479,21 +1505,29 @@ use until the new one is confirmed, and the same two switches say what the new
 one may write. The App's private key never passes
 through Agent Interface.
 
-**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
-with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
-GitHub**) and which agents act as you once you do. Device sign-in requires the
-profile owner to set `github.oauth_client_id`. The tab follows it until you are
-signed in, then shows your account and its scopes, or why the sign-in didn't
-finish, until you leave the tab. When the profile already has a GitHub
-credential, signing in asks first and says what Agent Interface Core changes.
-**Paste a token** opens the form to store a personal access token. Agents using
-a personal token act as you with that token's permissions. The GitHub App above
-acts as a separate bot with per-repository tokens. You can open GitHub from the
-form to create a token. When the form opens or you return to the active window,
-it checks the clipboard once for a `ghp_` or `github_pat_` token. Only an empty,
-focused field can be filled. Paste manually to replace it. **Save** sends the
-token to Core, replaces any stored token and never shows it again. **Remove** asks first:
-agents acting as you are refused on GitHub until another token is stored.
+**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Paste a
+token** is the primary option and opens the form to store a personal access
+token. Agents using a personal token act as you with that token's permissions.
+The GitHub App above acts as a separate bot with per-repository tokens. When
+Agent Interface Core reports supported token kinds, the token form lists
+classic token scopes and fine-grained permissions separately as Core sends
+them, and shows any unfamiliar token kind by name alone. Fine-grained
+permissions are for GitHub intake only. That list does not verify your token or
+show whether it can push code, write pull requests, or edit workflows. You can
+open GitHub from the form to create a token. When the form opens or you return
+to the active window, it checks the clipboard once for a `ghp_` or
+`github_pat_` token. Only an empty, focused field can be filled. Paste manually
+to replace it. **Save** sends the token to Core, replaces any stored token, and
+never shows it again. **Remove** asks first, and agents acting as you are
+refused on GitHub until another token is stored. When Agent Interface Core
+reports device sign-in is available (or on an older Core that does not report
+availability), **Sign in with GitHub** shows a code to enter on GitHub's page
+(**Copy code**, **Open GitHub**) and which agents act as you once you do. When
+Core reports sign-in is unavailable, the sign-in button is hidden. The tab
+follows an active sign-in until you are signed in, then shows your account and
+its scopes, or why the sign-in didn't finish, until you leave the tab. When the
+profile already has a GitHub credential, signing in asks first and says what
+Agent Interface Core changes.
 
 **GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
 author** or **Change** takes both; **Remove** clears it.

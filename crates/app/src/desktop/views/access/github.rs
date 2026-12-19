@@ -15,7 +15,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    github_identity::{AppState, Choice, Identity, Mode},
+    github_identity::{AppState, Choice, Identity, Mode, TokenKind},
     github_setup::{
         Acting, Affected, Existing, Failure, Installation, Permission, Problem, Refusal, Setup,
         SetupState, SignIn, SignInState, Source, Start,
@@ -44,6 +44,90 @@ pub(super) fn github_pat_candidate(raw: &str) -> Option<&str> {
         return None;
     }
     Some(token)
+}
+
+/// Whether device-flow sign-in is offered for this read. `Some(false)` hides
+/// and guards sign-in; `None` means unknown (older service) and keeps the
+/// legacy fallback where Core's refusal disables it.
+pub(super) fn offers_sign_in(identity: Option<&Identity>, sign_in_off: Option<&str>) -> bool {
+    sign_in_off.is_none()
+        && !identity.is_some_and(|identity| identity.sign_in_available == Some(false))
+}
+
+/// One token-kind guidance entry built strictly from Core's `Identity` fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TokenGuidance {
+    pub heading: String,
+    pub detail: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Mandatory Core label rule for fine-grained personal access token guidance.
+pub(super) const FINE_GRAINED_INTAKE_NOTE: &str = "For GitHub intake only. This list does not verify your token or show whether it can push code, write pull requests, or edit workflows.";
+
+/// Build per-token-kind guidance strictly from Core's `supported_token_kinds`,
+/// `required_scopes`, and `fine_grained_permissions` without hard-coding lists
+/// or mixing classic and fine-grained permissions.
+pub(super) fn token_guidance_rows(identity: &Identity) -> Vec<TokenGuidance> {
+    let mut rows = Vec::new();
+    for kind in &identity.supported_token_kinds {
+        match kind {
+            TokenKind::Classic => {
+                let detail = (!identity.required_scopes.is_empty())
+                    .then(|| format!("Required scopes: {}", identity.required_scopes.join(", ")));
+                rows.push(TokenGuidance {
+                    heading: "Classic personal access token".into(),
+                    detail,
+                    note: None,
+                });
+            }
+            TokenKind::FineGrained => {
+                let detail = identity
+                    .fine_grained_permissions
+                    .as_ref()
+                    .filter(|fg| !fg.is_empty())
+                    .map(|fg| {
+                        let fmt_map =
+                            |label: &str, map: &std::collections::BTreeMap<String, String>| {
+                                let pairs: Vec<String> = map
+                                    .iter()
+                                    .map(|(name, level)| format!("{name} ({level})"))
+                                    .collect();
+                                format!("{label}: {}", pairs.join(", "))
+                            };
+                        let mut parts = Vec::new();
+                        if !fg.repository.is_empty() {
+                            parts.push(fmt_map("Repository", &fg.repository));
+                        }
+                        if !fg.account.is_empty() {
+                            parts.push(fmt_map("Account", &fg.account));
+                        }
+                        parts.join(" · ")
+                    });
+                rows.push(TokenGuidance {
+                    heading: "Fine-grained personal access token".into(),
+                    detail,
+                    note: Some(FINE_GRAINED_INTAKE_NOTE.into()),
+                });
+            }
+            TokenKind::Unknown(name) => {
+                let clean: String = name
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned();
+                if !clean.is_empty() {
+                    rows.push(TokenGuidance {
+                        heading: clean,
+                        detail: None,
+                        note: None,
+                    });
+                }
+            }
+        }
+    }
+    rows
 }
 
 /// What acting as the owner's account means, before the owner chooses it
@@ -427,7 +511,11 @@ impl GitHub {
     /// Start signing the owner in to GitHub, replacing a stored token only
     /// with `replace`.
     pub(super) fn sign_in(&mut self, replace: bool, cx: &mut Context<Self>) {
-        if self.sending || self.unread(cx) {
+        let allowed = offers_sign_in(
+            self.read.as_ref().and_then(|read| read.identity.as_ref()),
+            self.sign_in_off.as_deref(),
+        );
+        if self.sending || !allowed || self.unread(cx) {
             return;
         }
         self.replacing_token = None;
@@ -811,6 +899,8 @@ impl GitHub {
         let bare = identity.is_some_and(|identity| {
             !identity.personal_token_stored && !app_configured(Some(identity))
         });
+        let sign_in_unavailable =
+            identity.is_some_and(|identity| identity.sign_in_available == Some(false));
         // When the token was stored where Core says; none for one whose
         // time it doesn't give; nothing while GitHub is unread.
         let token = identity.map(token_marker);
@@ -831,8 +921,11 @@ impl GitHub {
         if !kept {
             self.removing_token = None;
         }
-        if bare {
+        if bare || sign_in_unavailable {
             self.replacing_token = None;
+        }
+        if identity.is_some_and(|identity| identity.sign_in_available == Some(true)) {
+            self.sign_in_off = None;
         }
         let connected = self
             .sign_in
@@ -2004,6 +2097,11 @@ impl GitHub {
         }
         if let Some(form) = &self.token_form {
             let autofilled = form.value.read(cx).is_autofilled();
+            let guidance = read
+                .identity
+                .as_ref()
+                .map(token_guidance_rows)
+                .filter(|rows| !rows.is_empty());
             return column
                 .child(form.value.clone())
                 .children(autofilled.then(|| {
@@ -2012,6 +2110,7 @@ impl GitHub {
                 .child(meta(
                     "Create a personal access token on GitHub, then paste it here. Returning to this window fills an empty, focused field if a ghp_ or github_pat_ token is on your clipboard. Save sends the token to Core and replaces any stored token. It is never shown again.",
                 ))
+                .children(guidance.map(|rows| self.token_guidance_card(&rows, cx)))
                 .child(
                     actions()
                         .child(
@@ -2098,7 +2197,7 @@ impl GitHub {
             .debug_selector(|| "access-github-token-paste".into())
             .on_click(cx.listener(|view, _, window, cx| view.open_token(window, cx))),
         );
-        if self.sign_in_off.is_none() {
+        if offers_sign_in(read.identity.as_ref(), self.sign_in_off.as_deref()) {
             let label = if stored || sign_in.is_some() {
                 "Sign in again"
             } else {
@@ -2117,6 +2216,31 @@ impl GitHub {
             );
         }
         column.child(buttons.when(self.sending, |el| el.opacity(c.pane_dim)))
+    }
+
+    fn token_guidance_card(&self, rows: &[TokenGuidance], cx: &Context<Self>) -> Div {
+        let (t, c) = (tokens(), colors());
+        let mut lines = card();
+        for (index, item) in rows.iter().enumerate() {
+            let mut body = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2))
+                .child(div().text_color(c.text).child(item.heading.clone()));
+            if let Some(detail) = &item.detail {
+                body = body.child(ui::text(
+                    ui::mono_with(selection::text(self, detail, cx)).text_color(c.text_2),
+                    &t.text.meta,
+                ));
+            }
+            if let Some(note) = &item.note {
+                body = body.child(meta(note.clone()));
+            }
+            lines = lines.child(row(index == 0).child(body));
+        }
+        section("TOKEN PERMISSIONS FROM CORE", None, lines)
     }
 }
 

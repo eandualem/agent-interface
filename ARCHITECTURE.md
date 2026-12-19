@@ -763,7 +763,46 @@ a revocation by grant ID, a capability, the target scope, confinement and its
 skip-prompts flag, placement, a secret stored on a chosen machine, and a bulk
 edit of several agents (`POST /api/access/bulk`, answered per agent). The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
-list omits: Core's sentence for each capability and the mode's warning.
+list omits: Core's sentence for each capability, the mode's warning, and
+`restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
+`skip_prompts_pending_until_restart` (`null` means unknown, never "no change").
+`RestartContext` keeps the exact raw `serde_json::Value` received from Core,
+including unknown `pending_changes` kinds and extra fields.
+One shared guard check validates known fields (`registration_id`,
+`access_revision`, `runtime`, `mode`, `next_account_id`, `launch_state`,
+`launch_id`, `pending_changes`, and `revocation_pending`) across UI and POST
+paths without rejecting future pending kinds.
+In `views/access/restart.rs`, non-revocation changes pending on an identifiable
+running launch render above the agent's folds with three explicit choices.
+**Apply on next restart** keeps saved settings with no request.
+**Ask agent to restart** calls `roster::feedback::tell_registration`
+(`POST /api/messages` with `expected_registration_id`), displays the request as
+asked rather than done, reports `409 registration_changed` plainly, and never
+auto-retries uncertain deliveries.
+**Restart now** lists all pending changes together, checks Core's 1–500
+character reason limit while preserving typed text on errors, and calls
+`Connection::restart_with_context` (`POST /api/agents/{name}/restart`) with
+verbatim `expected_restart_context`, `resume: false`, `start: true`,
+`LIFECYCLE_WAIT`, and no unguarded fallback.
+Confirmation drafts clear on selection, tab, or registration change, while
+in-flight requests, accepted jobs, and outcomes stay pinned per registration so
+switching agents never unlocks a duplicate restart or drops a job ID.
+`revocation_pending` and any `RevocationPending` grant outrank refresh holds
+and hide all three choices until a fresh detail read confirms revocation
+cleared.
+`409 stale_restart_context`, lost or job-ID-less replies, and terminal job
+outcomes clear the stale cached context and hold actionable choices until a
+fresh post-result detail read succeeds for that agent, never resending or
+adopting history without a job ID.
+Accepted jobs follow their returned ID through `Connection::agent_restart` on
+the pane's existing refresh cadence, keeping accepted, completed, failed, and
+unknown apart.
+Per-agent request start sequencing orders same-revision overview and detail
+reads so an older `ActiveInLaunch` reply never replaces a newer `Unknown`
+status or pending revocation, while fresh conflicting overviews trigger detail
+verification.
+Core's restart-context and guarded-restart fixtures are vendored byte for byte
+under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
@@ -4001,7 +4040,17 @@ itself; `credential_exists` turns into a replace confirmation naming the existin
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
 and `home_only` hides every action and names the home machine. The same read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
-set_at}`, `editable_here` and `home` `{name}`; `PUT` and `DELETE
+set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
+`sign_in_available` (nullable, where missing means unknown rather than false),
+`supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
+verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
+`account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
+hides and guards device-flow sign-in upfront while keeping the legacy fallback
+when absent. Token permission guidance is rendered strictly from Core's fields
+separated by token kind (never hard-coded or mixed across classic and
+fine-grained tokens, showing unknown kinds by name alone, and labelling
+fine-grained permissions as guidance for GitHub intake only without implying
+verification or write access). `PUT` and `DELETE
 /api/github/identity/author` `{name, email}` and `/api/github/identity/pat` `{value}`
 change the author and the owner's token on the home alone, and the tab reads the
 identity again rather than trusting a reply. A pasted token is typed into the masked
