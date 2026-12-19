@@ -4,14 +4,15 @@ use serde_json::json;
 
 fn fixture(name: &str) -> Value {
     serde_json::from_str(match name {
+        "desktop-accounts" => include_str!("fixtures/desktop-accounts.json"),
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
+        "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
         "sign-in-paste-into-app" => include_str!("fixtures/sign-in-paste-into-app.json"),
         "sign-in-signed-in" => include_str!("fixtures/sign-in-signed-in.json"),
         "sign-in-states" => include_str!("fixtures/sign-in-states.json"),
-        "event-account-changed" => include_str!("fixtures/event-account-changed.json"),
         "agent-host-binding" => include_str!("fixtures/agent-host-binding.json"),
         "requests" => include_str!("fixtures/requests.json"),
         "errors" => include_str!("fixtures/errors.json"),
@@ -26,7 +27,7 @@ fn read<T: serde::de::DeserializeOwned>(name: &str) -> T {
 
 #[test]
 fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
-    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let (c, server) = served(vec![(200, fixture("desktop-accounts"))]);
     let snapshot = c.runtime_accounts("m1", Some("codex")).unwrap();
     assert_eq!(
         server.join().unwrap()[1].lines().next(),
@@ -53,14 +54,14 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert_eq!(snapshot.attention_count, 1);
 
     // Another machine's snapshot is never taken for this one's.
-    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let (c, server) = served(vec![(200, fixture("desktop-accounts"))]);
     assert_eq!(
         c.runtime_accounts("m2", None),
         Err(Failure::Connection(Error::Invalid))
     );
     server.join().unwrap();
     // Nor one of another schema; and a refusal keeps Core's reason.
-    let mut newer = fixture("runtime-accounts");
+    let mut newer = fixture("desktop-accounts");
     newer["schema_version"] = 2.into();
     let offline = json!({"detail": {"code": "unavailable", "message": "Reconnect that machine."}});
     let (c, _server) = served(vec![(200, newer), (503, offline)]);
@@ -72,6 +73,73 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
         panic!("a refusal")
     };
     assert_eq!(refused.message, "Reconnect that machine.");
+}
+
+/// Core's own snapshot, as its contract's second version has it.
+#[test]
+fn cores_snapshot_reads_every_cli_and_agent() {
+    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let snapshot = c.runtime_accounts("machine-1", None).unwrap();
+    server.join().unwrap();
+    assert_eq!((snapshot.revision, snapshot.config_revision), (12, 7));
+    let pools: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .map(|pool| {
+            (
+                pool.runtime.as_str(),
+                pool.capabilities.managed,
+                pool.can_sign_in(true),
+                pool.capabilities.reason.as_deref(),
+                pool.items.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pools,
+        [
+            ("antigravity", false, false, Some("not_installed"), 0),
+            ("claude", true, true, None, 2),
+            ("codex", true, true, None, 1),
+            ("opencode", true, false, Some("confinement_unavailable"), 0),
+        ]
+    );
+    // No account is signed in to again until Core says it can be.
+    assert!(!snapshot.renewable("claude", true));
+    let work = &snapshot.runtimes[1].items[0];
+    assert_eq!(work.quota.week_left(), Some(58.5));
+    let groups = work.quota.groups.as_deref().unwrap();
+    assert_eq!(
+        (
+            groups.len(),
+            groups[1].label.as_deref(),
+            groups[1].windows[0].left()
+        ),
+        (2, Some("Opus"), Some(36.5))
+    );
+    let personal = &snapshot.runtimes[1].items[1];
+    assert_eq!(
+        (
+            personal.quota.state,
+            personal.quota.week_left(),
+            personal.usage_coverage
+        ),
+        (QuotaState::SignedOut, None, Coverage::Unavailable)
+    );
+    let limited = &snapshot.runtimes[2].items[0].quota;
+    assert!(limited.state == QuotaState::Limited && limited.checking);
+    // A pinned agent still running on another account moves at its restart.
+    let guide = &snapshot.agents[0];
+    assert_eq!(
+        guide.pinned_account_id.as_deref(),
+        Some(personal.id.as_str())
+    );
+    assert_eq!(
+        guide.effective_account_id.as_deref(),
+        Some(work.id.as_str())
+    );
+    assert!(guide.pending_until_restart);
+    assert_eq!(snapshot.agents[1].binding, BindingKind::Stopped);
 }
 
 #[test]
@@ -96,7 +164,7 @@ fn what_is_not_known_stays_unknown() {
     // An account is signed in to again only where Core says it can both
     // sign in (for local or remote) and renew.
     let renewable = |sign_in: bool, remote: Option<bool>, renew: Option<bool>, local: bool| {
-        let mut value = fixture("runtime-accounts");
+        let mut value = fixture("desktop-accounts");
         let capabilities = &mut value["runtimes"][0]["capabilities"];
         capabilities["sign_in"] = sign_in.into();
         if let Some(remote) = remote {
@@ -139,7 +207,7 @@ fn what_is_not_known_stays_unknown() {
 #[test]
 fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     let pool = |runtime: &str, sign_in: bool, remote: Value| {
-        let mut value = fixture("runtime-accounts")["runtimes"][0].take();
+        let mut value = fixture("desktop-accounts")["runtimes"][0].take();
         value["runtime"] = runtime.into();
         value["capabilities"]["sign_in"] = sign_in.into();
         value["capabilities"]["remote_sign_in"] = remote;
@@ -199,10 +267,19 @@ fn sign_ins_and_events_read() {
         ]
     );
 
-    let event: Changed = read("event-account-changed");
+    let events: Vec<Changed> = fixture("runtime-account-requests")["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::from_value(event["data"].clone()).unwrap())
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| (event.machine.as_str(), event.revision, event.kind.as_str()))
+        .collect();
     assert_eq!(
-        (event.machine.as_str(), event.revision, event.kind.as_str()),
-        ("m1", 105, "restarted")
+        events,
+        [("machine-1", 13, "slot"), ("machine-1", 15, "binding")]
     );
 }
 
@@ -325,6 +402,62 @@ fn changes_are_sent_as_the_contract_has_them() {
             .contains("x-agent-interface-request-id: rq-1");
         let unkeyed = case["path"].as_str().unwrap().starts_with("/sign-ins");
         assert_eq!(keyed, !unkeyed, "{line}");
+    }
+}
+
+/// Each change's body and reply as Core's own fixture has them.
+#[test]
+fn changes_carry_cores_bodies_and_read_its_replies() {
+    let pack = fixture("runtime-account-requests");
+    let sent = ["rename", "make_default", "pin", "follow_default", "refresh"];
+    let replies = sent
+        .iter()
+        .map(|name| (200, pack[*name]["reply"].clone()))
+        .chain([(409, pack["stale_revision"].clone())])
+        .collect();
+    let (c, server) = served(replies);
+    let (machine, account, agent) = ("machine-1", "acc", "reg");
+    let written = |revision, config_revision| {
+        Ok(Written {
+            revision,
+            config_revision,
+        })
+    };
+    assert_eq!(
+        c.rename_account(machine, account, "Work", 7, "rq"),
+        written(13, 8)
+    );
+    assert_eq!(
+        c.make_default_account(machine, account, 8, "rq"),
+        written(14, 9)
+    );
+    let pinned = pack["pin"]["request"]["pinned_account_id"].as_str();
+    assert_eq!(
+        c.pin_account(machine, agent, "claude", pinned, 9, "rq"),
+        written(15, 10)
+    );
+    assert_eq!(
+        c.pin_account(machine, agent, "claude", None, 10, "rq"),
+        written(16, 11)
+    );
+    assert_eq!(c.refresh_accounts(machine), Ok(Refreshing { revision: 16 }));
+    // A change drawn up against older choices says where they stand now.
+    let Err(Failure::Refused(stale)) = c.rename_account(machine, account, "Work", 7, "rq") else {
+        panic!("a stale revision is refused")
+    };
+    assert_eq!(
+        (stale.reason.as_deref(), stale.current_revision),
+        (Some("stale_revision"), Some(11))
+    );
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, name) in requests.iter().zip(sent) {
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            pack[name]["request"],
+            "{name}"
+        );
     }
 }
 

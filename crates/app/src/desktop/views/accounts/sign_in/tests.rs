@@ -29,7 +29,7 @@ fn sign_in(id: &str, state: &str, next_action: &str, url: Option<&str>) -> Value
 
 fn open(cx: &mut gpui::TestAppContext) -> (BoundViewHarness, Entity<super::super::Pane>) {
     let mut snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     snapshot["machine"] = MACHINE.into();
@@ -849,7 +849,7 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
 /// the default "a".
 fn with_new_account(default: bool) -> Value {
     let mut snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     snapshot["machine"] = MACHINE.into();
@@ -1133,7 +1133,7 @@ fn a_sign_in_names_three_steps_and_where_it_stands() {
 fn older_peers_never_start_sign_in_or_fall_back_to_local(cx: &mut gpui::TestAppContext) {
     let devbox = "devbox-id";
     let mut snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     snapshot["machine"] = MACHINE.into();
@@ -1553,7 +1553,7 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
     let send_sse = Arc::new(AtomicBool::new(false));
 
     let mut local_snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     local_snapshot["machine"] = MACHINE.into();
@@ -1677,7 +1677,7 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
     let send_sse = Arc::new(AtomicBool::new(false));
 
     let mut local_snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     local_snapshot["machine"] = MACHINE.into();
@@ -1819,7 +1819,7 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
     let send_sse = Arc::new(AtomicBool::new(false));
 
     let mut local_snapshot: Value = serde_json::from_str(include_str!(
-        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     local_snapshot["machine"] = MACHINE.into();

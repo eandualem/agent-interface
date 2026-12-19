@@ -9,8 +9,6 @@
     "renew": false,
     "pin": false,
     "quota": false,
-    "capture": false,
-    "auto_restart": false,
     "reason": "runtime_unsupported"
   },
   "items": []

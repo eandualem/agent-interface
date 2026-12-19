@@ -746,18 +746,6 @@ pub(super) fn kept_on(snapshot: &Snapshot, local: bool) -> String {
 /// on isn't reported.
 pub(super) const UNMANAGED: &str = "Not managed";
 
-/// What an unmanaged, unsandboxed agent of `pool`'s CLI starts with next,
-/// from Core's `unmanaged_unsandboxed`; nothing when Core doesn't say. It
-/// does not prove a login is there.
-pub(super) fn unmanaged_start(pool: Option<&Pool>) -> Option<&'static str> {
-    match pool?.capabilities.unmanaged_unsandboxed.as_deref()? {
-        "machine_user" => Some("next start: the machine user's settings"),
-        "profile" => Some("next start: the profile's settings"),
-        "account_required" => Some("needs a default or its own account to start"),
-        _ => None,
-    }
-}
-
 /// An agent's mode, for its row: the one it starts in, after the one its
 /// running session keeps while a change waits for its restart. A change
 /// that waits with no running mode named is said as that, not as the mode
@@ -1269,14 +1257,9 @@ pub(super) fn agent_cell(binding: &Binding, snapshot: &Snapshot) -> Cell {
     } else if let Some(id) = default {
         ("Use default".to_owned(), label(snapshot, id).to_owned())
     } else {
-        let hint = if binding.mode == "unsandboxed" {
-            unmanaged_start(pool)
-        } else {
-            None
-        };
         (
             "No default".to_owned(),
-            hint.unwrap_or("No managed account selected").to_owned(),
+            "No managed account selected".to_owned(),
         )
     };
     let running = binding.effective_account_id.as_deref();

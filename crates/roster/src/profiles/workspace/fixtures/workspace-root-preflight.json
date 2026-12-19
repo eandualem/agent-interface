@@ -41,5 +41,6 @@
       "profile_id": "0f3c9a1e77b2",
       "root": "/Users/owner/ws/other"
     }
-  ]
+  ],
+  "stale_claims": ["/Users/owner/old/checkout"]
 }

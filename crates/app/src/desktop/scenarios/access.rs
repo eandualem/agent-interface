@@ -783,7 +783,7 @@ impl AgentPane {
 const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,resync";
 
 const ACCOUNTS_FIXTURE: &str =
-    include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json");
+    include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json");
 
 /// An agent's pane header names the account it runs on, in the attention
 /// colour while that account is low, from this machine's accounts as read

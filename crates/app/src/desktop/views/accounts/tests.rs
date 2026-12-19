@@ -6,7 +6,7 @@ use chrono::{TimeZone, Utc};
 
 fn snapshot() -> Snapshot {
     serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap()
 }
@@ -183,8 +183,7 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         words::agent_mode(&switched),
         "running mode not known, sandboxed from next start"
     );
-    // What it starts with next only as Core reports it for unsandboxed
-    // agents; unreported is unknown.
+    // Without a default or a pin, no account is selected.
     let mut guest = guest.clone();
     guest.mode = "unsandboxed".into();
     let mut reported = snapshot.clone();
@@ -194,18 +193,6 @@ fn agents_read_what_they_run_on_now_and_what_they_move_to() {
         words::agent_cell(&guest, &reported).secondary,
         "No managed account selected"
     );
-    for (value, said) in [
-        ("machine_user", "next start: the machine user's settings"),
-        ("profile", "next start: the profile's settings"),
-        (
-            "account_required",
-            "needs a default or its own account to start",
-        ),
-        ("later_value", "No managed account selected"),
-    ] {
-        reported.runtimes[0].capabilities.unmanaged_unsandboxed = Some(value.into());
-        assert_eq!(words::agent_cell(&guest, &reported).secondary, said);
-    }
     // A share is the running account's: none while stopped, whatever it
     // starts on next.
     let mut stopped = writer.clone();
@@ -561,7 +548,7 @@ fn a_rename_is_sent_against_the_revision_it_was_opened_on(cx: &mut gpui::TestApp
     use agent_interface_model::{View, ViewKind};
     let machine = "machine-usage-rename";
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     fixture["machine"] = machine.into();
@@ -674,7 +661,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
     use crate::desktop::tests::FakeReply;
     use agent_interface_model::{View, ViewKind};
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     let machine = "machine-usage-accounts";
@@ -1050,7 +1037,7 @@ fn an_agents_account_menu_adds_an_account_of_its_cli_only_where_core_can_sign_in
     let machine = "machine-usage-pin-add";
     let path = format!("/api/runtime-accounts?machine={machine}");
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     fixture["machine"] = machine.into();
@@ -1165,7 +1152,7 @@ fn usage_names_its_profile_and_local_machine_and_retries_only_discovery(
                 FakeReply::refused(503, "unavailable", "Busy"),
             );
             let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+                "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
             ))
             .unwrap();
             fixture["machine"] = "machine-work".into();
@@ -1260,7 +1247,7 @@ fn several_machines_list_beside_the_accounts_and_one_that_cant_be_read_says_so(
     let local = "machine-usage-machines";
     let (devbox, buildbox) = ("devbox-id", "buildbox-id");
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     fixture["machine"] = local.into();
@@ -1375,7 +1362,7 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
     let local = "machine-usage-gone";
     let devbox = "devbox-gone";
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     let on = |machine: &str| {
@@ -1648,7 +1635,7 @@ fn narrow_claude_names_have_their_own_line_and_make_default_keeps_the_machine(
     use agent_interface_model::{View, ViewKind};
     use gpui::px;
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     let machine = "machine-usage-narrow";
@@ -1790,7 +1777,7 @@ fn both_modes_can_fix_todays_default_and_reset_after_it_changes(cx: &mut gpui::T
     let machine = "machine-usage-follow";
     let path = format!("/api/runtime-accounts?machine={machine}");
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     fixture["machine"] = machine.into();
@@ -1936,7 +1923,7 @@ fn signed_out_account_offers_add_account_recovery_when_not_renewable(
     use agent_interface_model::{View, ViewKind};
     let machine = "machine-signed-out-recovery";
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     fixture["machine"] = machine.into();
@@ -2203,7 +2190,7 @@ fn each_machine_is_asked_once_and_a_read_behind_the_answer_reads_again(
     use agent_interface_model::{View, ViewKind};
     let (local, devbox) = ("machine-usage-asked", "devbox-asked");
     let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     let read = |machine: &str| format!("/api/runtime-accounts?machine={machine}");

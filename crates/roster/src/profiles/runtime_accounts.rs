@@ -109,9 +109,6 @@ pub struct Capabilities {
     pub pin: bool,
     /// What is left can be read.
     pub quota: bool,
-    /// The login an unmanaged, unsandboxed agent uses: `machine_user`,
-    /// `profile` or `account_required`. Missing means not known.
-    pub unmanaged_unsandboxed: Option<String>,
     /// Why some of these can't be done, such as `not_installed` or
     /// `unsupported_version`; `runtime_unsupported` from a Core that names
     /// no cause.

@@ -1962,7 +1962,7 @@ fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext
     let core = FakeCore::start("usage-dot");
     route_default_core(&core);
     let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     snapshot["machine"] = "machine-usage-dot".into();
