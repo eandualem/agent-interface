@@ -3158,8 +3158,10 @@ a retry action. Accounts follows the selected machine and Agents follows
 all online machines. Usage reads every 10 seconds while shown and
 again on each `account.changed` event from `GET /api/stream`, which says
 only that the machine's accounts changed. The same stream
-(`kinds=account.changed,account.alert,resync`) carries each alert whole as
-it begins, is dismissed or ends. The stream's thread runs only
+(`kinds=account.changed,account.alert,account.strategy,resync`) carries
+each alert whole as it begins, is dismissed or ends, and each agent's
+strategy whole as it is saved or cleared or its move comes further. The
+stream's thread runs only
 while Usage is shown: a closed Usage view stays kept but stops it. A
 snapshot of another schema or naming another machine is refused. A read
 behind an announced revision is made again up to five times a second
@@ -3254,8 +3256,8 @@ agent's strategy as it stands for an older revision, the field and its
 bounds for a value out of range, and the accounts the agent can move to
 for a target it can't.
 The Agents tab reads the strategies as it is shown, on each poll while it
-is, on a resync and after each save, and says each under its agent's
-account. That line opens a menu whose every choice is one save: the kind,
+is, on a resync, after each save, and on any `account.changed` and
+`account.strategy` event, and says each under its agent's account. That line opens a menu whose every choice is one save: the kind,
 a condition switched on or off, or the grace, with the rest of the
 strategy sent as it stands against the revision last drawn. Choosing a
 kind for a strategy with no condition set sends `exhausted` and
@@ -3275,7 +3277,10 @@ and a value out of range
 is said with its bounds. An answer to a save is of one agent: it replaces
 that agent's row unless a newer read is already held, never sets the
 list's revision, and blocks every change until the list is read whole
-again, so no row is sent against a revision it was not read at. Core's
+again, so no row is sent against a revision it was not read at. An
+`account.strategy` event is taken the same way, and since a move's
+progress leaves the revision as it was, a list read under way as one
+arrives is not shown and is made again. Core's
 count of a machine's accounts needing the owner moves with its alerts
 while its accounts' revision stays, so a machine whose alerts begin or end,
 by the stream, a dismissal or a changed alerts read, is read again, and on

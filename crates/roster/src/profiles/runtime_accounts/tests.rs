@@ -24,6 +24,7 @@ fn fixture(name: &str) -> Value {
         "runtime-account-attention" => include_str!("fixtures/runtime-account-attention.json"),
         "runtime-account-alerts" => include_str!("fixtures/runtime-account-alerts.json"),
         "stream-account-alert" => include_str!("fixtures/stream-account-alert.json"),
+        "stream-account-strategy" => include_str!("fixtures/stream-account-strategy.json"),
         "runtime-account-alert-dismissal" => {
             include_str!("fixtures/runtime-account-alert-dismissal.json")
         }
@@ -1188,6 +1189,55 @@ fn alerts_say_which_account_is_in_trouble_and_are_dismissed_by_id() {
             ("01", AlertState::Dismissed, false),
             ("02", AlertState::Active, true),
             ("02", AlertState::Cleared, false),
+        ]
+    );
+}
+
+/// Core's own strategy events: each is an agent's strategy whole with the
+/// strategies' revision beside it, which a save and a clear move and a
+/// move's progress does not.
+#[test]
+fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
+    let frames: Vec<Saved> = fixture("stream-account-strategy")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| {
+            assert_eq!(frame["event"], "account.strategy");
+            Saved::read(frame["data"].to_string().as_bytes()).unwrap()
+        })
+        .collect();
+    let frames: Vec<_> = frames
+        .iter()
+        .map(|saved| {
+            assert_eq!(saved.entry.machine_id, CORES_MACHINE);
+            (
+                saved.revision,
+                saved.entry.agent.as_str(),
+                saved.entry.target_unavailable,
+                saved.entry.handoff.as_ref().map(|handoff| handoff.state),
+            )
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            (5, "guide", None, None),
+            (6, "guide", None, None),
+            (6, "builder", None, Some(HandoffState::Saving)),
+            (6, "builder", None, Some(HandoffState::Starting)),
+            (
+                6,
+                "builder",
+                Some(Unavailable::CliChanged),
+                Some(HandoffState::Done)
+            ),
+            (
+                6,
+                "reviewer",
+                Some(Unavailable::SignedOut),
+                Some(HandoffState::Failed)
+            ),
         ]
     );
 }

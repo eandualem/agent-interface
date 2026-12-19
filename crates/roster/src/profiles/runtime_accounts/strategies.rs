@@ -186,6 +186,21 @@ pub struct Saved {
     pub entry: AgentStrategy,
 }
 
+impl Saved {
+    /// Read one from the answer to a save or an `account.strategy` event:
+    /// the entry with the revision beside its fields.
+    pub(super) fn read(body: &[u8]) -> Result<Self, Failure> {
+        #[derive(Deserialize)]
+        struct Revision {
+            revision: u64,
+        }
+        Ok(Self {
+            revision: decode::<Revision>(body)?.revision,
+            entry: decode(body)?,
+        })
+    }
+}
+
 impl Connection {
     /// Every agent's strategy, over all the profile's machines. Runs on an
     /// I/O worker.
@@ -220,15 +235,7 @@ impl Connection {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<Saved, Failure> {
-        #[derive(Deserialize)]
-        struct Revision {
-            revision: u64,
-        }
-        // The reply is the entry with the revision beside its fields.
         let response = self.account_send(method, path, body, None)?;
-        Ok(Saved {
-            revision: decode::<Revision>(&response.body)?.revision,
-            entry: decode(&response.body)?,
-        })
+        Saved::read(&response.body)
     }
 }

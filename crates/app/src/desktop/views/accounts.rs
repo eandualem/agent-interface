@@ -857,7 +857,8 @@ impl Pane {
     }
 
     /// Read every agent's strategy: as the Agents tab is shown and while
-    /// it is, on a resync and after each save. One read at a time, and one
+    /// it is, on a resync, after each save, and as the stream says a
+    /// strategy or any machine's accounts changed. One read at a time, and one
     /// overtaken by a save is not shown. A read that fails drops what was
     /// last read, since a change names its revision, and the tab says so.
     fn read_strategies(&mut self, cx: &mut Context<Self>) {
@@ -1066,6 +1067,33 @@ impl Pane {
         }
         // After success, a refusal or an unknown outcome alike, Core says
         // what holds now.
+        self.read_strategies(cx);
+        cx.notify();
+    }
+
+    /// Take an agent's strategy as the stream sent it: saved or cleared,
+    /// here or elsewhere, or its move come further. As with the answer to
+    /// a save, its row is shown unless a newer read is held, the revision
+    /// is left to the list, and no strategy can be changed until that is
+    /// read whole again. A move's progress comes at the revision held, so
+    /// a read under way can't be told from one sent before it, and is not
+    /// shown. A tab not shown reads the list as it is.
+    fn take_strategy(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        if self.tab != Tab::Agents {
+            return;
+        }
+        let held = &mut self.strategies;
+        held.settling = true;
+        held.again |= held.reading;
+        let row = held
+            .list
+            .iter_mut()
+            .find(|entry| entry.registration_id == saved.entry.registration_id);
+        if let Some(row) = row
+            && saved.revision >= held.revision
+        {
+            *row = saved.entry;
+        }
         self.read_strategies(cx);
         cx.notify();
     }
@@ -2257,7 +2285,7 @@ pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
 
 /// Follow the accounts' stream on an I/O worker of its own until the
 /// returned token is stopped, opening the stream again two seconds after it
-/// ends, unless Core has none. Each change and alert is sent on, or `None`
+/// ends, unless Core has none. Each change, alert and strategy is sent on, or `None`
 /// when some may have been missed, so what they are about is read again.
 pub(in crate::desktop) fn follow_accounts(
     connection: Connection,
@@ -2291,8 +2319,8 @@ pub(in crate::desktop) fn follow_accounts(
 
 impl Stream {
     /// Follow the stream while the pane lives: a change for a machine at a
-    /// newer revision than held, or a resync, reads again; an alert is
-    /// taken as sent.
+    /// newer revision than held, or a resync, reads again; an alert and an
+    /// agent's strategy are taken as sent.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let (live, mut changes) = follow_accounts(connection);
         let task = cx.spawn(async move |this, cx| {
@@ -2304,7 +2332,13 @@ impl Stream {
                     }
                     match change {
                         Some(AccountEvent::Alert(alert)) => pane.take_alert(alert, cx),
+                        Some(AccountEvent::Strategy(saved)) => pane.take_strategy(saved, cx),
                         Some(AccountEvent::Changed(change)) => {
+                            // Where an agent can move follows the accounts
+                            // of every machine, and no event says so.
+                            if pane.tab == Tab::Agents {
+                                pane.read_strategies(cx);
+                            }
                             let machine = change.machine;
                             // A machine left out of the profile's list
                             // isn't followed.

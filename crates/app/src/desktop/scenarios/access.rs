@@ -780,7 +780,8 @@ impl AgentPane {
     }
 }
 
-const ACCOUNTS_STREAM: &str = "/api/stream?kinds=account.changed,account.alert,resync";
+const ACCOUNTS_STREAM: &str =
+    "/api/stream?kinds=account.changed,account.alert,account.strategy,resync";
 
 const ATTENTION: &str = "/api/runtime-accounts/attention";
 

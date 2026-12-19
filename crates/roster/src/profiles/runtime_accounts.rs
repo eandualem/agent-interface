@@ -831,6 +831,9 @@ pub enum AccountEvent {
     Changed(Changed),
     /// An alert began, was dismissed or ended: sent whole, under its ID.
     Alert(Alert),
+    /// An agent's strategy was saved or cleared, or its move came further:
+    /// sent whole, as the answer to a save is.
+    Strategy(Saved),
 }
 
 /// What an `account.changed` event says changed on a machine; the snapshot
@@ -1143,11 +1146,11 @@ impl Connection {
         }
     }
 
-    /// Follow `account.changed` and `account.alert` on the push stream
-    /// until `cancel` is stopped, calling `event` with each one, or with
+    /// Follow `account.changed`, `account.alert` and `account.strategy` on
+    /// the push stream until `cancel` is stopped, calling `event` with each one, or with
     /// `None` when some may have been missed (a stream opened again, a
-    /// resync, or one this version can't read), so the snapshot and the
-    /// alerts are read again. A service without the stream is
+    /// resync, or one this version can't read), so the snapshot, the alerts
+    /// and the strategies are read again. A service without the stream is
     /// `Unsupported`. Blocks its caller, an I/O worker of its own.
     pub fn watch_accounts_with_cancel(
         &self,
@@ -1155,7 +1158,7 @@ impl Connection {
         event: &mut dyn FnMut(Option<AccountEvent>),
     ) -> Result<(), Error> {
         self.watch_frames(
-            "/api/stream?kinds=account.changed,account.alert,resync",
+            "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
             cancel,
             &mut |kind, data| match kind {
                 b"hello" | b"resync" => event(None),
@@ -1165,6 +1168,7 @@ impl Connection {
                 b"account.alert" => {
                     event(serde_json::from_slice(data).ok().map(AccountEvent::Alert))
                 }
+                b"account.strategy" => event(Saved::read(data).ok().map(AccountEvent::Strategy)),
                 _ => {}
             },
         )

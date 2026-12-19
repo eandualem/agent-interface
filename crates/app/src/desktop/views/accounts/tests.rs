@@ -1395,6 +1395,95 @@ fn a_machine_not_shown_is_recounted_when_an_alerts_read_moves_its_alerts(
     harness.finish();
 }
 
+/// Core's own strategy events, taken as the answer to a save is: the
+/// agent's row is shown at once at the revision held or a newer one, the
+/// revision is left to the list, nothing can be changed until the list is
+/// read whole again, and a list read under way as one arrives is not shown.
+#[gpui::test]
+fn a_strategy_event_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::{AgentStrategy, HandoffState, Saved};
+    use serde_json::Value;
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
+    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let frames: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-strategy.json"
+    ))
+    .unwrap();
+    // A frame as the stream's reader hands it on.
+    let sent = |frame: usize| {
+        let data = &frames[frame]["data"];
+        Saved {
+            revision: data["revision"].as_u64().unwrap(),
+            entry: serde_json::from_value::<AgentStrategy>(data.clone()).unwrap(),
+        }
+    };
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    // While the Accounts tab is shown the list is not held, and stays so.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.take_strategy(sent(4), cx);
+            assert!(!pane.strategies.settling && !pane.strategies.reading);
+        })
+    });
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.list.len() == 4 && !pane.strategies.reading
+    });
+
+    // The builder's move ended, at a revision past the one held (4).
+    let done = sent(4);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.take_strategy(done.clone(), cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&done.entry));
+            assert_eq!(pane.strategies.revision, 4);
+            assert!(!pane.plannable(GUIDE) && !pane.plannable(BUILDER));
+        })
+    });
+    // The list read whole says how things stand, here at 7.
+    let mut later = strategies.clone();
+    later["revision"] = serde_json::json!(7);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&later));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.revision == 7 && !pane.strategies.settling && !pane.strategies.reading
+    });
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            assert!(pane.plannable(GUIDE));
+            let read = pane.strategy(BUILDER).cloned().unwrap();
+            assert_eq!(
+                read.handoff.as_ref().map(|handoff| handoff.state),
+                Some(HandoffState::Saving)
+            );
+            // An event older than the list read is not shown over it, and
+            // a read under way as it arrives is made again.
+            pane.read_strategies(cx);
+            pane.take_strategy(done.clone(), cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&read));
+            assert!(pane.strategies.again && pane.strategies.settling);
+        })
+    });
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.strategies.settling && !pane.strategies.reading
+    });
+    harness.finish();
+}
+
 /// Core's own capability cases, as a CLI's notes under its accounts.
 #[test]
 fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
