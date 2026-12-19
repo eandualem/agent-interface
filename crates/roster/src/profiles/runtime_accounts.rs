@@ -11,10 +11,21 @@
 //! against, and Core refuses it once that has moved on. The stream says only
 //! that a machine's accounts changed (`account.changed`); the snapshot is read
 //! again for what changed. Every route is the owner's alone.
+//!
+//! What needs the owner's eye is in `alerts`, and what each agent does
+//! when its account gives out in `strategies`.
 use super::{Connection, Error, parse, successful};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod alerts;
+mod strategies;
+pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
+pub use strategies::{
+    AgentStrategy, Choice, Handoff, HandoffState, Saved, Strategies, Strategy, Target, Trigger,
+    Unavailable, ValidTarget,
+};
 
 /// A machine's accounts and agents.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -741,6 +752,22 @@ pub struct Refusal {
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
+    /// The agent's strategy as it stands, for a strategy drawn up against
+    /// an older revision.
+    #[serde(default)]
+    pub current: Option<AgentStrategy>,
+    /// What was out of range, such as `grace_seconds`, for `out_of_range`.
+    #[serde(default)]
+    pub field: Option<String>,
+    /// The least it can be.
+    #[serde(default)]
+    pub min: Option<u64>,
+    /// The most it can be.
+    #[serde(default)]
+    pub max: Option<u64>,
+    /// Where the agent could move, for `target_not_valid`.
+    #[serde(default)]
+    pub valid_targets: Vec<ValidTarget>,
 }
 
 /// A change Core did not make.
@@ -1131,6 +1158,12 @@ impl Connection {
                 _ => {}
             },
         )
+    }
+
+    fn account_read<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
+        let response = self.response(path, None, RESPONSE_LIMIT)?;
+        refusal(&response)?;
+        decode(&response.body)
     }
 
     fn account_write<T: serde::de::DeserializeOwned>(

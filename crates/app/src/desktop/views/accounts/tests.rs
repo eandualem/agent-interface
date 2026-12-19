@@ -517,18 +517,20 @@ fn a_cli_says_what_is_left_of_moving_its_earlier_login() {
         .iter()
         .map(|entry| words::migration_note(entry, "srv1", false))
         .collect();
+    // Each machine's four CLIs in turn: only Codex on the first, still being
+    // moved, and Claude Code on the second, which asks for a sign-in, speak.
+    let moving = "Agent Interface Core is still moving the login Codex used on srv1 to an account it keeps. Its agents keep working meanwhile.";
+    let sign_in = "Sign in to Claude Code once on srv1: the login it used there can’t be carried over to an account Agent Interface Core keeps. Its agents there won’t keep working until you do.";
     assert_eq!(
         said,
         [
             None,
-            Some(
-                "Agent Interface Core is still moving the login Codex used on srv1 to an account it keeps. Its agents keep working meanwhile."
-                    .to_owned()
-            ),
-            Some(
-                "Sign in to Claude Code once on srv1: the login it used there can’t be carried over to an account Agent Interface Core keeps. Its agents there won’t keep working until you do."
-                    .to_owned()
-            ),
+            None,
+            Some(moving.to_owned()),
+            None,
+            None,
+            Some(sign_in.to_owned()),
+            None,
             None,
         ]
     );

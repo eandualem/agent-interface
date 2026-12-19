@@ -2,7 +2,15 @@
   "revision": 7,
   "entries": [
     {
-      "machine_id": "machine-1",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "antigravity",
+      "state": "none",
+      "account_label": null,
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "claude",
       "state": "migrated",
       "account_label": "Work",
@@ -10,15 +18,31 @@
       "agents_keep_working": true
     },
     {
-      "machine_id": "machine-1",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "codex",
       "state": "pending",
-      "account_label": "Codex",
+      "account_label": "Default",
       "user_action": "none",
       "agents_keep_working": true
     },
     {
-      "machine_id": "machine-2",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "opencode",
+      "state": "none",
+      "account_label": null,
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "0202020202020202020202020202020202020202020202020202020202020202",
+      "runtime": "antigravity",
+      "state": "none",
+      "account_label": null,
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "0202020202020202020202020202020202020202020202020202020202020202",
       "runtime": "claude",
       "state": "needs_sign_in",
       "account_label": null,
@@ -26,8 +50,16 @@
       "agents_keep_working": false
     },
     {
-      "machine_id": "machine-2",
+      "machine_id": "0202020202020202020202020202020202020202020202020202020202020202",
       "runtime": "codex",
+      "state": "none",
+      "account_label": null,
+      "user_action": "none",
+      "agents_keep_working": true
+    },
+    {
+      "machine_id": "0202020202020202020202020202020202020202020202020202020202020202",
+      "runtime": "opencode",
       "state": "none",
       "account_label": null,
       "user_action": "none",

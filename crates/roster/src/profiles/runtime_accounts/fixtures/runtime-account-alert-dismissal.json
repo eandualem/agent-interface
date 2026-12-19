@@ -1,0 +1,27 @@
+{
+  "method": "POST",
+  "path": "/api/runtime-accounts/alerts/019c2d3e4f5a7b6c8d7e8f90a1b2c301/dismiss",
+  "status": 200,
+  "request": null,
+  "reply": {
+    "id": "019c2d3e4f5a7b6c8d7e8f90a1b2c301",
+    "kind": "low",
+    "state": "dismissed",
+    "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+    "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+    "runtime": "claude",
+    "account_label": "Work",
+    "window_id": "week",
+    "group_id": "default",
+    "dependents": [
+      {
+        "agent": "guide",
+        "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "running": true
+      }
+    ],
+    "at": "2026-12-19T09:58:00Z",
+    "dismissible": false,
+    "stale": false
+  }
+}

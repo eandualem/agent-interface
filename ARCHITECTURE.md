@@ -3211,6 +3211,26 @@ CLI's agents keep working, `pending` says the move is under way, and
 `migrated` and `none` say nothing. Its states and actions are closed sets,
 so an answer with any other is not read, and a Core without the route
 leaves the notes out. It is read as the view is shown and after a sign-in.
+
+The roster also reads what needs the owner's eye and what each agent does
+about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`);
+no view shows them yet. `GET /api/runtime-accounts/attention` counts the
+accounts in trouble machine by machine, with whether each machine is
+connected, and `GET /api/runtime-accounts/alerts` lists each one with its
+account, CLI and the agents on it. An alert is the home's own record: one
+about a machine that is away is `stale` and can still be dismissed with
+`POST /api/runtime-accounts/alerts/{id}/dismiss`. A kind or state this
+version does not know reads as unknown, never as one it does.
+`GET /api/runtime-accounts/strategies` gives every agent's strategy for
+when its account runs low, runs out or is signed out, over the whole
+profile; `PUT /api/agents/{name}/account-strategy` sets one against the
+strategies' revision, sending only the conditions that are set, and
+`DELETE` puts it back to telling the owner only. The strategy kinds are a
+closed set. Core's refusals carry what is needed to answer them: the
+agent's strategy as it stands for an older revision, the field and its
+bounds for a value out of range, and the accounts the agent can move to
+for a target it can't.
+
 On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
 capability; a peer without it renews only on its own machine. Older or
