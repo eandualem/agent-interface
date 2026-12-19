@@ -1033,7 +1033,8 @@ open. Offline stays distinct from idle; an unavailable roster suppresses working
 indicators rather than presenting cached observations as current. Requests on
 a profile connection have a fifteen-second deadline, and longer ones where
 Core itself takes longer: three minutes for starting, stopping, restarting or
-removing an agent and for access changes that may stop one, and the fifteen
+removing an agent and for access changes that may stop one, a little over six
+minutes for removing an account, and the fifteen
 minutes Core allows a checkout on top of a first start in a repository. Right after an agent is removed, a profile's agent list refuses
 reads until its next refresh, so the roster read tries again every quarter second
 for up to ten seconds. Team and agent-card metadata still poll every three

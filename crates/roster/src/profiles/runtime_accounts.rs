@@ -863,6 +863,13 @@ pub struct Changed {
     pub sign_in_id: Option<String>,
 }
 
+/// How long a change that runs nothing long may wait for Core to answer.
+const ACCOUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long removing an account may wait: Core checks the login on its
+/// machine, then deletes it, each allowed up to 180 seconds for OpenCode.
+const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(370);
+
 impl Connection {
     /// Read the machine `machine`'s accounts, those of `runtime` only when
     /// given. A refusal keeps Core's reason; a snapshot of another schema is
@@ -959,7 +966,7 @@ impl Connection {
     ) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/{}", segment(id)?))?;
         let path = format!("{path}&expected_revision={expected}");
-        self.account_delete(&path, Some(request_id))
+        self.account_delete(&path, Some(request_id), REMOVAL_WAIT)
     }
 
     /// Begin signing in, as `start` says. Never retried with a request ID:
@@ -1034,7 +1041,7 @@ impl Connection {
     /// I/O worker.
     pub fn cancel_account_sign_in(&self, machine: &str, id: &str) -> Result<(), Failure> {
         let path = accounts_path(machine, &format!("/sign-ins/{}", segment(id)?))?;
-        self.account_delete(&path, None)
+        self.account_delete(&path, None, ACCOUNT_WAIT)
     }
 
     /// Whether each CLI still needs a sign-in on each of the profile's
@@ -1193,8 +1200,13 @@ impl Connection {
 
     /// A DELETE, done only on Core's 204: any other success leaves the
     /// outcome unknown.
-    fn account_delete(&self, path: &str, request_id: Option<&str>) -> Result<(), Failure> {
-        match self.account_send("DELETE", path, None, request_id)? {
+    fn account_delete(
+        &self,
+        path: &str,
+        request_id: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<(), Failure> {
+        match self.account_send_within("DELETE", path, None, request_id, wait)? {
             response if response.status == 204 => Ok(()),
             _ => Err(Error::Invalid.into()),
         }
@@ -1207,13 +1219,7 @@ impl Connection {
         body: Option<Value>,
         request_id: Option<&str>,
     ) -> Result<local::Response, Failure> {
-        self.account_send_within(
-            method,
-            path,
-            body,
-            request_id,
-            std::time::Duration::from_secs(15),
-        )
+        self.account_send_within(method, path, body, request_id, ACCOUNT_WAIT)
     }
 
     fn account_send_within(
