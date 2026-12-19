@@ -179,7 +179,8 @@
       ],
       "handoff": {
         "state": "starting",
-        "reason": null
+        "reason": null,
+        "save_skipped": "provider_blocked"
       }
     }
   },
@@ -230,7 +231,8 @@
       ],
       "handoff": {
         "state": "done",
-        "reason": null
+        "reason": null,
+        "save_skipped": "provider_blocked"
       }
     }
   },
@@ -257,7 +259,7 @@
         "label": "Team",
         "model": null
       },
-      "target_unavailable": "signed_out",
+      "target_unavailable": "exhausted",
       "valid_targets": [
         {
           "runtime": "claude",

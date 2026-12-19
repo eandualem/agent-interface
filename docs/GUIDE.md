@@ -524,7 +524,8 @@ Enter or **Save**; Escape leaves the strategy as it was. Core refuses a
 model the CLI can't start with.
 For a strategy that acts, the same menu sets when (at a percentage used,
 when nothing is left, when its login has ended) and how long the agent gets
-to save its work first. Each choice is saved as you make it. If Core
+to save its work first. When the agent's provider has already blocked it, it
+can't save its work, so Core acts at once and the line says so. Each choice is saved as you make it. If Core
 refuses one, the notice above the tabs says why, and the line shows the
 strategy as Core has it.
 

@@ -120,6 +120,8 @@ pub enum Unavailable {
     CliChanged,
     /// The agent is on that account already.
     CurrentAccount,
+    /// Nothing is left of its quota.
+    Exhausted,
     /// A reason this version does not know.
     #[serde(other)]
     Unknown,
@@ -145,6 +147,20 @@ pub struct Handoff {
     pub state: HandoffState,
     /// Why it failed.
     pub reason: Option<String>,
+    /// Why the agent was not given time to save its work first; none when
+    /// it was.
+    pub save_skipped: Option<SaveSkipped>,
+}
+
+/// Why an agent's work was not saved before its move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveSkipped {
+    /// Its provider already refused it, so it could not have saved.
+    ProviderBlocked,
+    /// A reason this version does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How far a move has come.

@@ -963,6 +963,39 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             format!("Moves to Team when nothing is left · can’t move there: {said}")
         );
     }
+    stuck.target_unavailable = serde_json::from_value("exhausted".into()).unwrap();
+    assert_eq!(
+        words::strategy_line(&stuck),
+        "Moves to Team when nothing is left · can’t move there now: it has nothing left"
+    );
+    // Work that was not saved first is said however far the move has come,
+    // and why when this version knows.
+    stuck.target_unavailable = None;
+    for (state, why, said) in [
+        (
+            "starting",
+            "provider_blocked",
+            "taking action now without saving its work first, as its provider had already blocked it",
+        ),
+        (
+            "done",
+            "provider_blocked",
+            "its last automatic action was made without saving its work first, as its provider had already blocked it",
+        ),
+        (
+            "failed",
+            "later_reason",
+            "its last automatic action failed without saving its work first",
+        ),
+    ] {
+        stuck.handoff =
+            serde_json::from_value(serde_json::json!({"state": state, "save_skipped": why}))
+                .unwrap();
+        assert_eq!(
+            words::strategy_line(&stuck),
+            format!("Moves to Team when nothing is left · {said}")
+        );
+    }
     // One read as stopping its agent may have been set while a move was
     // starting, which goes on: from there the row doesn't say which it is.
     let mut stops = page.strategies[3].clone();
@@ -1053,7 +1086,7 @@ fn a_refused_strategy_says_what_core_said_of_it() {
     );
     assert_eq!(
         said("runtime_unsupported"),
-        "builder’s CLI has no managed sign-in, so it has no account to act on. Nothing was saved."
+        "This agent's CLI has no managed sign-in."
     );
 }
 

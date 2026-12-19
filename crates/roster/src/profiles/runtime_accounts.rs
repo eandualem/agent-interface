@@ -23,8 +23,8 @@ mod alerts;
 mod strategies;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
 pub use strategies::{
-    AgentStrategy, Choice, Handoff, HandoffState, Saved, Strategies, Strategy, Target, Trigger,
-    Unavailable, ValidTarget,
+    AgentStrategy, Choice, Handoff, HandoffState, SaveSkipped, Saved, Strategies, Strategy, Target,
+    Trigger, Unavailable, ValidTarget,
 };
 
 /// A machine's accounts and agents.

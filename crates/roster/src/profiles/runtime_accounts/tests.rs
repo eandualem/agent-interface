@@ -1223,28 +1223,33 @@ fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
                 saved.revision,
                 saved.entry.agent.as_str(),
                 saved.entry.target_unavailable,
-                saved.entry.handoff.as_ref().map(|handoff| handoff.state),
+                saved
+                    .entry
+                    .handoff
+                    .as_ref()
+                    .map(|handoff| (handoff.state, handoff.save_skipped)),
             )
         })
         .collect();
+    let blocked = Some(SaveSkipped::ProviderBlocked);
     assert_eq!(
         frames,
         [
             (5, "guide", None, None),
             (6, "guide", None, None),
-            (6, "builder", None, Some(HandoffState::Saving)),
-            (6, "builder", None, Some(HandoffState::Starting)),
+            (6, "builder", None, Some((HandoffState::Saving, None))),
+            (6, "builder", None, Some((HandoffState::Starting, blocked))),
             (
                 6,
                 "builder",
                 Some(Unavailable::CliChanged),
-                Some(HandoffState::Done)
+                Some((HandoffState::Done, blocked))
             ),
             (
                 6,
                 "reviewer",
-                Some(Unavailable::SignedOut),
-                Some(HandoffState::Failed)
+                Some(Unavailable::Exhausted),
+                Some((HandoffState::Failed, None))
             ),
         ]
     );

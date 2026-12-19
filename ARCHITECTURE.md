@@ -3270,7 +3270,8 @@ strategies' revision, sending only the conditions that are set, and
 closed set. Core's refusals carry what is needed to answer them: the
 agent's strategy as it stands for an older revision, the field and its
 bounds for a value out of range, and the accounts the agent can move to
-for a target it can't.
+for a target it can't. A CLI the strategy can't work on
+(`runtime_unsupported`) is said in Core's own message.
 The Agents tab reads the strategies as it is shown, on each poll while it
 is, on a resync, after each save, and on any `account.changed` and
 `account.strategy` event, and says each under its agent's account. That line opens a menu whose every choice is one save: the kind,

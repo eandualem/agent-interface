@@ -5,7 +5,8 @@ use agent_interface_roster::profiles::{
     runtime_accounts::{
         Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group,
         HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Pool, Quota,
-        QuotaState, Share, SignIn, SignInState, Snapshot, Strategy, Trigger, Unavailable, Window,
+        QuotaState, SaveSkipped, Share, SignIn, SignInState, Snapshot, Strategy, Trigger,
+        Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -1297,8 +1298,9 @@ pub(super) const MODEL_WAITS: &str =
 
 /// What an agent does when its account gives out, on its row: what, where
 /// to and when, then why it can't move there now and how a move, or a
-/// stop, under way or last made stands. One done says nothing: it stays
-/// the last made after the agent is started again.
+/// stop, under way or last made stands. One done says nothing, unless the
+/// agent's work was not saved first: it stays the last made after the agent
+/// is started again.
 pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
     let target = || {
         entry.target.as_ref().map_or_else(
@@ -1337,6 +1339,7 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
             Unavailable::CurrentAccount => {
                 " \u{b7} can\u{2019}t move there: it is on that account already"
             }
+            Unavailable::Exhausted => " \u{b7} can\u{2019}t move there now: it has nothing left",
             Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
         });
     }
@@ -1344,13 +1347,30 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
     // Changing the strategy ends one still saving but not one starting, so
     // from there on it may be the strategy before this one that acts.
     let stops = entry.strategy == Strategy::StopAndWait;
+    let skipped = entry.handoff.as_ref().and_then(|handoff| {
+        let acted = matches!(
+            handoff.state,
+            HandoffState::Starting | HandoffState::Done | HandoffState::Failed
+        );
+        handoff.save_skipped.filter(|_| acted)
+    });
     text.push_str(match entry.handoff.as_ref().map(|handoff| handoff.state) {
         Some(HandoffState::Saving) if stops => " \u{b7} saving its work to stop now",
         Some(HandoffState::Saving) => " \u{b7} saving its work to move now",
         Some(HandoffState::Starting) => " \u{b7} taking action now",
         Some(HandoffState::Failed) => " \u{b7} its last automatic action failed",
+        // Done says nothing, unless the agent's work was not saved first.
+        Some(HandoffState::Done) if skipped.is_some() => {
+            " \u{b7} its last automatic action was made"
+        }
         Some(HandoffState::Done | HandoffState::Unknown) | None => "",
     });
+    if let Some(why) = skipped {
+        text.push_str(" without saving its work first");
+        if why == SaveSkipped::ProviderBlocked {
+            text.push_str(", as its provider had already blocked it");
+        }
+    }
     text
 }
 
@@ -1390,10 +1410,6 @@ pub(super) fn strategy_refusal(
             )),
             _ => None,
         },
-        Some("runtime_unsupported") => Some(format!(
-            "{agent}\u{2019}s CLI has no managed sign-in, so it has no account to act on. \
-             Nothing was saved."
-        )),
         Some("target_not_valid") => {
             let names: Vec<&str> = refused
                 .valid_targets
