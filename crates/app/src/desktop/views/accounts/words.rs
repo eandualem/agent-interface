@@ -1155,6 +1155,12 @@ pub(super) fn model_prompt(runtime: &str, label: &str) -> String {
     )
 }
 
+/// The most characters a model typed for a move may have.
+pub(super) const MODEL_LIMIT: usize = 1024;
+
+/// What the pane says of a longer one, which is not saved.
+pub(super) const MODEL_LONG: &str = "That model name is too long. Check what was pasted.";
+
 /// What the pane says while a model typed can't be saved yet.
 pub(super) const MODEL_WAITS: &str =
     "The strategies are updating. Save the model again in a moment.";

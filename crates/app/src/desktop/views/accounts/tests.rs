@@ -1094,6 +1094,10 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
             pane.finish_model(String::new(), cx);
             assert!(pane.modelling.is_none());
             pane.name_model(GUIDE, &codex, "", window, cx);
+            // One too long is said to be, and the field stays open.
+            pane.finish_model("m".repeat(words::MODEL_LIMIT + 1), cx);
+            assert!(pane.modelling.is_some());
+            assert_eq!(pane.notice.take().as_deref(), Some(words::MODEL_LONG));
         })
     });
     // A poll shows a newer revision while the field is open.

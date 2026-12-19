@@ -1176,7 +1176,9 @@ impl Pane {
         if !self.plannable(registration_id) {
             return;
         }
-        let field = cx.new(|cx| NameField::new(model, window, cx));
+        // One more than is taken, so a longer name is refused, never cut.
+        let field =
+            cx.new(|cx| NameField::new(model, window, cx).with_limit(words::MODEL_LIMIT + 1));
         let events = cx.subscribe(&field, |pane, field, event, cx| match event {
             NameEvent::Save => {
                 let model = field.read(cx).value().trim().to_owned();
@@ -1207,6 +1209,11 @@ impl Pane {
         let Some(modelling) = &self.modelling else {
             return;
         };
+        if model.chars().count() > words::MODEL_LIMIT {
+            self.notice = Some(words::MODEL_LONG.into());
+            cx.notify();
+            return;
+        }
         if !model.is_empty() && !self.plannable(&modelling.registration_id) {
             self.notice = Some(words::MODEL_WAITS.into());
             cx.notify();
