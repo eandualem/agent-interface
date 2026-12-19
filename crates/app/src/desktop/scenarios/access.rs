@@ -406,16 +406,19 @@ fn access_fail_closed_partial_lock_and_stale_revision_refusal(cx: &mut TestAppCo
 }
 
 /// Scenario 12:
-/// With an unsandboxed agent open in a terminal pane (`Starts unsandboxed`)
+/// With an agent running unsandboxed in a terminal pane (`Running unsandboxed`)
 /// alongside Access in Browser:
 /// - Verify `Skip prompts` is absent on sandboxed agents.
 /// - Switch the unsandboxed agent (with `Skip prompts` ON) to `Sandboxed`
 ///   through preflight (reset + `Skip prompts` cleared notices) via the shared
 ///   `confirm_switch` handler.
 /// - Observe the terminal pane header shield (via the shared `tab_leaf_agents`
-///   -> `mode_shield` path) flip to `Starts sandboxed` and `Skip prompts` disappear.
+///   -> `mode_shield` path) stay with the running session while naming the mode
+///   of its next start, and `Skip prompts` disappear.
 #[gpui::test]
-fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut TestAppContext) {
+fn access_mode_switch_clears_skip_prompts_and_pane_shield_names_the_next_mode(
+    cx: &mut TestAppContext,
+) {
     let tmux = TmuxServer::start().expect("start tmux server");
     start_tmux_session(&tmux, "worker", "MODE_AGENT_READY");
     let tmux_socket = tmux.socket().expect("tmux socket");
@@ -428,9 +431,10 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     for item in agents_json["items"].as_array_mut().unwrap() {
         item["machine"]["id"] = json!(local_machine);
     }
-    // worker starts unsandboxed with Skip prompts ON; reviewer starts sandboxed.
+    // worker runs unsandboxed with Skip prompts ON; reviewer starts sandboxed.
     agents_json["items"][0]["state"] = json!("busy");
     agents_json["items"][0]["mode"] = json!("unsandboxed");
+    agents_json["items"][0]["live_mode"] = json!("unsandboxed");
     agents_json["items"][0]["unsandboxed_skip_prompts"] = json!(true);
     agents_json["items"][1]["state"] = json!("idle");
     agents_json["items"][1]["mode"] = json!("sandboxed");
@@ -442,10 +446,13 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     let mut sandboxed_worker = worker_access.clone();
     sandboxed_worker["access_revision"] = json!(2);
     sandboxed_worker["mode"] = json!("sandboxed");
+    // Its session keeps running as it started until it restarts.
+    sandboxed_worker["mode_pending_until_restart"] = json!(true);
     sandboxed_worker["unsandboxed_skip_prompts"] = json!(false);
     let mut updated_agents = agents_json.clone();
     updated_agents["items"][0]["access_revision"] = json!(2);
     updated_agents["items"][0]["mode"] = json!("sandboxed");
+    updated_agents["items"][0]["mode_pending_until_restart"] = json!(true);
     updated_agents["items"][0]["unsandboxed_skip_prompts"] = json!(false);
 
     // Serve GET /api/agents and GET /api/agents/worker/access from shared atomic
@@ -526,12 +533,12 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
     wait_for_save(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &term_pane_id, "MODE_AGENT_READY");
 
-    // Verify terminal pane header shield (through Browser's real leaf_agents path) reports "Starts unsandboxed".
+    // Verify terminal pane header shield (through Browser's real leaf_agents path) reports "Running unsandboxed".
     window
         .read_with(&vcx, |browser, _| {
             assert_eq!(
                 browser.pane_header_shield(&term_pane_id),
-                Some(("shield-x", "Starts unsandboxed"))
+                Some(("shield-x", "Running unsandboxed"))
             );
         })
         .expect("check initial unsandboxed shield");
@@ -675,9 +682,11 @@ fn access_mode_switch_clears_skip_prompts_and_flips_pane_header_shield(cx: &mut 
         assert!(notice.contains("sandboxed"));
     });
 
-    // Wait for Browser's live roster to observe the updated mode and flip the terminal pane header shield.
+    // Wait for Browser's live roster to observe the updated mode: the shield stays with the
+    // running session and names the mode of its next start.
     wait_until(&mut vcx, window, |browser, _| {
-        browser.pane_header_shield(&term_pane_id) == Some(("shield-check", "Starts sandboxed"))
+        browser.pane_header_shield(&term_pane_id)
+            == Some(("shield-x", "Running unsandboxed, sandboxed from next start"))
     });
 
     close_browser(window, &mut vcx);
