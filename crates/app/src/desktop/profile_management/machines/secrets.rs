@@ -50,7 +50,7 @@ struct Edit {
 }
 
 /// What to do with a secret.
-enum Send {
+enum Write {
     Set { value: String, replace: bool },
     Remove,
 }
@@ -219,12 +219,12 @@ impl Card {
         let replace = edit.replace;
         let value = edit.value.update(cx, |field, _| field.take());
         self.edit = None;
-        self.send(name, Send::Set { value, replace }, cx);
+        self.send(name, Write::Set { value, replace }, cx);
     }
 
     /// Set or remove `name`, then read the secrets again: what they are now
     /// is never guessed.
-    fn send(&mut self, name: String, what: Send, cx: &mut Context<Self>) {
+    fn send(&mut self, name: String, what: Write, cx: &mut Context<Self>) {
         self.busy = true;
         self.removing = None;
         self.note = None;
@@ -234,7 +234,7 @@ impl Card {
         let sent = name.clone();
         let work = cx.background_executor().spawn(async move {
             let changed = match what {
-                Send::Set { value, replace } => {
+                Write::Set { value, replace } => {
                     let changed = connection.set_program_secret(
                         &machine_id,
                         &sent,
@@ -245,7 +245,7 @@ impl Card {
                     wipe(value);
                     changed
                 }
-                Send::Remove => connection.remove_program_secret(&machine_id, &sent, &request),
+                Write::Remove => connection.remove_program_secret(&machine_id, &sent, &request),
             };
             (changed, connection.program_secrets(&machine_id))
         });
@@ -428,7 +428,9 @@ impl Render for Card {
                                     ui::Button::Danger,
                                 )
                                 .on_click(cx.listener(
-                                    move |card, _, _, cx| card.send(name.clone(), Send::Remove, cx),
+                                    move |card, _, _, cx| {
+                                        card.send(name.clone(), Write::Remove, cx)
+                                    },
                                 )),
                             )
                             .child(
@@ -609,7 +611,7 @@ mod tests {
         );
         server.route("GET", LIST, FakeReply::raw(200, HELD));
         let (card, cx) = open(&server, cx);
-        let add = Send::Set {
+        let add = Write::Set {
             value: "key-123".into(),
             replace: false,
         };
@@ -693,7 +695,9 @@ mod tests {
         server.route("DELETE", KEY, FakeReply::raw(504, UNKNOWN));
         let (card, cx) = open(&server, cx);
         let before = server.request_cursor();
-        card.update(cx, |card, cx| card.send("API_KEY".into(), Send::Remove, cx));
+        card.update(cx, |card, cx| {
+            card.send("API_KEY".into(), Write::Remove, cx)
+        });
         cx.run_until_parked();
         server.wait_for_request(before, "GET", LIST);
         card.read_with(cx, |card, _| {
