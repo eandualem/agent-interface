@@ -2987,7 +2987,7 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         json!({"name": "Example Person", "email": "person@example.com"})
     );
     h.wait_github(|github| github.read.is_some());
-    h.github(|github, _| assert!(github.note.is_none()));
+    h.github(|github, _| assert!(github.form_error.is_none()));
     h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));
     let cursor = h.core.request_cursor();
     h.github(|github, cx| github.send_token("example-token".into(), cx));
@@ -3033,10 +3033,13 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
         );
         github.remove_token(cx);
     });
-    h.wait_github(|github| github.note.is_some());
+    h.wait_github(|github| github.form_error.is_some());
     h.github(|github, _| {
-        let (note, warning) = github.note.clone().unwrap();
-        assert!(warning && note.contains("home machine"), "{note}");
+        let (form, error) = github.form_error.clone().unwrap();
+        assert!(
+            form == github::Form::Token && error.contains("home machine"),
+            "{error}"
+        );
     });
 
     // A sign-in connected here tells of the token it was first read with:
@@ -3114,7 +3117,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     assert_eq!(req.json()["name"], json!("Example Person"));
     h.wait_github(|github| !github.reading());
     h.github(|github, cx| {
-        assert!(github.note.is_none(), "{:?}", github.note);
+        assert!(github.form_error.is_none(), "{:?}", github.form_error);
         assert_eq!(typed(github, cx), "Another Person");
     });
 
@@ -3135,7 +3138,23 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
         github.save_author(window, cx);
     });
     h.wait_github(|github| !github.reading());
-    h.github(|github, _| assert!(github.author_form.is_none() && github.note.is_none()));
+    h.github(|github, _| assert!(github.author_form.is_none() && github.form_error.is_none()));
+
+    // A form short of something says so itself, until it is put away.
+    h.github_in(|github, window, cx| {
+        github.open_author(window, cx);
+        fill(github, "", cx);
+        github.save_author(window, cx);
+        assert!(github.note.is_none());
+        let at = |github: &github::GitHub| github.form_error.as_ref().map(|(form, _)| *form);
+        assert_eq!(at(github), Some(github::Form::Author));
+        github.open_token(window, cx);
+        assert_eq!(at(github), None);
+        github.save_token(window, cx);
+        assert_eq!(at(github), Some(github::Form::Token));
+        github.close_forms(window, cx);
+        assert_eq!(at(github), None);
+    });
 
     // A token typed while the one before is on its way stays in its form.
     h.core.enqueue("PUT", pat, FakeReply::raw(200, "{}"));

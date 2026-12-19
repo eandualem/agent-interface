@@ -122,6 +122,13 @@ pub(super) struct TokenForm {
     _events: Subscription,
 }
 
+/// Where one of the owner's own changes is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    Author,
+    Token,
+}
+
 pub(super) struct GitHub {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
     connection: Connection,
@@ -135,6 +142,9 @@ pub(super) struct GitHub {
     pub(super) sending: bool,
     /// The last change's outcome, and whether it is a warning.
     pub(super) note: Option<(String, bool)>,
+    /// Why the author's or the token's last change was not made, said
+    /// beside its form rather than at the top of the page.
+    pub(super) form_error: Option<(Form, String)>,
     /// A new App asks to write Actions, or workflow files.
     pub(super) actions_write: bool,
     pub(super) workflows_write: bool,
@@ -179,6 +189,7 @@ impl GitHub {
             writes: 0,
             sending: false,
             note: None,
+            form_error: None,
             actions_write: false,
             workflows_write: false,
             replacing: None,
@@ -287,6 +298,7 @@ impl GitHub {
         }
         self.sending = true;
         self.note = None;
+        self.form_error = None;
         self.writes += 1;
         let connection = self.connection.clone();
         let task = cx
@@ -484,7 +496,7 @@ impl GitHub {
         let name = name.read(cx).value().trim().to_owned();
         let email = email.read(cx).value().trim().to_owned();
         if name.is_empty() || email.is_empty() {
-            self.note = Some(("Type the author's name and email.".into(), true));
+            self.form_error = Some((Form::Author, "Type the author's name and email.".into()));
             cx.notify();
             return;
         }
@@ -513,7 +525,7 @@ impl GitHub {
                         view.author_form = None;
                     }
                 }
-                Err(failure) => view.note = Some((unsent(failure), true)),
+                Err(failure) => view.form_error = Some((Form::Author, unsent(failure))),
             },
             cx,
         );
@@ -527,7 +539,7 @@ impl GitHub {
             |connection| connection.clear_github_author(),
             |view, result, _| {
                 if let Err(failure) = result {
-                    view.note = Some((unsent(failure), true));
+                    view.form_error = Some((Form::Author, unsent(failure)));
                 }
             },
             cx,
@@ -568,7 +580,7 @@ impl GitHub {
             return;
         };
         if !value.read(cx).takes() {
-            self.note = Some(("Paste the token first.".into(), true));
+            self.form_error = Some((Form::Token, "Paste the token first.".into()));
             cx.notify();
             return;
         }
@@ -612,7 +624,7 @@ impl GitHub {
                         view.sign_in = None;
                     }
                 }
-                Err(failure) => view.note = Some((unsent(failure), true)),
+                Err(failure) => view.form_error = Some((Form::Token, unsent(failure))),
             },
             cx,
         );
@@ -713,7 +725,7 @@ impl GitHub {
             |connection| connection.clear_github_pat(),
             |view, result, _| {
                 if let Err(failure) = result {
-                    view.note = Some((unsent(failure), true));
+                    view.form_error = Some((Form::Token, unsent(failure)));
                 }
             },
             cx,
@@ -725,7 +737,15 @@ impl GitHub {
         self.restore_focus(window, cx);
         self.author_form = None;
         self.token_form = None;
+        self.form_error = None;
         cx.notify();
+    }
+
+    fn error_in(&self, form: Form, cx: &Context<Self>) -> Option<Div> {
+        self.form_error
+            .as_ref()
+            .filter(|(at, _)| *at == form)
+            .map(|(_, error)| inline_error(selection::text(self, error, cx)))
     }
 
     /// Give the keys back when one of the forms' fields has them.
@@ -769,6 +789,7 @@ impl GitHub {
     pub(super) fn leave(&mut self) {
         self.stale();
         self.note = None;
+        self.form_error = None;
         self.sign_in_note = None;
         if self
             .sign_in
@@ -1292,9 +1313,11 @@ impl GitHub {
             let held = self.sending || !self.editable();
             return column
                 .child(fields)
+                .children(self.error_in(Form::Author, cx))
                 .children((!self.editable()).then(|| meta(UNREAD)))
                 .child(buttons.when(held, |el| el.opacity(c.pane_dim)));
         }
+        let column = column.children(self.error_in(Form::Author, cx));
         if identity.is_none() {
             return column;
         }
@@ -1767,6 +1790,7 @@ impl GitHub {
         if let Some(note) = &self.sign_in_note {
             column = column.child(inline_error(selection::text(self, note, cx)));
         }
+        column = column.children(self.error_in(Form::Token, cx));
         if sign_in.is_some_and(|s| s.state == SignInState::Pending) {
             return column;
         }
