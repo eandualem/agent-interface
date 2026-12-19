@@ -217,13 +217,16 @@ pub(in crate::desktop) fn current(nodes: &[Node]) -> Option<&Node> {
         .or_else(|| nodes.iter().find(|node| !node.shown_as.closed()))
 }
 
-/// The place of what is on among `nodes`, from 1, and how many there are,
-/// without the dropped ones.
-pub(in crate::desktop) fn place(nodes: &[Node]) -> Option<(usize, usize)> {
-    let on = current(nodes)?;
-    let mut planned = nodes.iter().filter(|n| n.shown_as != Shown::Dropped);
-    let at = planned.clone().position(|n| n.node_id == on.node_id)?;
-    Some((at + 1, planned.by_ref().count()))
+/// How many of `nodes` are done and how many there are, without the dropped
+/// ones; none when there are none. Agents finish out of order, so the place
+/// of what is on would not say how far they are.
+pub(in crate::desktop) fn done(nodes: &[Node]) -> Option<(usize, usize)> {
+    let planned = nodes.iter().filter(|n| n.shown_as != Shown::Dropped);
+    let done = planned
+        .clone()
+        .filter(|n| n.shown_as == Shown::Done)
+        .count();
+    Some((done, planned.count())).filter(|(_, of)| *of > 0)
 }
 
 /// What `node` waits on, in words; none while nothing holds it.

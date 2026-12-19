@@ -324,9 +324,9 @@ fn layers(body: Div, direction: &Node, status: &Status, peek: &AgentPeek) -> Div
                             .justify_end()
                             .children(segments(below)),
                     )
-                    .children(plan_words::place(below).map(|(at, of)| {
+                    .children(plan_words::done(below).map(|(done, of)| {
                         ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                            .child(format!("{at} of {of}"))
+                            .child(format!("{done} of {of} done"))
                     })),
             )
             .child(
@@ -574,7 +574,7 @@ mod tests {
             says(&on, AgentState::Offline),
             "Stopped. Nothing in its plan holds it."
         );
-        assert_eq!(plan_words::place(on.directions[0].below()), Some((2, 3)));
+        assert_eq!(plan_words::done(on.directions[0].below()), Some((1, 3)));
 
         let mut held = node("2", "waiting_on_you");
         held["waits_on"] =
