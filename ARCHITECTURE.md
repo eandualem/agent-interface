@@ -164,8 +164,9 @@ display.
 
 Embedded attachments split window-list maintenance from reconnection. Local
 shown panes run a two-second window-list task that queries `session_windows`
-only when tmux reports a change (or after disconnect) and skips the second UI
-visit when no listing runs. Healthy hidden panes run no recurring two-second
+only when tmux reports a change and skips the second UI
+visit when no listing runs. Once the client has gone and reports nothing, as in
+an ended pane, the task lists the windows every two seconds while the pane is shown. Healthy hidden panes run no recurring two-second
 timer at all, and hidden embedded `TerminalView`s skip GPUI repaints while
 their backend stays open. Reconnection runs in a separate task armed only when
 an attachment fails or disconnects in a retryable state (at most one UI visit
@@ -2895,8 +2896,9 @@ used: it caps frames at its recorded viewport and reports that, rather than
 the page's real size. Every two seconds the client reads the tab's address
 and title from Chrome's target list (`GET /json/list`). The header names the
 page by its title, else by its address's host; when that read fails, the
-address is the one in `<session>.target`. A hidden or closed
-view stops the screencast. When the page can't be reached, the client tries
+address is the one in `<session>.target`. A view hidden within its window, as by
+another tab or an expanded pane, or closed stops the screencast; hiding the
+whole window does not. When the page can't be reached, the client tries
 again every two seconds; when discovery no longer finds the daemon, the view
 says the browser ended. A new tab bound in `<session>.target` starts a new
 screencast. After some navigations Chrome sends no frame of the new page
@@ -4198,8 +4200,9 @@ unbound.
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
 pane offers Resume and Start new (`POST /api/agents/{session}/start`, which takes the name only).
-A failed roster read loses status, not access: tmux keeps the sessions and panes stay
-attached, with a status note, while the read retries.
+Failed roster reads lose status, not access: the last roster stays shown as current until
+it is 30 seconds old, then status is unavailable, with a status note. tmux keeps the
+sessions and panes stay attached throughout, while the read retries.
 
 Native first-agent setup captures one profile entry and the operator
 client before loading choices. First-agent setup reads its private setup
