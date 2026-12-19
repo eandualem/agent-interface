@@ -1242,7 +1242,13 @@ impl Browser {
             return;
         };
         let (decisions, responses) = (decisions.take_update(), responses.take_update());
-        let before = (counts.open, counts.unread());
+        let more = |counts: &Counts| {
+            counts
+                .responses_page
+                .as_ref()
+                .is_some_and(|page| page.next.is_some())
+        };
+        let before = (counts.open, counts.unread(), more(counts));
         if let Some((_, Ok(Data::Decisions(page)))) = decisions {
             counts.open = page
                 .items
@@ -1253,7 +1259,7 @@ impl Browser {
         if let Some((_, Ok(Data::Reports(page)))) = responses {
             counts.responses_page = Some(page);
         }
-        if (counts.open, counts.unread()) != before && !self.window_hidden {
+        if (counts.open, counts.unread(), more(counts)) != before && !self.window_hidden {
             cx.notify();
         }
     }
