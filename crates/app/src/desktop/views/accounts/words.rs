@@ -1076,6 +1076,19 @@ const PIN_IN_USAGE: &str = "Change its pin in Usage › Agents.";
 pub(super) const AGENT_TARGET_MOVED: &str = "The agent\u{2019}s account, or who shares its login, \
     changed since it was shown. Nothing was started for it; check what is shown now.";
 
+/// What the dialog says when the sign-in Core began for an agent was for
+/// another account or other agents, and Core confirmed cancelling it.
+pub(super) const AGENT_SIGN_IN_CANCELLED: &str = "The agent\u{2019}s account, or who shares its \
+    login, changed as the sign-in started. The one Agent Interface Core began was cancelled \
+    before its page or code was shown; close and try again.";
+
+/// The same, when Core didn't confirm cancelling it or didn't say which
+/// machine it began on.
+pub(super) const AGENT_SIGN_IN_LEFT: &str = "The agent\u{2019}s account, or who shares its login, \
+    changed as the sign-in started. The one Agent Interface Core began isn\u{2019}t followed \
+    here, and cancelling it wasn\u{2019}t confirmed: it may run until it expires, and a new \
+    sign-in can be refused until then.";
+
 /// Why an agent's sign-in went no further: reading its account (`read`),
 /// which changes nothing, or starting it. An unavailable pin says where to
 /// change it either way.

@@ -487,7 +487,11 @@ runs the same sign-in dialog, and the CLI's own login in the terminal works
 as before. If other agents share the login, the dialog names them before it
 starts, since signing in changes it for them too; agents still running on
 it must be stopped first. If stopping an agent moves it to another account,
-the dialog shows that account and who shares it, and waits for you again. If the agent is pinned to an account its machine
+the dialog shows that account and who shares it, and waits for you again.
+The account is shown by its name, or by its ID until Usage has read that
+machine's accounts. If Core then starts a sign-in for yet another account,
+the dialog shows nothing of it and says whether Core confirmed cancelling
+it; one it couldn't confirm may run until it expires. If the agent is pinned to an account its machine
 doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on this machine and on
 every other machine of the profile that is online; a machine listed offline
 is left out, even while one of its agents' panes is still shown.
@@ -905,9 +909,9 @@ other machines of the profile don't share:
   your home folder, a new terminal starts in your home folder.
 - **Run OpenCode without a sandbox**: off unless you turn it on. It applies
   only on a Linux machine that can't sandbox agents: OpenCode then runs
-  there unsandboxed and opens a listener that only that machine can reach.
-  Usage says, under OpenCode's accounts on that machine, whether it is on
-  and whether the listener could be checked.
+  there without a sandbox, and other programs on that machine can reach its
+  listener. Usage says, under OpenCode's accounts on that machine, whether
+  it is on and whether Core verified that the listener is on loopback only.
 
 **Add a folder** and **Change** open a field, and **Save** sends what it
 holds; one field is open at a time, and what it holds stays until you save or

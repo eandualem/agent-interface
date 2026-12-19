@@ -1115,14 +1115,6 @@ impl Pane {
         self.choose_machine(machine.to_owned(), cx);
         let snapshot = self.held_of(machine).snapshot.as_ref();
         let writable = self.writable(machine);
-        // The CLI's accounts there, by ID, for the name of the one renewed.
-        let labels: Vec<(String, String)> = snapshot
-            .into_iter()
-            .flat_map(|snapshot| &snapshot.runtimes)
-            .filter(|pool| pool.runtime == runtime)
-            .flat_map(|pool| &pool.items)
-            .map(|account| (account.id.clone(), account.label.clone()))
-            .collect();
         let (place, spots) = (self.place(machine), self.spots());
         let connection = self.connection.clone();
         let visible = self.visible.clone();
@@ -1136,7 +1128,6 @@ impl Pane {
                 snapshot.map(|snapshot| (snapshot, writable)),
                 agent,
                 runtime,
-                labels,
                 window,
                 cx,
             )

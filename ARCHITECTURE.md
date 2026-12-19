@@ -3272,7 +3272,13 @@ reads the account again and starts only when the registration, machine,
 CLI, account and `other_agents` are the ones shown and nothing runs;
 otherwise it shows what holds now. The reply is checked the same way, on
 this machine too, before any page or code is shown: one for another account
-or other agents is cancelled and not followed. A read that fails says so as
+or other agents is not followed and is cancelled on the machine and under
+the ID its own reply gives, which need not be the machine confirmed. The
+dialog says whether Core confirmed that; when the cancel fails, or the
+reply names no machine, it says the sign-in may run until it expires, and
+either way it starts no other. The account shown is named from the
+machine's accounts each time the pane reads them, and by its ID until it
+has, so two accounts never read alike. A read that fails says so as
 a read, since nothing was written; `pin_unavailable` points to the pin from
 the start as well. The sign-in is read, given its code and cancelled on the ordinary
 `/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine,

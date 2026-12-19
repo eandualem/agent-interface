@@ -129,6 +129,17 @@ struct Seen {
     prior: Option<String>,
 }
 
+/// What became of a sign-in Core began for another account than the one
+/// shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stray {
+    /// Core confirmed cancelling it.
+    Cancelled,
+    /// Core didn't confirm cancelling it, or didn't say where it began: it
+    /// may run until it expires.
+    Left,
+}
+
 /// An agent on the machine that can be pinned to a new account.
 #[derive(Clone, Debug, PartialEq)]
 struct Agent {
@@ -188,7 +199,7 @@ pub(super) struct Dialog {
     /// and its sign-in is followed as a new one's is.
     agent: Option<String>,
     /// The names of the agent's CLI's accounts on its machine, by ID, as
-    /// the pane held them when the dialog opened.
+    /// the pane last read them: none until it has.
     labels: Vec<(String, String)>,
     /// The account's name: the one signed in to again, or a new one's as
     /// Core named it, once a read has it.
@@ -212,6 +223,9 @@ pub(super) struct Dialog {
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
     unsure: bool,
+    /// Core began an agent's sign-in for another account or other agents:
+    /// it is not followed, and no other is started from this dialog.
+    stray: Option<Stray>,
     /// A code was sent and Core's answer was lost: no other is taken until
     /// a read says Core still wants one.
     unanswered: bool,
@@ -302,7 +316,6 @@ impl Dialog {
 
     /// Sign `agent` in from its pane, where it runs `runtime`: Core is
     /// asked first which account that is and who shares its login.
-    /// `labels` names the CLI's accounts there, by ID.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn for_agent(
         connection: Connection,
@@ -312,17 +325,15 @@ impl Dialog {
         snapshot: Option<(&Snapshot, bool)>,
         agent: String,
         runtime: String,
-        labels: Vec<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut dialog = Self::with(connection, place, visible, Some(runtime), true, window);
         dialog.machines = machines;
+        dialog.agent = Some(agent);
         if let Some((snapshot, writable)) = snapshot {
             dialog.sync(snapshot, writable, true, cx);
         }
-        dialog.agent = Some(agent);
-        dialog.labels = labels;
         dialog.read_agent(cx);
         dialog
     }
@@ -378,18 +389,7 @@ impl Dialog {
             self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
             return;
         }
-        let cli = words::runtime_label(&runtime);
-        self.name = match &account.account_id {
-            // Core names a first account; until a read has it, it is the
-            // new one.
-            None => format!("The new {cli} account"),
-            Some(id) => self
-                .labels
-                .iter()
-                .find(|(known, _)| known == id)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_else(|| format!("The agent's {cli} account")),
-        };
+        self.name = self.agent_account_name(&runtime, account.account_id.as_deref());
         self.renewal_account = account.account_id.clone();
         let agreed = match &shown {
             Some(shown) => same_target(shown, &account) && account.running_agents.is_empty(),
@@ -405,10 +405,29 @@ impl Dialog {
         }
     }
 
+    /// What the account an agent signs in to is called before the sign-in
+    /// runs: its name once the pane has read it, and until then its ID, so
+    /// that one account is never taken for another.
+    fn agent_account_name(&self, runtime: &str, account: Option<&str>) -> String {
+        let cli = words::runtime_label(runtime);
+        match account {
+            // Core names a first account; until a read has it, it is the
+            // new one.
+            None => format!("The new {cli} account"),
+            Some(id) => self
+                .labels
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| format!("The agent's {cli} account (ID {id})")),
+        }
+    }
+
     /// Ask Core to sign the agent in to `confirmed`, the account the owner
     /// went on from. Never asked twice: a lost answer leaves whether it
     /// started unknown. Core picks the account by the agent's name, so its
-    /// answer is followed only when it is for the account and agents shown.
+    /// answer is followed only when it is for the account and agents shown;
+    /// any other is cancelled, and the dialog says whether that held.
     fn start_agent(&mut self, confirmed: AgentAccount, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.busy) else {
             return;
@@ -419,22 +438,42 @@ impl Dialog {
         self.unsure = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
-            let started = connection.start_agent_sign_in(&agent);
-            // One begun for another account is not left to run unseen.
-            if let Ok(started) = &started
-                && !answers(started, &confirmed)
-            {
-                let _ = connection.cancel_account_sign_in(&confirmed.machine, &started.sign_in.id);
+            let started = connection.start_agent_sign_in(&agent)?;
+            if answers(&started, &confirmed) {
+                return Ok::<_, Failure>(Ok(started.sign_in));
             }
-            started.map(|started| answers(&started, &confirmed).then_some(started.sign_in))
+            // One begun for another account is not left to run unseen. It
+            // is cancelled where Core says it began, which may not be the
+            // machine confirmed; one that doesn't say where is left.
+            let action = &started.sign_in;
+            let cancelled = match action.machine.as_deref().map(str::trim) {
+                Some(machine) if !machine.is_empty() && !action.id.trim().is_empty() => connection
+                    .cancel_account_sign_in(machine, &action.id)
+                    .is_ok(),
+                _ => false,
+            };
+            Ok(Err(if cancelled {
+                Stray::Cancelled
+            } else {
+                Stray::Left
+            }))
         });
         cx.spawn(async move |this, cx| {
-            let started = started.await;
+            let started: Result<_, Failure> = started.await;
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
-                    Ok(Some(action)) => dialog.take(action, cx),
-                    Ok(None) => dialog.note = Some(words::AGENT_TARGET_MOVED.into()),
+                    Ok(Ok(action)) => dialog.take(action, cx),
+                    Ok(Err(stray)) => {
+                        dialog.note = Some(
+                            match stray {
+                                Stray::Cancelled => words::AGENT_SIGN_IN_CANCELLED,
+                                Stray::Left => words::AGENT_SIGN_IN_LEFT,
+                            }
+                            .into(),
+                        );
+                        dialog.stray = Some(stray);
+                    }
                     Err(failure) => {
                         dialog.unsure = lost(&failure);
                         dialog.note = Some(words::agent_refusal(failure, false));
@@ -484,6 +523,7 @@ impl Dialog {
             finished: false,
             unanswered: false,
             unsure: false,
+            stray: None,
             held: false,
             unreachable: false,
             note: None,
@@ -596,6 +636,7 @@ impl Dialog {
             self.note = None;
         }
         self.users(snapshot);
+        self.name_agent_account(snapshot);
         self.choices = choices(snapshot, &self.place.name, self.here());
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {
@@ -607,6 +648,27 @@ impl Dialog {
         }
         self.read = true;
         cx.notify();
+    }
+
+    /// Take the names of the agent's CLI's accounts as the pane now reads
+    /// them, and call the account shown before a sign-in runs by its own.
+    fn name_agent_account(&mut self, snapshot: &Snapshot) {
+        let (Some(_), Some(runtime)) = (&self.agent, self.runtime.clone()) else {
+            return;
+        };
+        self.labels = snapshot
+            .runtimes
+            .iter()
+            .filter(|pool| pool.runtime == runtime)
+            .flat_map(|pool| &pool.items)
+            .map(|account| (account.id.clone(), account.label.clone()))
+            .collect();
+        let shown = match &self.stage {
+            Stage::Shared(account) => account.account_id.clone(),
+            Stage::Starting => self.renewal_account.clone(),
+            _ => return,
+        };
+        self.name = self.agent_account_name(&runtime, shown.as_deref());
     }
 
     /// The agents Who uses it offers: the picked machine's, of the CLI
@@ -1640,6 +1702,10 @@ impl Dialog {
                     cx,
                     if self.unsure {
                         "Whether the sign-in started isn't known yet."
+                    } else if self.stray == Some(Stray::Cancelled) {
+                        "A sign-in for another account was started and cancelled."
+                    } else if self.stray == Some(Stray::Left) {
+                        "A sign-in for another account was started and may still be running."
                     } else if self.note.is_some() {
                         "The sign-in didn't start."
                     } else {

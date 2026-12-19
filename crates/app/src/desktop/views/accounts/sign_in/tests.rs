@@ -2969,7 +2969,8 @@ fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpu
     harness.read(|_, cx| {
         let dialog = login.read(cx);
         assert!(dialog.action().is_none());
-        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
+        assert_eq!(dialog.stray, Some(super::Stray::Cancelled));
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_SIGN_IN_CANCELLED));
     });
     assert_eq!(posts(&harness, since), 1);
     assert!(
@@ -2977,6 +2978,129 @@ fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpu
             .iter()
             .any(|request| request.method == "DELETE" && request.path == path("/sign-ins/s9"))
     );
+    harness.finish();
+}
+
+/// Core picks the agent's account again when the sign-in starts, so the
+/// one it began can be on another machine: it is cancelled there, and a
+/// cancel Core doesn't confirm is not called one.
+#[gpui::test]
+fn a_pane_sign_in_begun_elsewhere_is_cancelled_where_it_began_or_said_to_be_left(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &[])),
+    );
+    let mut elsewhere = sign_in("s10", "waiting", "none", None);
+    elsewhere["machine"] = PEER.into();
+    elsewhere["account_id"] = "a".into();
+    elsewhere["registration_id"] = "r1".into();
+    elsewhere["other_agents"] = json!([]);
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(201, elsewhere),
+    );
+    harness.core.route(
+        "DELETE",
+        &remote_path("/sign-ins/s10"),
+        FakeReply::json(204, json!(null)),
+    );
+    let since = harness.core.requests().len();
+    let moved = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| moved.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = moved.read(cx);
+        assert!(dialog.action().is_none());
+        assert_eq!(dialog.stray, Some(super::Stray::Cancelled));
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_SIGN_IN_CANCELLED));
+    });
+    let deleted: Vec<_> = harness.core.requests()[since..]
+        .iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| request.path.clone())
+        .collect();
+    assert_eq!(deleted, [remote_path("/sign-ins/s10")]);
+    assert_eq!(posts(&harness, since), 1);
+    harness.update(|_, _, cx| moved.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // On the machine confirmed, for other agents, and Core fails the
+    // cancel: the sign-in may still run, and the dialog says so.
+    let mut shared = sign_in("s11", "waiting", "none", None);
+    shared["account_id"] = "a".into();
+    shared["registration_id"] = "r1".into();
+    shared["other_agents"] = json!(["writer"]);
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(201, shared),
+    );
+    harness.core.route(
+        "DELETE",
+        &path("/sign-ins/s11"),
+        FakeReply::raw(500, "unavailable"),
+    );
+    let since = harness.core.requests().len();
+    let left = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| left.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = left.read(cx);
+        assert!(dialog.action().is_none());
+        assert_eq!(dialog.stray, Some(super::Stray::Left));
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_SIGN_IN_LEFT));
+    });
+    assert!(
+        harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "DELETE" && request.path == path("/sign-ins/s11"))
+    );
+    assert_eq!(posts(&harness, since), 1);
+    harness.finish();
+}
+
+/// Opened before Usage has read the machine's accounts, the dialog still
+/// tells one account from the next, and names it once they are read.
+#[gpui::test]
+fn a_pane_sign_in_names_the_account_once_its_machine_is_read(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, _| {
+            pane.held.entry(MACHINE.to_owned()).or_default().snapshot = None
+        })
+    });
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &["editor"])),
+    );
+    let since = harness.core.requests().len();
+    let login = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
+    let first = harness.read(|_, cx| login.read(cx).name.clone());
+
+    // The agent moves to its next account, with the same agent on it.
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("b"), &["editor"])),
+    );
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
+    harness.wait_until(|_, cx| login.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = login.read(cx);
+        assert!(matches!(&dialog.stage, super::Stage::Shared(account)
+            if account.account_id.as_deref() == Some("b")));
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
+        assert_ne!(dialog.name, first);
+    });
+
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.to_owned(), cx)));
+    harness.wait_until(|_, cx| login.read(cx).name == "Work Max");
+    assert_eq!(posts(&harness, since), 0);
     harness.finish();
 }
 

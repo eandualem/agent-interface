@@ -793,7 +793,7 @@ impl Section {
 }
 
 /// What turning OpenCode on without a sandbox means, under its switch.
-const OPENCODE_UNCONFINED: &str = "Applies only on a Linux machine that can\u{2019}t sandbox agents. OpenCode then runs there unsandboxed and opens a listener that only that machine can reach.";
+const OPENCODE_UNCONFINED: &str = "On Linux machines that can\u{2019}t sandbox agents, OpenCode runs without a sandbox. Other programs on this machine can reach its listener. Check Usage to see whether Core verified that it listens only on loopback.";
 
 /// What a machine said of a folder, for its row; nothing for one it takes.
 /// One it said nothing of that this version reads is not taken for that.
