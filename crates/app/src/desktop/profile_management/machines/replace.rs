@@ -615,6 +615,7 @@ impl Section {
                         }
                         section.replace.preview = None;
                         section.replace.overlap_acknowledged = false;
+                        section.replace.changed_warning = None;
                         section.replace.note = Some(copy::action_error(&error, "replacing"));
                     }
                 }
@@ -775,17 +776,17 @@ impl Section {
                     "Moved {} from {} ({}) to {} ({}).",
                     completed.agent, from_name, completed.from.dir, to_name, completed.to.dir
                 )))
-                .child(meta(if completed.started {
-                    format!(
-                        "{} started on {to_name}. Other affected agents moved and stayed stopped.",
-                        completed.agent
+                .child(
+                    ui::text(
+                        div().text_color(if completed.started {
+                            c.muted
+                        } else {
+                            c.attention_text
+                        }),
+                        &t.text.meta,
                     )
-                } else {
-                    format!(
-                        "Workspace moved to {to_name}; {} did not start automatically.",
-                        completed.agent
-                    )
-                }));
+                    .child(copy::replace_completed_start_line(completed, &to_name)),
+                );
             if let Some(revoked) = &completed.revoked {
                 card = card.child(meta(format!(
                     "Browsers released: {} (confirmed: {}) · Terminal grants revoked: {}.",

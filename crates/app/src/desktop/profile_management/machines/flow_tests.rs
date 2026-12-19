@@ -5,7 +5,7 @@ use agent_interface_roster::{
     joining::Machine,
     profiles::machines::{
         ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineEntry, MachineRemoved,
-        OfflineState, OfflineStatus, ProfileUpgradePlan, UpgradePhase,
+        OfflineState, OfflineStatus, ProfileUpgradePlan, ReplaceReply, UpgradePhase,
     },
 };
 use agent_interface_test_support::unix_http;
@@ -105,6 +105,36 @@ fn copy_reports_disconnect_leave_offline_and_upgrade_honestly() {
     assert!(
         copy::action_error(&ActionError::HomeUnreachable(String::new()), "replace")
             .contains("nothing was changed")
+    );
+}
+
+#[test]
+fn replace_completed_start_line_handles_confirmed_verbatim_and_unknown() {
+    let unconfirmed: ReplaceReply = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/agent-replace-completed-start-unconfirmed.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        copy::replace_completed_start_line(&unconfirmed, "laptop"),
+        "The workspace moved, but Core could not confirm whether builder started on laptop. Check its status on laptop before starting it again."
+    );
+
+    let mut unconfirmed_no_error = unconfirmed;
+    unconfirmed_no_error.start_error = None;
+    let fallback = copy::replace_completed_start_line(&unconfirmed_no_error, "laptop");
+    assert_eq!(
+        fallback,
+        "Core couldn\u{2019}t confirm whether builder started on laptop. Check its status before starting it again."
+    );
+    assert!(!fallback.contains("did not start"));
+
+    let confirmed: ReplaceReply = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/agent-replace-completed.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        copy::replace_completed_start_line(&confirmed, "laptop"),
+        "builder started on laptop. Other affected agents moved and stayed stopped."
     );
 }
 
@@ -491,13 +521,22 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
             "will_start": false
         }));
 
-    // 1. Initial check reply.
+    let check_invalid = "Destination folder must be an absolute path.";
+    let exec_conflict = "studio is currently offline.";
+
+    // 1. Invalid refusal on check shows verbatim without auto-recheck.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::refused(400, "invalid", check_invalid),
+    );
+    // 2. Initial valid check reply.
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
         FakeReply::ok(checked.clone()),
     );
-    // 2. First execute returns 409 affected_agents_changed -> triggers automatic recheck.
+    // 3. First execute returns 409 affected_agents_changed -> triggers automatic recheck.
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
@@ -508,13 +547,25 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
             )),
         ),
     );
-    // 3. Automatic recheck returns updated affected_agents list (with "tester").
+    // 4. Automatic recheck returns updated affected_agents list (with "tester").
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::ok(updated_checked.clone()),
+    );
+    // 5. Ordinary 409 conflict on execute shows verbatim without auto-recheck.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::refused(409, "conflict", exec_conflict),
+    );
+    // 6. Fresh check before 504 execute.
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
         FakeReply::ok(updated_checked),
     );
-    // 4. Reconfirmed execute returns 504 outcome_unknown -> kept across retries.
+    // 7. Reconfirmed execute returns 504 outcome_unknown -> kept across retries.
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
@@ -525,7 +576,7 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
             )),
         ),
     );
-    // 5. Later retry hits 503 home_unreachable -> must NOT clear earlier unknown.
+    // 8. Later retry hits 503 home_unreachable -> must NOT clear earlier unknown.
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
@@ -536,6 +587,14 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
             )),
         ),
     );
+
+    let replace_post_count = || {
+        server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/agents/builder/replace")
+            .count()
+    };
 
     let (section, vcx) =
         cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
@@ -549,6 +608,14 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
         s.select_replace_destination(DEST_MEMBER_ID.into(), cx);
         s.run_replace_check(cx);
     });
+    vcx.run_until_parked();
+    assert_eq!(replace_post_count(), 1);
+    section.read_with(vcx, |s, _| {
+        assert!(s.replace.preview.is_none());
+        assert_eq!(s.replace.note.as_deref(), Some(check_invalid));
+    });
+
+    section.update(vcx, |s, cx| s.run_replace_check(cx));
     vcx.run_until_parked();
 
     // Execute refused locally until overlap is acknowledged.
@@ -590,7 +657,23 @@ fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_o
         assert_eq!(preview.affected_agents[2].name, "tester");
     });
 
-    // Reconfirm overlap on the updated preview -> 504 outcome_unknown persists exact ID + body.
+    // Ordinary 409 conflict on execute: verbatim message, clears stale warning, no auto-recheck.
+    section.update(vcx, |s, cx| {
+        s.toggle_replace_overlap(cx);
+        s.execute_replace(cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(replace_post_count(), 5);
+    section.read_with(vcx, |s, cx| {
+        assert!(s.pending_replace(cx).is_none());
+        assert!(s.replace.preview.is_none());
+        assert!(s.replace.changed_warning.is_none());
+        assert_eq!(s.replace.note.as_deref(), Some(exec_conflict));
+    });
+
+    // Fresh check + confirm overlap -> 504 outcome_unknown persists exact ID + body.
+    section.update(vcx, |s, cx| s.run_replace_check(cx));
+    vcx.run_until_parked();
     section.update(vcx, |s, cx| {
         s.toggle_replace_overlap(cx);
         s.execute_replace(cx);

@@ -6,7 +6,7 @@ use agent_interface_roster::profiles::{
     Error as ProfileError,
     machines::{
         ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineRemoved, OfflineState,
-        OfflineStatus, UpgradePhase, UpgradeState,
+        OfflineStatus, ReplaceReply, UpgradePhase, UpgradeState,
     },
 };
 
@@ -212,6 +212,30 @@ pub(super) fn disconnect_result_lines(removed: &MachineRemoved) -> Vec<String> {
         "User files on {name} stay on disk. Never assume unsent changes from {name} reached Home."
     ));
     lines
+}
+
+/// Plain-language start status for a completed Replace reply.
+/// When `started` is true, keeps confirmed wording. When `started` is false,
+/// shows Core's `start_error` sentence verbatim if present, otherwise notes
+/// that Core couldn't confirm whether the agent started (with no start action).
+pub(super) fn replace_completed_start_line(completed: &ReplaceReply, to_name: &str) -> String {
+    if completed.started {
+        format!(
+            "{} started on {to_name}. Other affected agents moved and stayed stopped.",
+            completed.agent
+        )
+    } else if let Some(error) = completed
+        .start_error
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        error.to_owned()
+    } else {
+        format!(
+            "Core couldn\u{2019}t confirm whether {} started on {to_name}. Check its status before starting it again.",
+            completed.agent
+        )
+    }
 }
 
 /// Plain-language status line for [`OfflineStatus`].

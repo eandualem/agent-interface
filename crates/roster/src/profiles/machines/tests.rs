@@ -404,6 +404,12 @@ fn replace_check_execute_pins_dir_and_errors_match_fixtures() {
             parse_json(include_str!("fixtures/agent-replace-completed.json")),
         ),
         (
+            200,
+            parse_json(include_str!(
+                "fixtures/agent-replace-completed-start-unconfirmed.json"
+            )),
+        ),
+        (
             409,
             parse_json(include_str!(
                 "fixtures/error-replace-affected-agents-changed.json"
@@ -480,6 +486,20 @@ fn replace_check_execute_pins_dir_and_errors_match_fixtures() {
     assert_eq!(completed.id.as_deref(), Some(REPLACE_REQ_ID));
     assert_eq!(completed.status, "completed");
     assert!(completed.started);
+    assert_eq!(completed.start_error, None);
+
+    let unconfirmed = connection
+        .replace_execute("builder", &home_exec, REPLACE_REQ_ID)
+        .unwrap();
+    assert_eq!(unconfirmed.id.as_deref(), Some(REPLACE_REQ_ID));
+    assert_eq!(unconfirmed.status, "completed");
+    assert!(!unconfirmed.started);
+    assert_eq!(
+        unconfirmed.start_error.as_deref(),
+        Some(
+            "The workspace moved, but Core could not confirm whether builder started on laptop. Check its status on laptop before starting it again."
+        )
+    );
 
     assert!(matches!(
         connection.replace_execute("builder", &home_exec, REPLACE_REQ_ID),

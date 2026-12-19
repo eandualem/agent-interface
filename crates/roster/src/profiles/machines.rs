@@ -395,6 +395,9 @@ pub struct ReplaceReply {
     pub status: String,
     pub step: Option<String>,
     pub started: bool,
+    /// Optional start-unconfirmed message returned by Core on completed replies
+    /// when `started` is `false`.
+    pub start_error: Option<String>,
     pub revoked: Option<ReplaceRevoked>,
 }
 
