@@ -136,8 +136,12 @@ impl Connection {
         Ok(Secrets { names, grants_read })
     }
 
-    /// The secrets the machine `machine_id` has kept.
+    /// The secrets the machine `machine_id` has kept. A blank ID is not asked
+    /// for: an answer that names no machine would pass for its own.
     fn kept_secrets(&self, machine_id: &str) -> Result<Vec<Secret>, Failure> {
+        if machine_id.trim().is_empty() {
+            return Err(Error::Invalid.into());
+        }
         let path = format!("{SECRETS}?machine={}", encode(machine_id));
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
         let rows = answer::<List>(&response, machine_id)?.secrets;

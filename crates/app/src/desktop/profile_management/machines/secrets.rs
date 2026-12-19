@@ -696,7 +696,14 @@ mod tests {
             card.send("API_KEY".into(), Write::Remove, cx)
         });
         cx.run_until_parked();
-        server.wait_for_request(before, "GET", LIST);
+        let mut sent = server.requests().split_off(before);
+        sent.retain(|request| request.path.starts_with("/api/program-secrets"));
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|request| (request.method.as_str(), request.path.as_str()))
+            .collect();
+        // Read before the change is sent, and again after it.
+        assert_eq!(sent, [("GET", LIST), ("DELETE", KEY), ("GET", LIST)]);
         card.read_with(cx, |card, _| {
             assert!(card.note.as_deref().unwrap().contains("may have been made"));
             assert!(matches!(card.read, Read::Shown(_)));

@@ -158,6 +158,27 @@ fn nothing_is_sent_unless_the_list_read_just_before_is_the_machines_own() {
 }
 
 #[test]
+fn nothing_is_asked_or_sent_for_a_machine_without_an_id() {
+    for machine in ["", " "] {
+        // Were it asked, an older Core's empty list would name no machine either.
+        let (connection, server) = served(vec![]);
+        let invalid = || Failure::Connection(Error::Invalid);
+        let not_sent = || Err(Failure::NotSent(Box::new(invalid())));
+        assert_eq!(connection.program_secrets(machine), Err(invalid()));
+        assert_eq!(
+            connection.set_program_secret(machine, "API_KEY", "value", true, REQUEST),
+            not_sent()
+        );
+        assert_eq!(
+            connection.remove_program_secret(machine, "API_KEY", REQUEST),
+            not_sent()
+        );
+        let requests = server.join().unwrap();
+        assert!(requests.iter().all(|request| !request.contains(SECRETS)));
+    }
+}
+
+#[test]
 fn one_set_since_is_not_written_over_unless_it_is_replaced() {
     let (connection, server) = served(vec![(200, fixture!("program-secrets"))]);
     assert_eq!(
