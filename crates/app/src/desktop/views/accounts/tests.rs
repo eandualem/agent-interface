@@ -835,6 +835,20 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             "Stops and waits at 95% used or when its login has ended",
         ]
     );
+    // An agent that changed CLI, or is on the account already, can't move
+    // there either.
+    let mut stuck = page.strategies[2].clone();
+    stuck.handoff = None;
+    for (why, said) in [
+        ("cli_changed", "it runs another CLI now, so choose again"),
+        ("current_account", "it is on that account already"),
+    ] {
+        stuck.target_unavailable = serde_json::from_value(why.into()).unwrap();
+        assert_eq!(
+            words::strategy_line(&stuck),
+            format!("Moves to Team when nothing is left · can’t move there: {said}")
+        );
+    }
     // One that acts with no condition set never does, and says so.
     let mut never = page.strategies[3].clone();
     never.trigger = Default::default();
@@ -844,7 +858,7 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
     );
 }
 
-/// Core's four refusals of a strategy are each answered from what the
+/// Core's refusals of a strategy are each answered from what the
 /// refusal carries.
 #[test]
 fn a_refused_strategy_says_what_core_said_of_it() {
@@ -869,7 +883,11 @@ fn a_refused_strategy_says_what_core_said_of_it() {
     );
     assert_eq!(
         said("target_not_valid"),
-        "builder can’t move to that account now, so nothing was saved. It can move to: Work, Personal."
+        "builder can’t move to that account, or run that model there, now, so nothing was saved. It can move to: Work, Personal."
+    );
+    assert_eq!(
+        said("runtime_unsupported"),
+        "builder’s CLI has no managed sign-in, so it has no account to act on. Nothing was saved."
     );
 }
 

@@ -1194,6 +1194,12 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
                 " \u{b7} can\u{2019}t move there now: Agent Interface Core doesn\u{2019}t keep it"
             }
             Unavailable::Removed => " \u{b7} can\u{2019}t move there: it was removed",
+            Unavailable::CliChanged => {
+                " \u{b7} can\u{2019}t move there: it runs another CLI now, so choose again"
+            }
+            Unavailable::CurrentAccount => {
+                " \u{b7} can\u{2019}t move there: it is on that account already"
+            }
             Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
         });
     }
@@ -1206,10 +1212,11 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
     text
 }
 
-/// What the pane says for a strategy Core did not save. Core's four
-/// refusals are answered from what each carries: the strategy as it
-/// stands, the bounds of what was out of range, or where the agent can
-/// move.
+/// What the pane says for a strategy Core did not save. Core's refusals
+/// are answered from what each carries: the strategy as it stands, the
+/// bounds of what was out of range, or where the agent can move. Core
+/// refuses a model the CLI can't start with as it does an account the
+/// agent can't move to.
 pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
     let refused = match failure {
         Failure::Refused(refused) => refused,
@@ -1230,6 +1237,10 @@ pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
             )),
             _ => None,
         },
+        Some("runtime_unsupported") => Some(format!(
+            "{agent}\u{2019}s CLI has no managed sign-in, so it has no account to act on. \
+             Nothing was saved."
+        )),
         Some("target_not_valid") => {
             let names: Vec<&str> = refused
                 .valid_targets
@@ -1240,8 +1251,8 @@ pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
                 format!("{agent} has no account it can move to now. Nothing was saved.")
             } else {
                 format!(
-                    "{agent} can\u{2019}t move to that account now, so nothing was saved. It can \
-                     move to: {}.",
+                    "{agent} can\u{2019}t move to that account, or run that model there, now, so \
+                     nothing was saved. It can move to: {}.",
                     names.join(", ")
                 )
             })

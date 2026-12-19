@@ -116,6 +116,10 @@ pub enum Unavailable {
     NotManaged,
     /// It is gone.
     Removed,
+    /// The agent runs another CLI than the one the strategy was made for.
+    CliChanged,
+    /// The agent is on that account already.
+    CurrentAccount,
     /// A reason this version does not know.
     #[serde(other)]
     Unknown,
