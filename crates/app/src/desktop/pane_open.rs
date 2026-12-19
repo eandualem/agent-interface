@@ -448,11 +448,11 @@ impl Browser {
                 let model = layout.model_mut();
                 if model.choose_workspace(&space) && model.choose_tab(&tab) {
                     model.choose_pane(&pane);
-                    match self.terminals.get(&pane) {
-                        Some(terminal) => {
-                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-                        }
-                        None => self.terminal_to_focus = Some(pane),
+                    let focused = self.terminals.get(&pane).is_some_and(|terminal| {
+                        terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                    });
+                    if !focused {
+                        self.terminal_to_focus = Some(pane);
                     }
                 }
                 cx.notify();

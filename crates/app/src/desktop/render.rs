@@ -394,10 +394,12 @@ impl Render for Browser {
                     },
                 )
                 .detach();
+                // What had the keys when it connected with no screen yet.
+                let mut waited_from = None;
                 cx.subscribe_in(
                     &terminal,
                     window,
-                    |browser, terminal, _: &terminal::Connected, window, cx| {
+                    move |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
                         // Under Settings, a quick view with the keys, or active
                         // onboarding it waits: closing them focuses it.
@@ -410,11 +412,23 @@ impl Render for Browser {
                             && !browser.quick.keyed()
                             && !onboarding_active
                         {
-                            browser.terminal_to_focus = None;
                             let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
-                            if shown && browser.profile_picker.is_none() {
-                                terminal
+                            let focused = window.focused(cx);
+                            // Keys put elsewhere since, as in a field, stay there.
+                            let moved = waited_from.take().is_some_and(|before| {
+                                focused.is_some()
+                                    && focused != before
+                                    && focused != browser.navigation
+                            });
+                            let waits = shown
+                                && browser.profile_picker.is_none()
+                                && !moved
+                                && !terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                            if waits {
+                                waited_from = Some(focused);
+                            } else {
+                                browser.terminal_to_focus = None;
                             }
                         }
                     },

@@ -212,6 +212,7 @@ pub struct TerminalView {
     /// agent restarts into a new one.
     quiet_end: bool,
     closed_reported: bool,
+    first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
     pointer_subscriptions: Vec<gpui::Subscription>,
@@ -314,6 +315,10 @@ impl gpui::EventEmitter<Disconnected> for TerminalView {}
 
 pub(crate) struct Focus;
 impl gpui::EventEmitter<Focus> for TerminalView {}
+
+/// An embedded view's first screen has arrived, so it can take the keys.
+pub(crate) struct FirstScreen;
+impl gpui::EventEmitter<FirstScreen> for TerminalView {}
 
 /// Frame-level parameters that invalidate cached per-row shaped lines and
 /// background runs when changed.
@@ -485,6 +490,13 @@ impl TerminalView {
             while woken.next().await.is_some() {
                 let finished = this.update(cx, |view, cx| {
                     if view.embedded {
+                        if !view.first_screen_reported {
+                            view.take_update();
+                            if !view.grid.borrow().screens.is_empty() {
+                                view.first_screen_reported = true;
+                                cx.emit(FirstScreen);
+                            }
+                        }
                         let panes =
                             Arc::clone(view.panes.as_ref().expect("terminal entity is alive"));
                         let outcome = handle_embedded_wake(
@@ -555,6 +567,7 @@ impl TerminalView {
             transferring: false,
             quiet_end: false,
             closed_reported: false,
+            first_screen_reported: false,
             wheel: None,
             program_press: None,
             pointer_subscriptions: Vec::new(),
@@ -787,10 +800,11 @@ impl TerminalView {
         self.focus.is_focused(window)
     }
 
-    pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Take the keys; false while there is no screen to type into.
+    pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.take_update();
         if self.panes().is_finished() {
-            return;
+            return false;
         }
         let grid = self.grid.borrow();
         let preferred = self.input.unwrap_or(self.initial_input);
@@ -803,11 +817,13 @@ impl TerminalView {
             grid.layout.iter().map(|pane| pane.id).find(|id| ready(*id))
         };
         drop(grid);
-        if let Some(input) = input {
-            self.input = Some(input);
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
+        let Some(input) = input else {
+            return false;
+        };
+        self.input = Some(input);
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
     }
 
     fn report_failure(&mut self) {
@@ -2680,6 +2696,42 @@ mod tests {
             vcx.refresh().unwrap();
             vcx.run_until_parked();
             (view, vcx)
+        }
+
+        #[gpui::test]
+        fn a_view_takes_the_keys_only_once_its_first_screen_arrives(cx: &mut TestAppContext) {
+            crate::desktop::tests::allow_external_wakes(cx);
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, b"$ ");
+            let first = backend.take_update().unwrap();
+            let layout = first.layout.clone();
+            let (wake, woken) = futures::channel::mpsc::unbounded();
+            let panes = Arc::clone(&backend);
+            let (view, vcx) = cx.add_window_view(move |_, cx| {
+                TerminalView::embedded(panes, layout, pane, test_appearance(), woken, cx)
+            });
+            let arrived = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = arrived.clone();
+            let _events = vcx.update(|_, cx| {
+                cx.subscribe(&view, move |_, _: &FirstScreen, _| {
+                    counted.set(counted.get() + 1)
+                })
+            });
+            wake.unbounded_send(()).unwrap();
+            vcx.run_until_parked();
+            assert_eq!(arrived.get(), 0);
+            assert!(!view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+
+            *backend.pending.lock().unwrap() = Some(first);
+            for _ in 0..2 {
+                wake.unbounded_send(()).unwrap();
+                vcx.run_until_parked();
+            }
+            assert_eq!(arrived.get(), 1);
+            assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+            vcx.simulate_keystrokes("up");
+            assert_eq!(backend.wait_sent(1)[0].0, pane);
         }
 
         #[gpui::test]

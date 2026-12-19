@@ -405,7 +405,8 @@ pub(super) struct RefreshProfile;
 /// The sign-in session this pane showed is over.
 pub(super) struct SignInEnded;
 pub(super) struct OpenTerminal;
-/// The terminal's session is attached and can take the keyboard.
+/// The terminal's session is attached, and again once its first screen has
+/// arrived: until then it may not take the keyboard.
 pub(super) struct Connected;
 
 impl gpui::EventEmitter<RefreshProfile> for LiveTerminal {}
@@ -720,15 +721,14 @@ impl LiveTerminal {
         }
     }
 
-    /// Give the terminal the keys; false while it is still connecting.
+    /// Give the terminal the keys; false while it is still connecting or
+    /// has no screen yet.
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.connecting
-            && let Some(view) = &self.view
-        {
-            view.update(cx, |view, cx| view.focus_terminal(window, cx));
-            return true;
-        }
-        false
+        !self.connecting
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.update(cx, |view, cx| view.focus_terminal(window, cx)))
     }
 
     pub fn open_shell(
@@ -1117,6 +1117,10 @@ impl LiveTerminal {
                             cx.emit(crate::view::Focus)
                         })
                         .detach();
+                        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
+                            cx.emit(Connected)
+                        })
+                        .detach();
                         terminal.bind_files(&view, cx);
                         terminal.view = Some(view);
                         terminal.sync_reconnect_task(cx);
@@ -1295,6 +1299,10 @@ impl LiveTerminal {
                         ));
                         cx.subscribe(&view, |_, _, _: &crate::view::Focus, cx| {
                             cx.emit(crate::view::Focus);
+                        })
+                        .detach();
+                        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
+                            cx.emit(Connected)
                         })
                         .detach();
                         terminal.bind_files(&view, cx);
