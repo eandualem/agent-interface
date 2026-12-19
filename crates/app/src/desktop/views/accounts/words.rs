@@ -836,10 +836,17 @@ pub(super) fn pool_notes(pool: &Pool, name: &str, local: bool) -> Vec<String> {
     // accounts are limited: that sentence says another thing.
     let unsandboxed_only = caps.confinement_reason.is_some()
         && caps.managed_modes.iter().any(|mode| mode == "unsandboxed");
+    let sandboxed = caps.managed_modes.iter().any(|mode| mode == "sandboxed");
     match &caps.opencode_unconfined {
-        Some(unconfined) if unconfined.state == "off" => notes.push(format!(
-            "{cli} is off on {on}: it can’t be sandboxed there, and running it without a sandbox hasn’t been turned on."
-        )),
+        // Core says `off` where OpenCode starts sandboxed too: it is off
+        // only where it can't be sandboxed.
+        Some(unconfined)
+            if unconfined.state == "off" && caps.confinement_reason.is_some() && !sandboxed =>
+        {
+            notes.push(format!(
+                "{cli} is off on {on}: it can’t be sandboxed there, and running it without a sandbox hasn’t been turned on."
+            ))
+        }
         Some(unconfined) if unconfined.warning.as_deref() == Some("loopback_listener") => {
             let unverified = if unconfined.state == "unverified" || has("listener_unverified") {
                 " Agent Interface Core couldn’t check that listener."

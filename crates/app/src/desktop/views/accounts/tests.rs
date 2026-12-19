@@ -504,6 +504,13 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
             no_limits,
         ]
     );
+    // Where OpenCode starts sandboxed, running it without one being off
+    // is nothing to say; what else Core says of it still is.
+    let mut works = pool("opencode_off", "opencode");
+    works.capabilities.reason = None;
+    works.capabilities.confinement_reason = None;
+    works.capabilities.managed_modes = vec!["sandboxed".into()];
+    assert_eq!(words::pool_notes(&works, "srv1", false), [no_limits]);
     let listener = "OpenCode agents run without a sandbox on srv1 and open a listener that other programs on that machine can reach.";
     assert_eq!(
         notes("opencode_opted_in", "opencode"),

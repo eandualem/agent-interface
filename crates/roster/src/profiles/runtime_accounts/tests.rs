@@ -226,7 +226,7 @@ fn what_is_not_known_stays_unknown() {
     assert!(renewable(true, Some(true), Some(true), false));
     assert!(!renewable(true, Some(true), Some(false), false));
     // `renew` in any shape but Core's object fails the read.
-    for renew in [json!(true), json!([true, null])] {
+    for renew in [json!(true), json!([true, null]), json!(null)] {
         let pool = json!({"runtime": "codex", "capabilities": {"renew": renew}, "items": []});
         assert!(serde_json::from_value::<Pool>(pool).is_err());
     }
