@@ -3267,12 +3267,19 @@ set. For a move to another CLI it lists the models Core suggests for each
 account and one entry for any other model, typed into a field that stands
 in for the row; since the field hides the strategy, its save names the
 revision drawn as it opened. A stale save shows the strategy the refusal
-carries, a target refused shows the targets it carries or names the model
-when the account asked for is still among them, and a value out of range
+carries, a target refused shows the targets it carries; when the account asked
+for is still among them it names the model as the likely cause, unless the
+agent's row says it now runs another CLI than its move was set for, where
+the model is not the cause and the owner is told to choose the move again;
+and a value out of range
 is said with its bounds. An answer to a save is of one agent: it replaces
 that agent's row unless a newer read is already held, never sets the
 list's revision, and blocks every change until the list is read whole
-again, so no row is sent against a revision it was not read at. A save or
+again, so no row is sent against a revision it was not read at. Core's
+count of a machine's accounts needing the owner moves with its alerts
+while its accounts' revision stays, so a machine whose alerts begin or end,
+by the stream, a dismissal or a changed alerts read, is read again, and on
+each poll until a read answers. A save or
 a dismissal in flight keeps the pane through a profile switch. The route is required: a read that
 fails shows no strategy and one notice with Retry. An agent on a machine
 listed offline can't be changed.

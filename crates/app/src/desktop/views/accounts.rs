@@ -12,7 +12,7 @@ use agent_interface_roster::{
         runtime_accounts::{
             Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
             Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Saved, Selection,
-            Snapshot, Strategy, Trigger, ValidTarget, Written,
+            Snapshot, Strategy, Trigger, Unavailable, ValidTarget, Written,
         },
     },
 };
@@ -203,6 +203,10 @@ struct Held {
     /// The configuration revision of the snapshot last drawn, which every
     /// change is sent against: a click lands on the controls drawn.
     drawn: u64,
+    /// Its alerts changed and its accounts were not read since: Core's
+    /// count of those needing the owner may have moved, so a poll reads
+    /// it again until a read answers.
+    recount: bool,
 }
 
 impl Held {
@@ -666,6 +670,16 @@ impl Pane {
             Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
             Tab::Accounts => {}
         }
+        // A machine whose alerts changed and whose read has not answered.
+        let owed: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(machine, held)| held.recount && !held.reading && !self.offline(machine))
+            .map(|(machine, _)| machine.clone())
+            .collect();
+        for machine in owed {
+            self.read(machine, cx);
+        }
     }
 
     /// Read which CLIs still need a sign-in on the profile's machines: as
@@ -741,7 +755,22 @@ impl Pane {
                     .filter(|alert| alert.state == AlertState::Active)
                     .collect();
                 if pane.alerts.list != list {
+                    // The machines with an alert begun or ended since:
+                    // the stream may say so later, or never.
+                    let held = &pane.alerts.list;
+                    let only = |these: &[Alert], those: &[Alert]| {
+                        let new = |alert: &&Alert| those.iter().all(|other| other.id != alert.id);
+                        let machines = these.iter().filter(new);
+                        machines
+                            .map(|alert| alert.machine_id.clone())
+                            .collect::<HashSet<_>>()
+                    };
+                    let mut moved = only(held, &list);
+                    moved.extend(only(&list, held));
                     pane.alerts.list = list;
+                    for machine in moved {
+                        pane.recount(&machine, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -773,8 +802,13 @@ impl Pane {
     /// the owner, which moves with its alerts while the revision of its
     /// accounts stays: no account change announces it.
     fn recount(&mut self, machine: &str, cx: &mut Context<Self>) {
-        let followed = machine == self.local() || self.listed_machine(machine).is_some();
-        if followed && !self.offline(machine) {
+        if machine != self.local() && self.listed_machine(machine).is_none() {
+            return;
+        }
+        // Owed until a read answers: this one may fail, or the machine
+        // be away now.
+        self.held.entry(machine.to_owned()).or_default().recount = true;
+        if !self.offline(machine) {
             self.read(machine.to_owned(), cx);
         }
     }
@@ -996,6 +1030,11 @@ impl Pane {
             .list
             .iter_mut()
             .find(|entry| entry.registration_id == registration_id);
+        // The agent runs another CLI than its strategy was made for: a
+        // move there is refused whatever its model.
+        let moved_cli = row
+            .as_ref()
+            .is_some_and(|row| row.target_unavailable == Some(Unavailable::CliChanged));
         // Only the agent asked about, and nothing older than what is held.
         let newer = |entry: &AgentStrategy, at: u64| {
             entry.registration_id == registration_id && at >= revision
@@ -1021,7 +1060,7 @@ impl Pane {
                         row.valid_targets = refused.valid_targets.clone();
                     }
                 }
-                self.notice = Some(words::strategy_refusal(failure, agent, asked));
+                self.notice = Some(words::strategy_refusal(failure, agent, asked, moved_cli));
                 self.unseen = true;
             }
         }
@@ -1407,6 +1446,7 @@ impl Pane {
                         .retain(|key, _| self.restarts.contains_key(key));
                     held.error = None;
                     held.unreadable = false;
+                    held.recount = false;
                     held.snapshot = Some(snapshot);
                 }
                 if let (Some(awaiting), Some(shown)) = (&held.awaiting, &held.snapshot)

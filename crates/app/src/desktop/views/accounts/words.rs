@@ -1217,8 +1217,17 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
 /// bounds of what was out of range, or where the agent can move. Core
 /// refuses a model the CLI can't start with as it does an account the
 /// agent can't move to: with the account `asked` for still among those,
-/// it is the model that was refused.
-pub(super) fn strategy_refusal(failure: Failure, agent: &str, asked: &Strategy) -> String {
+/// it is most likely the model that was refused. Not for certain: an agent
+/// that came to run that CLI itself (`moved_cli`, when its row says so)
+/// can't move there as to another CLI whatever the model, so that is said
+/// instead, and the model's sentence still offers choosing the move
+/// again.
+pub(super) fn strategy_refusal(
+    failure: Failure,
+    agent: &str,
+    asked: &Strategy,
+    moved_cli: bool,
+) -> String {
     let refused = match failure {
         Failure::Refused(refused) => refused,
         other => return refusal(other, None),
@@ -1260,10 +1269,15 @@ pub(super) fn strategy_refusal(failure: Failure, agent: &str, asked: &Strategy) 
                     .map(|target| (model, target)),
                 _ => None,
             };
-            Some(if let Some((model, target)) = model {
+            Some(if moved_cli {
+                format!(
+                    "{agent} runs another CLI now than its move was set for, so nothing was \
+                     saved. Choose where it moves again."
+                )
+            } else if let Some((model, target)) = model {
                 format!(
                     "{agent} can\u{2019}t run the model {model} on {} \u{b7} {}, so nothing was \
-                     saved. Choose another model.",
+                     saved. Choose another model, or choose where it moves again.",
                     runtime_label(&target.runtime),
                     target.label
                 )
