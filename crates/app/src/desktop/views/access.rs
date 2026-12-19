@@ -1423,11 +1423,15 @@ impl Pane {
                         model.apply_for(one.as_deref().unwrap_or_default(), None);
                         Err(Failure::Connection(Error::Invalid))
                     }
-                    (Err(Failure::Connection(Error::Invalid)), Some(model)) => {
+                    // So does no answer at all: Core may have made the change.
+                    (
+                        Err(Failure::Connection(error @ (Error::Invalid | Error::Unavailable))),
+                        Some(model),
+                    ) => {
                         for name in &record_for {
                             model.apply_for(name, None);
                         }
-                        Err(Failure::Connection(Error::Invalid))
+                        Err(Failure::Connection(error))
                     }
                     // A change Core may have made is not known to have
                     // failed: its agents are shown read-only until a read.
@@ -1493,7 +1497,11 @@ impl Pane {
                             }
                             bulk.results = results;
                         }
-                        (Err(failure), Some(bulk)) => bulk.error = Some(refusal(failure)),
+                        (Err(failure), Some(bulk)) => {
+                            bulk.error = Some(refusal(failure));
+                            // Its agents may be read-only until read again.
+                            pane.read(cx);
+                        }
                         _ => {}
                     }
                     cx.notify();

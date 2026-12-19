@@ -336,7 +336,6 @@ impl Pane {
                     let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
                         self.busy(
-                            "access-browser-take-back",
                             small(ui::button(
                                 SharedString::from(format!("access-browser-take-back-{id}")),
                                 "Take it back",
@@ -378,7 +377,6 @@ impl Pane {
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
-                            "access-browser-window",
                             small(ui::button(
                                 SharedString::from(format!("access-browser-window-{id}")),
                                 "Open it yourself",
@@ -480,7 +478,6 @@ impl Pane {
                         )
                         .child(
                             self.busy(
-                                "access-browser-delete",
                                 ui::button("access-browser-delete-it", "Remove", Button::Danger)
                                     .h(px(t.size.chip + t.space.s4))
                                     .on_click(cx.listener(move |pane, _, _, cx| {
@@ -547,7 +544,6 @@ impl Pane {
                     .child(meta(format!("{by}{at}{uses}")).flex_1().min_w_0())
                     .children(revoked.map(|id| {
                         self.busy(
-                            &key,
                             ui::icon_button(SharedString::from(format!("{key}-remove")), "x")
                                 .on_click(cx.listener({
                                     let key = key.clone();
@@ -642,7 +638,6 @@ impl Pane {
         let retry_browser = browser_id.to_owned();
         let dismiss_browser = browser_id.to_owned();
         let retry_key = format!("{prefix}{retry_agent}");
-        let busy_key = retry_key.clone();
         div()
             .flex()
             .items_start()
@@ -652,7 +647,6 @@ impl Pane {
             .when_some(retry, |el, change| {
                 el.child(
                     self.busy(
-                        &busy_key,
                         ui::text_action(format!("{prefix}retry"), "Retry")
                             .text_color(c.accent_text)
                             .on_click(cx.listener(move |pane, _, _, cx| {
@@ -696,7 +690,6 @@ impl Pane {
                 Some(why) => meta(why.into()).into_any_element(),
                 None => self
                     .busy(
-                        &key,
                         ui::icon_button(SharedString::from(format!("{key}-remove")), "x").on_click(
                             cx.listener({
                                 let key = key.clone();
@@ -839,7 +832,6 @@ impl Pane {
         let check = |checked: String| {
             let id = id.clone();
             self.busy(
-                "access-browser-check",
                 ui::text_action("access-browser-check", checked).on_click(cx.listener(
                     move |pane, _, _, cx| {
                         pane.send(
@@ -883,10 +875,10 @@ impl Pane {
         if detail.sites_revision.is_none() {
             let id = browser.id.clone();
             lines = lines.child(
-                self.busy(
-                    "access-browser-window",
-                    add_line("access-browser-sign-in", "Sign in to another site"),
-                )
+                self.busy(add_line(
+                    "access-browser-sign-in",
+                    "Sign in to another site",
+                ))
                 .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
             );
         }
@@ -928,7 +920,6 @@ impl Pane {
             }
             let id = id.clone();
             self.busy(
-                key,
                 ui::switch(key, on).on_click(cx.listener(move |pane, _, _, cx| {
                     pane.set_policies(key, id.clone(), changed.clone(), revision, cx);
                 })),
@@ -1140,7 +1131,6 @@ impl Pane {
                 .child("Its Chrome opens in its own window")
                 .child(
                     self.busy(
-                        "access-browser-window",
                         small(ui::button(
                             "access-browser-show",
                             "Show the window",
@@ -1631,6 +1621,31 @@ pub(in crate::desktop::views::access) fn letter_mark(name: &str, size: f32, fill
 
 /// A chip that chooses an agent, ticked while it is chosen.
 pub(super) fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Div> {
+    chip_frame(id, on)
+        .when(on, |el| {
+            el.pl(px(tokens().space.s8)).child(ui::icon(
+                "check",
+                tokens().size.icon - 2.0,
+                colors().accent_text,
+            ))
+        })
+        .child(agent.to_owned())
+}
+
+/// An agent a click takes out: its name, then ×.
+pub(super) fn removable_chip(id: SharedString, agent: &str) -> Stateful<Div> {
+    chip_frame(id, true)
+        .pr(px(tokens().space.s8))
+        .child(agent.to_owned())
+        .child(ui::icon(
+            "x",
+            tokens().size.icon - 2.0,
+            colors().accent_text,
+        ))
+        .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Remove access")).into())
+}
+
+fn chip_frame(id: SharedString, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -1647,16 +1662,13 @@ pub(super) fn agent_chip(id: SharedString, agent: &str, on: bool) -> Stateful<Di
         &t.text.meta,
     )
     .when(on, |el| {
-        el.pl(px(t.space.s8))
-            .bg(c.accent_soft)
+        el.bg(c.accent_soft)
             .border_color(c.accent)
             .text_color(c.text)
-            .child(ui::icon("check", t.size.icon - 2.0, c.accent_text))
     })
     .when(!on, |el| {
         el.border_color(c.line_strong).text_color(c.text_2)
     })
-    .child(agent.to_owned())
 }
 
 /// A browser's card: lifted off the column, its parts below its head.

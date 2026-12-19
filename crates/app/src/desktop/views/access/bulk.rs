@@ -360,7 +360,6 @@ impl Pane {
             line(false)
                 .child(
                     self.busy(
-                        "access-bulk",
                         ui::button("access-bulk-apply", "Apply", Button::Primary)
                             .h(px(t.size.icon_button))
                             .when(!ready, |el| el.opacity(c.pane_dim).cursor_default())

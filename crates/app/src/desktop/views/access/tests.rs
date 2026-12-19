@@ -2511,6 +2511,92 @@ fn a_grant_whose_outcome_is_unknown_is_said_even_with_its_form_gone(cx: &mut gpu
     h.finish();
 }
 
+/// A status line no HTTP client can read: the change was sent, and its
+/// answer is lost.
+fn unanswered() -> FakeReply {
+    FakeReply::raw(0, "")
+}
+
+fn writable(pane: &Pane, agent: &str) -> bool {
+    let model = pane.model.as_ref().unwrap();
+    model.agent(agent).unwrap().access.writable()
+}
+
+#[gpui::test]
+fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "change-unanswered", r#"{"items":[]}"#);
+    h.core.enqueue(
+        "PUT",
+        "/api/agents/worker/capabilities/docker",
+        unanswered(),
+    );
+    h.core.enqueue("POST", "/api/access/bulk", unanswered());
+    // No later read says what Core holds.
+    h.core.route("GET", "/api/agents", FakeReply::raw(500, ""));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert!(writable(pane, "worker") && writable(pane, "reviewer"));
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability("worker".into(), Capability::Docker, true),
+                cx,
+            );
+            // Nothing else is sent meanwhile, and every control shows it.
+            assert!(pane.busy(div()).style().opacity.is_some());
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert!(pane.busy(div()).style().opacity.is_none());
+            assert!(!writable(pane, "worker") && writable(pane, "reviewer"));
+            pane.open_bulk(window, cx);
+            pane.select_agent("reviewer".into(), window, cx);
+            let bulk = pane.bulk.as_mut().expect("bulk form open");
+            bulk.edit = bulk::Edit::Capability;
+            bulk.capability = Capability::Secrets;
+            bulk.enable = true;
+            pane.apply_bulk(cx);
+            assert!(pane.sending.is_some());
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none()
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert!(pane.bulk.as_ref().unwrap().error.is_some());
+            assert!(!writable(pane, "reviewer"));
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[test]
+fn a_docker_grant_says_what_core_says_of_it_before_its_risk() {
+    let entry = |detail: Value| -> agent_interface_roster::profiles::access::GrantEntry {
+        serde_json::from_value(json!({
+            "id": "g-1",
+            "grant": { "kind": "docker" },
+            "status": "revocation_pending",
+            "agent_machine": null,
+            "agent_machine_name": null,
+            "granted_at": "2026-12-19T10:00:00Z",
+            "granted_by": null,
+            "status_detail": detail
+        }))
+        .unwrap()
+    };
+    let risk = agents::docker_note(None);
+    assert_eq!(agents::docker_note(Some(&entry(Value::Null))), risk);
+    assert_eq!(
+        agents::docker_note(Some(&entry(json!("Stops when worker does.")))),
+        format!("Stops when worker does. {risk}")
+    );
+}
+
 use agent_interface_roster::profiles::github_setup::{SignInState, Source};
 
 const GITHUB_IDENTITY_FIXTURE: &str = include_str!(

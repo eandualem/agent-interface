@@ -581,10 +581,11 @@ impl Pane {
         }))
     }
 
-    /// A control, dimmed while its change is under way.
-    pub(super) fn busy<E: Styled>(&self, key: &str, element: E) -> E {
-        if self.sending.as_deref() == Some(key) {
-            element.opacity(colors().pane_dim)
+    /// A control that sends a change, dimmed while any change is under way:
+    /// until it settles, another is not sent.
+    pub(super) fn busy<E: Styled>(&self, element: E) -> E {
+        if self.sending.is_some() {
+            element.opacity(colors().pane_dim).cursor_default()
         } else {
             element
         }
@@ -719,10 +720,7 @@ impl Pane {
         };
         let role_row = labelled(true, "Role").child(self.with_menu(
             Menu::Role,
-            self.busy(
-                "access-role",
-                dropdown("access-role".into(), role_text.into(), false),
-            ),
+            self.busy(dropdown("access-role".into(), role_text.into(), false)),
             true,
             |cx| {
                 Role::ALL
@@ -751,14 +749,11 @@ impl Pane {
         let superior_row = labelled(false, "Answers to")
             .child(self.with_menu(
                 Menu::Superior,
-                self.busy(
-                    "access-superior",
-                    dropdown(
-                        "access-superior".into(),
-                        superior.clone().unwrap_or_else(|| "you".into()),
-                        superior.is_some(),
-                    ),
-                ),
+                self.busy(dropdown(
+                    "access-superior".into(),
+                    superior.clone().unwrap_or_else(|| "you".into()),
+                    superior.is_some(),
+                )),
                 agent.role.is_some(),
                 |cx| {
                     let Some(role) = agent.role else {
@@ -914,7 +909,6 @@ impl Pane {
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
                     self.busy(
-                        "access-role",
                         ui::button("access-role-confirm", label, Button::Primary)
                             .h(px(t.size.icon_button))
                             .on_click(cx.listener(move |pane, _, _, cx| {
@@ -987,7 +981,6 @@ impl Pane {
                 }))
             };
             self.busy(
-                "access-mode",
                 ui::segments()
                     .child(segment(Mode::Sandboxed))
                     .child(segment(Mode::Unsandboxed)),
@@ -1008,18 +1001,15 @@ impl Pane {
             let on = access.unsandboxed_skip_prompts;
             let control: AnyElement = if access.writable() {
                 let name = agent.name.clone();
-                self.busy(
-                    "access-skip-prompts",
-                    ui::switch("access-skip-prompts", on).on_click(cx.listener(
-                        move |pane, _, _, cx| {
-                            pane.send(
-                                "access-skip-prompts".into(),
-                                Change::SkipPrompts(name.clone(), !on),
-                                cx,
-                            );
-                        },
-                    )),
-                )
+                self.busy(ui::switch("access-skip-prompts", on).on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.send(
+                            "access-skip-prompts".into(),
+                            Change::SkipPrompts(name.clone(), !on),
+                            cx,
+                        );
+                    },
+                )))
                 .into_any_element()
             } else {
                 ui::tag(if on { "On" } else { "Off" }, Tone::Quiet).into_any_element()
@@ -1112,7 +1102,6 @@ impl Pane {
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
                     self.busy(
-                        "access-mode",
                         ui::button(
                             "access-mode-confirm",
                             format!("Switch to {label}"),
@@ -1188,7 +1177,6 @@ impl Pane {
             }
         };
         self.busy(
-            id,
             ui::segments()
                 .child(segment(Access::Read, "Read"))
                 .child(segment(Access::Write, "Write")),
@@ -1230,7 +1218,6 @@ impl Pane {
             }
         };
         self.busy(
-            id,
             ui::segments()
                 .child(segment(RepositoryAccess::Read, "Read"))
                 .child(segment(RepositoryAccess::ReadIssues, "Read + issues"))
@@ -1252,9 +1239,7 @@ impl Pane {
         }
         let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
-        let busy = key.clone();
         self.busy(
-            &busy,
             ui::icon_button(SharedString::from(id), "x").on_click(cx.listener(
                 move |pane, _, _, cx| {
                     pane.send(key.clone(), Change::Revoke(name.clone(), grant.clone()), cx);
@@ -1350,7 +1335,6 @@ impl Pane {
                 })
                 .child(
                     self.busy(
-                        "access-add",
                         ui::button(
                             SharedString::from(format!("{id}-submit")),
                             "Add",
@@ -1543,7 +1527,6 @@ impl Pane {
         labelled(true, "Acts as")
             .child(
                 self.busy(
-                    "access-github-identity",
                     ui::segments()
                         .child(segment(None, "Default"))
                         .child(segment(Some(identity::Mode::Bot), "Bot"))
@@ -1671,7 +1654,7 @@ impl Pane {
                         )
                     })
                     .when(!by_site || granted.is_some(), |el| {
-                        el.child(self.busy(&key, {
+                        el.child(self.busy({
                             let switch =
                                 ui::switch(SharedString::from(key.clone()), granted.is_some());
                             match change {
@@ -1796,7 +1779,7 @@ impl Pane {
                     .children(machine_chip)
                     .child(status_tag(entry))
                     .child(status_detail(self, cx, Some(entry)))
-                    .child(self.busy(&key, {
+                    .child(self.busy({
                         let switch = ui::switch(SharedString::from(key.clone()), true);
                         if changeable {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1863,9 +1846,13 @@ impl Pane {
                                 .text_color(c.muted),
                             &t.text.meta,
                         )
-                        .child("Docker daemon access can weaken or bypass OS confinement."),
+                        .child(selection::text(
+                            self,
+                            &docker_note(docker),
+                            cx,
+                        )),
                     )
-                    .child(self.busy(&key, {
+                    .child(self.busy({
                         let switch = ui::switch(SharedString::from(key.clone()), on);
                         if !changeable {
                             switch.opacity(c.pane_dim).cursor_default()
@@ -2220,7 +2207,6 @@ impl Pane {
             buttons()
                 .child(
                     self.busy(
-                        "access-secret-add",
                         ui::button("access-secret-submit", add_label, Button::Secondary)
                             .h(px(t.size.icon_button))
                             .on_click(cx.listener(|pane, _, window, cx| {
@@ -2423,6 +2409,15 @@ fn status_detail(pane: &Pane, cx: &Context<Pane>, entry: Option<&GrantEntry>) ->
             .and_then(|entry| entry.status_detail.as_deref())
             .map(|value| selection::text(pane, value, cx)),
     )
+}
+
+/// What Core says of a Docker grant's status, then what Docker access risks.
+pub(super) fn docker_note(entry: Option<&GrantEntry>) -> String {
+    const RISK: &str = "Docker daemon access can weaken or bypass OS confinement.";
+    match entry.and_then(|entry| entry.status_detail.as_deref()) {
+        Some(detail) => format!("{detail} {RISK}"),
+        None => RISK.to_owned(),
+    }
 }
 
 /// An access this version doesn't know, which can't be changed here.
