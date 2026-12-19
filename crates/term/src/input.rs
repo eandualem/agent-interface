@@ -1,5 +1,7 @@
 //! Input encoded against the destination terminal's current modes.
 
+use std::io;
+
 use crate::{Error, Terminal};
 use libghostty_vt::{
     key::{Action, Key, Mods},
@@ -116,6 +118,80 @@ impl Input {
     }
 }
 
+/// Bound per-chunk paste scratch buffers so arbitrarily large pastes stream in
+/// constant memory.
+const PASTE_CHUNK: usize = 16 * 1024;
+const BRACKET_START: &[u8] = b"\x1b[200~";
+const BRACKET_END: &[u8] = b"\x1b[201~";
+
+/// Encode `text` in bounded chunks for `bracketed` paste mode, keeping UTF-8
+/// characters and `\r\n` pairs intact and emitting one bracket pair when
+/// `bracketed` is true. Stops immediately if `emit` returns an error.
+pub fn stream_paste(
+    text: &str,
+    bracketed: bool,
+    emit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    stream_paste_chunked(text, bracketed, PASTE_CHUNK, emit)
+}
+
+fn stream_paste_chunked(
+    text: &str,
+    bracketed: bool,
+    chunk_size: usize,
+    mut emit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let chunk_size = chunk_size.max(4);
+    let cap = text.len().min(chunk_size);
+    let mut scratch_in = Vec::with_capacity(cap);
+    let mut scratch_out = vec![0u8; cap + BRACKET_START.len() + BRACKET_END.len()];
+    let mut remaining = text;
+    let mut first = true;
+
+    loop {
+        let mut split = if remaining.len() <= chunk_size {
+            remaining.len()
+        } else {
+            remaining.floor_char_boundary(chunk_size)
+        };
+        // Keep CRLF intact so unbracketed mode normalizes it to one CR.
+        if split > 1
+            && remaining.as_bytes()[split - 1] == b'\r'
+            && remaining.as_bytes().get(split) == Some(&b'\n')
+        {
+            split -= 1;
+        }
+        let (chunk, rest) = remaining.split_at(split);
+        let last = rest.is_empty();
+        remaining = rest;
+
+        scratch_in.clear();
+        scratch_in.extend_from_slice(chunk.as_bytes());
+        let length = paste::encode(&mut scratch_in, bracketed, &mut scratch_out)
+            .map_err(|error| io::Error::other(Error(error)))?;
+        let mut encoded = &scratch_out[..length];
+        if bracketed {
+            if !first {
+                encoded = encoded
+                    .strip_prefix(BRACKET_START)
+                    .ok_or_else(|| io::Error::other(Error(libghostty_vt::Error::InvalidValue)))?;
+            }
+            if !last {
+                encoded = encoded
+                    .strip_suffix(BRACKET_END)
+                    .ok_or_else(|| io::Error::other(Error(libghostty_vt::Error::InvalidValue)))?;
+            }
+        }
+        if !encoded.is_empty() {
+            emit(encoded)?;
+        }
+        if last {
+            return Ok(());
+        }
+        first = false;
+    }
+}
+
 impl Terminal {
     /// Retain gesture ownership while replacing a terminal after capture recovery.
     pub fn inherit_pointer_gestures(&mut self, previous: &Self) {
@@ -210,12 +286,24 @@ impl Terminal {
         Ok(bytes)
     }
 
+    /// Scroll to the live screen, enforce whole-input multiline paste policy,
+    /// and report whether bracketed paste is active for [`stream_paste`].
+    pub fn prepare_paste(&mut self, placed: bool, has_newline: bool) -> Result<bool, Error> {
+        if self.scrolled_row()?.is_some() {
+            self.engine.scroll_viewport(ScrollViewport::Bottom);
+            self.cached_valid = false;
+        }
+        let bracketed = self.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
+        if (!self.bracketed_paste_known || (placed && !bracketed)) && has_newline {
+            return Err(Error(libghostty_vt::Error::InvalidValue));
+        }
+        Ok(bracketed)
+    }
+
     /// Encode input on this terminal's owning thread. This sends nothing and
     /// never reads another pane's modes or the system clipboard.
     pub fn encode_input(&mut self, input: &Input) -> Result<Vec<u8>, Error> {
-        if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_))
-            && self.scrolled_row()?.is_some()
-        {
+        if matches!(input, Input::Key(_)) && self.scrolled_row()?.is_some() {
             self.engine.scroll_viewport(ScrollViewport::Bottom);
             self.cached_valid = false;
         }
@@ -397,13 +485,8 @@ impl Terminal {
                 Ok(encoded)
             }
             Input::Paste(text) | Input::Place(text) => {
-                let bracketed = self.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
                 let placed = matches!(input, Input::Place(_));
-                if (!self.bracketed_paste_known || placed && !bracketed)
-                    && text.contains(['\r', '\n'])
-                {
-                    return Err(Error(libghostty_vt::Error::InvalidValue));
-                }
+                let bracketed = self.prepare_paste(placed, text.contains(['\r', '\n']))?;
                 let mut bytes = text.as_bytes().to_vec();
                 let mut encoded = vec![0; bytes.len().saturating_add(12)];
                 let length = paste::encode(&mut bytes, bracketed, &mut encoded).map_err(Error)?;
@@ -848,5 +931,91 @@ mod tests {
                 .unwrap(),
             b"plain"
         );
+    }
+
+    #[test]
+    fn stream_paste_matches_single_shot_and_stops_on_error() {
+        let samples = [
+            "",
+            "abc\r\ndef\r\r\nghi\n\rjkl\n\r",
+            "é€😀\r\n€\r\n😀\u{009b}end",
+            "one\ntwo\x1b[201~\0\x1b[200~\x7f\x07\tthree",
+        ];
+        for sample in samples {
+            for bracketed in [false, true] {
+                let mut terminal = Terminal::new(80, 24, 0).unwrap();
+                if bracketed {
+                    terminal.write(b"\x1b[?2004h");
+                }
+                let oracle = terminal.encode_input(&Input::Paste(sample.into())).unwrap();
+
+                for chunk_size in [4, 5, 7, PASTE_CHUNK] {
+                    let mut streamed = Vec::new();
+                    let mut max_chunk = 0usize;
+                    stream_paste_chunked(sample, bracketed, chunk_size, |chunk| {
+                        max_chunk = max_chunk.max(chunk.len());
+                        streamed.extend_from_slice(chunk);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(streamed, oracle);
+                    assert!(max_chunk <= chunk_size + BRACKET_START.len() + BRACKET_END.len());
+                    if bracketed && !sample.is_empty() {
+                        assert_eq!(
+                            streamed
+                                .windows(BRACKET_START.len())
+                                .filter(|w| *w == BRACKET_START)
+                                .count(),
+                            1
+                        );
+                        assert_eq!(
+                            streamed
+                                .windows(BRACKET_END.len())
+                                .filter(|w| *w == BRACKET_END)
+                                .count(),
+                            1
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut calls = 0usize;
+        let error = stream_paste_chunked("abcdefghijklmno", true, 4, |_| {
+            calls += 1;
+            if calls == 2 {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "cancelled"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn prepare_paste_enforces_whole_input_safety_and_scrolls_to_bottom() {
+        let mut terminal = Terminal::new(80, 24, 100).unwrap();
+        for _ in 0..40 {
+            terminal.write(b"line\r\n");
+        }
+        terminal.encode_input(&Input::Scroll(Scroll::Top)).unwrap();
+        assert!(terminal.scrolled_row().unwrap().is_some());
+
+        terminal.bracketed_paste_known = false;
+        assert!(terminal.prepare_paste(false, true).is_err());
+        assert!(terminal.scrolled_row().unwrap().is_none());
+        assert!(terminal.prepare_paste(true, true).is_err());
+        assert!(!terminal.prepare_paste(false, false).unwrap());
+
+        terminal.bracketed_paste_known = true;
+        assert!(!terminal.prepare_paste(false, true).unwrap());
+        assert!(terminal.prepare_paste(true, true).is_err());
+        assert!(!terminal.prepare_paste(true, false).unwrap());
+
+        terminal.write(b"\x1b[?2004h");
+        assert!(terminal.prepare_paste(false, true).unwrap());
+        assert!(terminal.prepare_paste(true, true).unwrap());
     }
 }

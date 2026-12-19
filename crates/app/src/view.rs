@@ -989,13 +989,6 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
-        if operation.size() > crate::panes::INPUT_LIMIT {
-            self.input_rejection = Some(
-                "Input was not sent: paste exceeds 4 MiB. Click the terminal to dismiss.".into(),
-            );
-            cx.notify();
-            return false;
-        }
         // Scrolling keeps the selection: it follows its rows.
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
@@ -1630,25 +1623,46 @@ pub(crate) struct InputQueue {
     budget: Arc<InputBudget>,
 }
 
-// Allow two maximum-size pastes per view, including the operation in flight.
-const INPUT_BYTES: usize = 2 * crate::panes::INPUT_LIMIT;
+// Normal queued + in-flight byte budget per view.
+const INPUT_BYTES: usize = 8 * 1024 * 1024;
+// Pastes and dropped notes larger than this use a single separate oversized
+// slot so they do not crowd out preceding or following keys.
+const OVERSIZED_PASTE_THRESHOLD: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct BudgetState {
+    count: usize,
+    bytes: usize,
+    oversized: bool,
+}
 
 #[derive(Default)]
 struct InputBudget {
-    count: std::sync::atomic::AtomicUsize,
-    bytes: std::sync::atomic::AtomicUsize,
+    state: std::sync::Mutex<BudgetState>,
+}
+
+impl InputBudget {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BudgetState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 pub(crate) struct InputReservation {
     budget: Arc<InputBudget>,
     bytes: usize,
+    oversized: bool,
 }
 
 impl Drop for InputReservation {
     fn drop(&mut self) {
-        use std::sync::atomic::Ordering;
-        self.budget.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.count.fetch_sub(1, Ordering::AcqRel);
+        let mut state = self.budget.lock();
+        if self.oversized {
+            debug_assert!(state.oversized);
+            state.oversized = false;
+        } else {
+            state.bytes -= self.bytes;
+        }
+        state.count -= 1;
     }
 }
 
@@ -1659,34 +1673,40 @@ impl InputQueue {
     }
 
     pub(crate) fn try_send(&self, event: (PaneId, Input)) -> Result<(), ()> {
-        use std::sync::atomic::Ordering;
         let sender = self.sender.as_ref().ok_or(())?;
         // A view owns at most one outstanding press. Its release must fit even
         // when ordinary input has filled all 64 slots.
         let release = matches!(event.1, Input::Mouse(_, MouseAction::Release(_)));
         let limit = if release { 65 } else { 64 };
-        self.budget
-            .count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < limit).then_some(count + 1)
-            })
-            .map_err(|_| ())?;
         let bytes = event.1.size();
+        let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
-        if self
-            .budget
-            .bytes
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|total| *total <= byte_limit)
-            })
-            .is_err()
-        {
-            self.budget.count.fetch_sub(1, Ordering::AcqRel);
-            return Err(());
-        }
+        let oversized = {
+            let mut state = self.budget.lock();
+            if state.count >= limit {
+                return Err(());
+            }
+            if is_paste && bytes > OVERSIZED_PASTE_THRESHOLD {
+                if state.oversized {
+                    return Err(());
+                }
+                state.oversized = true;
+                state.count += 1;
+                true
+            } else {
+                let Some(total) = state.bytes.checked_add(bytes).filter(|&t| t <= byte_limit)
+                else {
+                    return Err(());
+                };
+                state.bytes = total;
+                state.count += 1;
+                false
+            }
+        };
         let reservation = Arc::new(InputReservation {
             budget: Arc::clone(&self.budget),
-            bytes,
+            bytes: if oversized { 0 } else { bytes },
+            oversized,
         });
         sender.send((event.0, event.1, reservation)).map_err(|_| ())
     }
@@ -2464,7 +2484,6 @@ mod tests {
 
     #[test]
     fn input_byte_budget_includes_inflight_work_and_rolls_back_failed_sends() {
-        use std::sync::atomic::Ordering;
         let (sender, receiver) = std::sync::mpsc::channel();
         let queue = InputQueue {
             sender: Some(sender),
@@ -2474,7 +2493,7 @@ mod tests {
         let pane = PaneId(1);
         for _ in 0..2 {
             queue
-                .try_send((pane, Input::Paste("x".repeat(crate::panes::INPUT_LIMIT))))
+                .try_send((pane, Input::Paste("x".repeat(OVERSIZED_PASTE_THRESHOLD))))
                 .unwrap();
         }
         let inflight = receiver.recv().unwrap();
@@ -2485,7 +2504,7 @@ mod tests {
                 Input::Mouse(Pointer::default(), MouseAction::Release(Button::Left)),
             ))
             .unwrap();
-        assert_eq!(queue.budget.count.load(Ordering::Acquire), 3);
+        assert_eq!(queue.budget.lock().count, 3);
         // An encoding request can outlive its caller's timeout. Its payload
         // must remain charged until that worker releases its shared reservation.
         let encoding_reservation = Arc::clone(&inflight.2);
@@ -2494,10 +2513,90 @@ mod tests {
         drop(encoding_reservation);
         queue.try_send((pane, Input::Paste("x".into()))).unwrap();
         drop(receiver);
-        assert_eq!(queue.budget.bytes.load(Ordering::Acquire), 0);
+        assert_eq!(queue.budget.lock().bytes, 0);
         assert!(queue.try_send((pane, Input::Paste("x".into()))).is_err());
-        assert_eq!(queue.budget.bytes.load(Ordering::Acquire), 0);
-        assert_eq!(queue.budget.count.load(Ordering::Acquire), 0);
+        assert_eq!(queue.budget.lock().bytes, 0);
+        assert_eq!(queue.budget.lock().count, 0);
+    }
+
+    #[test]
+    fn oversized_paste_slot_admits_8_mib_and_larger_beside_keys_in_fifo_order() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let queue = InputQueue {
+            sender: Some(sender),
+            drained: None,
+            budget: Arc::new(InputBudget::default()),
+        };
+        let pane = PaneId(1);
+        let key = |ch: &str| {
+            Input::Key(KeyPress {
+                key: ch.into(),
+                text: Some(ch.into()),
+                ..Default::default()
+            })
+        };
+
+        // Preceding key + exact 8 MiB paste + following key all fit in FIFO order.
+        queue.try_send((pane, key("a"))).unwrap();
+        queue
+            .try_send((pane, Input::Paste("p".repeat(INPUT_BYTES))))
+            .unwrap();
+        queue.try_send((pane, key("b"))).unwrap();
+        assert!(
+            queue
+                .try_send((
+                    pane,
+                    Input::Place("q".repeat(OVERSIZED_PASTE_THRESHOLD + 1))
+                ))
+                .is_err()
+        );
+
+        let first = receiver.recv().unwrap();
+        assert!(matches!(&first.1, Input::Key(KeyPress { key, .. }) if key == "a"));
+        let large = receiver.recv().unwrap();
+        assert!(matches!(&large.1, Input::Paste(text) if text.len() == INPUT_BYTES));
+        let inflight_large = Arc::clone(&large.2);
+        drop(large);
+        assert!(
+            queue
+                .try_send((pane, Input::Paste("z".repeat(INPUT_BYTES + 4096))))
+                .is_err()
+        );
+        let after = receiver.recv().unwrap();
+        assert!(matches!(&after.1, Input::Key(KeyPress { key, .. }) if key == "b"));
+
+        // Releasing the oversized reservation admits a >8 MiB paste.
+        drop((first, after, inflight_large));
+        queue
+            .try_send((pane, Input::Paste("z".repeat(INPUT_BYTES + 4096))))
+            .unwrap();
+        let over_8m = receiver.recv().unwrap();
+        assert!(matches!(&over_8m.1, Input::Paste(text) if text.len() == INPUT_BYTES + 4096));
+        drop(over_8m);
+
+        // 64-item saturation blocks oversized paste while keeping release slot 65.
+        for _ in 0..64 {
+            queue.try_send((pane, key("k"))).unwrap();
+        }
+        assert!(
+            queue
+                .try_send((pane, Input::Paste("z".repeat(INPUT_BYTES + 1))))
+                .is_err()
+        );
+        queue
+            .try_send((
+                pane,
+                Input::Mouse(Pointer::default(), MouseAction::Release(Button::Left)),
+            ))
+            .unwrap();
+
+        drop(receiver);
+        assert!(
+            queue
+                .try_send((pane, Input::Paste("z".repeat(INPUT_BYTES + 1))))
+                .is_err()
+        );
+        assert!(!queue.budget.lock().oversized);
     }
 
     #[test]
@@ -3082,7 +3181,7 @@ mod tests {
             );
             assert_eq!(
                 painted(
-                    Some("paste exceeds 4 MiB"),
+                    Some("terminal queue is busy"),
                     Some("broken pipe"),
                     true,
                     || true,
@@ -3090,7 +3189,7 @@ mod tests {
                     || Some("connection lost".into()),
                 )
                 .as_deref(),
-                Some("paste exceeds 4 MiB")
+                Some("terminal queue is busy")
             );
         }
 

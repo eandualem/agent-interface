@@ -278,11 +278,26 @@ bytes to that exact pane. Navigation does not redirect queued input to another
 pane. Input waits until a newly selected destination is ready. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
 shell enables that mode in observed output; single-line paste remains available.
-Each view admits at most 64 outstanding input operations and 8 MiB of payload,
-including input retained by an encoding request after its caller times out,
-with a reserved slot and 64 bytes for a
-mouse release. A single paste remains limited to 4 MiB. Excess input is rejected
-visibly without blocking the UI.
+Pastes and dropped notes run a lightweight mode/safety check and scroll-to-bottom
+on the terminal worker without charging payload bytes against the reader queue,
+then stream off the worker thread in bounded chunks (~16 KiB encoder scratch
+buffers, unmeasured scheduling choice; 1024-byte `send-keys` chunks on local
+tmux, up to 32 KiB wire payloads on remote terminals), preserving UTF-8 and
+CRLF pairs with one bracket pair and aborting on close or write failure. On
+remote terminals, a single dedicated writer thread owns the socket writer over
+a single-slot channel, flushing coalesced latest pause/resize state before and
+after each acknowledged input chunk and notifying the grid worker on successful
+pause/resume or write failure, so the grid worker performs zero blocking socket
+writes, keeps draining echoed output without deadlock, and never starts the
+repaint timeout before resume is actually sent.
+Each view admits at most 64 outstanding input operations (plus a reserved slot
+and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
+tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
+without charging the 8 MiB normal byte budget so preceding and following keys
+still fit in FIFO order (all queue/threshold sizes are unmeasured scheduling
+bounds). Input retained by an encoding request after its caller times out stays
+charged until released. Excess input is rejected visibly without blocking the
+UI.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters
