@@ -892,6 +892,61 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_failed_older_page_says_so_until_it_is_read(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let before_path = format!("{base}?limit=50&before=cur-10");
+        let newest = conversation_page(
+            vec![entry_json(20, false, "Newest", None)],
+            Some(20),
+            Some("cur-10"),
+        );
+        let older = conversation_page(
+            vec![entry_json(8, true, "Older one", Some("delivered"))],
+            Some(20),
+            None,
+        );
+        let mut harness = ConvHarness::open(
+            "conv-older-fails",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(newest));
+                core.enqueue("GET", &before_path, FakeReply::raw(500, "{}"));
+                core.route("GET", &before_path, FakeReply::ok(older));
+            },
+            cx,
+        );
+        let load = |harness: &mut ConvHarness| {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| c.load_earlier(cx))
+                .unwrap();
+        };
+        load(&mut harness);
+        let failed = Some((stored::Error::Unavailable, true));
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.failed_read() == failed
+        });
+        // Reading the newest page again doesn't hide what still isn't read.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.refresh(cx))
+            .unwrap();
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(|stored| !stored.reading)
+        });
+        draw_window(&mut harness.visual);
+        harness
+            .window
+            .read_with(&harness.visual, |c, _| assert_eq!(c.failed_read(), failed))
+            .unwrap();
+        load(&mut harness);
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            c.failed_read().is_none() && c.stored.as_ref().is_some_and(|s| s.earlier.len() == 1)
+        });
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn redelivering_failed_stored_entry_posts_to_redeliver_route(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
         let path = format!("{base}?limit=50");

@@ -615,6 +615,17 @@ impl Conversation {
         markdown::render_in(blocks, &look, self, cx).min_w_0()
     }
 
+    /// The failed read to say under the thread, and whether it was of an
+    /// earlier page, which is then the one to try again. A record Core has
+    /// no conversation for just keeps its one-way messages.
+    pub(super) fn failed_read(&self) -> Option<(stored::Error, bool)> {
+        self.read_error
+            .filter(|error| *error != stored::Error::UnknownArtifact)
+            .map(|error| (error, false))
+            .or_else(|| self.earlier_error.map(|error| (error, true)))
+            .filter(|_| self.has_thread())
+    }
+
     pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let kind = self.about.trim_start_matches("about this ");
@@ -622,9 +633,7 @@ impl Conversation {
         let mut day: Option<Local> = None;
         if !self.has_thread() {
             let agent = self.agent();
-            let note = if let Some(error) = self.read_error.filter(|error| {
-                !self.stored_live() || matches!(error, stored::Error::Connection(_))
-            }) {
+            let note = if let Some(error) = self.read_error {
                 error.message().to_owned()
             } else if self.unchosen() {
                 "Choose an agent below to enable Send. Your draft stays here while you choose."
@@ -970,17 +979,21 @@ impl Conversation {
         } else {
             format!("Message {agent}…")
         };
-        let alert =
-            self.read_error
-                .filter(|error| matches!(error, stored::Error::Connection(_)) && self.has_thread())
-                .map(|error| {
-                    ui::thread_alert(
-                        error.message(),
-                        div().id("conversation-reread").child("Try again").on_click(
-                            cx.listener(|conversation, _, _, cx| conversation.refresh(cx)),
-                        ),
-                    )
-                });
+        let alert = self.failed_read().map(|(error, earlier)| {
+            ui::thread_alert(
+                error.message(),
+                div()
+                    .id("conversation-reread")
+                    .child("Try again")
+                    .on_click(cx.listener(move |conversation, _, _, cx| {
+                        if earlier {
+                            conversation.load_earlier(cx);
+                        } else {
+                            conversation.refresh(cx);
+                        }
+                    })),
+            )
+        });
         let focused = self.field.read(cx).focus.is_focused(window);
         let card = ui::conversation_card()
             .child(ui::conversation_header(

@@ -250,6 +250,8 @@ pub(super) struct Conversation {
     interaction_roles: HashMap<String, (String, String)>,
     /// Why the latest read failed, shown while nothing has been read.
     read_error: Option<stored::Error>,
+    /// Why the last read of an earlier page failed, until one works.
+    earlier_error: Option<stored::Error>,
     /// Whether the pane holding it is visible.
     visible: Rc<Cell<bool>>,
     /// Where the open panel was last laid out, and its right edge while the
@@ -1018,6 +1020,7 @@ impl Conversation {
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
             read_error: None,
+            earlier_error: None,
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
@@ -1280,6 +1283,7 @@ impl Conversation {
                 let after_divider = stored.divider;
                 let follow_up = stored.finish_refresh(shown);
                 if reset_earlier {
+                    conversation.earlier_error = None;
                     conversation.prune_stored_bodies();
                 }
                 if !text_changed.is_empty() {
@@ -1403,9 +1407,7 @@ impl Conversation {
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
-                if let Err(error @ stored::Error::Connection(_)) = &result {
-                    conversation.read_error = Some(*error);
-                }
+                conversation.earlier_error = result.as_ref().err().copied();
                 let mut loaded_ids = Vec::new();
                 if let Ok(page) = result {
                     loaded_ids.extend(page.entries.iter().map(|entry| entry.id));
