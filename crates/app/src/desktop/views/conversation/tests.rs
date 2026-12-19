@@ -686,6 +686,71 @@ mod view_tests {
         harness.finish();
     }
 
+    /// Core answers a request it refused with the same refusal again, so one
+    /// tried again after a refusal is a new request.
+    #[gpui::test]
+    fn refused_conversation_send_retries_with_a_new_request_id(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let accepted = entry_json(12, true, "Retry me", Some("delivered"));
+        let mut harness = ConvHarness::open(
+            "conv-send-again",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::refused(429, "rate_limited", "Too many messages."),
+                );
+                core.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({ "result": "accepted", "entry": accepted })),
+                );
+            },
+            cx,
+        );
+        let mut ids = Vec::new();
+        for delivery in [
+            Delivery::NotSent("Too many messages.".into()),
+            Delivery::Stored,
+        ] {
+            let since = harness.core.requests().len();
+            let first = ids.is_empty();
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    if first {
+                        c.submit_draft("Retry me", cx);
+                    } else {
+                        c.retry(0, cx);
+                    }
+                })
+                .unwrap();
+            let sent = drive_until_request(
+                &harness.core,
+                &mut harness.visual,
+                since,
+                "POST",
+                &expected,
+                TEST_TIMEOUT,
+            );
+            ids.push(
+                sent.header("x-agent-interface-request-id")
+                    .unwrap()
+                    .to_owned(),
+            );
+            wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+                c.messages.first().is_some_and(|m| m.delivery == delivery)
+            });
+        }
+        assert_ne!(ids[0], ids[1]);
+        harness.finish();
+    }
+
     #[gpui::test]
     fn unknown_conversation_send_retries_with_same_request_id(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
