@@ -1,13 +1,13 @@
 //! Drawing the Accounts and Agents tabs.
 use super::super::selection;
-use super::{Change, Pane, Tab, words};
+use super::{Change, Pane, Plan, Tab, words};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
 };
 use agent_interface_roster::ProfileMachine;
 use agent_interface_roster::profiles::runtime_accounts::{
-    Account, Binding, Coverage, Pool, QuotaState, Selection, Snapshot,
+    Account, AgentStrategy, Binding, Coverage, Pool, QuotaState, Selection, Snapshot, Strategy,
 };
 use gpui::{
     AnyElement, Context, Div, IntoElement, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -24,6 +24,7 @@ impl Render for Pane {
         for held in self.held.values_mut() {
             held.drawn = held.snapshot.as_ref().map_or(0, |s| s.config_revision);
         }
+        self.strategies.drawn = self.strategies.revision;
         if self.visible.get() {
             self.unseen = false;
         }
@@ -151,6 +152,20 @@ impl Pane {
                 ))
             }))
             .children((!self.alerts.list.is_empty()).then(|| self.alerts_strip(cx)))
+            .children(
+                (self.tab == Tab::Agents && self.strategies.unread).then(|| {
+                    let retry = div()
+                        .id("accounts-retry-strategies")
+                        .debug_selector(|| "accounts-retry-strategies".into())
+                        .child("Retry")
+                        .on_click(cx.listener(|pane, _, _, cx| pane.read_strategies(cx)));
+                    ui::column_strip(ui::notice(
+                        "triangle-alert",
+                        words::STRATEGIES_UNREAD,
+                        Some(retry),
+                    ))
+                }),
+            )
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {
@@ -1899,7 +1914,11 @@ impl Pane {
                         .child(selection::text(self, &why, cx))
                 }),
             )
-            .children(moves);
+            .children(moves)
+            .children(
+                self.strategy(&binding.registration_id)
+                    .map(|entry| self.strategy_cell(entry, binding, cx)),
+            );
         // What is left this week on the account it runs on, else the one
         // it starts on next.
         let on = words::quota_account(binding).and_then(|id| snapshot.account(id));
@@ -2026,7 +2045,7 @@ impl Pane {
             binding.runtime.clone(),
         );
         let pinned = binding.pinned_account_id.as_deref();
-        let check = |on: bool| on.then(|| ui::icon("check", t.size.icon, c.accent));
+        let choice = menu_choice;
         let pin = |account: Option<String>| {
             let (machine, registration_id, runtime) = key.clone();
             cx.listener(move |pane: &mut Pane, _, _, cx| {
@@ -2054,31 +2073,6 @@ impl Pane {
                     cx,
                 )
             })
-        };
-        // Keep distinguishing suffixes visible, including on narrow displays.
-        let choice = |id: String, checked: bool, label: String| {
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .role(gpui::accesskit::Role::MenuItem)
-                .aria_label(label.clone())
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s10))
-                .min_h(px(t.size.row))
-                .px(px(t.space.s10))
-                .py(px(t.space.s4))
-                .rounded(px(t.radius.menu_item))
-                .cursor_pointer()
-                .hover(|el| el.bg(colors().selected))
-                .child(
-                    div()
-                        .w(px(t.size.icon))
-                        .flex_shrink_0()
-                        .children(check(checked)),
-                )
-                .child(div().flex_1().min_w_0().child(label))
         };
         let mut items = Vec::new();
         if !pool.items.is_empty() || pinned.is_some() {
@@ -2170,6 +2164,238 @@ impl Pane {
                                     .child(words::pin_note(&binding.agent)),
                                 ),
                         ),
+                ),
+        )
+        .with_priority(1)
+    }
+}
+
+/// A choice in an agent's menu, checked when it is the one in force. Its
+/// label wraps, so distinguishing suffixes stay visible on narrow displays.
+fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id)
+        .role(gpui::accesskit::Role::MenuItem)
+        .aria_label(label.clone())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s10))
+        .min_h(px(t.size.row))
+        .px(px(t.space.s10))
+        .py(px(t.space.s4))
+        .rounded(px(t.radius.menu_item))
+        .cursor_pointer()
+        .hover(|el| el.bg(colors().selected))
+        .child(
+            div()
+                .w(px(t.size.icon))
+                .flex_shrink_0()
+                .children(checked.then(|| ui::icon("check", t.size.icon, c.accent))),
+        )
+        .child(div().flex_1().min_w_0().child(label))
+}
+
+impl Pane {
+    /// What the agent does when its account gives out, under its account:
+    /// a line that opens the menu changing it, where it can be changed.
+    fn strategy_cell(
+        &self,
+        entry: &AgentStrategy,
+        binding: &Binding,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let key = entry.registration_id.clone();
+        let plannable = self.plannable(&key);
+        let open = plannable && self.planning.as_ref() == Some(&key);
+        let saving = self.strategies.saving.as_ref() == Some(&key);
+        let selector = format!("agent-strategy-{}", entry.registration_id);
+        let line = ui::text(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(gpui::accesskit::Role::Button)
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s4))
+                .text_color(if entry.target_unavailable.is_some() {
+                    c.attention_text
+                } else {
+                    c.muted
+                }),
+            &t.text.meta,
+        )
+        .child(div().min_w_0().child(if saving {
+            "Saving\u{2026}".to_owned()
+        } else {
+            words::strategy_line(entry)
+        }))
+        .when(plannable, |el| {
+            el.cursor_pointer()
+                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    let dismissed = ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
+                    pane.menu = None;
+                    pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
+                    cx.notify();
+                }))
+        });
+        div()
+            .relative()
+            .child(line)
+            .when(open, |el| el.child(self.strategy_menu(entry, binding, cx)))
+    }
+
+    /// The menu changing an agent's strategy: what it does, then, for one
+    /// that acts, when and how long it gets to save its work first. Each
+    /// choice is saved as it is made.
+    fn strategy_menu(
+        &self,
+        entry: &AgentStrategy,
+        binding: &Binding,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = tokens();
+        let key = entry.registration_id.clone();
+        let item = |id: String, checked: bool, label: String, edit: Plan| {
+            let key = key.clone();
+            menu_choice(id, checked, label)
+                .on_click(cx.listener(move |pane, _, _, cx| pane.plan(&key, edit.clone(), cx)))
+        };
+        let kind = |id: String, label: String, strategy: Strategy| {
+            item(id, entry.strategy == strategy, label, Plan::Kind(strategy))
+        };
+        let mut items = vec![
+            kind(
+                "strategy-notify".into(),
+                "Only tell me".into(),
+                Strategy::NotifyOnly,
+            ),
+            kind(
+                "strategy-stop".into(),
+                "Stop and wait".into(),
+                Strategy::StopAndWait,
+            ),
+        ];
+        for target in &entry.valid_targets {
+            if target.runtime == binding.runtime {
+                items.push(kind(
+                    format!("strategy-account-{}", target.account_id),
+                    format!("Move to {}", target.label),
+                    Strategy::SwitchAccount {
+                        target_account_id: target.account_id.clone(),
+                    },
+                ));
+                continue;
+            }
+            for model in &target.models {
+                items.push(kind(
+                    format!("strategy-cli-{}-{model}", target.account_id),
+                    format!(
+                        "Move to {} \u{b7} {} ({model})",
+                        words::runtime_label(&target.runtime),
+                        target.label
+                    ),
+                    Strategy::SwitchCli {
+                        runtime: target.runtime.clone(),
+                        model: model.clone(),
+                        target_account_id: target.account_id.clone(),
+                    },
+                ));
+            }
+        }
+        let mut menu = ui::menu()
+            .id("accounts-strategy-menu")
+            .w(px(if self.narrow {
+                t.size.accounts_list - t.space.s20
+            } else {
+                t.size.accounts_cell
+            }))
+            .occlude()
+            .max_h(px(t.size.access_menu))
+            .overflow_y_scroll()
+            .on_mouse_down_out(cx.listener({
+                let key = key.clone();
+                move |pane, _, _, cx| {
+                    pane.planning = None;
+                    pane.planning_dismissed = Some((key.clone(), std::time::Instant::now()));
+                    cx.notify();
+                }
+            }))
+            .child(ui::menu_heading(format!(
+                "{} \u{b7} WHEN ITS ACCOUNT GIVES OUT",
+                entry.agent.to_uppercase()
+            )))
+            .children(items);
+        if entry.strategy != Strategy::NotifyOnly {
+            let trigger = entry.trigger;
+            // The percentages offered, and the one set if it is another.
+            let mut percentages = vec![80, 90, 95];
+            if let Some(set) = trigger.used_pct
+                && !percentages.contains(&set)
+            {
+                percentages.push(set);
+                percentages.sort_unstable();
+            }
+            let mut graces = vec![0, 60, 300, 900];
+            if !graces.contains(&entry.grace_seconds) {
+                graces.push(entry.grace_seconds);
+                graces.sort_unstable();
+            }
+            menu = menu
+                .child(ui::menu_rule())
+                .child(ui::menu_heading("WHEN"))
+                .children(percentages.into_iter().map(|pct| {
+                    let on = trigger.used_pct == Some(pct);
+                    item(
+                        format!("strategy-used-{pct}"),
+                        on,
+                        format!("At {pct}% used"),
+                        Plan::UsedPct((!on).then_some(pct)),
+                    )
+                }))
+                .child(item(
+                    "strategy-exhausted".into(),
+                    trigger.exhausted,
+                    "When nothing is left".into(),
+                    Plan::Exhausted(!trigger.exhausted),
+                ))
+                .child(item(
+                    "strategy-expired-login".into(),
+                    trigger.expired_login,
+                    "When its login has ended".into(),
+                    Plan::ExpiredLogin(!trigger.expired_login),
+                ))
+                .child(ui::menu_rule())
+                .child(ui::menu_heading("TIME TO SAVE ITS WORK FIRST"))
+                .children(graces.into_iter().map(|seconds| {
+                    item(
+                        format!("strategy-grace-{seconds}"),
+                        entry.grace_seconds == seconds,
+                        words::grace(seconds),
+                        Plan::Grace(seconds),
+                    )
+                }));
+        }
+        // Kept inside the window, as the account menu is.
+        gpui::deferred(
+            div()
+                .absolute()
+                .top(relative(1.))
+                .mt(px(t.space.s4))
+                .left_0()
+                .child(
+                    gpui::anchored()
+                        .snap_to_window_with_margin(px(t.space.s8))
+                        .child(menu),
                 ),
         )
         .with_priority(1)

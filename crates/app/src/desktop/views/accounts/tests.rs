@@ -778,6 +778,164 @@ fn alerts_show_until_dismissed_or_ended(cx: &mut gpui::TestAppContext) {
     harness.finish();
 }
 
+const STRATEGIES: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategies.json"
+);
+
+const STRATEGY_REQUESTS: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategy-requests.json"
+);
+
+/// Core's own strategies, as each agent's row says them: what it does,
+/// where to and when, why it can't move there now, and how a move stands.
+#[test]
+fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
+    let page: agent_interface_roster::profiles::runtime_accounts::Strategies =
+        serde_json::from_str(STRATEGIES).unwrap();
+    let said: Vec<_> = page.strategies.iter().map(words::strategy_line).collect();
+    assert_eq!(
+        said,
+        [
+            "If its account gives out: only tells you",
+            "Moves to Claude Code · Personal (opus) at 90% used or when nothing is left · saving its work to move now",
+            "Moves to Team when nothing is left · can’t move there now: it is signed out · its last move failed",
+            "Stops and waits at 95% used or when its login has ended",
+        ]
+    );
+    // One that acts with no condition set never does, and says so.
+    let mut never = page.strategies[3].clone();
+    never.trigger = Default::default();
+    assert_eq!(
+        words::strategy_line(&never),
+        "Stops and waits never: no condition is set"
+    );
+}
+
+/// Core's four refusals of a strategy are each answered from what the
+/// refusal carries.
+#[test]
+fn a_refused_strategy_says_what_core_said_of_it() {
+    use agent_interface_roster::profiles::runtime_accounts::{Failure, Refusal};
+    let requests: serde_json::Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let said = |name: &str| {
+        let refusal: Refusal =
+            serde_json::from_value(requests[name]["reply"]["detail"].clone()).unwrap();
+        words::strategy_refusal(Failure::Refused(Box::new(refusal)), "builder")
+    };
+    assert_eq!(
+        said("stale_revision"),
+        "builder’s strategy changed since it was shown, so nothing was saved. Showing it as it is now."
+    );
+    assert_eq!(
+        said("grace_out_of_range"),
+        "The time builder gets to save its work must be from 0 to 900 seconds. Nothing was saved."
+    );
+    assert_eq!(
+        said("used_pct_out_of_range"),
+        "The percentage used must be from 1 to 100. Nothing was saved."
+    );
+    assert_eq!(
+        said("target_not_valid"),
+        "builder can’t move to that account now, so nothing was saved. It can move to: Work, Personal."
+    );
+}
+
+/// A choice in an agent's strategy menu is saved at once, with the rest of
+/// the strategy as it stands and the revision drawn; a strategy first made
+/// to act gets the two conditions that need no number. A save refused as
+/// drawn up against an older revision shows the strategy as Core has it.
+#[gpui::test]
+fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use super::Plan;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::Strategy;
+    use serde_json::{Value, json};
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
+    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 4);
+    harness.draw();
+
+    // Core's list after the save, which the pane reads next.
+    let saved = &requests["save_defaults"];
+    let mut later = strategies.clone();
+    later["revision"] = saved["reply"]["revision"].clone();
+    later["strategies"][0] = saved["reply"].clone();
+    harness.core.route("GET", ROUTE, FakeReply::ok(&later));
+    let put = saved["path"].as_str().unwrap();
+    harness
+        .core
+        .route("PUT", put, FakeReply::ok(&saved["reply"]));
+    let since = harness.core.requests().len();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.plan(GUIDE, Plan::Kind(Strategy::StopAndWait), cx)
+        })
+    });
+    let request = harness.drive_until_request(since, "PUT", put);
+    assert_eq!(
+        request.json(),
+        json!({
+            "strategy": {"kind": "stop_and_wait"},
+            "trigger": {"exhausted": true, "expired_login": true},
+            "grace_seconds": 300,
+            "expected_revision": 4
+        })
+    );
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none()
+            && !pane.strategies.reading
+            && pane.strategy(GUIDE).unwrap().strategy == Strategy::StopAndWait
+    });
+    assert_eq!(
+        harness.read(|_, cx| accounts.read(cx).strategies.revision),
+        5
+    );
+    harness.draw();
+
+    // Another session put the builder back to only telling meanwhile.
+    let stale = &requests["stale_revision"];
+    later["revision"] = stale["reply"]["detail"]["current_revision"].clone();
+    later["strategies"][1] = stale["reply"]["detail"]["current"].clone();
+    harness.core.route("GET", ROUTE, FakeReply::ok(&later));
+    harness.core.route(
+        "PUT",
+        stale["path"].as_str().unwrap(),
+        FakeReply::json(409, &stale["reply"]),
+    );
+    harness
+        .update(|_, _, cx| accounts.update(cx, |pane, cx| pane.plan(BUILDER, Plan::Grace(0), cx)));
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none() && pane.notice.is_some()
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert_eq!(
+            pane.notice.as_deref(),
+            Some(
+                "builder’s strategy changed since it was shown, so nothing was saved. Showing it as it is now."
+            )
+        );
+        assert_eq!(pane.strategy(BUILDER).unwrap().strategy, Strategy::NotifyOnly);
+        assert_eq!(pane.strategies.revision, 6);
+    });
+    harness.finish();
+}
+
 /// Core's own capability cases, as a CLI's notes under its accounts.
 #[test]
 fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {

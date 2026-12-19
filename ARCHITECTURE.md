@@ -3250,6 +3250,19 @@ closed set. Core's refusals carry what is needed to answer them: the
 agent's strategy as it stands for an older revision, the field and its
 bounds for a value out of range, and the accounts the agent can move to
 for a target it can't.
+The Agents tab reads the strategies as it is shown, on each poll while it
+is, on a resync and after each save, and says each under its agent's
+account. That line opens a menu whose every choice is one save: the kind,
+a condition switched on or off, or the grace, with the rest of the
+strategy sent as it stands against the revision last drawn. A strategy
+first made to act with no condition set is sent with `exhausted` and
+`expired_login`, so the app never makes one that can't act. The menu
+offers only fixed percentages and graces within Core's bounds, besides
+the value already set. A stale save shows the strategy the refusal
+carries, a target refused shows the targets it carries, and a value out
+of range is said with its bounds. The route is required: a read that
+fails shows no strategy and one notice with Retry. An agent on a machine
+listed offline can't be changed.
 
 On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`

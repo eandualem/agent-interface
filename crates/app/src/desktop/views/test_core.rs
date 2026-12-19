@@ -172,6 +172,12 @@ impl BoundViewHarness {
             "/api/profile/auth-migration",
             FakeReply::ok(serde_json::json!({ "revision": 1, "entries": [] })),
         );
+        // Nor has any agent a strategy.
+        core.route(
+            "GET",
+            "/api/runtime-accounts/strategies",
+            FakeReply::ok(serde_json::json!({ "revision": 1, "strategies": [] })),
+        );
         setup(&core);
         let connection = core.connection();
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));

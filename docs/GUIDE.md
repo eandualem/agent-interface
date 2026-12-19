@@ -509,6 +509,16 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
+Under each agent's account, the Agents tab says what the agent does when
+its account gives out. Click the line to change it: **Only tell me**,
+**Stop and wait**, or **Move to** another account of its CLI or to another
+CLI and model, from the accounts Agent Interface Core says it can move to.
+For a strategy that acts, the same menu sets when (at a percentage used,
+when nothing is left, when its login has ended) and how long the agent gets
+to save its work first. Each choice is saved as you make it. If Core
+refuses one, the notice above the tabs says why, and the line shows the
+strategy as Core has it.
+
 Each CLI has one **Default** per profile and machine. The first account you
 add becomes the default. On **Accounts**, choose another account and
 **Make default** to change it. You can also remove the account. A

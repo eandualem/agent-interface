@@ -10,8 +10,9 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, AccountEvent, Alert, AlertState, Binding, BindingKind, Failure, Migration,
-            QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot, Written,
+            Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
+            Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot,
+            Strategy, Trigger, Written,
         },
     },
 };
@@ -240,6 +241,37 @@ struct Alerts {
     dismissing: HashSet<String>,
 }
 
+/// What every agent does when its account gives out, as last read for the
+/// Agents tab.
+#[derive(Default)]
+struct Strategies {
+    /// Their revision, and the one last drawn, which a change names: a
+    /// click lands on the strategy drawn.
+    revision: u64,
+    drawn: u64,
+    list: Vec<AgentStrategy>,
+    /// The last read gave no answer: none is shown, and the tab says so.
+    unread: bool,
+    reading: bool,
+    /// Asked for again, or changed by a save, while reading.
+    again: bool,
+    /// The agent whose strategy is being saved, by registration: the
+    /// others wait, since each save names the revision before it.
+    saving: Option<String>,
+}
+
+/// One thing the owner changes of an agent's strategy; the rest is sent
+/// as it stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Plan {
+    /// What it does: `NotifyOnly` puts it back to only telling the owner.
+    Kind(Strategy),
+    Exhausted(bool),
+    ExpiredLogin(bool),
+    UsedPct(Option<u8>),
+    Grace(u32),
+}
+
 /// The pane's Accounts and Agents tabs over the profile's machines'
 /// accounts.
 pub(in crate::desktop) struct Pane {
@@ -250,6 +282,10 @@ pub(in crate::desktop) struct Pane {
     machines: Machines,
     migration: Migrations,
     alerts: Alerts,
+    strategies: Strategies,
+    /// The agent whose strategy menu is open, by registration.
+    planning: Option<String>,
+    planning_dismissed: Option<(String, std::time::Instant)>,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
     /// The machine the Accounts tab shows, by ID.
@@ -337,6 +373,9 @@ impl Pane {
             machines: Machines::default(),
             migration: Migrations::default(),
             alerts: Alerts::default(),
+            strategies: Strategies::default(),
+            planning: None,
+            planning_dismissed: None,
             held: HashMap::new(),
             chosen,
             tab: Tab::Accounts,
@@ -517,7 +556,7 @@ impl Pane {
 
     /// Whether one of its menus is open.
     pub(in crate::desktop) fn menu_open(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.planning.is_some()
     }
 
     /// Show `tab`, closing what was open over the last one; the Usage view
@@ -526,10 +565,12 @@ impl Pane {
         if self.tab != tab {
             self.tab = tab;
             self.menu = None;
+            self.planning = None;
             self.removing = None;
-            // Every machine's agents show there.
+            // Every machine's agents show there, each with its strategy.
             if tab == Tab::Agents {
                 self.read_all(cx);
+                self.read_strategies(cx);
             }
             cx.notify();
         }
@@ -550,6 +591,9 @@ impl Pane {
         self.read_machines(cx);
         self.read_migration(cx);
         self.read_alerts(cx);
+        if self.tab == Tab::Agents {
+            self.read_strategies(cx);
+        }
         self.read_all(cx);
         self.ask_all(cx);
         if self._poll.is_none() {
@@ -568,7 +612,10 @@ impl Pane {
                         // The Agents tab shows every machine; the Accounts
                         // tab one, the others' counts kept by the stream.
                         match pane.tab {
-                            Tab::Agents => pane.read_all(cx),
+                            Tab::Agents => {
+                                pane.read_strategies(cx);
+                                pane.read_all(cx)
+                            }
                             Tab::Accounts if !pane.offline(&pane.chosen) => {
                                 pane.read(pane.machine(), cx)
                             }
@@ -709,6 +756,166 @@ impl Pane {
         .detach();
     }
 
+    /// Read every agent's strategy: as the Agents tab is shown and while
+    /// it is, on a resync and after each save. One read at a time, and one
+    /// overtaken by a save is not shown. A read that fails drops what was
+    /// last read, since a change names its revision, and the tab says so.
+    fn read_strategies(&mut self, cx: &mut Context<Self>) {
+        if self.strategies.reading {
+            self.strategies.again = true;
+            return;
+        }
+        self.strategies.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.account_strategies() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                let held = &mut pane.strategies;
+                held.reading = false;
+                if std::mem::take(&mut held.again) {
+                    pane.read_strategies(cx);
+                    return;
+                }
+                let unread = read.is_err();
+                let read = read.unwrap_or_default();
+                if held.unread != unread
+                    || held.revision != read.revision
+                    || held.list != read.strategies
+                {
+                    held.unread = unread;
+                    held.revision = read.revision;
+                    held.list = read.strategies;
+                    if unread {
+                        pane.planning = None;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The agent's strategy as last read, by its registration.
+    fn strategy(&self, registration_id: &str) -> Option<&AgentStrategy> {
+        self.strategies
+            .list
+            .iter()
+            .find(|entry| entry.registration_id == registration_id)
+    }
+
+    /// Whether the agent's strategy can be changed now: it is read, no
+    /// save is under way, and its machine is not listed offline.
+    fn plannable(&self, registration_id: &str) -> bool {
+        self.strategies.saving.is_none()
+            && self
+                .strategy(registration_id)
+                .is_some_and(|entry| !self.offline(&entry.machine_id))
+    }
+
+    /// Change one thing of the agent's strategy, sending the rest as it
+    /// stands, against the revision drawn. A strategy first made to act
+    /// with no condition set acts when nothing is left or the login has
+    /// ended, so it is never one that can't act.
+    fn plan(&mut self, registration_id: &str, edit: Plan, cx: &mut Context<Self>) {
+        self.planning = None;
+        cx.notify();
+        if !self.plannable(registration_id) {
+            return;
+        }
+        let Some(entry) = self.strategy(registration_id) else {
+            return;
+        };
+        let mut choice = Choice {
+            strategy: entry.strategy.clone(),
+            trigger: entry.trigger,
+            grace_seconds: Some(entry.grace_seconds),
+        };
+        match edit {
+            Plan::Kind(strategy) => {
+                if choice.trigger == Trigger::default() {
+                    (choice.trigger.exhausted, choice.trigger.expired_login) = (true, true);
+                }
+                choice.strategy = strategy;
+            }
+            Plan::Exhausted(on) => choice.trigger.exhausted = on,
+            Plan::ExpiredLogin(on) => choice.trigger.expired_login = on,
+            Plan::UsedPct(pct) => choice.trigger.used_pct = pct,
+            Plan::Grace(seconds) => choice.grace_seconds = Some(seconds),
+        }
+        let clear = choice.strategy == Strategy::NotifyOnly;
+        // Choosing what it already has changes nothing.
+        let same = if clear {
+            entry.strategy == Strategy::NotifyOnly
+        } else {
+            (&choice.strategy, choice.trigger, choice.grace_seconds)
+                == (&entry.strategy, entry.trigger, Some(entry.grace_seconds))
+        };
+        if same {
+            return;
+        }
+        let (agent, expected) = (entry.agent.clone(), self.strategies.drawn);
+        let registration_id = registration_id.to_owned();
+        self.strategies.saving = Some(registration_id.clone());
+        self.notice = None;
+        self.failures.clear();
+        let connection = self.connection.clone();
+        let name = agent.clone();
+        let sent = cx.background_executor().spawn(async move {
+            if clear {
+                connection.clear_strategy(&name, expected)
+            } else {
+                connection.save_strategy(&name, &choice, expected)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                let held = &mut pane.strategies;
+                held.saving = None;
+                // A read under way was sent before this answer.
+                held.again |= held.reading;
+                let at = held
+                    .list
+                    .iter()
+                    .position(|entry| entry.registration_id == registration_id);
+                match sent {
+                    Ok(saved) => {
+                        held.revision = held.revision.max(saved.revision);
+                        match at {
+                            Some(at) => held.list[at] = saved.entry,
+                            None => held.list.push(saved.entry),
+                        }
+                    }
+                    Err(failure) => {
+                        // Core's refusal says how the strategy stands, or
+                        // where the agent can move: shown at once.
+                        if let (Failure::Refused(refused), Some(at)) = (&failure, at) {
+                            if let Some(current) = &refused.current {
+                                held.list[at] = current.clone();
+                            }
+                            if let Some(revision) = refused.current_revision {
+                                held.revision = held.revision.max(revision);
+                            }
+                            if refused.reason.as_deref() == Some("target_not_valid") {
+                                held.list[at].valid_targets = refused.valid_targets.clone();
+                            }
+                        }
+                        pane.notice = Some(words::strategy_refusal(failure, &agent));
+                        pane.unseen = true;
+                    }
+                }
+                // After success, a refusal or an unknown outcome alike,
+                // Core says what holds now.
+                pane.read_strategies(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// What `runtime` still needs on the machine shown before Core keeps
     /// an account for all its agents, in words; nothing once settled.
     fn migration_note(&self, runtime: &str) -> Option<String> {
@@ -812,6 +1019,7 @@ impl Pane {
             return true;
         }
         if self.menu.take().is_some()
+            || self.planning.take().is_some()
             || self.removing.take().is_some()
             || self.renaming.take().is_some()
         {
@@ -1887,6 +2095,9 @@ impl Stream {
                             }
                             pane.read_migration(cx);
                             pane.read_alerts(cx);
+                            if pane.tab == Tab::Agents {
+                                pane.read_strategies(cx);
+                            }
                             pane.read_all(cx);
                         }
                     }

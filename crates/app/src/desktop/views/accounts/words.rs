@@ -3,9 +3,9 @@
 use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
-        Account, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group, Migration,
-        MigrationAction, MigrationState, NextAction, Origin, Pool, Quota, QuotaState, SignIn,
-        SignInState, Snapshot, Window,
+        Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group,
+        HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Pool, Quota,
+        QuotaState, SignIn, SignInState, Snapshot, Strategy, Trigger, Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -1101,6 +1101,132 @@ pub(super) fn alert(alert: &Alert, machine: &str, local: bool) -> String {
         text.push_str(&format!(" Used by {}.", named(&agents)));
     }
     text
+}
+
+/// What the Agents tab says when the agents' strategies couldn't be read.
+pub(super) const STRATEGIES_UNREAD: &str = "Agent Interface Core didn\u{2019}t say what each agent \
+     does when its account gives out, so none is shown here.";
+
+/// When a strategy acts: "at 90% used or when nothing is left", or that
+/// it never does, with no condition set.
+pub(super) fn strategy_when(trigger: &Trigger) -> String {
+    let conditions: Vec<String> = [
+        trigger.used_pct.map(|pct| format!("at {pct}% used")),
+        trigger.exhausted.then(|| "when nothing is left".to_owned()),
+        trigger
+            .expired_login
+            .then(|| "when its login has ended".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if conditions.is_empty() {
+        "never: no condition is set".into()
+    } else {
+        conditions.join(" or ")
+    }
+}
+
+/// A grace as the strategy menu says it.
+pub(super) fn grace(seconds: u32) -> String {
+    match seconds {
+        0 => "None".into(),
+        60 => "1 minute".into(),
+        seconds if seconds % 60 == 0 => format!("{} minutes", seconds / 60),
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
+/// What an agent does when its account gives out, on its row: what, where
+/// to and when, then why it can't move there now and how a move under way
+/// or last made stands.
+pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
+    let target = || {
+        entry.target.as_ref().map_or_else(
+            || "another account".to_owned(),
+            |target| match (&entry.strategy, target.model.as_deref()) {
+                (Strategy::SwitchCli { .. }, Some(model)) => format!(
+                    "{} \u{b7} {} ({model})",
+                    runtime_label(&target.runtime),
+                    target.label
+                ),
+                (Strategy::SwitchCli { .. }, None) => {
+                    format!("{} \u{b7} {}", runtime_label(&target.runtime), target.label)
+                }
+                _ => target.label.clone(),
+            },
+        )
+    };
+    let mut text = match &entry.strategy {
+        Strategy::NotifyOnly => return "If its account gives out: only tells you".into(),
+        Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
+        Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
+            format!("Moves to {} {}", target(), strategy_when(&entry.trigger))
+        }
+    };
+    if let Some(why) = entry.target_unavailable {
+        text.push_str(match why {
+            Unavailable::SignedOut => " \u{b7} can\u{2019}t move there now: it is signed out",
+            Unavailable::Retiring => " \u{b7} can\u{2019}t move there now: it is being removed",
+            Unavailable::NotManaged => {
+                " \u{b7} can\u{2019}t move there now: Agent Interface Core doesn\u{2019}t keep it"
+            }
+            Unavailable::Removed => " \u{b7} can\u{2019}t move there: it was removed",
+            Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
+        });
+    }
+    match entry.handoff.as_ref().map(|handoff| handoff.state) {
+        Some(HandoffState::Saving) => text.push_str(" \u{b7} saving its work to move now"),
+        Some(HandoffState::Starting) => text.push_str(" \u{b7} starting there now"),
+        Some(HandoffState::Failed) => text.push_str(" \u{b7} its last move failed"),
+        Some(HandoffState::Done | HandoffState::Unknown) | None => {}
+    }
+    text
+}
+
+/// What the pane says for a strategy Core did not save. Core's four
+/// refusals are answered from what each carries: the strategy as it
+/// stands, the bounds of what was out of range, or where the agent can
+/// move.
+pub(super) fn strategy_refusal(failure: Failure, agent: &str) -> String {
+    let refused = match failure {
+        Failure::Refused(refused) => refused,
+        other => return refusal(other, None),
+    };
+    let said = match refused.reason.as_deref() {
+        Some("stale_revision") => Some(format!(
+            "{agent}\u{2019}s strategy changed since it was shown, so nothing was saved. Showing \
+             it as it is now."
+        )),
+        Some("out_of_range") => match (refused.field.as_deref(), refused.min, refused.max) {
+            (Some("grace_seconds"), Some(min), Some(max)) => Some(format!(
+                "The time {agent} gets to save its work must be from {min} to {max} seconds. \
+                 Nothing was saved."
+            )),
+            (Some("trigger.used_pct"), Some(min), Some(max)) => Some(format!(
+                "The percentage used must be from {min} to {max}. Nothing was saved."
+            )),
+            _ => None,
+        },
+        Some("target_not_valid") => {
+            let names: Vec<&str> = refused
+                .valid_targets
+                .iter()
+                .map(|target| target.label.as_str())
+                .collect();
+            Some(if names.is_empty() {
+                format!("{agent} has no account it can move to now. Nothing was saved.")
+            } else {
+                format!(
+                    "{agent} can\u{2019}t move to that account now, so nothing was saved. It can \
+                     move to: {}.",
+                    names.join(", ")
+                )
+            })
+        }
+        _ => None,
+    };
+    said.unwrap_or_else(|| refusal(Failure::Refused(refused), None))
 }
 
 /// A few names, so a notice stays short enough to leave the controls in
