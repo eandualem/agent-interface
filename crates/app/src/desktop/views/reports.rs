@@ -358,7 +358,6 @@ pub(super) fn quick_frame(
     pane: &ViewPane,
     about: &str,
     controls: gpui::Div,
-    under: Option<gpui::Div>,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
@@ -371,7 +370,6 @@ pub(super) fn quick_frame(
         .flex()
         .flex_col()
         .child(bar_frame(header, Reach::Column, true))
-        .children(under)
         .child(
             div()
                 .w_full()

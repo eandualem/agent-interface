@@ -1,14 +1,9 @@
 //! Plans in the Workspace view: the plans agents publish to Agent Interface Core,
 //! one per agent, read from `/api/agent-plans`. The section opens on every
-//! agent's direction side by side and zooms into one agent's plan, a
-//! direction and a work item (`plan_tree`). This view only reads them.
+//! agent in one line and opens one in its place (`plan_tree`). This view
+//! only reads them.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use agent_interface_roster::{
     profiles::{Connection, Identity},
@@ -17,21 +12,15 @@ use agent_interface_roster::{
         content,
     },
 };
-use gpui::{
-    AnyElement, Context, Entity, ListAlignment, ListOffset, ListState, Task, Window, div,
-    prelude::*, px,
-};
-
-/// Fleet overview switches to a virtualized `gpui::list` above this many plans
-/// (when no agent card is expanded, so zero `selection::text` blocks are mounted).
-const VIRTUALIZE_FLEET_ABOVE: usize = 16;
+use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
 
 use super::{
     ViewPane, listing,
-    plan_tree::{self, Focus, Tree, Unfolded},
+    plan_tree::{self, Act, Focus, Fold, Tree, Unfolded},
     plan_words, reports,
 };
 use crate::desktop::{
+    agent_status::LiveAgents,
     components as ui,
     design::{colors, tokens},
 };
@@ -106,7 +95,7 @@ struct Read {
 }
 
 impl Source {
-    pub fn belongs_to(&self, agents: &crate::desktop::agent_status::LiveAgents) -> bool {
+    pub fn belongs_to(&self, agents: &LiveAgents) -> bool {
         agents.belongs_to(self.0.identity())
     }
 
@@ -211,6 +200,8 @@ impl Source {
 
 pub(super) struct Plans {
     source: Source,
+    /// Says how each agent is, which groups the plans.
+    agents: LiveAgents,
     frame: Frame,
     /// Reads are numbered; a result older than one applied is dropped.
     asked: u64,
@@ -266,10 +257,6 @@ struct Frame {
     key: Option<String>,
     /// Keeps that item in sight as the keyboard or a link moves to it.
     sight: listing::Reveal,
-    /// Virtualized fleet list state when showing a large unfocused fleet.
-    fleet_list: Rc<RefCell<Option<ListState>>>,
-    fleet_keys: Rc<RefCell<Vec<String>>>,
-    fleet_reveal: Rc<Cell<bool>>,
 }
 
 /// Older pages of an agent's finished directions.
@@ -325,21 +312,6 @@ impl Frame {
 
     /// The plans as the section draws them.
     fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
-        let at_work = plan_words::AtWork::among(
-            self.fleet.plans.iter().chain(self.plan.as_deref()),
-            |name| {
-                let status = pane.agents.get(name);
-                status.state.working() && !status.stale
-            },
-        );
-        self.tree_with_at_work(pane, at_work)
-    }
-
-    fn tree_with_at_work<'a>(
-        &'a self,
-        pane: &'a ViewPane,
-        at_work: plan_words::AtWork,
-    ) -> Tree<'a> {
         Tree {
             pane,
             fleet: &self.fleet,
@@ -348,8 +320,19 @@ impl Frame {
             unfolded: &self.unfolded,
             key: self.key.as_deref(),
             sight: &self.sight,
-            at_work,
         }
+    }
+
+    /// The direction shown of the opened agent.
+    fn direction(&self) -> Option<&Node> {
+        let focus = self.focus.as_ref()?;
+        let plan = self
+            .plan
+            .as_deref()
+            .into_iter()
+            .chain(&self.fleet.plans)
+            .find(|plan| plan.author_id == focus.author)?;
+        focus.direction_in(plan)
     }
 
     /// Keep the focus to what the plans still hold.
@@ -504,7 +487,12 @@ impl Frame {
 }
 
 impl Plans {
-    pub fn new(source: Source, visible: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        source: Source,
+        agents: LiveAgents,
+        visible: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 if this
@@ -522,6 +510,7 @@ impl Plans {
         });
         Self {
             source,
+            agents,
             frame: Frame::default(),
             asked: 0,
             applied: 0,
@@ -556,60 +545,33 @@ impl Plans {
         }
     }
 
-    /// Focus an agent's plan, a direction or a work item, or go back to the
-    /// fleet. Another agent's plan, or a finished direction, is read whole.
+    /// Open an agent, choose a direction or work item in it, or close it.
+    /// Another agent's plan, or a finished direction, is read whole.
     pub(super) fn focus(&mut self, focus: Option<Focus>, cx: &mut Context<Self>) {
         self.reveal = None;
         self.pending = None;
         let author = |focus: &Option<Focus>| focus.as_ref().map(|focus| focus.author.clone());
         let other = author(&focus) != author(&self.frame.focus);
-        if focus.as_ref().map(|focus| &focus.work) != self.frame.focus.as_ref().map(|f| &f.work) {
-            self.frame.unfolded.step = None;
-            // The work item left closes its references; the direction's stay.
-            if let Some(left) = self.frame.focus.as_ref().and_then(|f| f.work.as_ref()) {
-                self.frame.unfolded.references.remove(left);
-            }
-        }
+        let shown = |frame: &Frame| frame.direction().map(|d| d.node_id.clone());
+        let before = shown(&self.frame);
         if other {
             self.frame.plan = None;
             self.frame.older = None;
-            self.frame.details = None;
             self.frame.unfolded = Unfolded::default();
         }
-        // Going out, the keyboard lands on where it came from; going in, it
-        // starts at the top.
-        let level = focus.as_ref().map_or(0, Focus::level);
-        self.frame.key = self
-            .frame
-            .focus
-            .as_ref()
-            .filter(|from| level < from.level())
-            .and_then(|from| match level {
-                0 => Some(from.author.clone()),
-                1 => from.direction.clone(),
-                _ => from.work.clone(),
-            });
-        let entered = focus.as_ref().and_then(|f| f.direction.as_ref())
-            != self.frame.focus.as_ref().and_then(|f| f.direction.as_ref());
+        self.frame.unfolded.detail = None;
+        self.frame.unfolded.steps = false;
         self.frame.focus = focus;
         self.frame.lost = None;
         self.search = Arc::new(());
         self.moves += 1;
-        // Copies read for directions left could be older than their pages.
+        let entered = other || shown(&self.frame) != before;
         if entered {
+            // Copies read for directions left could be older than their pages.
             self.frame.details = None;
-        }
-        // Opening an agent brings its card to the top without first resetting
-        // scroll; closing back to a keyed agent keeps that agent in sight.
-        if self.frame.focus.is_some() {
-            self.frame.sight.request_opened();
-        } else if self.frame.key.is_some() {
-            self.frame.sight.request();
-            self.frame.fleet_reveal.set(true);
-        } else {
-            self.frame.sight.to_top();
-            if let Some(list) = self.frame.fleet_list.borrow().as_ref() {
-                list.scroll_to(ListOffset::default());
+            self.frame.unfolded.finished = false;
+            if self.frame.focus.is_some() {
+                self.frame.sight.request_opened();
             }
         }
         // A finished direction entered is read again: the copy kept from an
@@ -625,6 +587,47 @@ impl Plans {
             self.refresh(cx);
             // A read asked for the earlier focus lands for nothing.
             self.since = self.asked;
+        }
+        cx.notify();
+    }
+
+    /// Do what was clicked; the keyboard starts again from what is open.
+    pub(super) fn press(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.frame.key = None;
+        self.act(act, cx);
+    }
+
+    fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        match act {
+            Act::Open(focus) => self.focus(Some(focus), cx),
+            Act::Close => self.focus(None, cx),
+            Act::Detail(at, node) => {
+                let detail = &mut self.frame.unfolded.detail;
+                if detail.as_ref() == Some(&node) {
+                    *detail = None;
+                } else {
+                    *detail = Some(node);
+                    // What is read stays, also once its agent moves on.
+                    self.frame.focus = Some(at);
+                }
+            }
+            Act::Fold(Fold::Finished) => {
+                let chosen = self.frame.direction().and_then(|direction| {
+                    let work = self.frame.focus.as_ref()?.work.as_ref()?;
+                    direction.below().iter().find(|w| &w.node_id == work)
+                });
+                // Folding them leaves a finished one that was chosen.
+                let leaves = chosen.is_some_and(|work| work.shown_as.closed());
+                if leaves && let Some(focus) = &mut self.frame.focus {
+                    focus.work = None;
+                }
+                let finished = &mut self.frame.unfolded.finished;
+                *finished = !*finished && !leaves;
+            }
+            Act::Fold(Fold::Steps) => self.frame.unfolded.steps ^= true,
+            Act::Fold(Fold::Others) => self.frame.unfolded.others ^= true,
+            Act::Fold(Fold::Earlier) => self.frame.unfolded.earlier ^= true,
+            Act::Older => self.read_older(cx),
         }
         cx.notify();
     }
@@ -794,133 +797,84 @@ impl Plans {
         .detach();
     }
 
-    /// Change what the person has unfolded.
-    pub(super) fn unfold(&mut self, change: &dyn Fn(&mut Unfolded), cx: &mut Context<Self>) {
-        change(&mut self.frame.unfolded);
-        cx.notify();
-    }
-
-    /// Hide `author`'s finished directions, going out to the plan from one
-    /// of them in focus.
-    pub(super) fn hide_earlier(&mut self, author: String, cx: &mut Context<Self>) {
-        let in_closed = self.frame.focus.as_ref().is_some_and(|focus| {
-            focus.direction.as_ref().is_some_and(|id| {
-                self.frame
-                    .plan
-                    .as_deref()
-                    .is_some_and(|plan| plan.closed.items.iter().any(|d| &d.node_id == id))
-            })
-        });
-        if in_closed {
-            self.focus(
-                Some(Focus {
-                    author,
-                    ..Focus::default()
-                }),
-                cx,
-            );
-        }
-        self.frame.unfolded.earlier = false;
-        cx.notify();
-    }
-
     /// Open the place a link names, with `step` opened under its work item,
     /// and bring it into sight.
     fn land(&mut self, focus: Focus, step: Option<String>, cx: &mut Context<Self>) {
         let key = step.clone().or_else(|| focus.work.clone());
         self.focus(Some(focus), cx);
-        self.frame.unfolded.step = step;
+        self.frame.unfolded.steps = step.is_some();
+        // A step with nothing more to read is only brought into sight.
+        self.frame.unfolded.detail = step.filter(|step| {
+            let plan = self.frame.plan.as_deref();
+            plan.and_then(|plan| plan_words::find(plan, step))
+                .is_some_and(|(step, _)| plan_tree::has_more(step))
+        });
         if key.is_some() {
             self.frame.key = key;
             self.frame.sight.request();
         }
     }
 
-    /// Move the keyboard `by` items through what is shown; whether it moved.
+    fn keyable(&self) -> Vec<(String, Act)> {
+        plan_tree::keyable(
+            &self.frame.fleet,
+            self.frame.plan.as_deref(),
+            self.frame.focus.as_ref(),
+            &self.frame.unfolded,
+            &self.agents,
+        )
+    }
+
+    /// Move the keyboard `by` items through what is shown, from the opened
+    /// agent when it is on none; whether it moved.
     fn move_key(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
-        let frame = &self.frame;
-        let items = plan_tree::keyable(
-            &frame.fleet,
-            frame.plan.as_deref(),
-            frame.focus.as_ref(),
-            &frame.unfolded,
-        );
+        let items = self.keyable();
         if items.is_empty() {
             return false;
         }
+        let frame = &mut self.frame;
+        let place = |key: &String| items.iter().position(|(id, _)| id == key);
         let at = frame
             .key
             .as_ref()
-            .and_then(|key| items.iter().position(|(id, _)| id == key));
+            .and_then(place)
+            .or_else(|| place(&frame.focus.as_ref()?.author));
         let to = match at {
             Some(at) => at.saturating_add_signed(by).min(items.len() - 1),
             None if by < 0 => items.len() - 1,
             None => 0,
         };
-        self.frame.key = Some(items[to].0.clone());
-        self.frame.sight.request();
-        self.frame.fleet_reveal.set(true);
+        frame.key = Some(items[to].0.clone());
+        frame.sight.request();
         cx.notify();
         true
     }
 
-    /// Open the item the keyboard is on; whether there was one. An agent
-    /// opens on its current direction, as a click does.
+    /// Do what the item the keyboard is on does when clicked; whether there
+    /// was one.
     fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
-        let frame = &self.frame;
-        let Some(key) = frame.key.clone() else {
+        let Some(key) = &self.frame.key else {
             return false;
         };
-        let Some((_, to)) = plan_tree::keyable(
-            &frame.fleet,
-            frame.plan.as_deref(),
-            frame.focus.as_ref(),
-            &frame.unfolded,
-        )
-        .into_iter()
-        .find(|(id, _)| *id == key) else {
+        let Some((_, act)) = self.keyable().into_iter().find(|(id, _)| id == key) else {
             return false;
         };
-        match to {
-            Ok(mut focus) => {
-                if frame.focus.is_none() {
-                    focus.direction = frame
-                        .fleet
-                        .plans
-                        .iter()
-                        .find(|plan| plan.author_id == focus.author)
-                        .and_then(plan_words::current_direction)
-                        .map(|direction| direction.node_id.clone());
-                }
-                self.focus(Some(focus), cx)
-            }
-            Err(step) => {
-                let unfolded = &mut self.frame.unfolded;
-                unfolded.step = (unfolded.step.as_deref() != Some(&step)).then_some(step);
-                cx.notify();
-            }
-        }
+        self.act(act, cx);
         true
     }
 
-    /// One level out: from a work item to its direction, from a direction
-    /// to its plan, from a plan to the fleet. Whether there was a level.
+    /// Put away what is being read, else close the agent, the keyboard
+    /// staying on it. Whether there was either.
     fn out(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(focus) = self.frame.focus.clone() else {
-            return false;
-        };
-        let out = match focus.work {
-            Some(_) => Some(Focus {
-                work: None,
-                ..focus
-            }),
-            None if focus.direction.is_some() => Some(Focus {
-                author: focus.author,
-                ..Focus::default()
-            }),
-            None => None,
-        };
-        self.focus(out, cx);
+        if self.frame.unfolded.detail.take().is_none() {
+            let Some(focus) = self.frame.focus.clone() else {
+                return false;
+            };
+            self.focus(None, cx);
+            self.frame.key = Some(focus.author);
+            self.frame.sight.request();
+        }
+        cx.notify();
         true
     }
 
@@ -937,7 +891,13 @@ impl Plans {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
                 let before = self.frame.focus.clone();
+                let partly = self.frame.plan.is_none();
                 let mut changed = self.frame.apply(read);
+                // Its steps come with the plan read whole: an agent just
+                // opened may no longer fit where it was.
+                if partly && self.frame.plan.is_some() && self.frame.key.is_none() {
+                    self.frame.sight.request_opened();
+                }
                 // A plan gone from under the focus moved it: a link's search
                 // for there ends, and what it said goes.
                 if self.frame.focus != before {
@@ -1225,7 +1185,7 @@ fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
 }
 
 /// The section's keys: the arrows move through what is shown, Enter opens
-/// it, and Escape goes out one level.
+/// it, and Escape puts away what is read, then closes the agent.
 pub(super) fn key(
     plans: &Entity<Plans>,
     key: &gpui::Keystroke,
@@ -1252,173 +1212,40 @@ pub(super) fn body(
     let frame = plans.read(cx).frame.clone();
     let (t, c) = (tokens(), colors());
     let tree = frame.tree(pane);
-    let focused = tree.focus.and_then(|focus| {
-        let plan = tree
-            .plan
-            .filter(|plan| plan.author_id == focus.author)
-            .or_else(|| {
-                tree.fleet
-                    .plans
-                    .iter()
-                    .find(|plan| plan.author_id == focus.author)
-            })?;
-        Some((focus, plan))
-    });
-    let content = match (frame.read, frame.error, focused) {
-        (false, None, _) => ui::empty_state(
+    let content = match (frame.read, frame.error) {
+        (false, None) => ui::empty_state(
             ui::empty_tile("activity", c.selected, c.muted),
             "Reading plans…",
             "",
         )
         .into_any_element(),
-        (false, Some(error), _) => ui::empty_state(
+        (false, Some(error)) => ui::empty_state(
             ui::empty_tile("unplug", c.selected, c.muted),
             "No plans",
             error.message(),
         )
         .into_any_element(),
-        (true, _, None) if frame.fleet.plans.is_empty() => ui::empty_state(
+        (true, _) if frame.fleet.plans.is_empty() => ui::empty_state(
             ui::empty_tile("activity", c.selected, c.muted),
             "No agent has published a plan yet",
             "An agent's plan shows here once it publishes one: its directions, the work in \
              each and its steps, in the order it means to take them.",
         )
         .into_any_element(),
-        (true, _, None) if frame.fleet.plans.len() > VIRTUALIZE_FLEET_ABOVE => {
-            // Fleet overview has no `selection::text` blocks, so virtualizing
-            // rows with `gpui::list` keeps large fleets O(visible) without
-            // interfering with `ViewPane` text selection.
-            let plan_count = frame.fleet.plans.len();
-            let (ties, on_you) = plan_words::ties(&frame.fleet, &tree.at_work);
-            let has_between = !ties.is_empty() || on_you > 0;
-            let without_plan = frame.without_plan();
-            let has_without = !without_plan.is_empty();
-            let total_items = plan_count + usize::from(has_between) + usize::from(has_without) + 1;
-            let mut keys: Vec<String> = frame
-                .fleet
-                .plans
-                .iter()
-                .map(|plan| plan.author_id.clone())
-                .collect();
-            if has_between {
-                keys.push("\0between".into());
-            }
-            if has_without {
-                keys.push("\0without".into());
-            }
-            keys.push("\0legend".into());
-            let selected_ix = frame
-                .key
-                .as_deref()
-                .and_then(|key| frame.fleet.plans.iter().position(|p| p.author_id == key));
-            let list_state = {
-                let mut guard = frame.fleet_list.borrow_mut();
-                let mut prev_keys = frame.fleet_keys.borrow_mut();
-                let list_state = match guard.as_ref() {
-                    Some(existing) => {
-                        let old_len = existing.item_count();
-                        if old_len < total_items {
-                            existing.splice(old_len..old_len, total_items - old_len);
-                        } else if old_len > total_items {
-                            existing.splice(total_items..old_len, 0);
-                        }
-                        if *prev_keys != keys {
-                            existing.remeasure();
-                        }
-                        existing.clone()
-                    }
-                    None => {
-                        let created = ListState::new(total_items, ListAlignment::Top, px(240.0))
-                            .with_uniform_item_height(px(72.0));
-                        *guard = Some(created.clone());
-                        created
-                    }
-                };
-                *prev_keys = keys;
-                if frame.fleet_reveal.replace(false)
-                    && let Some(ix) = selected_ix
-                {
-                    let top = list_state.logical_scroll_top().item_ix;
-                    let contiguous = (top.min(ix)..=top.max(ix))
-                        .all(|i| list_state.bounds_for_item(i).is_some());
-                    if contiguous {
-                        list_state.scroll_to_reveal_item(ix);
-                    } else {
-                        list_state.scroll_to(ListOffset {
-                            item_ix: ix,
-                            offset_in_item: px(0.),
-                        });
-                    }
-                }
-                list_state
-            };
-            let between_ix = has_between.then_some(plan_count);
-            let without_ix = has_without.then_some(plan_count + usize::from(has_between));
-            let legend_ix = total_items - 1;
-            let frame_rc = Rc::new(frame.clone());
-            let at_work = tree.at_work.clone();
-            let pane_entity = cx.entity();
-            let list = gpui::list(list_state, move |ix, _window, cx| {
-                let frame_rc = Rc::clone(&frame_rc);
-                let at_work = at_work.clone();
-                pane_entity.update(cx, |pane, cx| {
-                    let t = tokens();
-                    let tree = frame_rc.tree_with_at_work(pane, at_work);
-                    if let Some(plan) = frame_rc.fleet.plans.get(ix) {
-                        plan_tree::agent_row(&tree, plan, cx).into_any_element()
-                    } else if Some(ix) == between_ix {
-                        plan_tree::between(&tree, cx)
-                            .map(|el| el.mt(px(t.space.s16)).into_any_element())
-                            .unwrap_or_else(|| div().into_any_element())
-                    } else if Some(ix) == without_ix {
-                        plan_tree::without_plan(&frame_rc.without_plan())
-                            .map(|line| line.pt(px(t.space.s12)).into_any_element())
-                            .unwrap_or_else(|| div().into_any_element())
-                    } else if ix == legend_ix {
-                        plan_tree::legend_row()
-                            .mt(px(t.space.s20))
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }
-                })
-            })
-            .flex_1()
-            .min_h_0()
-            .px(px(t.space.s16))
-            .pt(px(t.space.s2))
-            .pb(px(t.space.s16));
-            div()
-                .id("plans-quick")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(list)
-                .into_any_element()
-        }
-        (true, _, focused) => div()
-            .id(gpui::SharedString::from(match &frame.focus {
-                Some(focus) => format!("plans-quick-{}", focus.author),
-                None => "plans-quick".into(),
-            }))
+        (true, _) => div()
+            .id("plans-quick")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(frame.sight.handle())
-            .px(px(t.space.s16))
-            .pt(px(t.space.s2))
+            .px(px(t.space.s10))
             .pb(px(t.space.s16))
             .flex()
             .flex_col()
-            .child(plan_tree::quick_fleet(&tree, cx))
-            .when(focused.is_none(), |el| {
-                el.children(
-                    plan_tree::without_plan(&frame.without_plan())
-                        .map(|line| line.pt(px(t.space.s12))),
-                )
-            })
-            .child(plan_tree::legend_row().mt(px(t.space.s20)))
+            .child(plan_tree::fleet(&tree, cx))
+            .children(
+                plan_tree::without_plan(&frame.without_plan()).map(|line| line.pt(px(t.space.s12))),
+            )
             .into_any_element(),
     };
     // A notice above the plans, in the views' column as they are.
@@ -1443,18 +1270,29 @@ pub(super) fn body(
     let lost = frame
         .lost
         .map(|lost| above(ui::notice("triangle-alert", lost.message(), None)));
+    // How resuming an agent went.
+    let action = pane.team_notice.as_ref().map(|message| {
+        let dismiss =
+            ui::icon_button("plans-notice-dismiss", "x").on_click(cx.listener(|pane, _, _, cx| {
+                pane.team_notice = None;
+                cx.notify();
+            }));
+        above(ui::notice("activity", message.clone(), Some(dismiss)))
+    });
     let content = div()
+        .relative()
         .flex()
         .flex_col()
         .size_full()
+        .child(listing::measure(&pane.split, &cx.entity()))
         .children(stale)
         .children(lost)
+        .children(action)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,
-        "each agent’s direction, what it is on now and what follows",
-        plan_tree::quick_controls(&tree, cx),
-        plan_tree::quick_path(&tree, cx),
+        &plan_tree::verdict(&tree),
+        div().flex_shrink_0().child(plan_tree::refresh(cx)),
         content,
         cx,
     )
@@ -1784,145 +1622,54 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keyboard_open_on_work_item_toggles_step_unfolding(cx: &mut gpui::TestAppContext) {
-        let mut h = PlansHarness::open(cx, "plans-steps", |_| {});
+    fn the_keyboard_reads_a_step_and_escape_puts_it_away_then_closes_the_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, "plans-keys", |_| {});
         h.focus_builder_plan();
+        let press = |h: &mut PlansHarness, key: &str| {
+            let key = Keystroke::parse(key).unwrap();
+            h.window
+                .update(&mut h.visual, |pane, window, cx| {
+                    assert!(pane.key(&key, window, cx));
+                })
+                .unwrap();
+            draw_window(&mut h.visual);
+        };
+        let read = |h: &PlansHarness| {
+            h.window
+                .read_with(&h.visual, |pane, cx| {
+                    let frame = &pane.plans.as_ref().unwrap().read(cx).frame;
+                    let focus = frame.focus.clone();
+                    (frame.key.clone(), frame.unfolded.detail.clone(), focus)
+                })
+                .unwrap()
+        };
 
-        h.window
-            .update(&mut h.visual, |pane, _, cx| {
-                let plans = pane.plans.clone().expect("plans entity");
-                plans.update(cx, |plans, cx| {
-                    plans.focus(
-                        Some(Focus {
-                            author: BUILDER_ID.into(),
-                            direction: Some(DIRECTION_RELEASE.into()),
-                            work: Some(WORK_INSTALLER.into()),
-                        }),
-                        cx,
-                    );
-                });
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
+        // From the opened agent, down through its direction and the work it
+        // is on, into that work's steps.
+        for on in [DIRECTION_RELEASE, WORK_INSTALLER, STEP_BUILD] {
+            press(&mut h, "down");
+            assert_eq!(read(&h).0.as_deref(), Some(on));
+        }
+        // Reading a step holds the work it is in.
+        press(&mut h, "enter");
+        let at = Focus {
+            author: BUILDER_ID.into(),
+            direction: Some(DIRECTION_RELEASE.into()),
+            work: Some(WORK_INSTALLER.into()),
+        };
+        assert_eq!(
+            read(&h),
+            (Some(STEP_BUILD.into()), Some(STEP_BUILD.into()), Some(at))
+        );
 
-        let down = Keystroke::parse("down").unwrap();
-        let enter = Keystroke::parse("enter").unwrap();
-
-        // Down selects the first step, Enter unfolds it, second Enter folds it back.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&down, window, cx));
-                assert!(pane.key(&enter, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert_eq!(plans.frame.unfolded.step.as_deref(), Some(STEP_BUILD));
-            })
-            .unwrap();
-
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&enter, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert!(plans.frame.unfolded.step.is_none());
-            })
-            .unwrap();
-
-        h.finish();
-    }
-
-    #[gpui::test]
-    fn escape_zooms_out_from_work_item_through_plan_to_fleet(cx: &mut gpui::TestAppContext) {
-        let mut h = PlansHarness::open(cx, "plans-zoom-out", |_| {});
-        h.focus_builder_plan();
-
-        h.window
-            .update(&mut h.visual, |pane, _, cx| {
-                let plans = pane.plans.clone().expect("plans entity");
-                plans.update(cx, |plans, cx| {
-                    plans.focus(
-                        Some(Focus {
-                            author: BUILDER_ID.into(),
-                            direction: Some(DIRECTION_RELEASE.into()),
-                            work: Some(WORK_INSTALLER.into()),
-                        }),
-                        cx,
-                    );
-                });
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-
-        let escape = Keystroke::parse("escape").unwrap();
-
-        // Level 3 (work) -> Level 2 (direction), landing keyboard on the work item.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&escape, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert_eq!(
-                    plans.frame.focus,
-                    Some(Focus {
-                        author: BUILDER_ID.into(),
-                        direction: Some(DIRECTION_RELEASE.into()),
-                        work: None,
-                    })
-                );
-                assert_eq!(plans.frame.key.as_deref(), Some(WORK_INSTALLER));
-            })
-            .unwrap();
-
-        // Level 2 (direction) -> Level 1 (agent plan), landing keyboard on the direction.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&escape, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert_eq!(
-                    plans.frame.focus,
-                    Some(Focus {
-                        author: BUILDER_ID.into(),
-                        direction: None,
-                        work: None,
-                    })
-                );
-                assert_eq!(plans.frame.key.as_deref(), Some(DIRECTION_RELEASE));
-            })
-            .unwrap();
-
-        // Level 1 (agent plan) -> Level 0 (fleet), landing keyboard on the author.
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                assert!(pane.key(&escape, window, cx));
-            })
-            .unwrap();
-        draw_window(&mut h.visual);
-        h.window
-            .read_with(&h.visual, |pane, cx| {
-                let plans = pane.plans.as_ref().expect("plans entity").read(cx);
-                assert!(plans.frame.focus.is_none());
-                assert_eq!(plans.frame.key.as_deref(), Some(BUILDER_ID));
-            })
-            .unwrap();
+        press(&mut h, "escape");
+        let (_, detail, focus) = read(&h);
+        assert_eq!(detail, None);
+        assert!(focus.is_some());
+        press(&mut h, "escape");
+        assert_eq!(read(&h), (Some(BUILDER_ID.into()), None, None));
 
         h.finish();
     }
@@ -2038,197 +1785,67 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opening_lower_agent_in_long_fleet_scrolls_card_into_view(cx: &mut gpui::TestAppContext) {
-        for (label, count, target_ix) in [
-            ("plans-scroll-inline", 14usize, 12usize),
-            ("plans-scroll-virtual", 22usize, 19usize),
-        ] {
-            let target_id = format!("019a7b201f007a528b136c4d2e9f{:04x}", target_ix + 1);
-            let fleet_payload = fleet_plans_json(count);
-            let target_plan = fleet_payload["plans"][target_ix].clone();
-            let target_path = format!("/api/agent-plans/{target_id}?limit=20");
-            let mut h = PlansHarness::open(cx, label, move |core| {
-                core.route("GET", "/api/agent-plans", FakeReply::ok(fleet_payload));
-                core.route("GET", &target_path, FakeReply::ok(target_plan));
-            });
-            h.visual.simulate_resize(gpui::size(px(900.0), px(480.0)));
-            draw_window(&mut h.visual);
-            assert_eq!(
-                h.window
-                    .read_with(&h.visual, |pane, cx| {
-                        pane.plans
-                            .as_ref()
-                            .unwrap()
-                            .read(cx)
-                            .frame
-                            .fleet
-                            .plans
-                            .len()
-                    })
-                    .unwrap(),
-                count
-            );
+    fn an_agent_low_in_a_long_fleet_opens_and_closes_where_it_is(cx: &mut gpui::TestAppContext) {
+        let target = 19;
+        let fleet = fleet_plans_json(22);
+        let plan = fleet["plans"][target].clone();
+        let author = plan["author_id"].as_str().unwrap().to_owned();
+        let path = format!("/api/agent-plans/{author}?limit=20");
+        let mut h = PlansHarness::open(cx, "plans-scroll", |core| {
+            core.route("GET", "/api/agent-plans", FakeReply::ok(fleet));
+            core.route("GET", &path, FakeReply::ok(plan));
+        });
+        h.visual.simulate_resize(gpui::size(px(900.0), px(480.0)));
+        draw_window(&mut h.visual);
 
-            // Start from a scrolled-down fleet (as when the user scrolls down
-            // to click a lower agent) so we verify focus() does not snap back
-            // to 0 before Reveal positions the opened card.
-            if count <= VIRTUALIZE_FLEET_ABOVE {
-                h.window
-                    .update(&mut h.visual, |pane, _, cx| {
-                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
-                        let start_y = (-handle.max_offset().y).min(px(-200.));
-                        handle.set_offset(gpui::point(px(0.), start_y));
-                    })
-                    .unwrap();
-                draw_window(&mut h.visual);
-            } else {
-                h.window
-                    .update(&mut h.visual, |pane, _, cx| {
-                        if let Some(list) = pane
-                            .plans
-                            .as_ref()
-                            .unwrap()
-                            .read(cx)
-                            .frame
-                            .fleet_list
-                            .borrow()
-                            .as_ref()
-                        {
-                            list.scroll_to(ListOffset {
-                                item_ix: target_ix,
-                                offset_in_item: px(0.),
-                            });
-                        }
-                    })
-                    .unwrap();
-                draw_window(&mut h.visual);
-            }
-
-            let cursor = h.core.request_cursor();
-            let target_for_focus = target_id.clone();
-            let (offset_right_after_focus, virtual_top_after_focus) = h
-                .window
-                .update(&mut h.visual, |pane, _, cx| {
-                    let plans = pane.plans.clone().expect("plans entity");
-                    plans.update(cx, |plans, cx| {
-                        plans.focus(
-                            Some(Focus {
-                                author: target_for_focus,
-                                ..Focus::default()
-                            }),
-                            cx,
-                        );
-                    });
-                    let plans = plans.read(cx);
-                    let inline_y = plans.frame.sight.handle().offset().y;
-                    let virtual_top = plans
-                        .frame
-                        .fleet_list
-                        .borrow()
-                        .as_ref()
-                        .map(|list| list.logical_scroll_top().item_ix);
-                    (inline_y, virtual_top)
-                })
-                .unwrap();
-            if count <= VIRTUALIZE_FLEET_ABOVE {
-                assert!(
-                    offset_right_after_focus < px(-100.),
-                    "{label}: opening a lower agent must not reset scroll to top, got {offset_right_after_focus:?}"
-                );
-            } else {
-                assert!(
-                    virtual_top_after_focus.is_some_and(|ix| ix > 0),
-                    "{label}: opening a lower agent must not reset virtualized list scroll to top, got {virtual_top_after_focus:?}"
-                );
-            }
-            drive_until_request(
-                &h.core,
-                &mut h.visual,
-                cursor,
-                "GET",
-                &format!("/api/agent-plans/{target_id}?limit=20"),
-                TEST_TIMEOUT,
-            );
-            // Draw so Reveal::marker positions the opened card in the viewport.
-            for _ in 0..3 {
-                draw_window(&mut h.visual);
-            }
-
-            let (offset_y, max_y) = h
-                .window
+        let offset = |h: &PlansHarness| {
+            h.window
                 .read_with(&h.visual, |pane, cx| {
-                    let handle = pane
-                        .plans
-                        .as_ref()
-                        .expect("plans entity")
-                        .read(cx)
-                        .frame
-                        .sight
-                        .handle();
+                    let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
                     (handle.offset().y, handle.max_offset().y)
                 })
-                .unwrap();
-            assert!(
-                max_y > px(200.),
-                "{label}: expected overflowing fleet scroll range, got max_y={max_y:?}"
-            );
-            assert!(
-                offset_y <= -max_y + px(260.),
-                "{label}: expected opened lower card near bottom of scroll range, got offset_y={offset_y:?} max_y={max_y:?}"
-            );
-
-            // Closing the opened card back to the fleet keeps the agent in view
-            // in both inline (<=16) and virtualized (>16) layouts.
+                .unwrap()
+        };
+        let focus = |h: &mut PlansHarness, focus: Option<Focus>| {
             h.window
                 .update(&mut h.visual, |pane, _, cx| {
-                    let plans = pane.plans.clone().expect("plans entity");
-                    plans.update(cx, |plans, cx| plans.focus(None, cx));
+                    let plans = pane.plans.clone().unwrap();
+                    plans.update(cx, |plans, cx| plans.focus(focus, cx));
                 })
                 .unwrap();
             for _ in 0..3 {
                 draw_window(&mut h.visual);
             }
-            if count <= VIRTUALIZE_FLEET_ABOVE {
-                let (closed_y, closed_max_y) = h
-                    .window
-                    .read_with(&h.visual, |pane, cx| {
-                        let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
-                        (handle.offset().y, handle.max_offset().y)
-                    })
-                    .unwrap();
-                assert!(
-                    closed_max_y > px(100.) && closed_y <= -closed_max_y + px(200.),
-                    "{label}: expected closing inline card to keep target_ix={target_ix} in viewport, got closed_y={closed_y:?} closed_max_y={closed_max_y:?}"
-                );
-            } else {
-                let (bounds, viewport, above, below) = h
-                    .window
-                    .read_with(&h.visual, |pane, cx| {
-                        let list = pane
-                            .plans
-                            .as_ref()
-                            .unwrap()
-                            .read(cx)
-                            .frame
-                            .fleet_list
-                            .borrow()
-                            .clone()
-                            .expect("virtualized fleet list");
-                        (
-                            list.bounds_for_item(target_ix),
-                            list.viewport_bounds(),
-                            list.item_is_above_viewport(target_ix),
-                            list.item_is_below_viewport(target_ix),
-                        )
-                    })
-                    .unwrap();
-                let bounds = bounds.expect("target item bounds after close");
-                assert!(
-                    bounds.intersects(&viewport) && above == Some(false) && below == Some(false),
-                    "{label}: expected target_ix={target_ix} inside viewport {viewport:?}, got bounds={bounds:?} above={above:?} below={below:?}"
-                );
-            }
-            h.finish();
+        };
+        h.window
+            .read_with(&h.visual, |pane, cx| {
+                let handle = pane.plans.as_ref().unwrap().read(cx).frame.sight.handle();
+                handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        let (before, most) = offset(&h);
+        assert!(most > px(200.), "the fleet must not fit: {most:?}");
+
+        let cursor = h.core.request_cursor();
+        let opened = Focus {
+            author,
+            ..Focus::default()
+        };
+        focus(&mut h, Some(opened));
+        drive_until_request(&h.core, &mut h.visual, cursor, "GET", &path, TEST_TIMEOUT);
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+            let plans = pane.plans.as_ref().unwrap().read(cx);
+            plans.frame.plan.is_some()
+        });
+        for _ in 0..3 {
+            draw_window(&mut h.visual);
         }
+        // It scrolls on only as far as the opened agent needs.
+        assert!(offset(&h).0 <= before, "opening must not scroll back up");
+
+        focus(&mut h, None);
+        assert_eq!(offset(&h), (before, most));
+        h.finish();
     }
 }

@@ -1998,45 +1998,52 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
-only reads them, every 20 seconds while it is shown.
+reads them every 20 seconds while it is shown.
 
-The quick view starts on the fleet as one row per agent: its current
-direction, its state, and under it what it is working on now. Choose a row to
-open that agent's current direction in place. **Fleet**, **Direction**,
-**Work** and **Steps** sit in the header, and the path to what is open sits
-under it. **Between agents** lists which work waits on another agent's work,
-and how many plan items wait on a decision from you; choose that line to
-answer them in Waiting on You. A line under the fleet says which agents have
-not published a plan, by name while they are few and by number when they are
-many. Every state is said in words beside its mark, and the legend that ends
-the list names the marks.
+Agents are grouped by what they need:
 
-A plan marks what its agent is on whether that agent is running or not, so
-the view asks the roster before it says an agent is working. While the agent
-is working, the item reads **Working** and its mark turns. While it is idle,
-waiting, offline or its state is unknown, the same item reads **Current**
-and its mark stands still.
+- **Needs you**: the agent waits on a decision from you, or for you in its
+  terminal. **Decide** opens the decision.
+- **Stopped**: it is not working, has work left, and nothing holds that work.
+  The row says for how long, and **Resume** starts an offline agent again in
+  its last session.
+- **Working**: it is working now.
+- **Waiting**: it waits on other work, or on its own runs. Choose **waits
+  on** to go to that work.
+- **State not known**: it has work left, and the app cannot say how it is.
+- **Nothing under way**: agents with no work left or planned, by name.
 
-Choose a direction or a work item to zoom in, or use
-**Fleet**, **Direction**, **Work** and **Steps** in the header. An agent's plan
-lists its directions and why it takes them in that order; a direction opens
-into its work, the finished part folded to the last two, and a work item into
-its steps and explanation. Choosing a row always zooms in place. What a
-direction, work item or step links to is shown as small chips that say what
-each is (**Document**, **Sheet**, **Response**, **Issue**, **Pull request**);
-only a chip opens its record or its page on GitHub, and a link no longer
-found says so. **References and the context the agent had** stays closed
-until you choose it. Choose a step to read its note and links. A direction or
-work item still in outline says so, and when its steps will be written. Choose a tag such as **Waits on** to open the other agent's
-work, or a decision to open it in Waiting on You. **Look back** shows an
-agent's finished directions, each with its work once opened, and **Older
-finished directions** reads further back. A link to work under an older
-finished direction reads back through up to 20 more pages of finished
-directions until it finds it, and says so if it is no longer in the plan,
-was not found in those pages while older ones remain, or could not be read. The path and **Esc** go
-back out one level at a time. On the keyboard, the arrow keys move through
-what is shown (agents, directions, work items or steps) and **Enter** opens
-it.
+Each row shows the agent's name, the work it is on, and a track of its
+current direction. Finished work is left of the line they all share, what is
+on now sits on it, and what comes next is on the right. A track shows the
+last nine finished; its line runs on where there are more. Rest the pointer
+on a mark for its title, or click it to open the agent there.
+
+Choose a row to open the agent in its place, and again to close it. It shows
+its current direction: finished work folded into one line, then the rest, with
+the steps of the item it is on. Choose another item to see its steps. Choose
+the direction's title, the open item or a step with an arrow beside it to
+read what the agent wrote: what it is for, why it is needed, what waits on it,
+what it produced and its references. One is open at a time. What it produced
+is shown as small chips that say what each is (**Document**, **Sheet**,
+**Response**, **Issue**, **Pull request**); choosing one opens its record or
+its page on GitHub, and a link no longer found says so.
+
+Below the work, **more directions** lists the agent's other open directions
+and **finished directions** those it closed; choose one to see its work.
+**Older** reads further back. **Where this is going, and why** is the agent's
+explanation of the whole plan. A link to work under an older finished
+direction reads back through up to 20 more pages of finished directions until
+it finds it, and says so if it is no longer in the plan, was not found in
+those pages while older ones remain, or could not be read.
+
+On the keyboard, the arrow keys move through everything shown and **Enter**
+does what a click does. **Esc** puts away the explanation you are reading,
+then closes the agent, then the view.
+
+To see what one agent is on without opening Plans, rest the pointer on its
+name in the panel or in its pane's header. A card shows its direction, work
+and step, how much of each is done, and what follows.
 
 ## Interactions
 

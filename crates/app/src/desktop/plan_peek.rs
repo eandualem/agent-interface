@@ -408,14 +408,8 @@ fn standing(status: &Status) -> String {
     if let Some(first) = words.get(..1) {
         words = first.to_uppercase() + &words[1..];
     }
-    let held = status.since.and_then(|since| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        (since > 0. && now.as_secs_f64() >= since).then_some(now.as_secs_f64() - since)
-    });
-    match held {
-        Some(seconds) => format!("{words} · {}", plan_words::lasting(seconds as u64)),
+    match plan_words::held_for(status) {
+        Some(seconds) => format!("{words} · {}", plan_words::lasting(seconds)),
         None => words,
     }
 }

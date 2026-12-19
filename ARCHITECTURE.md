@@ -2728,22 +2728,35 @@ while the section is shown: `/api/agent-plans` for every agent's plan, without
 steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,
 so the one in focus is read from `/api/agent-plans/{author_id}/nodes/{node_id}`,
-and **Older finished directions** follows `closed.older`. It is read-only: it
-publishes, approves and changes nothing. A refused profile binding refuses the
+and **Older finished directions** follows `closed.older`. It only
+reads plans. A refused profile binding refuses the
 whole read, whichever part it came from. A failed fleet read keeps the plans
 last read and says so; a failed read of the plan in focus, or of a finished
 direction's work, keeps what was read and says so too. Finished directions
 read with their work are kept by node, and older pages while the first page
 still ends where they began: a direction finished since moves the pages, which
 are then read again. The roster's agents name those without a plan, and say
-which agents run: what a plan has on now is Working only while the agent
-registered now under the plan's `agent_name` runs, and Current otherwise, so
-a retired agent's plan is never Working under a name another agent took.
-`plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
-item) and `plan_words` holds the words for each state and the dependency tags,
-from each node's `shown_as` and whether its agent runs (`AtWork`). Focus and what the person unfolded are local
-to the frame; a refresh keeps them while the nodes they name exist. A link to a
-plan node, from a tag or from Waiting on You, focuses it once the plan holding
+how each agent is. `plan_words::group` puts each plan in a group from that and
+the plan: needs you, stopped, working, waiting, state not known, or nothing
+under way. An agent is called working or stopped only on a fresh state of the
+agent registered now under the plan's `agent_name`, so a retired agent's plan
+is never working under a name another agent took, and an unavailable roster
+never reads as stopped agents.
+`plan_tree` draws the groups and opens one agent in its place. An opened agent
+is a list of lines (`Line`); each has one action (`Act`), which a click and
+**Enter** both do, so the keyboard moves through exactly what is drawn. All
+plans share one scroll area, so opening one moves the list only as far as it
+needs to fit. Focus names the opened agent and what was chosen in it; with
+nothing chosen it follows what the agent is on, and reading an explanation
+holds the choice. Focus and what the person unfolded are local
+to the frame; a refresh keeps them while the nodes they name exist. Plans
+changes no plan; **Resume** starts an agent through the same action as Team,
+and **Decide** opens Decisions. `plan_peek` draws the card shown while the
+pointer rests on an agent's name in the panel or a pane header: it reads the
+agent's inspection and its plan on a worker once the pointer arrives, shows
+after a short rest, and is cut out of native web pages under it.
+A link to a
+plan node, from a **Waits on** line or from Waiting on You, focuses it once the plan holding
 it is read whole, since the fleet holds no steps. Plans read through the pane,
 like the record readers, so their text can be selected and copied; they have
 no conversation panel of their own. Plan frames reject another profile's
@@ -2758,8 +2771,7 @@ document, sheet, or response link chosen in Plans opens beside the quick view
 open from older pages stays in focus when a
 newly finished direction moves the pages, until they are read again. The item
 the keyboard is on, or a link opened, is scrolled into sight, and a finished
-or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
-not redraw.
+or dropped node shows nothing it waits on.
 
 ### Interactions
 

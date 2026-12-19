@@ -163,7 +163,7 @@ weight = 400
 [text.figure]               # the headline number in a view
 size = 26.0
 weight = 600
-[text.group_title]          # a major section of a grouped list; an agent's direction on its Plans card
+[text.group_title]          # a major section of a grouped list; the direction an opened agent shows in Plans
 size = 15.0
 weight = 600
 [text.doc_title]            # a document's title in a reading view
@@ -179,7 +179,7 @@ weight = 400
 size = 15.0
 weight = 500
 
-[text.card_title]           # an agent's name on its card in Plans
+[text.card_title]           # a card's title, such as an account's in Usage
 size = 14.0
 weight = 600
 
@@ -388,7 +388,9 @@ keep_owners = 200.0         # the most the agents a kept sheet can go to take be
 plan_dot = 14.0             # the mark beside a direction, work item or step
 plan_peek = 372.0           # the card of what an agent is on, beside its name
 plan_segment = 13.0         # one part of a plan's progress line
-plan_title = 180.0          # the least width a plan title keeps beside its state; narrower, the state drops under it
+plan_row = 36.0             # an agent's line in Plans
+plan_name = 188.0           # the agent's name on that line
+plan_track = 200.0          # its work along the line, around Now
 
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0

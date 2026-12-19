@@ -410,7 +410,8 @@ impl Reveal {
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
     }
 
-    /// Bring what was just opened to the top the next time it is drawn.
+    /// Show what was just opened whole, or from its top, the next time it is
+    /// drawn.
     pub(super) fn request_opened(&self) {
         self.pending.set(Some(Target::Opened));
     }
@@ -441,10 +442,15 @@ impl Reveal {
                 let view = scroll.bounds();
                 let margin = px(tokens().space.s12);
                 let mut offset = scroll.offset();
-                if target == Target::Opened || bounds.top() - margin < view.top() {
-                    offset.y += view.top() - (bounds.top() - margin);
-                } else if bounds.bottom() + margin > view.bottom() {
-                    offset.y -= bounds.bottom() + margin - view.bottom();
+                let above = view.top() - (bounds.top() - margin);
+                let below = bounds.bottom() + margin - view.bottom();
+                if above > px(0.) {
+                    offset.y += above;
+                } else if below > px(0.) && target == Target::Opened {
+                    // Taller than the list, it starts at the top.
+                    offset.y -= below.min(-above);
+                } else if below > px(0.) {
+                    offset.y -= below;
                 } else {
                     return;
                 }

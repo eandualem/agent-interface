@@ -1716,7 +1716,8 @@ impl ViewPane {
             Some(_) => self.plans_shown(true, cx),
             None => {
                 let visible = self.visible.clone();
-                let plans = cx.new(|cx| plans::Plans::new(source, visible, cx));
+                let agents = self.agents.clone();
+                let plans = cx.new(|cx| plans::Plans::new(source, agents, visible, cx));
                 self._search
                     .push(cx.observe(&plans, |_, _, cx| cx.notify()));
                 self.plans = Some(plans);
