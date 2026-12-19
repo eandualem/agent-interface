@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "invalid_request",
+    "message": "This media object cannot be served by this transport.",
+    "reason": "unsupported"
+  }
+}

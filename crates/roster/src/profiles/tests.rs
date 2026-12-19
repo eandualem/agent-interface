@@ -470,4 +470,57 @@ fn the_roster_reads_what_it_adds_to_the_agents_at_once() {
     assert!(roster.presence.is_some());
 }
 
+#[test]
+fn document_streams_capability_is_scoped_to_each_connected_instance() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let fixture: Value = serde_json::from_slice(include_bytes!(
+        "../views/fixtures/profile-capabilities.json"
+    ))
+    .unwrap();
+    let mut entry = fixture.clone();
+    let map = entry.as_object_mut().unwrap();
+    map.remove("capabilities");
+    map.insert("state".into(), json!("serving"));
+    map.insert("socket".into(), json!(&socket));
+    map.insert(
+        "tmux_socket".into(),
+        json!(directory.path().join("tmux.sock")),
+    );
+    map.insert("credential_reference".into(), json!({"type": "socket"}));
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+
+    let mut without_capability = fixture.clone();
+    without_capability
+        .as_object_mut()
+        .unwrap()
+        .remove("capabilities");
+
+    let server = serve(
+        listener,
+        vec![
+            (200, fixture),
+            (200, without_capability.clone()),
+            (200, without_capability),
+        ],
+    );
+
+    let first = profile.connect().unwrap();
+    assert!(first.document_streams_listed());
+    // verify() checks the binding without rewriting the capability observed at connect().
+    first.verify().unwrap();
+    assert!(first.document_streams_listed());
+
+    // A fresh connection reads its own /api/profile reply and never inherits an earlier one.
+    let second = profile.connect().unwrap();
+    assert!(!second.document_streams_listed());
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|req| req.starts_with("get /api/profile "))
+    );
+}
+
 mod files;
