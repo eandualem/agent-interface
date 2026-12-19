@@ -2463,8 +2463,16 @@ fn switching_profiles_parks_remote_claude_and_restores_only_its_account(
     app.close();
 }
 
-#[gpui::test]
-fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppContext) {
+/// Sign in again to "acc-1", the signed-out Claude account on the peer, up
+/// to Core's waiting reply, which is returned with the dialog.
+fn remote_renewal(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    BoundViewHarness,
+    Entity<super::super::Pane>,
+    Entity<super::Dialog>,
+    Value,
+) {
     let (mut harness, accounts) = open(cx);
     let snapshot = json!({
         "schema_version": 1, "machine": PEER, "revision": 1, "config_revision": 1,
@@ -2557,6 +2565,12 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
     );
     let login = dialog(&harness, &accounts);
     harness.wait_until(|_, cx| login.read(cx).wants_code());
+    (harness, accounts, login, waiting)
+}
+
+#[gpui::test]
+fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts, login, waiting) = remote_renewal(cx);
     harness.read(|_, cx| {
         let d = login.read(cx);
         assert_eq!(d.page(), Some("https://example.org/renew"));
@@ -2592,5 +2606,67 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
     );
     harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts, login, _) = remote_renewal(cx);
+    let moved = json!({
+        "id": "ren-1",
+        "runtime": "claude",
+        "machine": PEER,
+        "surface": "usage",
+        "account_id": "acc-2",
+        "state": "signed_in",
+        "next_action": "none",
+        "url": null,
+        "user_code": null,
+        "expires_at": null,
+        "outcome": "moved_to_new_account",
+        "previous_account_id": "acc-1",
+        "error": null
+    });
+    // Another account is taken only as the one Core moved this login to.
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        let taken =
+            |answer: &Value| d.matches_target(&serde_json::from_value(answer.clone()).unwrap());
+        assert!(taken(&moved));
+        let mut for_another = moved.clone();
+        for_another["previous_account_id"] = "acc-other".into();
+        assert!(!taken(&for_another));
+        let mut unsaid = moved.clone();
+        unsaid["previous_account_id"] = Value::Null;
+        assert!(!taken(&unsaid));
+        let mut renewed = moved.clone();
+        renewed["outcome"] = "renewed".into();
+        assert!(!taken(&renewed));
+    });
+
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/ren-1/code"),
+        FakeReply::ok(&moved),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/ren-1"),
+        FakeReply::ok(&moved),
+    );
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Users(_)));
+    // The dialog stays, on the new account, and says whose login it wasn't.
+    harness.draw();
+    harness.read(|_, cx| {
+        assert!(accounts.read(cx).sign_in.is_some());
+        let d = login.read(cx);
+        assert!(matches!(&d.stage, super::Stage::Users(users) if users.account == "acc-2"));
+        assert_eq!(d.moved_from.as_deref(), Some("Remote Claude"));
+        assert_eq!(
+            d.name,
+            format!("The new {} account", words::runtime_label("claude"))
+        );
+    });
     harness.finish();
 }
