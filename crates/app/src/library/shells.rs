@@ -95,6 +95,11 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
     Ok(())
 }
 
+/// What a test process's registry folder is named by: short, as the path of
+/// every socket in it is limited.
+#[cfg(test)]
+pub(crate) const TEST_REGISTRY: &str = "ai-t-";
+
 /// The current user's shell-server registry, in the folder tmux itself keeps
 /// its sockets in: `$TMUX_TMPDIR`, or `/tmp` when that is unset or empty. Unit
 /// tests use a folder of their own, so a test never records a temporary
@@ -105,8 +110,8 @@ fn socket_directory(uid: u32) -> io::Result<PathBuf> {
         // A new private folder per test process, so no run reads another's registry.
         static TESTS: std::sync::LazyLock<agent_interface_test_support::ProcessDir> =
             std::sync::LazyLock::new(|| {
-                agent_interface_test_support::process_dir(Path::new("/tmp"), "ai-tests-")
-                    .expect("test registry folder")
+                use agent_interface_test_support::{process_dir, short_temp_dir};
+                process_dir(short_temp_dir(), TEST_REGISTRY).expect("test registry folder")
             });
         Ok(TESTS.path().join(format!("agent-interface-{uid}")))
     }

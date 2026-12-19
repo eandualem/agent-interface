@@ -63,6 +63,26 @@ impl ProcessDir {
     }
 }
 
+/// The folder for test directories that hold sockets, whose paths macOS
+/// limits to 104 bytes: `/tmp`, as the default temporary directory is long
+/// there. Where a sandbox refuses `/tmp`, the temporary directory it gives,
+/// without the `/private` that `/tmp` is a link into.
+pub fn short_temp_dir() -> &'static Path {
+    static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+        if tempfile::tempdir_in("/tmp").is_ok() {
+            return "/tmp".into();
+        }
+        let given = std::env::temp_dir();
+        given
+            .strip_prefix("/private")
+            .map(|rest| Path::new("/").join(rest))
+            .ok()
+            .filter(|short| short.canonicalize().ok() == given.canonicalize().ok())
+            .unwrap_or(given)
+    });
+    &DIR
+}
+
 /// Creates a private `0700` directory under `parent` named `<prefix><pid>-XXXXXX`,
 /// holds an exclusive lock on it for the lifetime of the returned [`ProcessDir`],
 /// and sweeps stale unlocked sibling directories with the same `prefix`.
