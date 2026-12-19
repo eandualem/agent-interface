@@ -2227,6 +2227,17 @@ mod tests {
                 "Right arrow should still move selection after clicking Copy"
             );
 
+            // Refresh reads the workbook's newest revision.
+            let refresh = harness
+                .visual
+                .debug_bounds("sheet-refresh")
+                .expect("Refresh action");
+            let since = harness.core.requests().len();
+            harness
+                .visual
+                .simulate_click(refresh.center(), Modifiers::none());
+            harness.drive_until_request(since, "GET", &format!("/api/sheets/{sheet_id}"));
+
             // Clicking Share and dismissing it with Escape must also preserve
             // Sheet keyboard focus so grid arrow navigation keeps working.
             harness.update(|pane, _, cx| {

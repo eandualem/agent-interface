@@ -86,6 +86,14 @@ impl Sheets {
                         }),
                     ),
                 ))
+                .child(
+                    ui::icon_button("sheet-refresh", "refresh-cw")
+                        .debug_selector(|| "sheet-refresh".into())
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            window.focus(&s.focus, cx);
+                            s.refresh(cx);
+                        })),
+                )
                 .children(super::super::share_menu::origin_line(
                     open.record.origin.as_ref(),
                 ))
