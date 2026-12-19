@@ -3,22 +3,18 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
-use crate::desktop::profile_management::secrets::field::{self as masked, Masked};
-use agent_interface_roster::{
-    ProfileMachine,
-    profiles::{
-        Connection, Error,
-        access::{
-            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
-            GrantStatus, Mode, NewSecret, Overview, Placed, Preflight, Refusal, RepositoryAccess,
-            Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
-        },
-        browsers::{
-            self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
-            SignInTo, Site,
-        },
-        github_identity::{AgentGitHub, Mode as GitHubMode},
+use agent_interface_roster::profiles::{
+    Connection, Error,
+    access::{
+        Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
+        GrantStatus, Mode, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
+        RevocationStatus, Role, RoleDefaults, ScopeKind,
     },
+    browsers::{
+        self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
+        SignInTo, Site,
+    },
+    github_identity::{AgentGitHub, Mode as GitHubMode},
 };
 use futures::StreamExt as _;
 use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
@@ -78,10 +74,6 @@ enum Menu {
     SiteAgent(u64),
     /// The agents a sign-in's Done can let use its site.
     SignInAgent,
-    /// The machines a new secret can be stored on.
-    SecretMachine,
-    /// The secrets other agents hold, which can be granted to this one.
-    ExistingSecret,
     /// The agents that can be added to a team scope.
     ScopeAgent,
     /// The capability a bulk edit sets.
@@ -112,8 +104,6 @@ enum Change {
     Scope(String, ScopeKind),
     /// Add an agent to a team scope, or take it out.
     ScopeAgent(String, String, bool),
-    /// Store a secret variable on a machine and grant it.
-    Secret(String, NewSecret),
     /// One edit made to several agents.
     Bulk(BulkEdit),
     Place(String, Role, Option<String>),
@@ -185,25 +175,6 @@ pub(super) struct Placing {
     pub agent: String,
     pub role: Role,
     pub defaults: Option<Result<RoleDefaults, String>>,
-}
-
-/// The form that stores a secret variable for an agent. A failed add keeps
-/// its name and machine; the value leaves the field when it is sent.
-pub(super) struct SecretForm {
-    pub agent: String,
-    pub name: Entity<NameField>,
-    pub value: Entity<Masked>,
-    /// The machine, by ID; the agent's own until another is chosen.
-    pub machine: Option<String>,
-    /// Whether to overwrite a secret of the same name there.
-    pub replace: bool,
-    /// Whether Core said one already exists, which offers Replace.
-    pub exists: bool,
-    pub error: Option<String>,
-    /// Whether an add from this form is in flight, for the name and machine
-    /// it still shows: only then does its reply settle the form.
-    pub sent: bool,
-    _events: [Subscription; 2],
 }
 
 /// An in-flight add-repository/folder request, bound to the draft generation
@@ -287,12 +258,8 @@ pub(super) struct Pane {
     sending: Option<String>,
     switching: Option<Switching>,
     placing: Option<Placing>,
-    secret: Option<SecretForm>,
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
-    /// The profile's machines, for a new secret, once read; why not when
-    /// the read failed.
-    machines: Option<Result<Vec<ProfileMachine>, String>>,
     notice: Option<Notice>,
     /// Agent whose DELETE grant produced the active `Revocation pending` notice,
     /// cleared automatically once a fresh detail read confirms revocation cleared.
@@ -315,10 +282,6 @@ pub(super) struct Pane {
     /// whether a read of them is under way.
     newest_due: bool,
     reading_newest: bool,
-    /// The machine whose saved secrets were last asked for, and the writes
-    /// made by then.
-    saved_for: Option<(String, u64)>,
-    reading_saved: bool,
     /// Whether the sites of the browsers given site by site are being read.
     reading_sites: bool,
     /// Advanced whenever sites read are forgotten (a browser deleted, a
@@ -651,10 +614,8 @@ impl Pane {
             sending: None,
             switching: None,
             placing: None,
-            secret: None,
             bulk: None,
             restart: restart::State::default(),
-            machines: None,
             notice: None,
             revocation_notice_agent: None,
             reg_mismatch_reread: None,
@@ -665,8 +626,6 @@ impl Pane {
             browsing: browsers::Browsing::default(),
             newest_due: true,
             reading_newest: false,
-            saved_for: None,
-            reading_saved: false,
             reading_sites: false,
             sites_forgotten: 0,
             name_field,
@@ -728,7 +687,6 @@ impl Pane {
         }
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
-        self.saved_for = None;
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -904,7 +862,6 @@ impl Pane {
                     pane.read(cx);
                 }
                 pane.read_newest(cx);
-                pane.read_saved(cx);
                 pane.read_sites(cx);
                 let now = chrono::Local::now().fixed_offset();
                 // A read that lands while hidden is kept and drawn on show.
@@ -956,69 +913,6 @@ impl Pane {
                     .is_some_and(|model| replace(&mut model.newest, newest));
                 // Due again while this read was under way.
                 pane.read_newest(cx);
-                if changed && pane.visible.get() {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Read the names of the secrets kept on the shown agent's machine, so
-    /// one no agent holds yet can still be granted: when another machine's
-    /// agent is shown, after a change, and as the view is shown again. It
-    /// runs beside the pane's own read, as the machine may be slow.
-    fn read_saved(&mut self, cx: &mut Context<Self>) {
-        let Some(machine) = self
-            .selected
-            .as_deref()
-            .filter(|_| self.shown == Shown::Agents)
-            .and_then(|name| self.model.as_ref()?.agent(name))
-            .and_then(|agent| agent.machine.as_ref())
-            .map(|machine| machine.id.clone())
-        else {
-            return;
-        };
-        let due = Some((machine.clone(), self.writes));
-        if self.reading_saved || self.saved_for == due {
-            return;
-        }
-        self.saved_for = due;
-        self.reading_saved = true;
-        let connection = self.connection.clone();
-        let asked = machine.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.program_secrets(&asked) });
-        cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |pane, cx| {
-                pane.reading_saved = false;
-                let retry = read.as_ref().is_err_and(|failure| {
-                    !matches!(
-                        failure,
-                        agent_interface_roster::profiles::program_secrets::Failure::Unsupported
-                    )
-                });
-                // One not read offers the secrets other agents hold alone.
-                let names = read
-                    .map(|read| read.names)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|secret| secret.set)
-                    .map(|secret| secret.name)
-                    .collect();
-                let changed = pane
-                    .model
-                    .as_mut()
-                    .is_some_and(|model| replace(&mut model.saved, (machine, names)));
-                // Another machine's agent may be shown since.
-                pane.read_saved(cx);
-                // A transient failure is not cached for the next poll, without
-                // retrying in a loop while the same machine stays shown.
-                if retry && !pane.reading_saved {
-                    pane.saved_for = None;
-                }
                 if changed && pane.visible.get() {
                     cx.notify();
                 }
@@ -1363,7 +1257,6 @@ impl Pane {
         let other = |agent: &String| agent != name;
         self.switching = self.switching.take().filter(|s| other(&s.agent));
         self.placing = self.placing.take().filter(|p| other(&p.agent));
-        self.secret = self.secret.take().filter(|f| other(&f.agent));
         self.restart.clear_for(name);
         if self
             .reg_mismatch_reread
@@ -1425,15 +1318,9 @@ impl Pane {
         self.fold = self.draft_fold();
     }
 
-    /// The row of the chosen agent's kept form: an add draft, else a
-    /// secret being stored for it.
+    /// The row of the chosen agent's kept form, when an add draft is open.
     fn draft_fold(&self) -> Option<agents::Fold> {
-        self.adding.map(agents::Fold::of).or_else(|| {
-            self.secret
-                .as_ref()
-                .filter(|form| self.selected.as_deref() == Some(form.agent.as_str()))
-                .map(|_| agents::Fold::Secrets)
-        })
+        self.adding.map(agents::Fold::of)
     }
 
     /// A refused form's message: shown in the form when it is `drawn` and
@@ -1462,9 +1349,7 @@ impl Pane {
         // The agent a form or panel's change is for: its reply settles only
         // that agent's form, should another be open by then.
         let target = match &change {
-            Change::Mode(name, _) | Change::Secret(name, _) | Change::Place(name, ..) => {
-                Some(name.clone())
-            }
+            Change::Mode(name, _) | Change::Place(name, ..) => Some(name.clone()),
             _ => None,
         };
         // The agents the change acts on, whose records the reply carries:
@@ -1477,8 +1362,7 @@ impl Pane {
             | Change::Mode(name, _)
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
-            | Change::ScopeAgent(name, ..)
-            | Change::Secret(name, _) => vec![name.clone()],
+            | Change::ScopeAgent(name, ..) => vec![name.clone()],
             Change::Bulk(edit) => edit.agents.clone(),
             _ => Vec::new(),
         };
@@ -1536,11 +1420,6 @@ impl Pane {
                     .remove_scope_agent(&name, &agent)
                     .map(|access| Applied::Access(access, None)),
                 Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
-                Change::Secret(name, secret) => {
-                    let added = connection.add_secret(&name, &secret);
-                    masked::wipe(secret.value);
-                    added.map(|access| Applied::Access(access, None))
-                }
                 Change::Place(name, role, superior) => connection
                     .place(&name, role, superior.as_deref())
                     .map(Applied::Placed),
@@ -1738,20 +1617,9 @@ impl Pane {
                 let sent_for = |agent: &str| target.as_deref() == Some(agent);
                 let switching = pane.switching.as_ref().is_some_and(|s| sent_for(&s.agent));
                 let placing = pane.placing.as_ref().is_some_and(|p| sent_for(&p.agent));
-                let secret = key == "access-secret-add"
-                    && pane
-                        .secret
-                        .as_mut()
-                        .is_some_and(|f| std::mem::take(&mut f.sent) && sent_for(&f.agent));
                 match (key.as_str(), &result) {
                     ("access-mode", Ok(_)) if switching => pane.switching = None,
                     ("access-role", Ok(_)) if placing => pane.placing = None,
-                    ("access-secret-add", Ok(_)) if secret => pane.secret = None,
-                    ("access-secret-add", Err(Failure::Refused(refused))) if secret => {
-                        if let Some(form) = &mut pane.secret {
-                            form.exists = refused.code == "secret_exists";
-                        }
-                    }
                     _ => {}
                 }
                 // Each agent's result shows in the form, which keeps what
@@ -1790,29 +1658,6 @@ impl Pane {
                         }
                         _ => {}
                     }
-                    cx.notify();
-                    return;
-                }
-                if key == "access-secret-add"
-                    && secret
-                    && let Err(failure) = &result
-                    && let Some(form) = &mut pane.secret
-                {
-                    let message = refusal(failure.clone());
-                    form.error = Some(message.clone());
-                    // An agent left read-only by the failure draws no form.
-                    let drawn = pane.shown == Shown::Agents
-                        && pane.bulk.is_none()
-                        && pane.selected.as_deref() == Some(form.agent.as_str())
-                        && pane
-                            .model
-                            .as_ref()
-                            .and_then(|model| model.agent(&form.agent))
-                            .is_some_and(|agent| agent.access.writable());
-                    pane.refused_in(agents::Fold::Secrets, drawn, message);
-                    // A failure can leave the agent read-only until read
-                    // again, and only then does the form show its refusal.
-                    pane.read(cx);
                     cx.notify();
                     return;
                 }
@@ -2408,7 +2253,6 @@ impl Pane {
 
     /// Whether one of the pane's own fields has keyboard focus.
     fn in_field(&self, window: &Window, cx: &gpui::App) -> bool {
-        let secret = self.secret.as_ref();
         [
             &self.query,
             &self.add_field,
@@ -2417,11 +2261,9 @@ impl Pane {
             &self.site_field,
         ]
         .into_iter()
-        .chain(secret.map(|form| &form.name))
         .chain(self.bulk.as_ref().map(|bulk| &bulk.target))
         .chain(self.restart.confirming.as_ref().map(|c| &c.reason))
         .any(|field| field.read(cx).focus.is_focused(window))
-            || secret.is_some_and(|form| form.value.read(cx).focus.is_focused(window))
     }
 
     /// Give focus back to what had it before a field took it. It is kept,
@@ -2832,11 +2674,6 @@ fn refused_words(refused: Refusal) -> String {
             "Agent Interface Core can't take this change: {}.",
             message.trim_end_matches('.')
         ),
-        ("secret_exists", _) => {
-            "A secret of this name already exists on that machine. Choose Replace to \
-             overwrite it, typing the value again."
-                .into()
-        }
         ("machine_not_found", _) => "That machine is no longer in this profile.".into(),
         ("machine_unreachable", _) => {
             "That machine can't be reached now, so nothing was changed. Try again when it is \

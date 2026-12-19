@@ -423,13 +423,6 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
             },
             None => "Secret file grant".into(),
         },
-        PendingChange::SecretVariable { grant_id } => match grant_by_id(grant_id.as_deref()) {
-            Some(entry) => match &entry.grant {
-                Grant::SecretVariable { name, .. } => format!("Secret variable {name}"),
-                _ => "Secret variable grant".into(),
-            },
-            None => "Secret variable grant".into(),
-        },
         PendingChange::Docker { .. } => "Docker access".into(),
         PendingChange::Unknown { kind, .. } => {
             let clean: String = kind

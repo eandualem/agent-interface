@@ -2,25 +2,19 @@
 //! access, one section per kind, each with its changes.
 use super::super::selection;
 use super::{
-    Adding, Change, Menu, Pane, Placing, SecretForm, Shown, Switching, fold_card, fold_note, line,
-    model,
+    Adding, Change, Menu, Pane, Placing, Shown, Switching, fold_card, fold_note, line, model,
 };
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
-    name::{NameEvent, NameField},
-    profile_management::secrets::field::{self as masked, Masked},
     views::connections::hinted,
 };
-use agent_interface_roster::{
-    MachineState,
-    profiles::{
-        access::{
-            Access, Agent, Capability, Failure, Grant, GrantEntry, GrantStatus, Mode, NewSecret,
-            Reach, RepositoryAccess, Role, ScopeKind, Source,
-        },
-        github_identity::{self as identity, AgentGitHub},
+use agent_interface_roster::profiles::{
+    access::{
+        Access, Agent, Capability, Failure, Grant, GrantEntry, GrantStatus, Mode, Reach,
+        RepositoryAccess, Role, ScopeKind, Source,
     },
+    github_identity::{self as identity, AgentGitHub},
 };
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px};
 
@@ -457,7 +451,7 @@ impl Pane {
                 Fold::GitHub => self.github(agent, cx),
                 Fold::Folders => self.folders(agent, cx),
                 Fold::Browsers => self.browsers_section(agent, model, cx),
-                Fold::Secrets => self.secrets_and_docker(agent, model, cx),
+                Fold::SecretFilesAndDocker => self.secret_files_and_docker(agent, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
@@ -1738,45 +1732,35 @@ impl Pane {
         }
     }
 
-    fn secrets_and_docker(
-        &self,
-        agent: &Agent,
-        model: &model::Model,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn secret_files_and_docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let mut rows: Vec<AnyElement> = Vec::new();
         for entry in model::grants(agent) {
-            let (label, id, name) = match &entry.grant {
-                Grant::SecretVariable {
-                    machine,
-                    machine_name,
-                    name,
-                } => (name, machine, machine_name),
-                Grant::SecretFile {
-                    machine,
-                    machine_name,
-                    path,
-                    ..
-                } => (path, machine, machine_name),
-                _ => continue,
+            let Grant::SecretFile {
+                machine,
+                machine_name,
+                path,
+                ..
+            } = &entry.grant
+            else {
+                continue;
             };
             let key = format!(
-                "access-secret-{}-{label}",
-                id.as_deref().unwrap_or_default()
+                "access-secret-{}-{path}",
+                machine.as_deref().unwrap_or_default()
             );
             let (agent_name, revoked) = (agent.name.clone(), entry.id.clone());
             let switch_key = key.clone();
             let changeable = model::changeable(agent, entry);
             let machine_chip =
-                model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
+                model::grant_machine_chip_label(machine.as_deref(), machine_name.as_deref(), agent)
                     .map(ui::machine_chip);
             rows.push(
                 line(rows.is_empty())
                     .pr(px(t.space.s12))
                     .child(ui::icon("lock", t.size.icon, c.muted))
                     .child(ui::text(
-                        ui::mono_with(selection::text(self, label, cx)).text_color(c.text),
+                        ui::mono_with(selection::text(self, path, cx)).text_color(c.text),
                         &t.text.status,
                     ))
                     // The section names the agent's machine; other machines carry their chip.
@@ -1784,7 +1768,7 @@ impl Pane {
                     .child(status_tag(entry))
                     .child(status_detail(self, cx, Some(entry)))
                     .child(self.busy({
-                        let switch = ui::switch(SharedString::from(key.clone()), true);
+                        let switch = ui::switch(SharedString::from(key), true);
                         if changeable {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.send(
@@ -1857,7 +1841,7 @@ impl Pane {
                         )),
                     )
                     .child(self.busy({
-                        let switch = ui::switch(SharedString::from(key.clone()), on);
+                        let switch = ui::switch(SharedString::from(key), on);
                         if !changeable {
                             switch.opacity(c.pane_dim).cursor_default()
                         } else {
@@ -1879,352 +1863,7 @@ impl Pane {
                     .into_any_element(),
             );
         }
-        let mut card = fold_card().children(rows);
-        if agent.access.writable() {
-            card = card.child(
-                match self.secret.as_ref().filter(|form| form.agent == agent.name) {
-                    Some(form) => self.secret_form(form, agent, cx),
-                    None => {
-                        let agent = agent.clone();
-                        ui::text(
-                            div()
-                                .id("access-add-secret")
-                                .flex()
-                                .items_center()
-                                .gap(px(t.space.s10))
-                                .h(px(t.size.group_row))
-                                .pl(px(t.space.s12))
-                                .border_t(px(t.size.hairline))
-                                .border_color(c.line)
-                                .text_color(c.muted)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(colors().hover)),
-                            &t.text.row,
-                        )
-                        .child(ui::icon("plus", t.size.icon, c.muted))
-                        .child("Add a secret")
-                        .on_click(cx.listener(move |pane, _, window, cx| {
-                            pane.open_secret(&agent, window, cx);
-                        }))
-                        .into_any_element()
-                    }
-                },
-            );
-            card = card.child(self.existing_secret(agent, model, cx));
-        }
-        card
-    }
-
-    /// A menu of the secrets other agents hold, each granted to `agent` as
-    /// it is chosen; dimmed when there is none to give.
-    fn existing_secret(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
-        let (t, c) = (tokens(), colors());
-        let choices = model::existing_secrets(&model.overview.agents, &model.saved, agent);
-        let button = ui::text(
-            div()
-                .id("access-existing-secret")
-                .flex()
-                .items_center()
-                .gap(px(t.space.s10))
-                .h(px(t.size.group_row))
-                .pl(px(t.space.s12))
-                .text_color(c.muted),
-            &t.text.row,
-        )
-        .child(ui::icon("plus", t.size.icon, c.muted))
-        .child("Grant an existing secret");
-        let name = agent.name.clone();
-        div()
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
-            .child(self.with_menu(
-                Menu::ExistingSecret,
-                button,
-                !choices.is_empty(),
-                |cx| {
-                    choices
-                        .into_iter()
-                        .map(|grant| {
-                            let (machine, machine_name) = match &grant {
-                                Grant::SecretVariable {
-                                    machine,
-                                    machine_name,
-                                    ..
-                                }
-                                | Grant::SecretFile {
-                                    machine,
-                                    machine_name,
-                                    ..
-                                } => (machine.clone(), machine_name.clone()),
-                                _ => (None, None),
-                            };
-                            let label = model::secret_label(&grant).to_owned();
-                            // The key of the row the grant becomes, dimmed while it is sent.
-                            let key = format!(
-                                "access-secret-{}-{label}",
-                                machine.as_deref().unwrap_or_default()
-                            );
-                            let name = name.clone();
-                            ui::menu_item(
-                                SharedString::from(format!("access-existing-{key}")),
-                                None,
-                                label,
-                                model::machine_label(
-                                    machine.as_deref(),
-                                    machine_name.as_deref(),
-                                    None,
-                                ),
-                            )
-                            .font_family(t.font.mono.clone())
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    pane.menu = None;
-                                    pane.send(
-                                        key.clone(),
-                                        Change::Grant(name.clone(), grant.clone()),
-                                        cx,
-                                    );
-                                },
-                            ))
-                        })
-                        .collect()
-                },
-                cx,
-            ))
-    }
-
-    /// Open the form that stores a secret variable for `agent`, on its own
-    /// machine until another is chosen.
-    pub(super) fn open_secret(
-        &mut self,
-        agent: &Agent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The form is drawn in the Secrets row, open while it is.
-        self.fold = Some(Fold::Secrets);
-        // The value field takes the keys as it is made: what had them
-        // before gets them back when the form closes.
-        if !self.in_field(window, cx) {
-            self.return_focus = window.focused(cx);
-        }
-        let name = cx.new(|cx| NameField::bare("", window, cx));
-        let value = cx.new(|cx| Masked::new(window, cx));
-        let named =
-            cx.subscribe_in(
-                &name,
-                window,
-                |pane, _, event: &NameEvent, window, cx| match event {
-                    NameEvent::Save => pane.submit_secret(window, cx),
-                    NameEvent::Cancel => pane.close_secret(window, cx),
-                    // Replace was offered for the name Core checked, so
-                    // another name is checked anew.
-                    NameEvent::Changed(_) => {
-                        if let Some(form) = &mut pane.secret {
-                            form.error = None;
-                            form.sent = false;
-                            form.exists = false;
-                            form.replace = false;
-                        }
-                        cx.notify();
-                    }
-                },
-            );
-        let valued = cx.subscribe_in(
-            &value,
-            window,
-            |pane, _, event: &masked::Event, window, cx| match event {
-                masked::Event::Save => pane.submit_secret(window, cx),
-                masked::Event::Cancel => pane.close_secret(window, cx),
-            },
-        );
-        let focus = name.read(cx).focus.clone();
-        self.secret = Some(SecretForm {
-            agent: agent.name.clone(),
-            name,
-            value,
-            machine: agent.machine.as_ref().map(|machine| machine.id.clone()),
-            replace: false,
-            exists: false,
-            error: None,
-            sent: false,
-            _events: [named, valued],
-        });
-        if !matches!(self.machines, Some(Ok(_))) {
-            self.read_machines(cx);
-        }
-        self.enter_field(focus, window, cx);
-    }
-
-    /// Read the profile's machines, which a new secret can be stored on.
-    fn read_machines(&mut self, cx: &mut Context<Self>) {
-        let connection = self.connection.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { connection.machines() });
-        cx.spawn(async move |this, cx| {
-            let machines = read
-                .await
-                .map_err(|_| "The profile's machines can't be read now.".to_owned());
-            let _ = this.update(cx, |pane, cx| {
-                pane.machines = Some(machines);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Send the secret the form holds. A failure keeps its name and
-    /// machine; the value has left the field either way.
-    pub(super) fn submit_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending.is_some() {
-            return;
-        }
-        let Some(form) = &mut self.secret else { return };
-        let name = form.name.read(cx).value().trim().to_owned();
-        if name.is_empty() || !form.value.read(cx).takes() {
-            form.error = Some("Type the secret's name and its value.".into());
-            cx.notify();
-            return;
-        }
-        let value = form.value.update(cx, |field, cx| {
-            cx.notify();
-            field.take()
-        });
-        form.error = None;
-        form.sent = true;
-        let secret = NewSecret {
-            name,
-            value,
-            machine: form.machine.clone(),
-            replace: form.replace,
-        };
-        let agent = form.agent.clone();
-        self.leave_field(window, cx);
-        self.send(
-            "access-secret-add".into(),
-            Change::Secret(agent, secret),
-            cx,
-        );
-    }
-
-    fn close_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_field(window, cx);
-        self.secret = None;
-    }
-
-    /// The add-secret form: its name, its value, the machine it is stored
-    /// on, Replace once Core said one exists, and why the last add
-    /// failed.
-    fn secret_form(&self, form: &SecretForm, agent: &Agent, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (tokens(), colors());
-        let machines = self.machines.as_ref().and_then(|read| read.as_ref().ok());
-        let chosen = form.machine.as_deref();
-        let machine_label = chosen
-            .and_then(|id| {
-                machines
-                    .and_then(|list| list.iter().find(|m| m.id == id))
-                    .map(|m| m.name.clone())
-                    .or_else(|| model::machine_label(Some(id), None, agent.machine.as_ref()))
-            })
-            .unwrap_or_else(|| "its own machine".into());
-        let machine_menu = self.with_menu(
-            Menu::SecretMachine,
-            dropdown("access-secret-machine".into(), machine_label, false),
-            machines.is_some_and(|list| !list.is_empty()),
-            |cx| {
-                machines
-                    .into_iter()
-                    .flatten()
-                    .map(|machine| {
-                        let id = machine.id.clone();
-                        let state = match machine.state {
-                            MachineState::Online => "online",
-                            MachineState::Offline => "offline",
-                            MachineState::Unknown => "state not known",
-                        };
-                        ui::menu_item(
-                            SharedString::from(format!("access-secret-machine-{id}")),
-                            (chosen == Some(id.as_str()))
-                                .then(|| ui::icon("check", t.size.icon, c.accent)),
-                            machine.name.clone(),
-                            Some(state.to_owned()),
-                        )
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.menu = None;
-                            if let Some(form) = &mut pane.secret
-                                && form.machine.as_deref() != Some(id.as_str())
-                            {
-                                form.machine = Some(id.clone());
-                                form.error = None;
-                                form.sent = false;
-                                form.exists = false;
-                                form.replace = false;
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .collect()
-            },
-            cx,
-        );
-        let add_label = if form.replace { "Replace" } else { "Add" };
-        let mut panel = panel()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .child(
-                        ui::field_frame(true)
-                            .w(px(t.size.access_label * 2.0))
-                            .h(px(t.size.chip + t.space.s2))
-                            .child(hinted(&form.name, "NAME", cx)),
-                    )
-                    .child(div().flex_1().child(form.value.clone()))
-                    .child(machine_menu),
-            )
-            .children(
-                self.machines
-                    .as_ref()
-                    .and_then(|read| read.as_ref().err())
-                    .map(|why| meta(why.clone())),
-            )
-            .children(form.error.clone().map(super::inline_error))
-            .when(form.replace, |el| {
-                el.child(meta(
-                    "Replaces the secret of this name on that machine.".into(),
-                ))
-            });
-        let replace = (form.exists && !form.replace).then(|| {
-            ui::text_action("access-secret-replace", "Replace").on_click(cx.listener(
-                |pane, _, _, cx| {
-                    if let Some(form) = &mut pane.secret {
-                        form.replace = true;
-                        form.error = Some("Type the value again to replace it.".into());
-                    }
-                    cx.notify();
-                },
-            ))
-        });
-        panel = panel.child(
-            buttons()
-                .child(
-                    self.busy(
-                        ui::button("access-secret-submit", add_label, Button::Secondary)
-                            .h(px(t.size.icon_button))
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.submit_secret(window, cx);
-                            })),
-                    ),
-                )
-                .children(replace)
-                .child(
-                    ui::text_action("access-secret-cancel", "Cancel")
-                        .on_click(cx.listener(|pane, _, window, cx| pane.close_secret(window, cx))),
-                ),
-        );
-        panel.into_any_element()
+        fold_card().children(rows)
     }
 
     /// Grants this version cannot fully read or change, or browser grants
@@ -2552,7 +2191,7 @@ pub(super) enum Fold {
     GitHub,
     Folders,
     Browsers,
-    Secrets,
+    SecretFilesAndDocker,
     /// Grants this version does not change, shown only when there are any.
     Other,
     Manages,
@@ -2565,7 +2204,7 @@ impl Fold {
         Self::GitHub,
         Self::Folders,
         Self::Browsers,
-        Self::Secrets,
+        Self::SecretFilesAndDocker,
         Self::Other,
         Self::Manages,
         Self::Role,
@@ -2577,7 +2216,7 @@ impl Fold {
             Self::GitHub => "GitHub",
             Self::Folders => "Folders",
             Self::Browsers => "Browsers",
-            Self::Secrets => "Secrets",
+            Self::SecretFilesAndDocker => "Secret files and Docker",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
@@ -2738,30 +2377,18 @@ pub(super) fn fold_summary(
                 .collect(),
             "None",
         ),
-        Fold::Secrets => {
+        Fold::SecretFilesAndDocker => {
             let docker = grants
                 .iter()
                 .any(|entry| matches!(entry.grant, Grant::Docker { .. }));
-            let secrets = match model::secrets(agent) {
-                0 => "No secret".to_owned(),
-                1 => "1 secret".to_owned(),
-                n => format!("{n} secrets"),
-            };
-            let tone = if docker {
-                Summary::Warm
-            } else if model::secrets(agent) > 0 {
-                Summary::Plain
-            } else {
-                Summary::Quiet
-            };
-            (
-                if docker {
-                    format!("{secrets} · Docker")
-                } else {
-                    secrets
-                },
-                tone,
-            )
+            match (model::secret_files(agent), docker) {
+                (0, false) => ("None".into(), Summary::Quiet),
+                (0, true) => ("Docker".into(), Summary::Warm),
+                (1, false) => ("1 secret file".into(), Summary::Plain),
+                (1, true) => ("1 secret file · Docker".into(), Summary::Warm),
+                (n, false) => (format!("{n} secret files"), Summary::Plain),
+                (n, true) => (format!("{n} secret files · Docker"), Summary::Warm),
+            }
         }
         Fold::Other => {
             let entries = other_access_entries(agent, model);

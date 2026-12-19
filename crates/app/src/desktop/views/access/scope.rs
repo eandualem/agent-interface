@@ -160,7 +160,7 @@ impl Pane {
             ))
     }
 
-    /// The eleven capabilities, each with what it lets this agent do, then
+    /// The ten capabilities, each with what it lets this agent do, then
     /// any key this version does not know, read-only. A capability is
     /// switched only once its sentence has been read.
     pub(super) fn capabilities(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {

@@ -1151,291 +1151,6 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
-fn secret_form_exists_conflict_wipes_value_offering_replace(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "secret-exists", r#"{"items":[]}"#);
-    h.core.route(
-        "GET",
-        "/api/profile/machines",
-        FakeReply::ok(json!({
-            "machines": [{
-                "id": "5f2c9e0d1b7a4e38",
-                "name": "laptop",
-                "home": true,
-                "state": "online"
-            }]
-        })),
-    );
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::refused(409, "secret_exists", "Secret already exists."),
-    );
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let worker = pane
-                .model
-                .as_ref()
-                .unwrap()
-                .agent("worker")
-                .unwrap()
-                .clone();
-            pane.open_secret(&worker, window, cx);
-        })
-        .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "GET",
-        "/api/profile/machines",
-        TEST_TIMEOUT,
-    );
-    wait_until(
-        &mut h.visual,
-        h.window,
-        TEST_TIMEOUT,
-        |pane, _| matches!(pane.machines, Some(Ok(ref list)) if list.len() == 1),
-    );
-    draw_window(&mut h.visual);
-
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_ref().expect("secret form open");
-            form.name
-                .update(cx, |field, cx| field.set_value("DEPLOY_TOKEN", cx));
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        })
-        .unwrap();
-    h.visual.simulate_keystrokes("t o k e n 1 2 3");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.json(),
-        json!({
-            "name": "DEPLOY_TOKEN",
-            "value": "token123",
-            "machine": "5f2c9e0d1b7a4e38",
-            "replace": false
-        })
-    );
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.as_ref().is_some_and(|form| form.exists)
-    });
-    draw_window(&mut h.visual);
-
-    h.window
-        .read_with(&h.visual, |pane, cx| {
-            let form = pane.secret.as_ref().expect("secret form stays open");
-            assert!(form.exists);
-            assert!(!form.value.read(cx).takes());
-            assert!(
-                form.error
-                    .as_deref()
-                    .is_some_and(|msg| msg.contains("Choose Replace"))
-            );
-            assert!(pane.notice.is_none());
-        })
-        .unwrap();
-
-    h.finish();
-}
-
-#[gpui::test]
-fn secret_form_replace_overwrites_existing_secret_closing_form(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open(cx, "secret-replace", r#"{"items":[]}"#);
-    h.core.route(
-        "GET",
-        "/api/profile/machines",
-        FakeReply::ok(json!({
-            "machines": [{
-                "id": "5f2c9e0d1b7a4e38",
-                "name": "laptop",
-                "home": true,
-                "state": "online"
-            }]
-        })),
-    );
-
-    let secret_grant = json!({
-        "id": "019c0000000070008000000000000099",
-        "grant": {
-            "kind": "secret_variable",
-            "machine": "5f2c9e0d1b7a4e38",
-            "machine_name": "laptop",
-            "name": "DEPLOY_TOKEN"
-        },
-        "status": "active_in_launch",
-        "agent_machine": "5f2c9e0d1b7a4e38",
-        "agent_machine_name": "laptop",
-        "granted_at": "2026-11-10T09:15:00Z",
-        "granted_by": null,
-        "status_detail": null
-    });
-    let mut updated_worker = h.worker_access.clone();
-    updated_worker["access_revision"] = json!(2);
-    updated_worker["execution_access"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .push(secret_grant.clone());
-    let mut updated_agents = h.agents_json.clone();
-    updated_agents["items"][0]["access_revision"] = json!(2);
-    updated_agents["items"][0]["execution_access"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .push(secret_grant);
-
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::refused(409, "secret_exists", "Secret already exists."),
-    );
-    h.core.enqueue(
-        "POST",
-        "/api/agents/worker/secrets",
-        FakeReply::ok(json!({ "access": updated_worker })),
-    );
-    h.core
-        .route("GET", "/api/agents", FakeReply::ok(&updated_agents));
-    h.core.route(
-        "GET",
-        "/api/agents/worker/access",
-        FakeReply::ok(&updated_worker),
-    );
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let worker = pane
-                .model
-                .as_ref()
-                .unwrap()
-                .agent("worker")
-                .unwrap()
-                .clone();
-            pane.open_secret(&worker, window, cx);
-        })
-        .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "GET",
-        "/api/profile/machines",
-        TEST_TIMEOUT,
-    );
-    wait_until(
-        &mut h.visual,
-        h.window,
-        TEST_TIMEOUT,
-        |pane, _| matches!(pane.machines, Some(Ok(ref list)) if list.len() == 1),
-    );
-
-    // First attempt hits 409 secret_exists, setting form.exists = true and clearing value.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_mut().expect("secret form open");
-            form.name
-                .update(cx, |field, cx| field.set_value("DEPLOY_TOKEN", cx));
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        })
-        .unwrap();
-    h.visual.simulate_keystrokes("o l d 1 2 3");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-    drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.as_ref().is_some_and(|form| form.exists)
-    });
-    draw_window(&mut h.visual);
-
-    // Now choose Replace, re-enter value, and resubmit.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let form = pane.secret.as_mut().expect("secret form still open");
-            form.replace = true;
-            let focus = form.value.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        })
-        .unwrap();
-    h.visual.simulate_keystrokes("n e w 4 5 6");
-
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.submit_secret(window, cx);
-        })
-        .unwrap();
-
-    let req = drive_until_request(
-        &h.core,
-        &mut h.visual,
-        cursor,
-        "POST",
-        "/api/agents/worker/secrets",
-        TEST_TIMEOUT,
-    );
-    assert_eq!(
-        req.json(),
-        json!({
-            "name": "DEPLOY_TOKEN",
-            "value": "new456",
-            "machine": "5f2c9e0d1b7a4e38",
-            "replace": true
-        })
-    );
-
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.secret.is_none()
-    });
-    draw_window(&mut h.visual);
-
-    h.window
-        .read_with(&h.visual, |pane, _| {
-            let worker = pane
-                .model
-                .as_ref()
-                .and_then(|model| model.agent("worker"))
-                .expect("worker present");
-            assert_eq!(model::secrets(worker), 1);
-            assert!(pane.notice.is_none());
-        })
-        .unwrap();
-
-    h.finish();
-}
-
-#[gpui::test]
 fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "scope-remove", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["target_scope"]["agents"] = json!(["reviewer"]);
@@ -1625,7 +1340,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
 
     let mut updated_worker = h.worker_access.clone();
     updated_worker["access_revision"] = json!(2);
-    updated_worker["capabilities"]["secrets"] = json!(true);
+    updated_worker["capabilities"]["named_browsers"] = json!(true);
 
     h.core.enqueue(
         "POST",
@@ -1654,7 +1369,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
         })
@@ -1672,7 +1387,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
         req.json(),
         json!({
             "agents": ["worker", "reviewer"],
-            "set_capabilities": { "secrets": true }
+            "set_capabilities": { "named_browsers": true }
         })
     );
 
@@ -1696,7 +1411,7 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
                 .as_ref()
                 .and_then(|model| model.agent("worker"))
                 .expect("worker present");
-            assert!(worker.access.has(Capability::Secrets));
+            assert!(worker.access.has(Capability::NamedBrowsers));
             assert_eq!(worker.access.revision, 2);
         })
         .unwrap();
@@ -1739,7 +1454,7 @@ fn bulk_edit_says_how_it_went_for_agents_the_reply_has_no_single_row_for(
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
         })
@@ -1796,7 +1511,7 @@ fn closed_bulk_form_says_which_edits_were_refused_and_which_are_unknown(
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
             pane.bulk = None;
@@ -2572,7 +2287,7 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
             pane.select_agent("reviewer".into(), window, cx);
             let bulk = pane.bulk.as_mut().expect("bulk form open");
             bulk.edit = bulk::Edit::Capability;
-            bulk.capability = Capability::Secrets;
+            bulk.capability = Capability::NamedBrowsers;
             bulk.enable = true;
             pane.apply_bulk(cx);
             assert!(pane.sending.is_some());
@@ -3955,79 +3670,6 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
     h.finish();
 }
 
-/// The secrets kept on the shown agent's machine are read for it, again
-/// after a change, and only the ones with a value there are offered.
-#[gpui::test]
-fn the_secrets_kept_on_an_agents_machine_are_read_to_be_granted(cx: &mut gpui::TestAppContext) {
-    const MACHINE: &str = "5f2c9e0d1b7a4e38";
-    let path = format!("/api/program-secrets?machine={MACHINE}");
-    let kept = |names: &[(&str, bool)]| {
-        let secrets: Vec<_> = names
-            .iter()
-            .map(|(name, set)| json!({"name": name, "set": set, "machine_id": MACHINE}))
-            .collect();
-        FakeReply::ok(json!({"machine_id": MACHINE, "secrets": secrets}))
-    };
-    let mut harness = AccessHarness::open(cx, "access-kept", BROWSERS_FIXTURE);
-    // The first read found no such route: unsupported stays cached, offering none.
-    wait_until(
-        &mut harness.visual,
-        harness.window,
-        TEST_TIMEOUT,
-        |pane, _| {
-            !pane.reading_saved
-                && pane
-                    .model
-                    .as_ref()
-                    .is_some_and(|model| model.saved.0 == MACHINE && model.saved.1.is_empty())
-        },
-    );
-    for (bump, reply, offered) in [
-        (false, kept(&[("KEPT", true)]), vec![]),
-        (
-            true,
-            kept(&[("KEPT", true), ("NO_VALUE", false)]),
-            vec!["KEPT"],
-        ),
-        (
-            true,
-            kept(&[("KEPT", true), ("LATER", true)]),
-            vec!["KEPT", "LATER"],
-        ),
-        (true, FakeReply::raw(500, ""), vec![]),
-        // A transient failure is not cached, so the next read recovers without a write.
-        (
-            false,
-            kept(&[("KEPT", true), ("BACK", true)]),
-            vec!["KEPT", "BACK"],
-        ),
-    ] {
-        harness.core.route("GET", &path, reply);
-        harness
-            .window
-            .update(&mut harness.visual, |pane, _, cx| {
-                if bump {
-                    pane.writes += 1;
-                }
-                pane.read_saved(cx);
-            })
-            .unwrap();
-        wait_until(
-            &mut harness.visual,
-            harness.window,
-            TEST_TIMEOUT,
-            |pane, _| {
-                !pane.reading_saved
-                    && pane
-                        .model
-                        .as_ref()
-                        .is_some_and(|model| model.saved.0 == MACHINE && model.saved.1 == offered)
-            },
-        );
-    }
-    harness.finish();
-}
-
 #[gpui::test]
 fn github_oauth_stays_offered_when_unknown_and_hides_only_on_missing_client_setting(
     cx: &mut gpui::TestAppContext,
@@ -4436,6 +4078,22 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     // Identifiable running launch with pending changes and no revocation -> Choices.
     let running = make_agent(RUNNING, Some("019c0000000070008000000000000101"));
     assert_eq!(
+        running.access.execution_access.grants[0].grant,
+        Grant::Unknown
+    );
+    assert_eq!(
+        agents::fold_summary(
+            agents::Fold::Other,
+            &running,
+            &model::Model::default(),
+            false
+        ),
+        Some((
+            "1 grant this version can't change".into(),
+            agents::Summary::Quiet
+        ))
+    );
+    assert_eq!(
         restart::classify(&running, None, false, false),
         restart::CardKind::Choices
     );
@@ -4545,12 +4203,13 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     );
     assert_eq!(
         restart::pending_change_label(
-            &PendingChange::SecretVariable {
+            &PendingChange::Unknown {
+                kind: "secret_variable".into(),
                 grant_id: Some("019c0000000070008000000000000099".into()),
             },
             &running.access
         ),
-        "Secret variable API_TOKEN"
+        "Pending change: secret_variable"
     );
     assert_eq!(
         restart::pending_change_label(

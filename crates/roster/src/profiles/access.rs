@@ -3,7 +3,7 @@
 //! its consequence sentences), `GET /api/agents/{name}/access`, the atomic
 //! changes `PUT .../capabilities/{capability}`, `PUT .../scope/kind`,
 //! `POST .../scope/agents`, `DELETE .../scope/agents/{agent}`,
-//! `POST .../grant`, `DELETE .../grants/{id}`, `POST .../secrets`,
+//! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
 //! `PUT .../unsandboxed-skip-prompts`, `POST /api/access/bulk`, and the role
 //! with `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
@@ -70,11 +70,6 @@ pub enum PendingChange {
     },
     /// A launch-carried secret-file grant.
     SecretFile {
-        /// The granted entry's ID, when reported.
-        grant_id: Option<String>,
-    },
-    /// A launch-carried secret-variable grant.
-    SecretVariable {
         /// The granted entry's ID, when reported.
         grant_id: Option<String>,
     },
@@ -291,7 +286,6 @@ fn parse_pending_change(value: &Value) -> Option<PendingChange> {
         "account" => PendingChange::Account,
         "folder" => PendingChange::Folder { grant_id },
         "secret_file" => PendingChange::SecretFile { grant_id },
-        "secret_variable" => PendingChange::SecretVariable { grant_id },
         "docker" => PendingChange::Docker { grant_id },
         other => PendingChange::Unknown {
             kind: other.to_owned(),
@@ -489,7 +483,7 @@ pub enum RepositoryAccess {
 }
 
 /// Something outside its own workspace an agent may reach. Folders and
-/// secrets are on one machine, named by ID with its name beside it in a
+/// secret files are on one machine, named by ID with its name beside it in a
 /// reply; a browser and Docker belong to the profile, their machine only
 /// informative. A grant from a reply is sent back as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -535,17 +529,6 @@ pub enum Grant {
         /// owner grants; sent back as read, or Core refuses the grant.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         external_read_only: bool,
-    },
-    /// A secret a program reads as an environment variable.
-    SecretVariable {
-        /// The machine it is placed on, by ID.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-        /// That machine's name, in a reply.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine_name: Option<String>,
-        /// The variable's name.
-        name: String,
     },
     /// A named browser (see [`super::browsers`]).
     Browser {
@@ -743,7 +726,7 @@ pub struct TargetScope {
     pub agents: Vec<String>,
 }
 
-/// One of the eleven things an agent may manage.
+/// One of the ten things an agent may manage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Capability {
     /// Granting folders inside the workspace root.
@@ -756,8 +739,6 @@ pub enum Capability {
     Revoke,
     /// Changing profile settings, policies, skills and templates.
     ProfileSettings,
-    /// Granting secrets.
-    Secrets,
     /// Granting named browsers.
     NamedBrowsers,
     /// Granting Docker.
@@ -772,13 +753,12 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in Core's order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Folders,
         Self::Repos,
         Self::Agents,
         Self::Revoke,
         Self::ProfileSettings,
-        Self::Secrets,
         Self::NamedBrowsers,
         Self::Docker,
         Self::UnsandboxSubordinates,
@@ -794,7 +774,6 @@ impl Capability {
             Self::Agents => "agents",
             Self::Revoke => "revoke",
             Self::ProfileSettings => "profile_settings",
-            Self::Secrets => "secrets",
             Self::NamedBrowsers => "named_browsers",
             Self::Docker => "docker",
             Self::UnsandboxSubordinates => "unsandbox_subordinates",
@@ -1099,31 +1078,6 @@ pub struct Revoked {
     pub revocation: Revocation,
 }
 
-/// A secret variable to store on a machine and grant to an agent.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct NewSecret {
-    /// The variable's name.
-    pub name: String,
-    /// Its value, never shown.
-    pub value: String,
-    /// The machine to store it on, by ID; the agent's own when none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
-    /// Whether to overwrite a variable of the same name there.
-    pub replace: bool,
-}
-
-impl std::fmt::Debug for NewSecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NewSecret")
-            .field("name", &self.name)
-            .field("value", &"<redacted>")
-            .field("machine", &self.machine)
-            .field("replace", &self.replace)
-            .finish()
-    }
-}
-
 /// A revocation in a bulk edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1322,18 +1276,6 @@ impl Connection {
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
         self.change_access_within("DELETE", path, None, super::LIFECYCLE_WAIT)
-    }
-
-    /// Store `secret` on its machine and grant it to the agent `name`. Runs
-    /// on an I/O worker.
-    pub fn add_secret(&self, name: &str, secret: &NewSecret) -> Result<AgentAccess, Failure> {
-        #[derive(Deserialize)]
-        struct Added {
-            access: AgentAccess,
-        }
-        let body = serde_json::to_value(secret).map_err(|_| Error::Invalid)?;
-        let added: Added = self.change_access("POST", agent_path(name, "secrets")?, Some(body))?;
-        Ok(added.access)
     }
 
     /// What switching the agent `name` to `mode` would do. Runs on an I/O

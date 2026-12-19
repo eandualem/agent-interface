@@ -228,6 +228,14 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
+        c.bulk_edit(&BulkEdit {
+            agents: vec!["worker".into()],
+            add_grants: vec![Grant::Unknown],
+            ..BulkEdit::default()
+        }),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
         c.grant(
             "worker",
             &Grant::Folder {
@@ -392,6 +400,7 @@ fn restart_context_fixtures_decode_running_stopped_unknown_and_preserve_raw_json
     ))
     .unwrap();
     assert!(running.writable());
+    assert_eq!(running.execution_access.grants[0].grant, Grant::Unknown);
     assert_eq!(running.live_unsandboxed_skip_prompts, Some(false));
     assert_eq!(running.skip_prompts_pending_until_restart, Some(true));
     let ctx = running.restart_context.as_deref().expect("restart_context");
@@ -407,7 +416,8 @@ fn restart_context_fixtures_decode_running_stopped_unknown_and_preserve_raw_json
         ctx.pending_changes,
         vec![
             PendingChange::SkipPrompts,
-            PendingChange::SecretVariable {
+            PendingChange::Unknown {
+                kind: "secret_variable".into(),
                 grant_id: Some("019c0000000070008000000000000099".into()),
             },
             PendingChange::Account,

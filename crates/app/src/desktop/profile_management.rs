@@ -412,7 +412,7 @@ impl Management {
     pub(super) fn saving(&self, cx: &gpui::App) -> bool {
         self.machines
             .as_ref()
-            .is_some_and(|section| section.read(cx).saving(cx))
+            .is_some_and(|section| section.read(cx).saving())
             || self
                 .terminals
                 .as_ref()
@@ -1715,7 +1715,7 @@ impl Render for Management {
                     && let Some(section) = pane
                         .machines
                         .clone()
-                        .filter(|section| section.read(cx).editing(cx))
+                        .filter(|section| section.read(cx).editing())
                 {
                     section.update(cx, |section, cx| section.close_field(cx));
                     window.focus(&pane.focus, cx);

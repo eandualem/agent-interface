@@ -970,13 +970,13 @@ mod tests {
         server.enqueue("PUT", one, FakeReply::raw(422, REFUSED));
         section.update_in(cx, |section, window, cx| {
             section.edit_setting(What::Writable, "~/.cache/uv", window, cx);
-            assert!(!section.saving(cx));
+            assert!(!section.saving());
             section.submit_setting(cx);
             // The page stays until this is answered.
-            assert!(section.saving(cx));
+            assert!(section.saving());
         });
         cx.run_until_parked();
-        assert!(!section.read_with(cx, |section, cx| section.saving(cx)));
+        assert!(!section.read_with(cx, |section, _| section.saving()));
         assert_eq!(puts()[1]["expected_revision"], json!(4));
         assert_eq!(
             puts()[1]["writable_dirs"],

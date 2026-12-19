@@ -36,8 +36,6 @@ pub(super) struct Model {
     /// read, with the sites revision they were read at; a browser whose
     /// sites were never read has none.
     pub sites: std::collections::HashMap<String, ReadSites>,
-    /// The shown agent's machine, by ID, and the secrets kept there by name.
-    pub saved: (String, Vec<String>),
     /// Per-agent request start sequence of the newest read or mutation applied,
     /// keeping same-revision overview and detail replies strictly ordered per
     /// agent regardless of selection.
@@ -379,104 +377,12 @@ pub(super) fn site_hosts<'a>(
     )
 }
 
-/// How many secrets, variables and files, the agent holds.
-pub(super) fn secrets(agent: &Agent) -> usize {
+/// How many secret files the agent holds.
+pub(super) fn secret_files(agent: &Agent) -> usize {
     grants(agent)
         .iter()
-        .filter(|entry| {
-            matches!(
-                entry.grant,
-                Grant::SecretVariable { .. } | Grant::SecretFile { .. }
-            )
-        })
+        .filter(|entry| matches!(entry.grant, Grant::SecretFile { .. }))
         .count()
-}
-
-/// The secrets, variables and files, that other agents hold on a known
-/// machine, or that `saved` has kept on the agent's own, and `agent` does
-/// not hold, each once and by name: each a grant that gives `agent` the same
-/// secret.
-pub(super) fn existing_secrets(
-    agents: &[Agent],
-    saved: &(String, Vec<String>),
-    agent: &Agent,
-) -> Vec<Grant> {
-    let held = |grant: &Grant| {
-        grants(agent)
-            .iter()
-            .any(|entry| same_secret(&entry.grant, grant))
-    };
-    let mut found: Vec<Grant> = Vec::new();
-    for entry in agents
-        .iter()
-        .filter(|other| other.name != agent.name)
-        .flat_map(grants)
-    {
-        let known = match &entry.grant {
-            Grant::SecretVariable { machine, .. } | Grant::SecretFile { machine, .. } => {
-                non_empty(machine.as_deref()).is_some()
-            }
-            _ => false,
-        };
-        if known && !held(&entry.grant) && !found.iter().any(|g| same_secret(g, &entry.grant)) {
-            found.push(entry.grant.clone());
-        }
-    }
-    if let Some(machine) = agent.machine.as_ref().filter(|m| m.id == saved.0) {
-        for name in &saved.1 {
-            let grant = Grant::SecretVariable {
-                machine: Some(machine.id.clone()),
-                machine_name: Some(machine.name.clone()),
-                name: name.clone(),
-            };
-            if !held(&grant) && !found.iter().any(|g| same_secret(g, &grant)) {
-                found.push(grant);
-            }
-        }
-    }
-    found.sort_by_key(|grant| secret_label(grant).to_owned());
-    found
-}
-
-/// A secret grant's variable name or file path.
-pub(super) fn secret_label(grant: &Grant) -> &str {
-    match grant {
-        Grant::SecretVariable { name, .. } => name,
-        Grant::SecretFile { path, .. } => path,
-        _ => "",
-    }
-}
-
-/// Whether two grants give the same secret: of one kind, on one machine,
-/// by one name or path.
-fn same_secret(a: &Grant, b: &Grant) -> bool {
-    match (a, b) {
-        (
-            Grant::SecretVariable {
-                machine: m1,
-                name: n1,
-                ..
-            },
-            Grant::SecretVariable {
-                machine: m2,
-                name: n2,
-                ..
-            },
-        )
-        | (
-            Grant::SecretFile {
-                machine: m1,
-                path: n1,
-                ..
-            },
-            Grant::SecretFile {
-                machine: m2,
-                path: n2,
-                ..
-            },
-        ) => m1 == m2 && n1 == n2,
-        _ => false,
-    }
 }
 
 /// What an agent's GitHub line says beside its choice: whom it acts as,
@@ -521,7 +427,6 @@ pub(super) fn capability_label(capability: Capability) -> &'static str {
         Capability::Agents => "Agents",
         Capability::Revoke => "Revoke",
         Capability::ProfileSettings => "Profile settings",
-        Capability::Secrets => "Secrets",
         Capability::NamedBrowsers => "Named browsers",
         Capability::Docker => "Docker",
         Capability::UnsandboxSubordinates => "Unsandbox agents",
@@ -1655,102 +1560,8 @@ mod tests {
     }
 
     #[test]
-    fn existing_secrets_deduplicates_peer_secrets_and_changeable_rejects_unwritable_records() {
-        // existing_secrets excludes target's own secrets, unknown-machine secrets,
-        // deduplicates across peers, and sorts by label.
+    fn changeable_rejects_unwritable_records() {
         let mut target = agent("target", Some(Role::Main), None, Mode::Sandboxed);
-        target.machine = Some(Machine {
-            id: "m1".into(),
-            name: "Box".into(),
-        });
-        let held_var = Grant::SecretVariable {
-            machine: Some("m1".into()),
-            machine_name: Some("Box".into()),
-            name: "ALREADY_HELD".into(),
-        };
-        target.access.execution_access.grants.push(grant_entry(
-            "g1",
-            held_var.clone(),
-            GrantStatus::ActiveInLaunch,
-        ));
-
-        let mut peer_a = agent("peer-a", Some(Role::Main), None, Mode::Sandboxed);
-        peer_a.access.execution_access.grants = vec![
-            grant_entry("pa1", held_var, GrantStatus::ActiveInLaunch),
-            grant_entry(
-                "pa2",
-                Grant::SecretVariable {
-                    machine: Some("m1".into()),
-                    machine_name: None,
-                    name: "ZETA_TOKEN".into(),
-                },
-                GrantStatus::Configured,
-            ),
-            grant_entry(
-                "pa3",
-                Grant::SecretVariable {
-                    machine: Some("   ".into()),
-                    machine_name: None,
-                    name: "NO_MACHINE".into(),
-                },
-                GrantStatus::Configured,
-            ),
-            grant_entry(
-                "pa4",
-                Grant::SecretFile {
-                    machine: Some("m2".into()),
-                    machine_name: Some("Remote".into()),
-                    path: "/etc/key.pem".into(),
-                    external_read_only: true,
-                },
-                GrantStatus::ActiveInLaunch,
-            ),
-        ];
-        let mut peer_b = agent("peer-b", Some(Role::Main), None, Mode::Sandboxed);
-        peer_b.access.execution_access.grants.push(grant_entry(
-            "pb1",
-            Grant::SecretVariable {
-                machine: Some("m1".into()),
-                machine_name: Some("Box".into()),
-                name: "ZETA_TOKEN".into(),
-            },
-            GrantStatus::ActiveInLaunch,
-        ));
-
-        // A secret kept on the agent's machine needs no other holder; those
-        // held or offered already are not offered again, nor another
-        // machine's.
-        let kept = |machine: &str| {
-            let names = ["ALREADY_HELD", "ZETA_TOKEN", "FIRST_KEY"].map(str::to_owned);
-            (machine.to_owned(), names.to_vec())
-        };
-        let alone = |saved| existing_secrets(std::slice::from_ref(&target), &saved, &target);
-        assert_eq!(
-            alone(kept("m1"))
-                .iter()
-                .map(secret_label)
-                .collect::<Vec<_>>(),
-            ["FIRST_KEY", "ZETA_TOKEN"]
-        );
-        assert!(alone(kept("m2")).is_empty());
-
-        let offered = existing_secrets(
-            &[target.clone(), peer_a, peer_b],
-            &Default::default(),
-            &target,
-        );
-        assert_eq!(
-            offered.iter().map(secret_label).collect::<Vec<_>>(),
-            vec!["/etc/key.pem", "ZETA_TOKEN"]
-        );
-        // Offered as the other agent holds it: outside the workspace root.
-        assert!(matches!(
-            &offered[0],
-            Grant::SecretFile {
-                external_read_only: true,
-                ..
-            }
-        ));
 
         // changeable rejects empty IDs, unreadable grants, pending statuses, and unwritable records.
         let ok_entry = grant_entry(
