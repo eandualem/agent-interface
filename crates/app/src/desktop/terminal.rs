@@ -1145,7 +1145,7 @@ impl LiveTerminal {
                             error.to_string()
                         });
                         terminal.error_is_end = false;
-                        terminal.restarts.attach_failed(false);
+                        terminal.restarts.attach_failed();
                         terminal.sync_reconnect_task(cx);
                     }
                 }
@@ -1310,6 +1310,13 @@ impl LiveTerminal {
                         terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
                     }
+                    // The view kept through a failed switch takes no more
+                    // input, so the window it shows is connected again.
+                    Err(error) if switching => {
+                        terminal.error = Some(error);
+                        terminal.error_is_end = false;
+                        terminal.start(cx);
+                    }
                     Err(error) => {
                         // An ordinary shell that is no longer running, such as
                         // after a restart, starts again once in its saved folder.
@@ -1337,7 +1344,7 @@ impl LiveTerminal {
                                 error
                             });
                             terminal.error_is_end = false;
-                            terminal.restarts.attach_failed(switching);
+                            terminal.restarts.attach_failed();
                             if session_gone && terminal.target.is_sign_in() {
                                 cx.emit(SignInEnded);
                             }
@@ -2064,6 +2071,46 @@ mod tests {
             Some(missing.to_str().unwrap().into());
         assert!(connect(target).is_err());
         assert!(!missing.exists());
+    }
+
+    #[gpui::test]
+    fn a_failed_window_switch_connects_the_window_shown_again(cx: &mut gpui::TestAppContext) {
+        let shells = "/api/profile/shells";
+        let core = crate::desktop::tests::FakeCore::start("switch-failed");
+        core.route(
+            "POST",
+            shells,
+            crate::desktop::tests::FakeReply::raw(500, ""),
+        );
+        let target = Target {
+            connection: Some(core.connection()),
+            leaf: Leaf::new("/work".into(), false),
+            directory: None,
+            source: Err("remote".into()),
+        };
+        let (terminal, vcx) = cx.add_window_view(|_, cx| LiveTerminal::new(target, None, None, cx));
+        let mut settle = |asked: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                vcx.run_until_parked();
+                let connecting = terminal.read_with(vcx, |terminal, _| terminal.connecting);
+                let made = core.requests().iter().filter(|r| r.path == shells).count();
+                if !connecting && made >= asked {
+                    assert_eq!(made, asked);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{made} of {asked} attempts");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            terminal.update(vcx, |terminal, cx| {
+                assert!(terminal.error.is_some());
+                terminal.switching = true;
+                terminal.start_window(None, None, false, cx);
+            });
+        };
+        settle(1);
+        // The switch, then the window shown, once.
+        settle(3);
     }
 
     #[gpui::test]
