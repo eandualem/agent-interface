@@ -15,7 +15,7 @@ use std::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 mod checkout;
@@ -24,6 +24,7 @@ pub(crate) mod git;
 pub(crate) use git::tests::repository;
 mod json;
 mod pointer;
+pub(crate) use pointer::tag_start;
 mod render;
 
 use checkout::Checkout;
@@ -63,6 +64,14 @@ impl Until {
     /// Until `at`, sharing `cancelled` with an enclosing page or worker scope.
     pub fn with_cancel(at: Instant, cancelled: Arc<AtomicBool>) -> Self {
         Self { at, cancelled }
+    }
+
+    /// Same cancellation flag with a new deadline `wait` from now.
+    pub fn renewed(&self, wait: Duration) -> Self {
+        Self {
+            at: Instant::now() + wait,
+            cancelled: Arc::clone(&self.cancelled),
+        }
     }
 
     /// Stop the work, and all work bounded by a clone, at its next check.

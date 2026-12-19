@@ -1,5 +1,7 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
+mod media;
+
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -568,7 +570,8 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
     }));
 }
 
-/// How long initial figure scanning waits before serving a Document as stored.
+/// How long each initial off-thread scan (figures, then media lines) waits
+/// before leaving that pass's markup as stored.
 const SCAN_WAIT: Duration = Duration::from_secs(8);
 
 /// Per-figure resolution deadline on the serial off-thread worker (unmeasured
@@ -1166,11 +1169,14 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     arm_figures(pane, cx);
 }
 
-/// Two-stage off-thread page builder:
+/// Off-thread page builder:
 /// 1. Figure scan bounded by `figure_until` (`SCAN_WAIT`, or cancel).
-/// 2. Page assembly applying every validated staged asset replacement plus any
-///    figure markers, bounded only by `figure_until.is_cancelled()` (never by
-///    the 8-second figure scan deadline).
+/// 2. Media-reference tokenization bounded by a fresh `SCAN_WAIT` sharing the
+///    same cancel flag; timeout leaves every media reference as written without
+///    affecting assets or figures.
+/// 3. Page assembly applying every validated staged asset replacement plus any
+///    figure markers and media patches, bounded only by `figure_until.is_cancelled()`
+///    (never by either scan deadline).
 fn build_page(
     body: DocumentBody,
     allow_git: bool,
@@ -1189,6 +1195,7 @@ fn build_page(
                 media_type: reference.media_type,
             });
         }
+        patches.extend(media::patches(staged, &figure_until.renewed(SCAN_WAIT)));
     }
     if let Some(prepared) = &prepared {
         for (at, text) in prepared.markers() {
@@ -1910,6 +1917,65 @@ mod tests {
         let cancelled = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
         cancelled.cancel();
         assert!(build_page(DocumentBody::Staged(staged), false, &cancelled).is_none());
+    }
+
+    #[test]
+    fn build_page_combines_assets_figures_and_media_without_overlapping_patches() {
+        use agent_interface_roster::{
+            media::Descriptor,
+            views::{StagedAsset, StagedDocument},
+        };
+        use std::io::Write;
+
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let html = format!(
+            r#"<figure data-agent-interface-code="1" data-repo="owner/name" data-commit="{commit}" data-path="src/a.rs"><figcaption>Clip: {{{{media:demo.webm}}}}</figcaption></figure><pre data-agent-interface-json="1">[1,2]</pre><video poster="{{{{asset:poster.png}}}}" src="{{{{media:demo.webm}}}}"><source src="{{{{asset:poster.png}}}}"></video>"#,
+        );
+        let png = b"\x89PNGposter";
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+        file.write_all(html.as_bytes()).unwrap();
+        file.write_all(png).unwrap();
+        let staged = Arc::new(
+            StagedDocument::from_file(
+                file,
+                html.len() as u64,
+                vec![StagedAsset {
+                    name: "poster.png".into(),
+                    offset: html.len() as u64,
+                    len: png.len() as u64,
+                }],
+                vec![Descriptor {
+                    media_id: "019a7b20-1f00-7a52-8b13-6c4d2e9f0a17".into(),
+                    name: "demo.webm".into(),
+                    mime: "video/webm".into(),
+                    size_bytes: 2 * 1024 * 1024,
+                    version: "b".repeat(64),
+                    availability: "offline".into(),
+                }],
+                &|| true,
+            )
+            .unwrap(),
+        );
+
+        let live = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let (page, prepared) = build_page(DocumentBody::Staged(staged), true, &live)
+            .expect("not cancelled")
+            .expect("no overlapping patches");
+        let prepared = prepared.expect("code and json figures prepared");
+        assert_eq!(prepared.count(), 2);
+        let rendered = page.render_for_test();
+        assert_eq!(rendered.matches(prepared.marker_attr()).count(), 2);
+        assert_eq!(rendered.matches("data:image/png;base64,").count(), 2);
+        assert_eq!(
+            rendered
+                .matches("demo.webm · 2.0 MB · the machine holding it is offline")
+                .count(),
+            2
+        );
+        assert!(rendered.contains(
+            r#"<video hidden style="display:none!important" poster="data:image/png;base64,"#
+        ));
     }
 
     #[test]

@@ -993,7 +993,14 @@ data says the same. No global selected source supplies
 status to readers. Authored records and historical events never update this model.
 `roster::views::content` reads only retained Responses and Documents
 through a captured connection, including pagination and roster enrichment.
-Document fetches keep their larger wire limit and digest validation. Transport
+`connect()` records whether the connected Core lists `document_streams_v1` in
+`/api/profile` and keeps that answer until reconnect. Without it, and for any
+peer-shared revision (`origin` present), Document reads use the single-JSON
+route with its wire limit and digest validation; with it, non-share Documents
+stream over `transport::local` with a 95-second no-byte stall guard (no total
+deadline). `roster::media` provides a transport-independent 64-bit ranged
+media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
+transport; nothing in the app calls it yet. Transport
 failures remain typed and invalidate the whole read even during optional
 metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
@@ -1709,19 +1716,54 @@ workbook's tab names), and the search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native record lists retain their usual rendering cache.
 
-Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, covering
-JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
+On the single-JSON route (used whenever the connected Core does not list
+`document_streams_v1`, and always for peer-shared revisions), exact-document
+reads allow a response of `6 × 32 MiB + 8192` bytes, covering JSON escaping of
+the bounded 32 MiB UTF-8 HTML, and the native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
-HTML to the same isolated system-webview surface. Reading a document and
-publishing one wait up to 95 seconds, since on a joined machine Agent Interface Core
-may take up to 90 seconds to carry a large one from the home; the list waits
-the usual 15. A listed document larger than the app's limit stays in the list,
-so a limit Agent Interface Core raises later never hides the rest of a page; it is
-not read, and the reader says to update the app. A revision learned to be too
-large only by reading it, such as a pinned document's newer revision, keeps
-its metadata, checked as strictly as an openable one's, and drops only its
-HTML: the reader shows its size and revision links, its pin keeps the size,
-and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog.
+HTML to the same isolated system-webview surface. Reading a document on that
+route and publishing one wait up to 95 seconds, since on a joined machine Agent
+Interface Core may take up to 90 seconds to carry a large one from the home;
+the list waits the usual 15. A listed document larger than the app's limit
+stays in the list, so a limit Agent Interface Core raises later never hides the
+rest of a page; it is not read, and the reader says to update the app. A
+revision learned to be too large only by reading it, such as a pinned
+document's newer revision, keeps its metadata, checked as strictly as an
+openable one's, and drops only its HTML: the reader shows its size and revision
+links, its pin keeps the size, and opening it again reads no HTML. A missing
+list is an error, distinct from an empty catalog.
+
+The streamed route is used only when the connected Core lists
+`document_streams_v1` and the revision has no `origin`; it removes the 32 MiB
+HTML limit and 56 MiB limit with embedded assets. Before opening a streamed
+download, the manifest pages (up to 200 entries and a 32 MiB per-page memory
+guard) must agree on the fixed revision fields, names must be unique within
+media and within assets, and the asset count and total must match. HTML and
+each declared asset are checked for status, no content encoding,
+`Content-Length`, and quoted `ETag` before reading the body, then counted and
+SHA-256 hashed as bytes arrive (with incremental UTF-8 validation for HTML),
+and asset references are resolved against the declared list. Any mismatch,
+refusal, cancellation, or pane close stops the read and drops the file without
+opening the revision.
+
+Staged HTML followed by raw assets lives in an unnamed private temporary file
+created via `tempfile::tempfile_in` inside a `0700` `document-staging`
+directory beside the app's settings file (never the system default temporary
+directory, which is often memory-backed on Linux). Because it is unlinked at
+creation, it has no name or path to leak and the OS reclaims it on every exit,
+crashes included.
+
+Initial loads and app-initiated rebuilds (such as after a web process crash)
+assemble `PageSource` off the UI thread—embedding verified assets with no time
+limit, inserting figure markers, and replacing declared media references—so the
+synchronous custom protocol handler serves pre-built bytes. A declared media
+reference shows its name and size, and why it isn't available; the app doesn't
+play it. Remaining full-page copies are known costs, not new limits: the figure
+scan's own temporary HTML copy (and the media scan's own when declared media
+references are present, each dropped before the next stage), one complete reply
+body for `wry`, and WebKit's own renderer memory. Only a reload started by the
+page itself (`location.reload()`) rebuilds from the staged file on the UI
+thread.
 
 A Document carries no code of its own. To show a change or a passage of code
 it holds a pointer to Git: `<figure data-agent-interface-diff="1" data-repo="owner/name"
