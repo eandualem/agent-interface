@@ -17,7 +17,7 @@ use agent_interface_roster::{
     feedback::{self, RegistrationTell},
     profiles::{
         access::{
-            Agent, AgentAccess, Grant, GrantStatus, LaunchState, Mode, PendingChange,
+            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange,
             RESTART_REASON_MAX_CHARS, RestartContext, RestartFailure, valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
@@ -411,17 +411,20 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
         PendingChange::Account => "Runtime account".into(),
         PendingChange::Folder { grant_id } => match grant_by_id(grant_id.as_deref()) {
             Some(entry) => match &entry.grant {
-                Grant::Folder { path, .. } => format!("Folder {path}"),
-                _ => "Folder grant".into(),
+                Grant::Folder {
+                    entry: Entry::Folder,
+                    path,
+                    ..
+                } => format!("Folder {path}"),
+                Grant::Folder {
+                    entry: Entry::File,
+                    path,
+                    ..
+                } => format!("File {path}"),
+                Grant::Folder { path, .. } => format!("Folder or file {path}"),
+                _ => "Folder or file grant".into(),
             },
-            None => "Folder grant".into(),
-        },
-        PendingChange::SecretFile { grant_id } => match grant_by_id(grant_id.as_deref()) {
-            Some(entry) => match &entry.grant {
-                Grant::SecretFile { path, .. } => format!("Secret file {path}"),
-                _ => "Secret file grant".into(),
-            },
-            None => "Secret file grant".into(),
+            None => "Folder or file grant".into(),
         },
         PendingChange::Docker { .. } => "Docker access".into(),
         PendingChange::Unknown { kind, .. } => {

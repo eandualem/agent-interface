@@ -1273,7 +1273,7 @@ a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders**, **Browsers**, **Secret files and Docker**, **Other** (only when it
+**GitHub**, **Folders and files**, **Browsers**, **Docker**, **Other** (only when it
 holds grants this version can't change), **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1286,7 +1286,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** to **Secret files and Docker** are what the agent itself may reach:
+The rows from **Runs** to **Docker** are what the agent itself may reach:
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1307,15 +1307,22 @@ The rows from **Runs** to **Secret files and Docker** are what the agent itself 
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- **Browsers**, **Folders** and **Secret files and Docker**: a folder is granted
+- **Browsers**, **Folders and files** and **Docker**: a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
-  outside a Dedicated Workspace Root. **Secret files and Docker** shows any
-  secret-file grants the agent holds, each with its status badge and a switch
-  to revoke it, alongside the switch for Docker access.
+  outside a Dedicated Workspace Root. A grant of a single file is listed with
+  the folders, marked **File, read-only** or **External file, read-only**: a
+  file is only ever read, so it has no level to change, and is revoked the same
+  way. **Add a folder** grants folders only. **Docker** has the switch for
+  Docker access.
+
+When Agent Interface Core reports an old program secrets file or AWS accounts
+folder it no longer uses, a line above the agents says where it still is, the
+names in it (never their values) and the agents that used it. Dismissing the
+line hides it and leaves the file on disk.
 
 Each grant shows its status badge: **Active in launch**, **Configured (next
-launch)** (for launch-carried grants such as folders, secret files and Docker,
+launch)** (for launch-carried grants such as folders, files and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.

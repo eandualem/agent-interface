@@ -14,7 +14,7 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::access::{
-    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Grant, RepositoryAccess,
+    Access, BulkEdit, BulkResult, BulkRevoke, Capability, Entry, Grant, RepositoryAccess,
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -169,6 +169,7 @@ impl Pane {
                 access: bulk.repository,
             },
             Kind::Folder => Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: target,
@@ -302,7 +303,15 @@ impl Pane {
             card = card.child(labelled(false, "Grant").child(segments(
                 [
                     (Kind::Repository, "Repository"),
-                    (Kind::Folder, "Folder"),
+                    (
+                        Kind::Folder,
+                        // Core revokes a single file as a folder grant.
+                        if bulk.edit == Edit::Revoke {
+                            "Folder or file"
+                        } else {
+                            "Folder"
+                        },
+                    ),
                     (Kind::Docker, "Docker"),
                 ],
                 bulk.kind,

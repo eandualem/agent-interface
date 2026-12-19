@@ -1,7 +1,7 @@
 use super::*;
 use crate::profiles::access::{
-    Access, Capability, Grant, GrantStatus, Mode, Placed, Reach, Reached, RepositoryAccess, Role,
-    ScopeKind, Source,
+    Access, Capability, Entry, Grant, GrantStatus, Mode, Placed, Reach, Reached, RepositoryAccess,
+    Role, ScopeKind, Source,
 };
 
 fn fixture(name: &str) -> Value {
@@ -38,7 +38,7 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     );
     let access = &worker.access;
     assert!(access.writable());
-    assert_eq!((access.schema_version, access.revision), (1, 1));
+    assert_eq!((access.schema_version, access.revision), (2, 1));
     assert_eq!(access.mode, Mode::Sandboxed);
     assert_eq!(access.live_mode, Some(Mode::Sandboxed));
     assert_eq!(overview.agents[1].access.live_mode, None);
@@ -127,7 +127,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
     }
     let record = |rev: u64, mode: &str| {
         json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "name": "worker",
             "revision": rev,
             "mode": mode,
@@ -141,7 +141,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         })
     };
 
-    // Completeness & writability: valid schema_version 1 record is writable;
+    // Completeness & writability: valid schema_version 2 record is writable;
     // missing required fields, unknown schema_version, or mark_incomplete() disables writing.
     let mut good: AgentAccess = serde_json::from_value(record(2, "sandboxed")).unwrap();
     assert!(good.complete());
@@ -239,6 +239,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         c.grant(
             "worker",
             &Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: "/tmp".into(),
@@ -378,17 +379,86 @@ fn preflight_missing_an_answer_fails_closed() {
     assert!(serde_json::from_value::<crate::profiles::access::Preflight>(reply).is_err());
 }
 
-/// A secret file outside the workspace root is granted again as Core gave
-/// it; Core leaves the flag out for any other, and so does the app.
+/// A file outside the workspace root is granted again as Core gave it; an
+/// entry this version can't read, or a file to write, is never sent.
 #[test]
-fn a_secret_file_keeps_whether_it_is_outside_the_workspace_root() {
-    for sent in [
-        json!({"kind": "secret_file", "path": "/etc/key.pem", "external_read_only": true}),
-        json!({"kind": "secret_file", "path": "/work/key.pem"}),
+fn a_file_grant_is_sent_back_as_read_and_an_unknown_entry_never_is() {
+    let given: Value =
+        serde_json::from_str(include_str!("../access/fixtures/agent-grant-file.json")).unwrap();
+    let grant: Grant = serde_json::from_value(given["grant"].clone()).unwrap();
+    assert!(grant.readable());
+    assert_eq!(serde_json::to_value(&grant).unwrap(), given["grant"]);
+    for (field, value) in [
+        ("entry", json!("socket")),
+        ("entry", json!(7)),
+        ("entry", Value::Null),
+        ("access", json!("write")),
     ] {
-        let grant: Grant = serde_json::from_value(sent.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&grant).unwrap(), sent);
+        let mut changed = given["grant"].clone();
+        changed[field] = value;
+        let grant: Grant = serde_json::from_value(changed).unwrap();
+        assert!(matches!(grant, Grant::Folder { .. }) && !grant.readable());
     }
+    let mut missing = given["grant"].clone();
+    missing.as_object_mut().unwrap().remove("entry");
+    assert!(!serde_json::from_value::<Grant>(missing).unwrap().readable());
+}
+
+/// A record of a later schema is shown with its grants and never changed.
+#[test]
+fn a_later_schema_is_read_and_never_written() {
+    let access: crate::profiles::access::AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-schema-v3.json"
+    ))
+    .unwrap();
+    assert!(access.complete() && !access.writable());
+    assert_eq!(access.execution_access.grants.len(), 4);
+}
+
+#[test]
+fn cleanup_notices_are_read_dismissed_and_absent_from_a_core_without_them() {
+    use crate::profiles::access::{CleanupKind, Failure};
+    let mut notices: Value =
+        serde_json::from_str(include_str!("../access/fixtures/cleanup-notices.json")).unwrap();
+    let items = notices["items"].as_array_mut().unwrap();
+    items.push(json!({"id": "n3", "kind": "old_cache", "path": "/old"}));
+    items.push(json!({"kind": "old_cache"}));
+    let (_dir, connection, listener) = crate::transport::tests::served_connection();
+    let server = serve(
+        listener,
+        vec![
+            (200, notices),
+            (404, json!({"detail": "Not Found"})),
+            (204, Value::Null),
+        ],
+    );
+    let read = connection.cleanup_notices().unwrap();
+    let kinds: Vec<_> = read.iter().map(|notice| notice.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            CleanupKind::ProgramSecretsFile,
+            CleanupKind::AwsAccountsFolder,
+            CleanupKind::Unknown
+        ]
+    );
+    assert_eq!(
+        (&read[0].names[..], &read[0].agents[..]),
+        (&["API_KEY".to_owned()][..], &["deployer".to_owned()][..])
+    );
+    assert_eq!(connection.cleanup_notices(), Ok(Vec::new()));
+    assert_eq!(connection.dismiss_cleanup_notice(&read[0].id), Ok(()));
+    assert_eq!(
+        connection.dismiss_cleanup_notice(""),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .starts_with("delete /api/cleanup-notices/019c0000000070008000000000000041 ")
+    );
 }
 
 #[test]
@@ -400,7 +470,13 @@ fn restart_context_fixtures_decode_running_stopped_unknown_and_preserve_raw_json
     ))
     .unwrap();
     assert!(running.writable());
-    assert_eq!(running.execution_access.grants[0].grant, Grant::Unknown);
+    assert!(matches!(
+        running.execution_access.grants[0].grant,
+        Grant::Folder {
+            entry: Entry::File,
+            ..
+        }
+    ));
     assert_eq!(running.live_unsandboxed_skip_prompts, Some(false));
     assert_eq!(running.skip_prompts_pending_until_restart, Some(true));
     let ctx = running.restart_context.as_deref().expect("restart_context");
@@ -416,8 +492,7 @@ fn restart_context_fixtures_decode_running_stopped_unknown_and_preserve_raw_json
         ctx.pending_changes,
         vec![
             PendingChange::SkipPrompts,
-            PendingChange::Unknown {
-                kind: "secret_variable".into(),
+            PendingChange::Folder {
                 grant_id: Some("019c0000000070008000000000000099".into()),
             },
             PendingChange::Account,

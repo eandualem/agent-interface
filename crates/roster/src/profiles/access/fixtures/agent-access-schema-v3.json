@@ -1,0 +1,123 @@
+{
+  "schema_version": 3,
+  "name": "v3-agent",
+  "revision": 9,
+  "mode": "sandboxed",
+  "live_mode": "sandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": false,
+  "execution_access": {
+    "grants": [
+      {
+        "id": "019c0000000070008000000000000011",
+        "grant": {
+          "kind": "folder",
+          "entry": "folder",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "path": "/work/shared-docs",
+          "access": "read",
+          "external_read_only": false
+        },
+        "status": "active_in_launch",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-11-10T09:00:00Z",
+        "granted_by": "orchestrator",
+        "status_detail": null
+      },
+      {
+        "id": "019c0000000070008000000000000012",
+        "grant": {
+          "kind": "folder",
+          "entry": "file",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "path": "/home/user/keys/service.json",
+          "access": "read",
+          "external_read_only": true
+        },
+        "status": "configured",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-11-10T09:05:00Z",
+        "granted_by": null,
+        "status_detail": "Takes effect on next launch."
+      },
+      {
+        "id": "019c0000000070008000000000000013",
+        "grant": {
+          "kind": "folder",
+          "entry": "folder",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "path": "/work/archive",
+          "access": "read",
+          "external_read_only": true
+        },
+        "status": "path_missing",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-11-10T09:06:00Z",
+        "granted_by": null,
+        "status_detail": "Path does not exist on machine 'laptop'."
+      },
+      {
+        "id": "019c0000000070008000000000000014",
+        "grant": {
+          "kind": "browser",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "browser": "instagram"
+        },
+        "status": "active_in_launch",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-11-10T09:07:00Z",
+        "granted_by": null,
+        "status_detail": null
+      }
+    ],
+    "reach": {
+      "kind": "repositories",
+      "items": [
+        {
+          "repo": "example/app",
+          "access": "write",
+          "source": "own_repository"
+        }
+      ]
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {
+    "agents": "Can create, configure, place, start, stop, and restart subordinate agents within its target scope.",
+    "docker": "Can grant Docker socket access to agents within its target scope (full host privilege where Docker runs).",
+    "folders": "Can grant read or write access to folders inside the profile workspace root to agents within its target scope.",
+    "machines": "Can manage profile machines and approve or deny headless machine join requests.",
+    "named_browsers": "Can grant signed-in named browser access to agents within its target scope.",
+    "profile_settings": "Can change routine profile settings, policies, skills, and templates (excludes root-owner-only security settings such as agents.toolchains and agents.writable_dirs).",
+    "repos": "Can grant GitHub repository access to agents within its target scope.",
+    "revoke": "Can revoke grants and tighten agents to sandboxed mode within its target scope.",
+    "unsandbox_subordinates": "Can switch agents within its target scope to unsandboxed mode (removing OS sandbox confinement).",
+    "unsandboxed_prompts": "Can approve or deny interactive CLI permission prompts on unsandboxed agents within its target scope."
+  },
+  "warning": null
+}

@@ -6,9 +6,9 @@ use super::{NameEvent, NameField, colors, tokens, ui};
 use agent_interface_roster::profiles::{
     Connection, Error,
     access::{
-        Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, Failure, Grant,
-        GrantStatus, Mode, Overview, Placed, Preflight, Refusal, RepositoryAccess, Revocation,
-        RevocationStatus, Role, RoleDefaults, ScopeKind,
+        Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
+        CleanupNotice, Entry, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
+        Refusal, RepositoryAccess, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind,
     },
     browsers::{
         self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -111,6 +111,8 @@ enum Change {
     /// default with none.
     GitHub(String, Option<GitHubMode>),
     Browser(BrowserChange),
+    /// Hide a cleanup notice, by its ID; what it names stays on disk.
+    DismissCleanup(String),
 }
 
 /// A change to a named browser, by its ID.
@@ -284,6 +286,12 @@ pub(super) struct Pane {
     reading_newest: bool,
     /// Whether the sites of the browsers given site by site are being read.
     reading_sites: bool,
+    /// What Core no longer uses and left on disk, as last read.
+    cleanup: Vec<CleanupNotice>,
+    /// Whether those notices are to be read again, and whether a read of
+    /// them is under way.
+    cleanup_due: bool,
+    reading_cleanup: bool,
     /// Advanced whenever sites read are forgotten (a browser deleted, a
     /// stream resync), so a read begun before is dropped.
     sites_forgotten: u64,
@@ -627,6 +635,9 @@ impl Pane {
             newest_due: true,
             reading_newest: false,
             reading_sites: false,
+            cleanup: Vec::new(),
+            cleanup_due: true,
+            reading_cleanup: false,
             sites_forgotten: 0,
             name_field,
             opens_field,
@@ -687,6 +698,7 @@ impl Pane {
         }
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
+        self.cleanup_due = true;
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -863,6 +875,7 @@ impl Pane {
                 }
                 pane.read_newest(cx);
                 pane.read_sites(cx);
+                pane.read_cleanup(cx);
                 let now = chrono::Local::now().fixed_offset();
                 // A read that lands while hidden is kept and drawn on show.
                 if pane.visible.get()
@@ -872,6 +885,40 @@ impl Pane {
                             != Some(age_digest(pane.model.as_ref(), &pane.browsing, &now)))
                 {
                     cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Read the cleanup notices once they are due: on load, when the pane is
+    /// shown again and after one is dismissed, not on every poll.
+    fn read_cleanup(&mut self, cx: &mut Context<Self>) {
+        if !self.cleanup_due || self.reading_cleanup || !self.visible.get() {
+            return;
+        }
+        (self.cleanup_due, self.reading_cleanup) = (false, true);
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.cleanup_notices() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.reading_cleanup = false;
+                if pane.cleanup_due {
+                    // One was dismissed since: this read may still hold it.
+                    return pane.read_cleanup(cx);
+                }
+                match read {
+                    Ok(notices) => {
+                        if replace(&mut pane.cleanup, notices) {
+                            cx.notify();
+                        }
+                    }
+                    // Not answered: asked again with the next poll.
+                    Err(Error::Unavailable) => pane.cleanup_due = true,
+                    Err(_) => {}
                 }
             });
         })
@@ -1464,12 +1511,21 @@ impl Pane {
                         .decline_browser_request(&id)
                         .map(|()| Applied::Settled),
                 },
+                Change::DismissCleanup(id) => connection
+                    .dismiss_cleanup_notice(&id)
+                    .map(|()| Applied::Settled),
             }
         });
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
                 let key = pane.sending.take().unwrap_or_default();
+                if let Some(id) = key.strip_prefix("access-cleanup-") {
+                    pane.cleanup_due = true;
+                    if result.is_ok() {
+                        pane.cleanup.retain(|notice| notice.id != id);
+                    }
+                }
                 let pending_draft = matches!(
                     key.as_str(),
                     "access-browser-create"
@@ -2172,6 +2228,7 @@ impl Pane {
                 access,
             },
             Adding::Folder(access) => Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: value.clone(),
@@ -2179,6 +2236,7 @@ impl Pane {
                 external_read_only: false,
             },
             Adding::ExternalFolder => Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: value.clone(),
@@ -2379,6 +2437,57 @@ impl Pane {
 
     /// The last change's notice, with the button that dismisses it: a served
     /// warning in the accent tint, a refusal in the attention tint.
+    /// What Core left on disk, each with its own dismissal.
+    fn cleanup_bands(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (t, c) = (tokens(), colors());
+        if self.cleanup.is_empty() {
+            return None;
+        }
+        let bands = self.cleanup.iter().map(|notice| {
+            let (key, id) = (format!("access-cleanup-{}", notice.id), notice.id.clone());
+            ui::text(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap(px(t.space.s8))
+                    .pl(px(t.space.s12))
+                    .pr(px(t.space.s6))
+                    .py(px(t.space.s6))
+                    .border_b(px(t.size.hairline))
+                    .border_color(c.line)
+                    .text_color(c.text_2),
+                &t.text.status,
+            )
+            .child(ui::icon("file-text", t.size.icon - 1.0, c.muted).mt(px(t.space.s4)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .py(px(t.space.s2))
+                    .child(super::selection::text(self, &cleanup_words(notice), cx)),
+            )
+            .child(self.busy(
+                ui::icon_button(gpui::SharedString::from(key.clone()), "x").on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.send(key.clone(), Change::DismissCleanup(id.clone()), cx);
+                    },
+                )),
+            ))
+        });
+        // Many machines' notices scroll, leaving the agents their room.
+        Some(
+            div()
+                .id("access-cleanup")
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .max_h(gpui::relative(0.3))
+                .overflow_y_scroll()
+                .children(bands),
+        )
+    }
+
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let notice = self.notice.as_ref()?;
@@ -2423,6 +2532,37 @@ impl Pane {
             ),
         )
     }
+}
+
+/// A cleanup notice in words: what is left and where, and that dismissing
+/// the notice leaves it there.
+fn cleanup_words(notice: &CleanupNotice) -> String {
+    let what = match notice.kind {
+        CleanupKind::ProgramSecretsFile => "An old program secrets file",
+        CleanupKind::AwsAccountsFolder => "An old AWS accounts folder",
+        CleanupKind::Unknown => "An old file or folder",
+    };
+    let machine = notice
+        .machine_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&notice.machine);
+    let on = if machine.is_empty() {
+        String::new()
+    } else {
+        format!(" on {machine}")
+    };
+    let mut words = format!(
+        "{what} is still on disk{on}, and Agent Interface Core no longer uses it: {}.",
+        notice.path
+    );
+    if !notice.names.is_empty() {
+        words += &format!(" It names {}.", notice.names.join(", "));
+    }
+    if !notice.agents.is_empty() {
+        words += &format!(" Used before by {}.", notice.agents.join(", "));
+    }
+    words + " Dismissing this notice does not delete it."
 }
 
 /// Put `value` in `slot`, saying whether it differs from what was there.

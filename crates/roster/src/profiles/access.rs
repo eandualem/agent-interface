@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// Maximum character count Core accepts for a guarded restart reason
 /// (Core refuses outside `1..=500` with HTTP 422).
@@ -63,13 +63,8 @@ pub enum PendingChange {
     SkipPrompts,
     /// Next runtime account selection.
     Account,
-    /// A launch-carried folder grant.
+    /// A launch-carried folder or single-file grant.
     Folder {
-        /// The granted entry's ID, when reported.
-        grant_id: Option<String>,
-    },
-    /// A launch-carried secret-file grant.
-    SecretFile {
         /// The granted entry's ID, when reported.
         grant_id: Option<String>,
     },
@@ -285,7 +280,6 @@ fn parse_pending_change(value: &Value) -> Option<PendingChange> {
         "skip_prompts" => PendingChange::SkipPrompts,
         "account" => PendingChange::Account,
         "folder" => PendingChange::Folder { grant_id },
-        "secret_file" => PendingChange::SecretFile { grant_id },
         "docker" => PendingChange::Docker { grant_id },
         other => PendingChange::Unknown {
             kind: other.to_owned(),
@@ -465,6 +459,20 @@ pub enum Access {
     Unknown,
 }
 
+/// Whether a path grant names a folder or one file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Entry {
+    /// A folder and everything below it.
+    Folder,
+    /// One file, which is only ever read.
+    File,
+    /// An entry this version does not know, or none was read; never sent.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// What an agent may do with a repository on GitHub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -482,15 +490,17 @@ pub enum RepositoryAccess {
     Unknown,
 }
 
-/// Something outside its own workspace an agent may reach. Folders and
-/// secret files are on one machine, named by ID with its name beside it in a
-/// reply; a browser and Docker belong to the profile, their machine only
+/// Something outside its own workspace an agent may reach. A folder or file
+/// is on one machine, named by ID with its name beside it in a reply; a browser and Docker belong to the profile, their machine only
 /// informative. A grant from a reply is sent back as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Grant {
-    /// A folder and everything below it.
+    /// A folder and everything below it, or one file.
     Folder {
+        /// Which of the two it is.
+        #[serde(default, deserialize_with = "entry")]
+        entry: Entry,
         /// The machine it is on, by ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
@@ -499,10 +509,10 @@ pub enum Grant {
         machine_name: Option<String>,
         /// Its absolute path.
         path: String,
-        /// What the agent may do there.
+        /// What the agent may do there; a file is only ever read.
         #[serde(default = "unknown_access", deserialize_with = "access")]
         access: Access,
-        /// A read-only folder outside the profile's workspace root, which
+        /// A read-only path outside the profile's workspace root, which
         /// only the owner grants.
         #[serde(default)]
         external_read_only: bool,
@@ -514,21 +524,6 @@ pub enum Grant {
         /// What the agent may ask of it.
         #[serde(default = "unknown_repository", deserialize_with = "repository")]
         access: RepositoryAccess,
-    },
-    /// A secret a program reads as a file.
-    SecretFile {
-        /// The machine it is on, by ID.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-        /// That machine's name, in a reply.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine_name: Option<String>,
-        /// Its absolute path.
-        path: String,
-        /// A file outside the profile's workspace root, which only the
-        /// owner grants; sent back as read, or Core refuses the grant.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        external_read_only: bool,
     },
     /// A named browser (see [`super::browsers`]).
     Browser {
@@ -560,13 +555,23 @@ pub enum Grant {
 impl Grant {
     /// Whether this version understands the grant fully, so it can be sent
     /// back as the same grant: not one it could not read, nor one with an
-    /// access level it does not know.
+    /// entry or access level it does not know, nor a file that is not only
+    /// read.
     pub fn readable(&self) -> bool {
         !matches!(
             self,
             Self::Unknown
                 | Self::Folder {
+                    entry: Entry::Unknown,
+                    ..
+                }
+                | Self::Folder {
                     access: Access::Unknown,
+                    ..
+                }
+                | Self::Folder {
+                    entry: Entry::File,
+                    access: Access::Write,
                     ..
                 }
                 | Self::Repository {
@@ -1167,6 +1172,45 @@ pub struct Refusal {
     pub reasons: Vec<String>,
 }
 
+/// What a cleanup notice says was left on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupKind {
+    /// The old file of program secrets.
+    ProgramSecretsFile,
+    /// The old folder of AWS accounts.
+    AwsAccountsFolder,
+    /// A kind this version does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// A file or folder Core no longer uses and left on disk, until the owner
+/// dismisses the notice. Dismissing it never touches the file.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CleanupNotice {
+    /// Its ID, which dismissing it names.
+    pub id: String,
+    /// What was left.
+    #[serde(default, deserialize_with = "or_default")]
+    pub kind: CleanupKind,
+    /// The machine it is on, by ID.
+    #[serde(default, deserialize_with = "crate::lenient_string")]
+    pub machine: String,
+    /// That machine's name, when known.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub machine_name: Option<String>,
+    /// Its absolute path.
+    pub path: String,
+    /// The names of the variables in it, never their values.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub names: Vec<String>,
+    /// The agents that used it.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub agents: Vec<String>,
+}
+
 /// A change Core did not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -1276,6 +1320,38 @@ impl Connection {
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
         self.change_access_within("DELETE", path, None, super::LIFECYCLE_WAIT)
+    }
+
+    /// Read what Core no longer uses and left on disk; none from a Core
+    /// without the route. One that can't be read is left out. Runs on an I/O
+    /// worker.
+    pub fn cleanup_notices(&self) -> Result<Vec<CleanupNotice>, Error> {
+        #[derive(Deserialize)]
+        struct Document {
+            items: Vec<Value>,
+        }
+        let response = self.response("/api/cleanup-notices", None, RESPONSE_LIMIT)?;
+        if response.status == 404 {
+            return Ok(Vec::new());
+        }
+        successful(&response)?;
+        let document: Document =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        Ok(document
+            .items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect())
+    }
+
+    /// Dismiss the cleanup notice `id`, leaving what it names on disk. Runs
+    /// on an I/O worker.
+    pub fn dismiss_cleanup_notice(&self, id: &str) -> Result<(), Failure> {
+        if id.is_empty() {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!("/api/cleanup-notices/{}", encode(id));
+        self.send_change("DELETE", &path, None).map(drop)
     }
 
     /// What switching the agent `name` to `mode` would do. Runs on an I/O
@@ -1701,6 +1777,12 @@ fn access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Access, D
     // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or(Access::Unknown))
+}
+
+fn entry<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Entry, D::Error> {
+    // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn repository<'de, D: serde::Deserializer<'de>>(

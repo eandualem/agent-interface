@@ -6,8 +6,8 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Access, Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+            Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus, Mode,
+            Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -375,14 +375,6 @@ pub(super) fn site_hosts<'a>(
             .map(|site| site.host.as_str())
             .collect(),
     )
-}
-
-/// How many secret files the agent holds.
-pub(super) fn secret_files(agent: &Agent) -> usize {
-    grants(agent)
-        .iter()
-        .filter(|entry| matches!(entry.grant, Grant::SecretFile { .. }))
-        .count()
 }
 
 /// What an agent's GitHub line says beside its choice: whom it acts as,
@@ -825,13 +817,7 @@ impl Model {
         let mut has_unproven_different = false;
         let mut unsettled = None;
         for entry in grants {
-            let Grant::Folder {
-                path,
-                machine,
-                access,
-                ..
-            } = &entry.grant
-            else {
+            let Grant::Folder { path, machine, .. } = &entry.grant else {
                 continue;
             };
             if path != value {
@@ -840,7 +826,7 @@ impl Model {
             let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
             let proven_different_machine =
                 self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
-            if *access != Access::Unknown {
+            if entry.grant.readable() {
                 if !proven_different_machine {
                     unsettled = unsettled.or(unsettled_why(entry));
                 }
@@ -1156,7 +1142,7 @@ mod tests {
     use super::*;
     use agent_interface_roster::{
         Swarm,
-        profiles::access::{ExecutionAccess, Reached},
+        profiles::access::{Access, Entry, ExecutionAccess, Reached},
     };
     use serde_json::json;
 
@@ -1171,7 +1157,7 @@ mod tests {
             caps.insert(cap.key().into(), json!(false));
         }
         serde_json::from_value(json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "name": name,
             "revision": revision,
             "mode": mode_str,
@@ -1362,6 +1348,7 @@ mod tests {
         // and leaves the grant read-only.
         let folder = |path: &str, status| {
             let grant = Grant::Folder {
+                entry: Entry::Folder,
                 machine: Some("m2".into()),
                 machine_name: None,
                 path: path.into(),
@@ -1499,6 +1486,7 @@ mod tests {
             .push(grant_entry(
                 "g-unk",
                 Grant::Folder {
+                    entry: Entry::Folder,
                     machine: Some("m-remote".into()),
                     machine_name: Some("Remote".into()),
                     path: "/srv/data".into(),
@@ -1539,6 +1527,7 @@ mod tests {
             .push(grant_entry(
                 "g-pend",
                 Grant::Folder {
+                    entry: Entry::Folder,
                     machine: Some("m-remote".into()),
                     machine_name: None,
                     path: "/srv/old".into(),
@@ -1657,6 +1646,7 @@ mod tests {
     fn the_folders_row_claims_no_confinement_or_enforcement_it_lacks() {
         use super::super::agents::{Fold, fold_summary};
         let folder = |path: &str, access| Grant::Folder {
+            entry: Entry::Folder,
             machine: None,
             machine_name: None,
             path: path.into(),

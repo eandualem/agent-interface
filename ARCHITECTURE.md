@@ -755,7 +755,10 @@ place and per-agent access record (its execution grants, each with an ID and
 a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
 or added after launch started, `PathMissing`, `RevocationPending`,
 `RecordedOnly` or `Unknown` — its repository reach, target scope and
-capabilities, at a schema version and revision) from the agents endpoint, and
+capabilities, at schema version 2 and a revision) from the agents endpoint. A
+folder grant's `entry` says whether it names a folder or one file, which is
+only ever read; a grant whose entry is unknown or missing, or a file to write,
+is shown and never sent. The adapter also
 sends the Access pane's changes on the same binding, each through its own
 route: a grant, a revocation by grant ID, a capability, the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
@@ -764,6 +767,10 @@ selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
 `skip_prompts_pending_until_restart` (`null` means unknown, never "no change").
+`cleanup_notices` reads what Core no longer uses and left on disk
+(`GET /api/cleanup-notices`, empty from a Core without the route); the pane
+reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
+not on each poll, and never touches the file itself.
 `RestartContext` keeps the exact raw `serde_json::Value` received from Core,
 including unknown `pending_changes` kinds and extra fields.
 One shared guard check validates known fields (`registration_id`,
@@ -867,7 +874,7 @@ fails closed across the whole access record when the record is incomplete, uses
 an unsupported schema version, has an unknown confinement mode or omits a
 required capability key, while locking only the affected control, row or
 section read-only for an unrecognized role, scope, reach, extra capability key,
-grant, status, access level or malformed GitHub identity (never sending unknown
+grant, folder entry, status, access level or malformed GitHub identity (never sending unknown
 values back). Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list

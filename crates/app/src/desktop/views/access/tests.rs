@@ -1150,6 +1150,87 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
     h.finish();
 }
 
+/// Cleanup notices are read once, not with every poll; dismissing one asks
+/// Core, hides it and reads them again.
+#[gpui::test]
+fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppContext) {
+    const NOTICES: &str =
+        include_str!("../../../../../roster/src/profiles/access/fixtures/cleanup-notices.json");
+    const ROUTE: &str = "/api/cleanup-notices";
+    let mut h = AccessHarness::open(cx, "cleanup", r#"{"items":[]}"#);
+    let mut notices: Value = serde_json::from_str(NOTICES).unwrap();
+    h.core.route("GET", ROUTE, FakeReply::ok(&notices));
+    let wake = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.wake(cx))
+            .unwrap()
+    };
+    wake(&mut h);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.cleanup.len() == 2 && !pane.reading
+    });
+    draw_window(&mut h.visual);
+    let words = h
+        .window
+        .read_with(&h.visual, |pane, _| cleanup_words(&pane.cleanup[0]))
+        .unwrap();
+    assert_eq!(
+        words,
+        "An old program secrets file is still on disk on laptop, and Agent Interface Core no \
+         longer uses it: /home/user/.local/share/example/program-secrets.env. It names API_KEY. \
+         Used before by deployer. Dismissing this notice does not delete it."
+    );
+
+    // A poll does not read them again.
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.reading
+    });
+    assert!(
+        h.core.requests()[cursor..]
+            .iter()
+            .all(|request| request.path != ROUTE)
+    );
+
+    let id = "019c0000000070008000000000000041";
+    let gone = format!("{ROUTE}/{id}");
+    h.core.enqueue("DELETE", &gone, FakeReply::raw(204, ""));
+    notices["items"].as_array_mut().unwrap().remove(0);
+    h.core.route("GET", ROUTE, FakeReply::ok(&notices));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                format!("access-cleanup-{id}"),
+                Change::DismissCleanup(id.into()),
+                cx,
+            );
+        })
+        .unwrap();
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &gone,
+        TEST_TIMEOUT,
+    );
+    drive_until_request(&h.core, &mut h.visual, cursor, "GET", ROUTE, TEST_TIMEOUT);
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.sending.is_none() && !pane.reading_cleanup
+    });
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.cleanup.len(), 1);
+            assert_eq!(pane.notice, None);
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "scope-remove", r#"{"items":[]}"#, |agents| {
@@ -4077,17 +4158,21 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
 
     // Identifiable running launch with pending changes and no revocation -> Choices.
     let running = make_agent(RUNNING, Some("019c0000000070008000000000000101"));
+    // Its file grant is listed with the folders, and not under Other.
+    let summary =
+        |fold, agent: &Agent| agents::fold_summary(fold, agent, &model::Model::default(), false);
     assert_eq!(
-        running.access.execution_access.grants[0].grant,
-        Grant::Unknown
+        summary(agents::Fold::Folders, &running),
+        Some((
+            "/home/user/keys/service.json (read · next launch)".into(),
+            agents::Summary::Plain
+        ))
     );
+    assert_eq!(summary(agents::Fold::Other, &running), None);
+    let mut unrecognized = running.clone();
+    unrecognized.access.execution_access.grants[0].grant = Grant::Unknown;
     assert_eq!(
-        agents::fold_summary(
-            agents::Fold::Other,
-            &running,
-            &model::Model::default(),
-            false
-        ),
+        summary(agents::Fold::Other, &unrecognized),
         Some((
             "1 grant this version can't change".into(),
             agents::Summary::Quiet
@@ -4203,13 +4288,12 @@ fn restart_classify_and_labels_enforce_revocation_unknown_stopped_absent_and_val
     );
     assert_eq!(
         restart::pending_change_label(
-            &PendingChange::Unknown {
-                kind: "secret_variable".into(),
+            &PendingChange::Folder {
                 grant_id: Some("019c0000000070008000000000000099".into()),
             },
             &running.access
         ),
-        "Pending change: secret_variable"
+        "File /home/user/keys/service.json"
     );
     assert_eq!(
         restart::pending_change_label(

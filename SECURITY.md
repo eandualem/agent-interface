@@ -82,7 +82,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
   local actions under your OS account; Interface renders Agent Interface Core's
   reported grant statuses—normally `Recorded only (unsandboxed)` for
-  unsandboxed folder, secret-file and Docker grants (with `Revocation pending`
+  unsandboxed folder, file and Docker grants (with `Revocation pending`
   and `Path missing` taking precedence when applicable), while repository and
   browser grants report `Active in launch`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
@@ -101,9 +101,12 @@ capabilities. It opens no network listener and runs no daemon of its own.
     targeted agent (an HTTP refusal with an unreadable error body falls back to
     its HTTP status without marking the record incomplete).
     An unrecognized role, scope, repository reach, extra capability key, grant,
-    status, access level, or malformed GitHub identity locks only the affected
+    folder entry, status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
-    schema-1 record writable.
+    schema-2 record writable.
+  - *Cleanup notices:* Interface shows the path and variable names Agent
+    Interface Core reports for old secret storage left on disk, never a value,
+    and neither opens nor deletes the file; dismissing a notice only hides it.
   - *Machine identity, mode switches and Skip prompts:* Interface displays the
     machine names or IDs Agent Interface Core reports, runs a preflight check before mode
     switches (showing incompatibility reasons, upfront native-session reset and

@@ -11,7 +11,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::{
     access::{
-        Access, Agent, Capability, Failure, Grant, GrantEntry, GrantStatus, Mode, Reach,
+        Access, Agent, Capability, Entry, Failure, Grant, GrantEntry, GrantStatus, Mode, Reach,
         RepositoryAccess, Role, ScopeKind, Source,
     },
     github_identity::{self as identity, AgentGitHub},
@@ -33,6 +33,7 @@ impl Pane {
             .flex_col()
             .child(self.header("Access", cx))
             .child(self.toolbar(model, cx))
+            .children(self.cleanup_bands(cx))
             .child({
                 // Too narrow for both side by side, the list goes above
                 // the detail, which then has the pane's whole width.
@@ -451,7 +452,7 @@ impl Pane {
                 Fold::GitHub => self.github(agent, cx),
                 Fold::Folders => self.folders(agent, cx),
                 Fold::Browsers => self.browsers_section(agent, model, cx),
-                Fold::SecretFilesAndDocker => self.secret_files_and_docker(agent, cx),
+                Fold::Docker => self.docker(agent, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
@@ -1153,11 +1154,13 @@ impl Pane {
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
                         let regranted = match grant.clone() {
                             Grant::Folder {
+                                entry,
                                 machine,
                                 path,
                                 external_read_only,
                                 ..
                             } => Grant::Folder {
+                                entry,
                                 machine,
                                 machine_name: None,
                                 path,
@@ -1678,6 +1681,7 @@ impl Pane {
         let mut first = true;
         for entry in model::grants(agent) {
             let Grant::Folder {
+                entry: kind,
                 machine,
                 machine_name,
                 path,
@@ -1691,10 +1695,19 @@ impl Pane {
                 "access-folder-{}-{path}",
                 machine.as_deref().unwrap_or_default()
             );
-            let unknown_access = *access == Access::Unknown;
+            let file = *kind == Entry::File;
+            let unknown = !entry.grant.readable();
             card = card.child(
                 line(first)
-                    .child(ui::icon("folder", t.size.icon, c.muted))
+                    .child(ui::icon(
+                        match kind {
+                            Entry::Folder => "folder",
+                            Entry::File => "file-text",
+                            Entry::Unknown => "circle-help",
+                        },
+                        t.size.icon,
+                        c.muted,
+                    ))
                     .child(ui::text(
                         ui::mono_with(selection::text(self, path, cx)).text_color(c.text),
                         &t.text.status,
@@ -1709,14 +1722,23 @@ impl Pane {
                     )
                     .child(status_tag(entry))
                     .child(status_detail(self, cx, Some(entry)))
-                    // An external folder is read-only, whatever is chosen.
-                    .child(if *external_read_only {
-                        ui::tag("External, read-only", Tone::Quiet)
+                    // A file, and any external path, is only ever read.
+                    .child(if unknown {
+                        unknown_access()
+                    } else if *external_read_only {
+                        let tag = if file {
+                            "External file, read-only"
+                        } else {
+                            "External, read-only"
+                        };
+                        ui::tag(tag, Tone::Quiet)
+                    } else if file {
+                        ui::tag("File, read-only", Tone::Quiet)
                     } else {
                         self.access_segments(
                             &key,
                             *access,
-                            (!unknown_access && model::changeable(agent, entry))
+                            model::changeable(agent, entry)
                                 .then(|| (agent.name.clone(), entry.grant.clone())),
                             cx,
                         )
@@ -1732,58 +1754,9 @@ impl Pane {
         }
     }
 
-    fn secret_files_and_docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
+    fn docker(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let mut rows: Vec<AnyElement> = Vec::new();
-        for entry in model::grants(agent) {
-            let Grant::SecretFile {
-                machine,
-                machine_name,
-                path,
-                ..
-            } = &entry.grant
-            else {
-                continue;
-            };
-            let key = format!(
-                "access-secret-{}-{path}",
-                machine.as_deref().unwrap_or_default()
-            );
-            let (agent_name, revoked) = (agent.name.clone(), entry.id.clone());
-            let switch_key = key.clone();
-            let changeable = model::changeable(agent, entry);
-            let machine_chip =
-                model::grant_machine_chip_label(machine.as_deref(), machine_name.as_deref(), agent)
-                    .map(ui::machine_chip);
-            rows.push(
-                line(rows.is_empty())
-                    .pr(px(t.space.s12))
-                    .child(ui::icon("lock", t.size.icon, c.muted))
-                    .child(ui::text(
-                        ui::mono_with(selection::text(self, path, cx)).text_color(c.text),
-                        &t.text.status,
-                    ))
-                    // The section names the agent's machine; other machines carry their chip.
-                    .children(machine_chip)
-                    .child(status_tag(entry))
-                    .child(status_detail(self, cx, Some(entry)))
-                    .child(self.busy({
-                        let switch = ui::switch(SharedString::from(key), true);
-                        if changeable {
-                            switch.on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(
-                                    switch_key.clone(),
-                                    Change::Revoke(agent_name.clone(), revoked.clone()),
-                                    cx,
-                                );
-                            }))
-                        } else {
-                            switch.opacity(c.pane_dim).cursor_default()
-                        }
-                    }))
-                    .into_any_element(),
-            );
-        }
         // One row per Docker grant, each taken away by its switch; with none,
         // one row whose switch grants it on the agent's own machine.
         let dockers: Vec<Option<&GrantEntry>> = {
@@ -2191,7 +2164,7 @@ pub(super) enum Fold {
     GitHub,
     Folders,
     Browsers,
-    SecretFilesAndDocker,
+    Docker,
     /// Grants this version does not change, shown only when there are any.
     Other,
     Manages,
@@ -2204,7 +2177,7 @@ impl Fold {
         Self::GitHub,
         Self::Folders,
         Self::Browsers,
-        Self::SecretFilesAndDocker,
+        Self::Docker,
         Self::Other,
         Self::Manages,
         Self::Role,
@@ -2214,9 +2187,9 @@ impl Fold {
         match self {
             Self::Runs => "Runs",
             Self::GitHub => "GitHub",
-            Self::Folders => "Folders",
+            Self::Folders => "Folders and files",
             Self::Browsers => "Browsers",
-            Self::SecretFilesAndDocker => "Secret files and Docker",
+            Self::Docker => "Docker",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
@@ -2377,17 +2350,14 @@ pub(super) fn fold_summary(
                 .collect(),
             "None",
         ),
-        Fold::SecretFilesAndDocker => {
+        Fold::Docker => {
             let docker = grants
                 .iter()
                 .any(|entry| matches!(entry.grant, Grant::Docker { .. }));
-            match (model::secret_files(agent), docker) {
-                (0, false) => ("None".into(), Summary::Quiet),
-                (0, true) => ("Docker".into(), Summary::Warm),
-                (1, false) => ("1 secret file".into(), Summary::Plain),
-                (1, true) => ("1 secret file · Docker".into(), Summary::Warm),
-                (n, false) => (format!("{n} secret files"), Summary::Plain),
-                (n, true) => (format!("{n} secret files · Docker"), Summary::Warm),
+            if docker {
+                ("Granted".into(), Summary::Warm)
+            } else {
+                ("None".into(), Summary::Quiet)
             }
         }
         Fold::Other => {
