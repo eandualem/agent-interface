@@ -390,3 +390,185 @@ fn history_shows_legacy_v042_request_as_historical_and_forgets_it_without_replay
         _ => panic!("expected empty Page::History after forgetting historical record"),
     });
 }
+
+#[gpui::test]
+fn history_page_loads_leave_history_even_when_journal_unavailable_and_reconciles_retained(
+    cx: &mut gpui::TestAppContext,
+) {
+    use agent_interface_test_support::unix_http;
+    use std::{thread, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let core_dir = root.join("core-data");
+    std::fs::create_dir_all(&core_dir).unwrap();
+    let (_path, listener) = unix_http::bind_private(&core_dir, "service.sock").unwrap();
+
+    // Obstruct profile-operations with a regular file so local journal open fails
+    // deterministically while Leave history remains available.
+    std::fs::write(root.join("profile-operations"), b"obstructed").unwrap();
+
+    // Retain an unknown leave absent from GET /api/machine/leaves (as after
+    // lost response + page close + slot release).
+    let retained_op = "019a7e2500007a008000000000000099";
+    let retained_profile = "9f8e7d6c5b4a";
+    let retained_gen = "019a7e1f4c207b118a203c40d5e6f799";
+    let retained_machine = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
+    cx.update(|cx| {
+        cx.default_global::<machines::UnansweredLeaves>().0.insert(
+            retained_profile.into(),
+            machines::PendingLeaveRequest {
+                profile_id: retained_profile.into(),
+                profile_name: "Departed".into(),
+                machine_id: retained_machine.into(),
+                machine_name: "desktop".into(),
+                operation_id: retained_op.into(),
+                expected_membership_generation: retained_gen.into(),
+                in_flight: true,
+            },
+        );
+    });
+
+    let leaves_json =
+        include_str!("../../../../roster/src/profiles/machines/fixtures/machine-leaves.json")
+            .to_owned();
+    let unknown_json = include_str!(
+        "../../../../roster/src/profiles/machines/fixtures/profile-leave-unknown.json"
+    )
+    .to_owned();
+    let leaves_refresh = leaves_json.clone();
+    let server = thread::spawn(move || {
+        for (status, body) in [
+            (200, leaves_json),
+            (200, unknown_json),
+            (500, r#"{"detail":{"code":"internal"}}"#.to_owned()),
+            (404, r#"{"detail":{"code":"not_found"}}"#.to_owned()),
+            (200, leaves_refresh),
+        ] {
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "leave history").unwrap();
+            let headers = unix_http::read_headers(&mut stream).unwrap();
+            let _ = unix_http::read_body(&mut stream, &headers.to_ascii_lowercase(), 1024 * 1024)
+                .unwrap();
+            unix_http::write_response(&mut stream, status, &body).unwrap();
+        }
+    });
+
+    let executable =
+        crate::desktop::tests::write_test_script(&root, "agent-interface", "#!/bin/sh\nexit 1\n");
+    let client = Client::for_test(
+        executable,
+        root.clone(),
+        vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("AGENT_INTERFACE_CORE_DIR".into(), core_dir.into_os_string()),
+        ],
+    );
+
+    let (pane, cx) =
+        cx.add_window_view(|_, cx| Management::new(Some(client), Some(root), None, cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    let rows = pane.read_with(cx, |view, cx| {
+        assert!(view.error.is_some(), "journal error stays visible");
+        assert!(view.shows_leave_history());
+        let rows = view.visible_leave_rows(cx);
+        assert_eq!(rows.len(), 3, "2 listed leaves + 1 retained unknown leave");
+        assert!(
+            rows.iter()
+                .any(|r| r.operation_id == retained_op && r.retained)
+        );
+        rows
+    });
+
+    let listed_pending = rows
+        .iter()
+        .find(|r| r.operation_id == "019a7e2500007a008000000000000002")
+        .unwrap()
+        .clone();
+    pane.update(cx, |view, cx| {
+        view.check_leave_history_row(listed_pending.clone(), cx);
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.leave_history
+                .details
+                .get("019a7e2500007a008000000000000002"),
+            Some(LeaveDetail::Found(_))
+        ));
+    });
+
+    // Transient error after a listed pending row resolved to Unknown must keep polling.
+    pane.update(cx, |view, cx| {
+        view.check_leave_history_row(listed_pending, cx);
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.leave_history
+                .details
+                .get("019a7e2500007a008000000000000002"),
+            Some(LeaveDetail::Error(_))
+        ));
+        assert!(
+            view.leave_history._poll.is_some(),
+            "polling must continue through transient errors on a row known to be Unknown"
+        );
+    });
+
+    // While the retained Leave POST is still in_flight, manual or scheduled
+    // status GET MUST NOT run (prevents a premature 404 clearing the receipt).
+    let retained_row = rows
+        .iter()
+        .find(|r| r.operation_id == retained_op)
+        .unwrap()
+        .clone();
+    pane.update(cx, |view, cx| {
+        assert!(view.is_leave_in_flight(retained_op, cx));
+        view.check_leave_history_row(retained_row.clone(), cx);
+        assert!(!view.leave_history.details.contains_key(retained_op));
+    });
+
+    // Once the POST finishes as uncertain (`in_flight = false`), checking the
+    // retained operation returns 404 -> NotKnown, reconciles UnansweredLeaves,
+    // and keeps the retained row visible until Refresh.
+    cx.update(|_, cx| {
+        cx.update_global::<machines::UnansweredLeaves, _>(|leaves, _| {
+            if let Some(p) = leaves.0.get_mut(retained_profile) {
+                p.in_flight = false;
+            }
+        });
+    });
+    pane.update(cx, |view, cx| {
+        view.check_leave_history_row(retained_row, cx);
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.leave_history.details.get(retained_op),
+            Some(LeaveDetail::NotKnown)
+        ));
+        assert!(
+            cx.try_global::<machines::UnansweredLeaves>()
+                .is_none_or(|m| !m.0.contains_key(retained_profile))
+        );
+        assert!(
+            view.visible_leave_rows(cx)
+                .iter()
+                .any(|r| r.operation_id == retained_op),
+            "settled retained row must remain visible with its 404 status until refresh"
+        );
+    });
+
+    // Refresh drops stale per-row details and settled retained rows.
+    pane.update(cx, |view, cx| view.refresh_leave_history(cx));
+    cx.run_until_parked();
+    pane.read_with(cx, |view, cx| {
+        assert!(view.leave_history.details.is_empty());
+        assert_eq!(view.visible_leave_rows(cx).len(), 2);
+    });
+
+    server.join().unwrap();
+}

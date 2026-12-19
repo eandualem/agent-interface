@@ -1,0 +1,1218 @@
+use std::{thread, time::Duration};
+
+use agent_interface_roster::{
+    MachineState, ProfileMachine,
+    joining::Machine,
+    profiles::machines::{
+        ActionError, LeaveOutcome, LeaveResult, LeaveSync, MachineEntry, MachineRemoved,
+        OfflineState, OfflineStatus, ProfileUpgradePlan, UpgradePhase,
+    },
+};
+use agent_interface_test_support::unix_http;
+use serde_json::{Value as Json, json};
+
+use super::{Section, copy, replace::destination_generation_matches, upgrade::UpgradeProgress};
+use crate::desktop::tests::{FakeCore, FakeReply};
+
+const HOME_ID: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
+const MEMBER_ID: &str = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
+const DEST_MEMBER_ID: &str = "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b";
+const GEN_1: &str = "019a7e1f4c207b118a203c40d5e6f701";
+const GEN_4: &str = "019a7e1f4c207b118a203c40d5e6f704";
+
+fn parse_json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+fn serve_local_service(
+    replies: Vec<(u16, Json)>,
+) -> (
+    tempfile::TempDir,
+    Machine,
+    thread::JoinHandle<Vec<(String, Vec<u8>)>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_path, listener) = unix_http::bind_private(dir.path(), "service.sock").unwrap();
+    let machine = Machine::at(dir.path());
+    let server = thread::spawn(move || {
+        let mut received = Vec::new();
+        for (status, body) in replies {
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(5), "service.sock request")
+                    .unwrap();
+            let headers = unix_http::read_headers(&mut stream).unwrap();
+            let body_bytes =
+                unix_http::read_body(&mut stream, &headers.to_ascii_lowercase(), 1024 * 1024)
+                    .unwrap();
+            received.push((headers, body_bytes));
+            unix_http::write_response(&mut stream, status, &body.to_string()).unwrap();
+        }
+        received
+    });
+    (dir, machine, server)
+}
+
+#[test]
+fn copy_reports_disconnect_leave_offline_and_upgrade_honestly() {
+    let removed: MachineRemoved = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/machine-removed.json"
+    ))
+    .unwrap();
+    let lines = copy::disconnect_result_lines(&removed).join("\n");
+    assert!(lines.contains("Disconnected desktop from this profile."));
+    assert!(lines.contains("was not confirmed"));
+    assert!(!lines.contains("NOT confirmed"));
+    assert!(lines.contains("Home launch request"));
+    assert!(lines.contains("User files on desktop stay on disk"));
+
+    // Unknown leave with empty remaining_agents must NOT claim agents stopped.
+    let unknown_leave: LeaveResult = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-leave-unknown.json"
+    ))
+    .unwrap();
+    let unknown_lines = copy::leave_result_lines(&unknown_leave, "desktop").join("\n");
+    assert!(unknown_lines.contains("is unknown"));
+    assert!(unknown_lines.contains("do not assume local agents stopped"));
+    assert!(unknown_lines.contains("Your files on disk always stay."));
+
+    // Unrecognized leave outcome is also treated as uncertain.
+    let mut other_leave = unknown_leave.clone();
+    other_leave.outcome = LeaveOutcome::Other("draining".into());
+    other_leave.sync = LeaveSync::Unknown;
+    let other_lines = copy::leave_result_lines(&other_leave, "desktop").join("\n");
+    assert!(other_lines.contains("treating outcome as uncertain"));
+
+    // Offline connected vs continuing copy.
+    let connected: OfflineStatus = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+    ))
+    .unwrap();
+    assert!(copy::offline_state_summary(&connected).contains("Connected to laptop"));
+
+    // Distinct plain messages for every conflict refusal.
+    assert!(
+        copy::action_error(&ActionError::MembershipChanged(String::new()), "disconnect")
+            .contains("Membership changed")
+    );
+    assert!(
+        copy::action_error(&ActionError::WrongRole(String::new()), "disconnect")
+            .contains("role in the profile")
+    );
+    assert!(
+        copy::action_error(&ActionError::RequestConflict(String::new()), "disconnect")
+            .contains("conflicted")
+    );
+    assert!(
+        copy::action_error(&ActionError::HomeUnreachable(String::new()), "replace")
+            .contains("nothing was changed")
+    );
+}
+
+#[test]
+fn destination_generation_validation_and_upgrade_attempt_tracking() {
+    let home = MachineEntry {
+        machine: ProfileMachine {
+            id: HOME_ID.into(),
+            name: "laptop".into(),
+            home: Some(true),
+            state: MachineState::Online,
+            joined_at: None,
+            last_seen: None,
+            version: Some("0.1.0".into()),
+        },
+        membership_generation: None,
+    };
+    let member = MachineEntry {
+        machine: ProfileMachine {
+            id: DEST_MEMBER_ID.into(),
+            name: "studio".into(),
+            home: Some(false),
+            state: MachineState::Online,
+            joined_at: None,
+            last_seen: None,
+            version: Some("0.1.0".into()),
+        },
+        membership_generation: Some(GEN_4.into()),
+    };
+    let mut unknown = member.clone();
+    unknown.machine.home = None;
+
+    assert!(destination_generation_matches(&home, None));
+    assert!(!destination_generation_matches(&home, Some(GEN_4)));
+    assert!(destination_generation_matches(&member, Some(GEN_4)));
+    assert!(!destination_generation_matches(&member, Some(GEN_1)));
+    assert!(!destination_generation_matches(&member, None));
+    assert!(!destination_generation_matches(&unknown, Some(GEN_4)));
+    assert!(!destination_generation_matches(&unknown, None));
+
+    // Upgrade progress tracks changed state.id as a new attempt and preserves
+    // last reported plan when contact is lost.
+    let plan_v1 = ProfileUpgradePlan::decode(include_bytes!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-upgrade.json"
+    ))
+    .unwrap();
+    let mut progress = UpgradeProgress::default();
+    progress.apply(plan_v1.clone());
+    assert!(progress.has_active_rollout());
+    assert!(!progress.is_new_attempt(HOME_ID));
+
+    progress.mark_connection_lost();
+    assert!(progress.connection_lost);
+    assert_eq!(
+        progress
+            .for_machine(HOME_ID)
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .phase,
+        UpgradePhase::Holding,
+        "lost connection must never mark an in-progress upgrade failed"
+    );
+
+    let mut plan_v2 = plan_v1.clone();
+    let next_state = plan_v2.machines[0].state.as_mut().unwrap();
+    next_state.id = "019a8c7e5f2b7c3d9e1f2a3b4c5d6e99".into();
+    progress.apply(plan_v2);
+    assert!(!progress.connection_lost);
+    assert!(progress.is_new_attempt(HOME_ID));
+}
+
+#[gpui::test]
+fn home_disconnect_enforces_generation_and_never_auto_resends_on_unknown(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeCore::start("disc-home");
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": local_id, "name": "laptop", "home": true, "state": "online", "version": "0.1.0"},
+                {"id": MEMBER_ID, "name": "desktop", "home": false, "state": "offline", "membership_generation": GEN_1}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+    server.route("GET", "/api/agents", FakeReply::ok(json!({"items": []})));
+    server.route(
+        "POST",
+        &format!("/api/profile/machines/{MEMBER_ID}/remove"),
+        FakeReply::json(
+            500,
+            json!({"detail": {"code": "internal", "message": "boom"}}),
+        ),
+    );
+
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update(cx, |s, cx| {
+        s.begin_disconnect(MEMBER_ID.into(), cx);
+        let pending = s.disconnect.pending.as_ref().unwrap();
+        assert_eq!(
+            pending.confirmation_title,
+            "Disconnect desktop from this profile"
+        );
+        assert_eq!(pending.membership_generation, GEN_1);
+        s.confirm_disconnect(cx);
+    });
+    cx.run_until_parked();
+
+    let remove_posts = server
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.method == "POST" && r.path == format!("/api/profile/machines/{MEMBER_ID}/remove")
+        })
+        .count();
+    assert_eq!(remove_posts, 1, "unknown disconnect must never auto-resend");
+    section.read_with(cx, |s, _| {
+        assert!(s.disconnect.pending.is_none());
+        assert!(
+            s.disconnect
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("unknown") && n.contains("nothing was sent again"))
+        );
+    });
+
+    // Now return 409 membership_changed: clears pending and refreshes.
+    server.route(
+        "POST",
+        &format!("/api/profile/machines/{MEMBER_ID}/remove"),
+        FakeReply::json(
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-membership-changed.json"
+            )),
+        ),
+    );
+    section.update(cx, |s, cx| {
+        s.begin_disconnect(MEMBER_ID.into(), cx);
+        s.confirm_disconnect(cx);
+    });
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert!(s.disconnect.pending.is_none());
+        assert!(
+            s.disconnect
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("membership changed"))
+        );
+    });
+
+    // If a refresh updates the member's generation while confirmation is open,
+    // confirm_disconnect revalidates and refuses without sending a stale POST.
+    let before_stale_confirm = server
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.method == "POST" && r.path == format!("/api/profile/machines/{MEMBER_ID}/remove")
+        })
+        .count();
+    section.update(cx, |s, cx| s.begin_disconnect(MEMBER_ID.into(), cx));
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": local_id, "name": "laptop", "home": true, "state": "online", "version": "0.1.0"},
+                {"id": MEMBER_ID, "name": "desktop", "home": false, "state": "unknown", "membership_generation": GEN_4}
+            ]
+        })),
+    );
+    section.update(cx, |s, cx| s.reload_machines_only(cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| s.confirm_disconnect(cx));
+    cx.run_until_parked();
+    let after_stale_confirm = server
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.method == "POST" && r.path == format!("/api/profile/machines/{MEMBER_ID}/remove")
+        })
+        .count();
+    assert_eq!(
+        after_stale_confirm, before_stale_confirm,
+        "stale Disconnect confirmation must not send after generation changed on refresh"
+    );
+    section.read_with(cx, |s, _| {
+        assert!(s.disconnect.pending.is_none());
+        assert!(
+            s.disconnect
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("Membership changed"))
+        );
+    });
+}
+
+#[gpui::test]
+fn member_leave_and_offline_work_independent_of_home_and_poll_unknown_to_404(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeCore::start("member-off");
+    let profile_id = server.profile_id().to_owned();
+    let local_id = server.connection().identity().installation_id.clone();
+
+    // Home machine list fails (503) to prove local service.sock works independently.
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::json(
+            503,
+            json!({"detail": {"code": "unavailable", "message": "home offline"}}),
+        ),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::json(503, json!({"detail": {"code": "unavailable"}})),
+    );
+    server.route("GET", "/api/agents", FakeReply::ok(json!({"items": []})));
+
+    let mut offline_disconnected = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    offline_disconnected["profile_id"] = json!(profile_id);
+    offline_disconnected["machine_id"] = json!(local_id);
+
+    let mut offline_continuing = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-continuing.json"
+    ));
+    offline_continuing["profile_id"] = json!(profile_id);
+    offline_continuing["machine_id"] = json!(local_id);
+
+    let mut leave_preflight = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-leave-preflight.json"
+    ));
+    leave_preflight["profile_id"] = json!(profile_id);
+    leave_preflight["machine_id"] = json!(local_id);
+
+    let (_dir, service, service_thread) = serve_local_service(vec![
+        (200, offline_disconnected),
+        (200, offline_continuing),
+        (200, leave_preflight),
+        // Leave POST returns 500 -> Unknown outcome persisted in UnansweredLeaves.
+        (500, json!({"detail": {"code": "internal"}})),
+        // Status lookup returns 404 -> "no longer known".
+        (404, json!({"detail": {"code": "not_found"}})),
+    ]);
+
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    // Offline status loaded independently even though Home's machines returned 503.
+    section.read_with(cx, |s, _| {
+        assert!(s.list_unavailable());
+        let status = s.offline.status.as_ref().unwrap();
+        assert_eq!(status.state, OfflineState::Disconnected);
+        assert!(status.can_continue_offline());
+    });
+
+    // Continue offline sends POST /api/profiles/{id}/offline.
+    section.update(cx, |s, cx| s.confirm_continue_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(
+            s.offline.status.as_ref().unwrap().state,
+            OfflineState::ContinuingOffline
+        );
+        assert!(!s.offline.status.as_ref().unwrap().can_continue_offline());
+    });
+
+    // Member can still Leave via local service.sock even with Home unavailable.
+    section.update(cx, |s, cx| s.begin_leave(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert!(s.leave.preflight.is_some());
+    });
+
+    // Execute Leave -> 500 -> stays persisted in UnansweredLeaves.
+    section.update(cx, |s, cx| s.confirm_leave(cx));
+    cx.run_until_parked();
+    let op_id = section.read_with(cx, |s, cx| {
+        let pending = s.pending_leave(cx).expect("uncertain leave must persist");
+        assert_eq!(pending.machine_id, local_id);
+        assert_eq!(pending.expected_membership_generation, GEN_1);
+        pending.operation_id
+    });
+
+    // Polling GET /api/machine/leaves/{op_id} returns 404 -> "no longer known".
+    section.update(cx, |s, cx| s.check_leave_status(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, cx| {
+        assert!(s.pending_leave(cx).is_none());
+        assert!(
+            s.leave
+                .not_known
+                .as_deref()
+                .is_some_and(|n| n.contains("no longer known") && n.contains(&op_id))
+        );
+    });
+
+    let reqs = service_thread.join().unwrap();
+    assert_eq!(reqs.len(), 5);
+    assert!(
+        reqs[4]
+            .0
+            .starts_with(&format!("GET /api/machine/leaves/{op_id} "))
+    );
+    for (headers, _) in &reqs {
+        assert!(
+            !headers
+                .to_ascii_lowercase()
+                .contains("x-agent-interface-profile-id:")
+        );
+    }
+}
+
+#[gpui::test]
+fn replace_enforces_overlap_keeps_unknown_across_home_unreachable_and_rechecks_on_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeCore::start("replace-flow");
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": local_id, "name": "laptop", "home": true, "state": "online", "version": "0.1.0"},
+                {"id": DEST_MEMBER_ID, "name": "studio", "home": false, "state": "online", "membership_generation": GEN_4}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+    server.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({
+            "items": [{
+                "name": "builder",
+                "state": "running",
+                "machine": {"id": MEMBER_ID, "name": "desktop"}
+            }]
+        })),
+    );
+
+    let mut checked = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/agent-replace-checked.json"
+    ));
+    checked["to"]["machine_id"] = json!(DEST_MEMBER_ID);
+    checked["to"]["machine"] = json!("studio");
+    checked["destination_membership_generation"] = json!(GEN_4);
+
+    let mut updated_checked = checked.clone();
+    updated_checked["affected_revision"] =
+        json!("9999999999999999999999999999999999999999999999999999999999999999");
+    updated_checked["affected_agents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "tester",
+            "registration_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "last_known_state": "stopped",
+            "will_start": false
+        }));
+
+    // 1. Initial check reply.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::ok(checked.clone()),
+    );
+    // 2. First execute returns 409 affected_agents_changed -> triggers automatic recheck.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-affected-agents-changed.json"
+            )),
+        ),
+    );
+    // 3. Automatic recheck returns updated affected_agents list (with "tester").
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::ok(updated_checked),
+    );
+    // 4. Reconfirmed execute returns 504 outcome_unknown -> kept across retries.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            504,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-outcome-unknown.json"
+            )),
+        ),
+    );
+    // 5. Later retry hits 503 home_unreachable -> must NOT clear earlier unknown.
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            503,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-home-unreachable.json"
+            )),
+        ),
+    );
+
+    let (section, vcx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    vcx.refresh().unwrap();
+    vcx.run_until_parked();
+
+    section.update(vcx, |s, cx| {
+        assert_eq!(s.replace_availability(), Some(true));
+        s.open_replace(cx);
+        s.select_replace_agent("builder".into(), cx);
+        s.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+        s.run_replace_check(cx);
+    });
+    vcx.run_until_parked();
+
+    // Execute refused locally until overlap is acknowledged.
+    section.update(vcx, |s, cx| {
+        assert!(s.replace.preview.is_some());
+        s.execute_replace(cx);
+        assert!(s.pending_replace(cx).is_none());
+        assert!(
+            s.replace
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("Acknowledge possible overlap"))
+        );
+    });
+
+    // Acknowledge overlap and execute -> 409 affected_agents_changed triggers
+    // fresh check, updates affected list, clears overlap consent, keeps warning.
+    section.update(vcx, |s, cx| {
+        s.toggle_replace_overlap(cx);
+        s.execute_replace(cx);
+    });
+    vcx.run_until_parked();
+
+    section.read_with(vcx, |s, cx| {
+        assert!(s.pending_replace(cx).is_none());
+        assert!(!s.replace.overlap_acknowledged);
+        assert!(
+            s.replace
+                .changed_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("affected agents"))
+        );
+        let preview = s
+            .replace
+            .preview
+            .as_ref()
+            .expect("automatic recheck should install fresh preview");
+        assert_eq!(preview.affected_agents.len(), 3);
+        assert_eq!(preview.affected_agents[2].name, "tester");
+    });
+
+    // Reconfirm overlap on the updated preview -> 504 outcome_unknown persists exact ID + body.
+    section.update(vcx, |s, cx| {
+        s.toggle_replace_overlap(cx);
+        s.execute_replace(cx);
+    });
+    vcx.run_until_parked();
+
+    let first_pending = section.read_with(vcx, |s, cx| {
+        let p = s
+            .pending_replace(cx)
+            .expect("504 must keep pending replace");
+        assert!(p.prior_unknown);
+        assert_eq!(p.execute.dir, "/Users/owner/workspaces/app");
+        assert_eq!(
+            p.execute
+                .expected_destination_membership_generation
+                .as_deref(),
+            Some(GEN_4)
+        );
+        p
+    });
+
+    // A later 503 home_unreachable retry MUST NOT clear an earlier unknown outcome.
+    section.update(vcx, |s, cx| s.retry_pending_replace(cx));
+    vcx.run_until_parked();
+
+    section.read_with(vcx, |s, cx| {
+        let still_kept = s
+            .pending_replace(cx)
+            .expect("later home_unreachable must NOT resolve earlier unknown");
+        assert_eq!(still_kept.request_id, first_pending.request_id);
+        assert_eq!(still_kept.execute, first_pending.execute);
+    });
+
+    // Simulate closing and reopening the Machines section on a disconnected
+    // member with an explicit destination folder: pending Replace stays visible,
+    // retry is blocked while disconnected, and once Connected, 409
+    // overlap_acknowledgement_required reconstructs agent/destination/folder,
+    // opens Replace, rechecks, and redrawing the restored folder field does not
+    // invalidate the updated preview.
+    let member_server = FakeCore::start("replace-reopen");
+    let member_profile_id = member_server.profile_id().to_owned();
+    let member_local_id = member_server
+        .connection()
+        .identity()
+        .installation_id
+        .clone();
+    member_server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": HOME_ID, "name": "laptop", "home": true, "state": "online", "version": "0.1.0"},
+                {"id": member_local_id, "name": "desktop", "home": false, "state": "online", "membership_generation": GEN_1}
+            ]
+        })),
+    );
+    member_server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+    member_server.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({"items": [{"name": "builder", "state": "running", "machine": {"id": member_local_id, "name": "desktop"}}]})),
+    );
+    let mut reopen_checked = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/agent-replace-checked.json"
+    ));
+    reopen_checked["to"]["machine_id"] = json!(HOME_ID);
+    reopen_checked["destination_membership_generation"] = Json::Null;
+    member_server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-overlap-required.json"
+            )),
+        ),
+    );
+    member_server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::ok(reopen_checked),
+    );
+
+    let mut off_disc = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    off_disc["profile_id"] = json!(member_profile_id);
+    off_disc["machine_id"] = json!(member_local_id);
+    let mut off_conn = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+    ));
+    off_conn["profile_id"] = json!(member_profile_id);
+    off_conn["machine_id"] = json!(member_local_id);
+    let (_svc_dir, svc, svc_thread) = serve_local_service(vec![(200, off_disc), (200, off_conn)]);
+
+    let mut kept_for_reopen = first_pending.clone();
+    kept_for_reopen.execute.to_machine = HOME_ID.into();
+    kept_for_reopen
+        .execute
+        .expected_destination_membership_generation = None;
+    kept_for_reopen.explicit_dir = Some("/Users/owner/workspaces/app".into());
+    cx.update(|cx| {
+        cx.default_global::<super::replace::UnansweredReplaces>()
+            .0
+            .insert(member_profile_id.clone(), kept_for_reopen);
+    });
+    let (reopened, vcx2) =
+        cx.add_window_view(|_, cx| Section::with_service(member_server.profile(), Some(svc), cx));
+    vcx2.refresh().unwrap();
+    vcx2.run_until_parked();
+
+    // Disconnected member blocks retry and sends zero replace POSTs.
+    reopened.update(vcx2, |s, cx| {
+        assert_eq!(s.replace_availability(), Some(false));
+        assert!(s.pending_replace(cx).is_some());
+        s.retry_pending_replace(cx);
+    });
+    vcx2.run_until_parked();
+    assert_eq!(
+        member_server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/agents/builder/replace")
+            .count(),
+        0,
+        "disconnected member must block Replace retry"
+    );
+
+    // Refresh offline status -> Connected -> retry hits 409 overlap_acknowledgement_required ->
+    // reconstructs selections and explicit folder, opens panel, and completes recheck
+    // BEFORE the first redraw; redraw still materializes folder field without losing preview.
+    reopened.update(vcx2, |s, cx| s.read_offline(cx));
+    vcx2.run_until_parked();
+    reopened.update(vcx2, |s, cx| {
+        assert_eq!(s.replace_availability(), Some(true));
+        s.retry_pending_replace(cx);
+    });
+    vcx2.run_until_parked();
+    vcx2.refresh().unwrap();
+    reopened.read_with(vcx2, |s, cx| {
+        assert!(s.pending_replace(cx).is_none());
+        assert!(s.replace.open);
+        assert_eq!(s.replace.selected_agent.as_deref(), Some("builder"));
+        assert_eq!(s.replace.selected_destination.as_deref(), Some(HOME_ID));
+        assert!(!s.replace.overlap_acknowledged);
+        assert!(
+            s.replace.dir_field.is_some(),
+            "redraw should open restored explicit folder field"
+        );
+        assert!(
+            s.replace.preview.is_some(),
+            "opening restored folder field must not invalidate recheck preview"
+        );
+        assert!(
+            s.replace
+                .changed_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("overlap"))
+        );
+    });
+    svc_thread.join().unwrap();
+    cx.update(|cx| {
+        cx.default_global::<super::replace::UnansweredReplaces>()
+            .0
+            .clear();
+    });
+}
+
+#[gpui::test]
+fn offline_get_failure_blocks_stale_continue_and_409_preserves_refusal_text(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeCore::start("off-stale");
+    let profile_id = server.profile_id().to_owned();
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": HOME_ID, "name": "laptop", "home": true, "state": "online"},
+                {"id": local_id, "name": "desktop", "home": false, "state": "online", "membership_generation": GEN_1}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+
+    let mut off_disc = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    off_disc["profile_id"] = json!(profile_id);
+    off_disc["machine_id"] = json!(local_id);
+
+    let mut off_conn = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+    ));
+    off_conn["profile_id"] = json!(profile_id);
+    off_conn["machine_id"] = json!(local_id);
+
+    let mut off_conn_missing_gen = off_conn.clone();
+    off_conn_missing_gen["membership_generation"] = Json::Null;
+
+    let (_dir, service, service_thread) = serve_local_service(vec![
+        (200, off_disc),
+        (
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-offline-not-allowed.json"
+            )),
+        ),
+        (200, off_conn),
+        (200, off_conn_missing_gen),
+        (500, json!({"detail": {"code": "internal"}})),
+    ]);
+
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    // POST returns 409 not_allowed -> refreshes to Connected AND preserves refusal text.
+    section.update(cx, |s, cx| s.confirm_continue_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(
+            s.offline.status.as_ref().unwrap().state,
+            OfflineState::Connected
+        );
+        assert_eq!(s.replace_availability(), Some(true));
+        assert!(
+            s.offline
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("not allowed"))
+        );
+    });
+
+    // Missing generation on offline status blocks member Replace even when Connected.
+    section.update(cx, |s, cx| s.read_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(s.replace_availability(), Some(false));
+    });
+
+    // Verified departure retires absent generation too until a newer generation rejoins.
+    section.update(cx, |s, _| {
+        s.leave.departed_generation = Some((local_id.clone(), GEN_1.into()));
+        assert!(s.leave.is_departed_or_unverified(&local_id, None));
+        assert!(s.leave.is_departed_or_unverified(&local_id, Some(GEN_1)));
+        assert!(!s.leave.is_departed_or_unverified(&local_id, Some(GEN_4)));
+        s.leave.clear_departed_if_rejoined(&local_id, GEN_4);
+        assert!(!s.leave.is_departed_or_unverified(&local_id, None));
+    });
+
+    // Subsequent GET failure clears offline status and blocks Replace/Continue.
+    section.update(cx, |s, cx| s.read_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert!(s.offline.status.is_none());
+        assert!(s.offline.stale);
+        assert_eq!(s.replace_availability(), Some(false));
+    });
+
+    service_thread.join().unwrap();
+}
+
+#[gpui::test]
+fn offline_uncertain_post_requires_matching_membership_and_handles_rejoin(
+    cx: &mut gpui::TestAppContext,
+) {
+    let server = FakeCore::start("off-uncertain");
+    let profile_id = server.profile_id().to_owned();
+    let local_id = server.connection().identity().installation_id.clone();
+    // Home list unavailable: reconciliation must still verify POST membership.
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::json(500, json!({"detail": {"code": "internal"}})),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+
+    let mut off_disc = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-disconnected.json"
+    ));
+    off_disc["profile_id"] = json!(profile_id);
+    off_disc["machine_id"] = json!(local_id);
+
+    let mut off_no_gen = off_disc.clone();
+    off_no_gen
+        .as_object_mut()
+        .unwrap()
+        .remove("membership_generation");
+
+    let mut off_rejoin = off_disc.clone();
+    off_rejoin["membership_generation"] = json!(GEN_4);
+
+    let (_dir, service, service_thread) = serve_local_service(vec![
+        (200, off_disc),
+        (500, json!({"detail": {"code": "internal"}})),
+        (
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-wrong-role.json"
+            )),
+        ),
+        (200, off_no_gen),
+        (200, off_rejoin),
+    ]);
+
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    section.update(cx, |s, cx| s.confirm_continue_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(
+            s.offline.uncertain_membership.as_ref(),
+            Some(&(local_id.clone(), GEN_1.into()))
+        );
+        assert!(s.offline.stale);
+        assert!(
+            s.offline
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("still unknown") && !n.contains("Refreshing"))
+        );
+    });
+
+    // Absent generation must NOT resolve previous uncertain outcome.
+    section.update(cx, |s, cx| s.read_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(
+            s.offline.uncertain_membership.as_ref(),
+            Some(&(local_id.clone(), GEN_1.into()))
+        );
+        assert!(s.offline.stale);
+        assert!(s.offline.status.is_none());
+        assert!(
+            s.offline
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("still unknown"))
+        );
+    });
+
+    // Verified new rejoin generation surfaces previous unknown while allowing
+    // the new membership to operate normally.
+    section.update(cx, |s, cx| s.read_offline(cx));
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert!(s.offline.uncertain_membership.is_none());
+        assert!(!s.offline.stale);
+        assert_eq!(
+            s.offline
+                .status
+                .as_ref()
+                .and_then(|st| st.membership_generation.as_deref()),
+            Some(GEN_4)
+        );
+        assert!(
+            s.offline
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("previous membership is unknown"))
+        );
+    });
+    service_thread.join().unwrap();
+}
+
+#[gpui::test]
+fn reopened_section_reconciles_direct_acknowledged_leave_after_drop_and_retires_generation(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::leave::{PendingLeaveRequest, UnansweredLeaves, apply_leave_global_settlement};
+
+    let server = FakeCore::start("reopen-inflight");
+    let profile_id = server.profile_id().to_owned();
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": HOME_ID, "name": "laptop", "home": true, "state": "online"},
+                {"id": local_id, "name": "desktop", "home": false, "state": "online", "membership_generation": GEN_1}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+
+    let op_id = "019a7e2500007a008000000000000077";
+    let mut off_conn = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-offline-connected.json"
+    ));
+    off_conn["profile_id"] = json!(profile_id);
+    off_conn["machine_id"] = json!(local_id);
+
+    let mut ack_leave = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/profile-leave-acknowledged.json"
+    ));
+    ack_leave["operation_id"] = json!(op_id);
+    ack_leave["profile_id"] = json!(profile_id);
+    ack_leave["machine_id"] = json!(local_id);
+
+    let (_dir, service, service_thread) =
+        serve_local_service(vec![(200, off_conn), (200, ack_leave)]);
+
+    let pending = PendingLeaveRequest {
+        profile_id: profile_id.clone(),
+        profile_name: "Work".into(),
+        machine_id: local_id.clone(),
+        machine_name: "desktop".into(),
+        operation_id: op_id.into(),
+        expected_membership_generation: GEN_1.into(),
+        in_flight: true,
+    };
+    cx.update(|cx| {
+        cx.default_global::<UnansweredLeaves>()
+            .0
+            .insert(profile_id.clone(), pending.clone());
+    });
+
+    // Reopen Section while POST is still in_flight: must NOT send status GET yet.
+    let (section, vcx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), Some(service), cx));
+    vcx.refresh().unwrap();
+    vcx.run_until_parked();
+    section.read_with(vcx, |s, cx| {
+        assert!(s.pending_leave(cx).is_some_and(|p| p.in_flight));
+        assert!(s.leave.result.is_none());
+        assert_eq!(s.replace_availability(), Some(true));
+    });
+
+    // Original dropped view receives a direct terminal LeftHomeAcknowledged
+    // reply -> retained as !in_flight so reopened Section reconciles via GET,
+    // settles global, and retires prior generation G1 (blocking stale Replace).
+    let ack_reply = LeaveResult {
+        operation_id: op_id.into(),
+        profile_id: profile_id.clone(),
+        machine_id: local_id.clone(),
+        membership_generation: GEN_1.into(),
+        outcome: LeaveOutcome::LeftHomeAcknowledged,
+        sync: LeaveSync::Synced,
+        remaining_agents: Vec::new(),
+    };
+    vcx.update(|_, cx| apply_leave_global_settlement(cx, &pending, &Ok(ack_reply), false));
+    vcx.run_until_parked();
+    section.read_with(vcx, |s, cx| {
+        assert!(s.pending_leave(cx).is_none());
+        assert_eq!(
+            s.leave.result.as_ref().map(|(r, _)| &r.outcome),
+            Some(&LeaveOutcome::LeftHomeAcknowledged)
+        );
+        assert!(s.leave.is_departed_or_unverified(&local_id, Some(GEN_1)));
+        assert_eq!(s.replace_availability(), Some(false));
+    });
+    service_thread.join().unwrap();
+}
+
+#[gpui::test]
+fn dropped_view_settlement_updates_globals_for_replace_and_leave(cx: &mut gpui::TestAppContext) {
+    use super::{
+        leave::{PendingLeaveRequest, UnansweredLeaves, apply_leave_global_settlement},
+        replace::{PendingReplace, UnansweredReplaces, apply_replace_global_settlement},
+    };
+    use agent_interface_roster::profiles::machines::ReplaceExecuteRequest;
+
+    let profile_id = "prof-drop";
+    let pending_replace = PendingReplace {
+        agent: "builder".into(),
+        request_id: "019a7e2600007a008000000000000001".into(),
+        execute: ReplaceExecuteRequest {
+            to_machine: HOME_ID.into(),
+            dir: "/Users/owner/workspaces/app".into(),
+            check: false,
+            expected_registration_id: "1234567890abcdef1234567890abcdef".into(),
+            expected_placement: 2,
+            expected_affected_revision: "rev-1".into(),
+            expected_destination_membership_generation: None,
+            expected_memory_revision: 7,
+            acknowledge_possible_overlap: true,
+        },
+        explicit_dir: None,
+        from_machine: "desktop".into(),
+        to_machine: "laptop".into(),
+        prior_unknown: false,
+        in_flight: true,
+    };
+
+    cx.update(|cx| {
+        cx.default_global::<UnansweredReplaces>()
+            .0
+            .insert(profile_id.into(), pending_replace.clone());
+        // 504 Unknown while view is dropped marks prior_unknown=true and in_flight=false.
+        apply_replace_global_settlement(
+            cx,
+            profile_id,
+            &pending_replace,
+            &Err(ActionError::Unknown),
+        );
+        let stored = cx
+            .default_global::<UnansweredReplaces>()
+            .0
+            .get(profile_id)
+            .expect("504 must keep pending replace");
+        assert!(stored.prior_unknown);
+        assert!(!stored.in_flight);
+
+        // Subsequent 503 HomeUnreachable retry must NOT delete prior_unknown.
+        let retry_snapshot = stored.clone();
+        apply_replace_global_settlement(
+            cx,
+            profile_id,
+            &retry_snapshot,
+            &Err(ActionError::HomeUnreachable("offline".into())),
+        );
+        assert!(
+            cx.default_global::<UnansweredReplaces>()
+                .0
+                .contains_key(profile_id)
+        );
+
+        // Mismatched request_id is ignored (never settles a newer request).
+        let mut stale = retry_snapshot.clone();
+        stale.request_id = "019a7e2600007a008000000000000099".into();
+        apply_replace_global_settlement(
+            cx,
+            profile_id,
+            &stale,
+            &Err(ActionError::WrongRole("wrong".into())),
+        );
+        assert!(
+            cx.default_global::<UnansweredReplaces>()
+                .0
+                .contains_key(profile_id)
+        );
+
+        // Definite refusal with matching request_id settles cleanly.
+        apply_replace_global_settlement(
+            cx,
+            profile_id,
+            &retry_snapshot,
+            &Err(ActionError::AffectedAgentsChanged("changed".into())),
+        );
+        assert!(
+            !cx.default_global::<UnansweredReplaces>()
+                .0
+                .contains_key(profile_id)
+        );
+    });
+
+    // Leave global settlement: mismatched identity stays uncertain; terminal match settles.
+    let pending_leave = PendingLeaveRequest {
+        profile_id: profile_id.into(),
+        profile_name: "Work".into(),
+        machine_id: MEMBER_ID.into(),
+        machine_name: "desktop".into(),
+        operation_id: "019a7e2500007a008000000000000001".into(),
+        expected_membership_generation: GEN_1.into(),
+        in_flight: true,
+    };
+    let mismatched_leave = LeaveResult {
+        operation_id: pending_leave.operation_id.clone(),
+        profile_id: profile_id.into(),
+        machine_id: MEMBER_ID.into(),
+        membership_generation: GEN_4.into(),
+        outcome: LeaveOutcome::LeftHomeAcknowledged,
+        sync: LeaveSync::Synced,
+        remaining_agents: Vec::new(),
+    };
+    let matched_leave = LeaveResult {
+        membership_generation: GEN_1.into(),
+        ..mismatched_leave.clone()
+    };
+
+    cx.update(|cx| {
+        cx.default_global::<UnansweredLeaves>()
+            .0
+            .insert(profile_id.into(), pending_leave.clone());
+        apply_leave_global_settlement(cx, &pending_leave, &Ok(mismatched_leave), true);
+        let stored = cx
+            .default_global::<UnansweredLeaves>()
+            .0
+            .get(profile_id)
+            .expect("mismatched generation leave reply must stay uncertain");
+        assert!(!stored.in_flight);
+
+        // When original view dropped, matching terminal result is retained as
+        // !in_flight so a reopened view reconciles via GET and retires generation.
+        apply_leave_global_settlement(cx, &pending_leave, &Ok(matched_leave.clone()), false);
+        let stored = cx
+            .default_global::<UnansweredLeaves>()
+            .0
+            .get(profile_id)
+            .expect("dropped-view terminal leave must stay retained for reopened view");
+        assert!(!stored.in_flight);
+
+        // When view is alive, matching terminal result settles global cleanly.
+        apply_leave_global_settlement(cx, &pending_leave, &Ok(matched_leave), true);
+        assert!(
+            !cx.default_global::<UnansweredLeaves>()
+                .0
+                .contains_key(profile_id)
+        );
+    });
+}

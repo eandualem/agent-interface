@@ -2,31 +2,48 @@
 //! local network, or issue a join code, usable once.
 
 use super::ui;
-use crate::desktop::{
-    design::{colors, tokens},
-    name::NameField,
-    pro,
+use crate::{
+    desktop::{
+        design::{colors, tokens},
+        name::NameField,
+        pro,
+    },
+    profiles::Client,
 };
 use agent_interface_roster::{
     MachineState, ProfileMachine,
+    joining::Machine,
     pro::Feature,
-    profiles::{AddError, Connection, Error, Profile},
+    profiles::{AddError, Connection, Error, Identity, Profile, machines::MachineEntry},
 };
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
     ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
+mod copy;
+mod disconnect;
+#[cfg(test)]
+mod flow_tests;
+mod leave;
+mod offline;
+mod replace;
 mod secrets;
 mod settings;
+mod upgrade;
+
+pub(super) use copy::{action_error, leave_outcome_label, leave_sync_label};
+#[cfg(test)]
+pub(super) use leave::PendingLeaveRequest;
+pub(super) use leave::{UnansweredLeaves, settle_pending_leave};
 
 const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
 
 enum List {
     Loading,
     Unavailable(String),
-    Shown(Vec<ProfileMachine>),
+    Shown(Vec<MachineEntry>),
 }
 
 /// How the profile was shared.
@@ -44,6 +61,11 @@ struct Unanswered(HashMap<(String, Way), String>);
 impl gpui::Global for Unanswered {}
 
 pub(super) struct Section {
+    profile_id: String,
+    profile_name: String,
+    client: Option<Client>,
+    expected_identity: Option<Identity>,
+    service: Option<Arc<Machine>>,
     connection: Option<Connection>,
     list: List,
     /// Until when the profile is open for joining, as far as this page knows.
@@ -68,6 +90,16 @@ pub(super) struct Section {
     settings: Option<settings::Open>,
     /// The machine whose secrets are open, and its Close.
     secrets: Option<(Entity<secrets::Card>, Subscription)>,
+    /// Home-only Disconnect flow for member machines.
+    disconnect: disconnect::DisconnectFlow,
+    /// Member-only Leave flow on local `service.sock`.
+    leave: leave::LeaveFlow,
+    /// Member Continue offline status on local `service.sock`.
+    offline: offline::OfflineFlow,
+    /// Replace an agent's machine (check + execute) on profile socket.
+    replace: replace::ReplaceFlow,
+    /// Read-only whole-profile upgrade progress and copy-only member guide.
+    upgrade: upgrade::UpgradeProgress,
     /// How many times a machine's settings were opened.
     settings_opened: u64,
     /// Redraw once the window, and the code, lapse.
@@ -80,14 +112,50 @@ pub(super) struct Section {
 
 impl Section {
     /// Connect to the profile and read its machines on an I/O worker.
+    #[cfg(test)]
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
+        Self::build(profile, None, None, cx)
+    }
+
+    /// Connect to the profile with an explicit local `service.sock` handle.
+    #[cfg(test)]
+    pub(super) fn with_service(
+        profile: Profile,
+        service: Option<Machine>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(profile, None, service, cx)
+    }
+
+    /// Connect to the profile using `client` for both local `service.sock`
+    /// offline/leave routes and fresh reconnects via `Client::show` after a
+    /// Home restart.
+    pub(super) fn with_client(
+        profile: Profile,
+        client: Option<Client>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let service = client.as_ref().and_then(Client::machine);
+        Self::build(profile, client, service, cx)
+    }
+
+    fn build(
+        profile: Profile,
+        client: Option<Client>,
+        service: Option<Machine>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let profile_id = profile.item().profile_id.clone();
+        let profile_name = profile.item().display_name.clone();
+        let expected_identity = profile.expected_identity().ok();
         super::connect_and_load(
             profile,
-            |connection| connection.machines(),
-            |section, read, _| match read {
+            |connection| connection.machines_with_membership(),
+            |section, read, cx| match read {
                 Ok((connection, machines)) => {
-                    section.list = listed(machines);
                     section.connection = Some(connection);
+                    section.apply_machines_list(machines);
+                    section.read_upgrade(cx);
                 }
                 Err(error) => {
                     section.list = List::Unavailable(super::unconnected(
@@ -98,7 +166,12 @@ impl Section {
             },
             cx,
         );
-        Self {
+        let mut section = Self {
+            profile_id,
+            profile_name,
+            client,
+            expected_identity,
+            service: service.map(Arc::new),
             connection: None,
             list: List::Loading,
             window: None,
@@ -113,6 +186,11 @@ impl Section {
             pro: None,
             settings: None,
             secrets: None,
+            disconnect: disconnect::DisconnectFlow::default(),
+            leave: leave::LeaveFlow::default(),
+            offline: offline::OfflineFlow::default(),
+            replace: replace::ReplaceFlow::default(),
+            upgrade: upgrade::UpgradeProgress::default(),
             settings_opened: 0,
             _window_expiry: None,
             _code_expiry: None,
@@ -120,31 +198,186 @@ impl Section {
                 let key = format!("machines:{}", cx.entity_id());
                 move |_, cx| pro::drop_held(|held| held == key, cx)
             }),
-        }
+        };
+        cx.observe_global::<replace::UnansweredReplaces>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<leave::UnansweredLeaves>(|section, cx| {
+            if let Some(pending) = section.pending_leave(cx)
+                && !pending.in_flight
+                && !section.leave.busy
+                && !section.leave.checking_status
+                && !section.leave.has_poll()
+            {
+                section.check_leave_status(cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        section.read_offline(cx);
+        section.restore_pending_leave(cx);
+        section
     }
 
-    /// Read the machines again, keeping what was shared.
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn apply_machines_list(&mut self, machines: Result<Vec<MachineEntry>, Error>) {
+        if let Ok(entries) = &machines
+            && let Some(local_id) = self.local_machine_id().map(str::to_owned)
+            && let Some(local) = entries.iter().find(|e| e.machine.id == local_id)
+            && let Some(generation) = local.membership_generation.as_deref()
+        {
+            self.leave
+                .clear_departed_if_rejoined(&local.machine.id, generation);
+        }
+        self.list = listed(machines);
+    }
+
+    /// Read machines again after upgrade polling recovers from a Home restart.
+    pub(super) fn reload_machines_only(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone().filter(|_| !self.reading) else {
             return;
         };
         self.reading = true;
-        if self.window.is_some() {
-            self.read_roots(cx);
-        }
         cx.notify();
         let work = cx
             .background_executor()
-            .spawn(async move { connection.machines() });
+            .spawn(async move { connection.machines_with_membership() });
         cx.spawn(async move |this, cx| {
             let machines = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.reading = false;
-                section.list = listed(machines);
+                section.apply_machines_list(machines);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Read the machines again, keeping what was shared. Always refreshes local
+    /// `service.sock` offline status, and if the initial connection failed,
+    /// reconnects through a fresh `Client::show` verified against `expected_identity`.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.read_offline(cx);
+        if self.reading {
+            return;
+        }
+        if let Some(connection) = self.connection.clone() {
+            self.reading = true;
+            if self.window.is_some() {
+                self.read_roots(cx);
+            }
+            self.read_upgrade(cx);
+            cx.notify();
+            let work = cx
+                .background_executor()
+                .spawn(async move { connection.machines_with_membership() });
+            cx.spawn(async move |this, cx| {
+                let machines = work.await;
+                let _ = this.update(cx, |section, cx| {
+                    section.reading = false;
+                    section.apply_machines_list(machines);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let profile_id = self.profile_id.clone();
+        let expected = self.expected_identity.clone();
+        self.reading = true;
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let fresh = client
+                .show(&profile_id, &|| true)
+                .map_err(|err| match err {
+                    crate::profiles::Error::Profile(profile_err) => profile_err,
+                    _ => Error::Unavailable,
+                })?;
+            if let Some(expected) = &expected
+                && fresh.expected_identity().ok().as_ref() != Some(expected)
+            {
+                return Err(Error::BindingMismatch);
+            }
+            let connection = fresh.connect()?;
+            let machines = connection.machines_with_membership();
+            Ok::<_, Error>((connection, machines))
+        });
+        cx.spawn(async move |this, cx| {
+            let read = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.reading = false;
+                match read {
+                    Ok((connection, machines)) => {
+                        section.connection = Some(connection);
+                        section.apply_machines_list(machines);
+                        section.read_upgrade(cx);
+                    }
+                    Err(error) => {
+                        section.list = List::Unavailable(super::unconnected(
+                            error,
+                            "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn machine_entries(&self) -> &[MachineEntry] {
+        match &self.list {
+            List::Shown(entries) => entries.as_slice(),
+            List::Loading | List::Unavailable(_) => &[],
+        }
+    }
+
+    pub(super) fn machine_entry(&self, machine_id: &str) -> Option<&MachineEntry> {
+        self.machine_entries()
+            .iter()
+            .find(|entry| entry.machine.id == machine_id)
+    }
+
+    /// Verified local machine ID from either the live connection or the
+    /// initial profile entry's `expected_identity()` (available even when
+    /// `profile.connect()` failed).
+    pub(super) fn local_machine_id(&self) -> Option<&str> {
+        self.connection
+            .as_ref()
+            .map(|c| c.identity().installation_id.as_str())
+            .or_else(|| {
+                self.expected_identity
+                    .as_ref()
+                    .map(|id| id.installation_id.as_str())
+            })
+    }
+
+    pub(super) fn local_machine_record(&self) -> Option<&MachineEntry> {
+        let local_id = self.local_machine_id()?;
+        self.machine_entry(local_id)
+    }
+
+    pub(super) fn local_machine_display_name(&self, fallback_id: &str) -> String {
+        if let Some(entry) = self.machine_entry(fallback_id) {
+            return crate::desktop::agent_groups::machine_display_name(
+                &entry.machine.name,
+                &entry.machine.id,
+            );
+        }
+        if let Some(name) = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.machine_name())
+            .filter(|name| !name.is_empty())
+        {
+            return name.to_owned();
+        }
+        crate::desktop::agent_groups::machine_display_name("", fallback_id)
+    }
+
+    pub(super) fn list_unavailable(&self) -> bool {
+        matches!(self.list, List::Unavailable(_))
     }
 
     /// Read which machines lack a workspace root, to say so beside a share.
@@ -174,13 +407,15 @@ impl Section {
 
     /// What a machine without a workspace root means for a share made here.
     fn rootless_note(&self) -> Option<String> {
-        let List::Shown(machines) = &self.list else {
+        let List::Shown(entries) = &self.list else {
             return None;
         };
-        let names: Vec<String> = machines
+        let names: Vec<String> = entries
             .iter()
-            .filter(|machine| self.rootless.contains(&machine.id))
-            .map(|m| crate::desktop::agent_groups::machine_display_name(&m.name, &m.id))
+            .filter(|entry| self.rootless.contains(&entry.machine.id))
+            .map(|e| {
+                crate::desktop::agent_groups::machine_display_name(&e.machine.name, &e.machine.id)
+            })
             .collect();
         (!names.is_empty()).then(|| {
             format!(
@@ -192,22 +427,29 @@ impl Section {
 
     /// Whether a folder or secret field is open, so Escape is its own.
     pub(super) fn editing(&self, cx: &gpui::App) -> bool {
-        self.typing_folder() || self.typing_secret(cx).is_some()
+        self.typing_folder() || self.typing_secret(cx).is_some() || self.replace.editing()
     }
 
-    /// Whether a machine's settings or secrets are being changed.
+    /// Whether a machine's settings, secrets, or membership actions are being changed.
     pub(super) fn saving(&self, cx: &gpui::App) -> bool {
         self.settings.as_ref().is_some_and(settings::Open::saving)
             || self
                 .secrets
                 .as_ref()
                 .is_some_and(|(card, _)| card.read(cx).saving())
+            || self.disconnect.saving()
+            || self.leave.saving()
+            || self.offline.saving()
+            || self.replace.saving()
     }
 
-    /// Close the open folder field, or else the open secret field.
+    /// Close the open folder field, replace folder field, or open secret field.
     pub(super) fn close_field(&mut self, cx: &mut Context<Self>) {
         if self.typing_folder() {
             self.close(cx);
+        } else if self.replace.editing() {
+            self.replace.close_dir_field();
+            cx.notify();
         } else if let Some(card) = self.typing_secret(cx) {
             card.update(cx, |card, cx| card.close(cx));
         }
@@ -440,7 +682,7 @@ fn settle(cx: &mut gpui::App, slot: &(String, Way), key: &str) {
     }
 }
 
-fn listed(machines: Result<Vec<ProfileMachine>, Error>) -> List {
+fn listed(machines: Result<Vec<MachineEntry>, Error>) -> List {
     match machines {
         Ok(machines) => List::Shown(machines),
         Err(Error::BindingRequired | Error::BindingMismatch) => {
@@ -539,13 +781,6 @@ fn standing(machine: &ProfileMachine) -> String {
 /// Pure membership action gating and Disconnect confirmation wording for
 /// machine rows, using explicit `ProfileMachine.home` (`Option<bool>`) and
 /// full machine IDs.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "wired once Core exposes Leave and Disconnect routes"
-    )
-)]
 mod membership {
     use agent_interface_roster::ProfileMachine;
 
@@ -597,26 +832,57 @@ impl Render for Section {
                 // The profile's home keeps the list, so every machine shows the same.
                 Some("Where the profile's agents can run. Shared by the whole profile: the same list on every machine."),
             ));
-        let machines = match &self.list {
-            List::Loading => return body.child(ui::group_note("Reading machines…")),
+        body = body.children(self.upgrade_banner());
+        let entries = match &self.list {
+            List::Loading => {
+                return body
+                    .child(ui::group_note("Reading machines…"))
+                    .children(self.leave_card(cx))
+                    .children(self.offline_card(cx));
+            }
             List::Unavailable(why) => {
                 body = body.child(ui::group_note(why.clone()));
                 &[][..]
             }
-            List::Shown(machines) => machines.as_slice(),
+            List::Shown(entries) => entries.as_slice(),
         };
-        // Sharing needs only the connection, not the list.
+        // Even when the profile connection is unavailable (e.g. Home offline),
+        // local service.sock Leave/Offline, any pending Replace, last reported
+        // upgrade plan, and Refresh stay accessible.
         if self.connection.is_none() {
-            return body;
+            let pending_replace = self.replace_card(window, cx);
+            return body
+                .children(self.upgrade_fallback_card())
+                .children(self.leave_card(cx))
+                .children(self.offline_card(cx))
+                .children(pending_replace)
+                .child(
+                    div().flex().flex_wrap().gap(px(t.space.s8)).child(
+                        ui::button("machines-refresh", "Refresh", ui::Button::Secondary)
+                            .when(self.reading, |el| el.opacity(0.5))
+                            .on_click(cx.listener(|section, _, _, cx| section.reload(cx))),
+                    ),
+                );
         }
+        let local_machine = self.local_machine_record().map(|e| e.machine.clone());
         let mut card = ui::group_card();
-        for (index, machine) in machines.iter().enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
+            let machine = &entry.machine;
             let status = standing(machine);
-            // Name and status share one flexible column so actions stay visible
-            // at narrow Settings widths even with offline timestamps and version.
+            let upgrade_lines = self.machine_upgrade_lines(&machine.id);
+            let departed = self
+                .leave
+                .is_departed_or_unverified(&machine.id, entry.membership_generation.as_deref());
+            let role_action = local_machine
+                .as_ref()
+                .and_then(|local| membership::machine_action(local, machine))
+                .filter(|action| !(*action == membership::Action::Leave && departed));
+            // Allow narrow Settings rows to wrap actions onto a second line
+            // while keeping the machine name readable.
             card = card.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(t.space.s10))
                     .min_h(px(t.size.group_row))
@@ -628,7 +894,7 @@ impl Render for Section {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(120.))
                             .flex()
                             .flex_col()
                             .gap(px(t.space.s2))
@@ -646,7 +912,19 @@ impl Render for Section {
                             )
                             .when(!status.is_empty(), |col| {
                                 col.child(meta(status.into()).min_w_0())
-                            }),
+                            })
+                            .children(upgrade_lines.into_iter().map(|(line, attention)| {
+                                ui::text(
+                                    div().text_color(if attention {
+                                        c.attention_text
+                                    } else {
+                                        c.muted
+                                    }),
+                                    &t.text.meta,
+                                )
+                                .min_w_0()
+                                .child(line)
+                            })),
                     )
                     .child({
                         let (id, name) = (
@@ -657,8 +935,12 @@ impl Render for Section {
                             ),
                         );
                         let (secrets_id, secrets_name) = (id.clone(), name.clone());
+                        let (upgrade_id, upgrade_name, upgrade_version) =
+                            (id.clone(), name.clone(), machine.version.clone());
+                        let disconnect_id = id.clone();
                         div()
                             .flex()
+                            .flex_wrap()
                             .flex_shrink_0()
                             .gap(px(t.space.s10))
                             .child(
@@ -677,13 +959,68 @@ impl Render for Section {
                                         section.open_settings(id.clone(), name.clone(), cx)
                                     })),
                             )
+                            .when(machine.home == Some(false), |actions| {
+                                actions.child(
+                                    ui::text_action(
+                                        format!("machine-upgrade-guide-{index}"),
+                                        "Upgrade guide",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |section, _, _, cx| {
+                                            section.upgrade.open_guide(
+                                                upgrade_id.clone(),
+                                                upgrade_name.clone(),
+                                                upgrade_version.clone(),
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(role_action == Some(membership::Action::Leave), |actions| {
+                                actions.child(
+                                    ui::text_action(format!("machine-leave-{index}"), "Leave")
+                                        .on_click(
+                                            cx.listener(|section, _, _, cx| {
+                                                section.begin_leave(cx)
+                                            }),
+                                        ),
+                                )
+                            })
+                            .when(
+                                role_action == Some(membership::Action::Disconnect),
+                                |actions| {
+                                    actions.child(
+                                        ui::text_action(
+                                            format!("machine-disconnect-{index}"),
+                                            "Disconnect",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |section, _, _, cx| {
+                                                section.begin_disconnect(disconnect_id.clone(), cx)
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
                     }),
             );
         }
-        if !machines.is_empty() {
+        if !entries.is_empty() {
             body = body.child(card);
+        } else if self.list_unavailable() {
+            body = body.children(self.upgrade_fallback_card());
         }
+        let replace_card = self.replace_card(window, cx);
+        let can_open_replace = self.replace_availability() == Some(true)
+            && self.pending_replace(cx).is_none()
+            && !self.replace.open;
         body = body
+            .children(self.upgrade_guide_card(cx))
+            .children(self.disconnect_card(cx))
+            .children(self.leave_card(cx))
+            .children(self.offline_card(cx))
+            .children(replace_card)
             .children(self.settings_card(window, cx))
             .children(self.secrets.as_ref().map(|(card, _)| card.clone()));
         let button = |id: &'static str, label: &'static str, way: Way| {
@@ -700,6 +1037,16 @@ impl Render for Section {
                 .gap(px(t.space.s8))
                 .child(button("machines-open", "Open for joining", Way::Window))
                 .child(button("machines-code", "Get a join code", Way::Code))
+                .when(can_open_replace, |row| {
+                    row.child(
+                        ui::button(
+                            "machines-replace-agent",
+                            "Replace agent machine",
+                            ui::Button::Secondary,
+                        )
+                        .on_click(cx.listener(|section, _, _, cx| section.open_replace(cx))),
+                    )
+                })
                 .child(
                     ui::button("machines-refresh", "Refresh", ui::Button::Secondary)
                         .when(self.reading, |el| el.opacity(0.5))
