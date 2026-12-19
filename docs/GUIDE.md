@@ -479,10 +479,14 @@ schedule. **Rename** changes the account's name: Agent Interface Core names a ne
 account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
-If a CLI was signed in on a machine before Agent Interface Core kept its
-accounts, Core moves that login to an account of its own. Where it can't,
-the CLI's accounts say **Sign in to … once** on that machine and whether its
-agents keep working until you do; while a move is under way, they say so.
+Agent Interface Core doesn't take over a login a CLI already had on a
+machine. Where a CLI's agents have no account Core keeps yet, the CLI's
+accounts say **Sign in to … once** on that machine and whether its agents
+keep working until you do. Where older accounts were added before Core
+recorded who they are signed in as, they keep working and Usage names the
+command to run on that machine to record it: `agent-interface runtimes
+migrate-sign-ins --apply`. Waiting doesn't finish it. If Core can't say
+which CLIs need a sign-in, Usage says so with **Retry** and asks for none.
 An agent's pane header shows the account it runs on, even on another
 machine. When that account is signed out, or the agent's CLI has no account
 on its machine yet, the header also offers **Sign in** where the app can

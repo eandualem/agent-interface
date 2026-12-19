@@ -138,6 +138,18 @@ impl Pane {
                     .on_click(cx.listener(|pane, _, _, cx| pane.read_machines(cx)));
                 ui::column_strip(ui::notice("triangle-alert", message, Some(retry)))
             }))
+            .children(self.migration.unread.then(|| {
+                let retry = div()
+                    .id("accounts-retry-migration")
+                    .debug_selector(|| "accounts-retry-migration".into())
+                    .child("Retry")
+                    .on_click(cx.listener(|pane, _, _, cx| pane.read_migration(cx)));
+                ui::column_strip(ui::notice(
+                    "triangle-alert",
+                    words::SIGN_INS_UNREAD,
+                    Some(retry),
+                ))
+            }))
             // At most a third of the pane, scrolling, so many failures
             // together leave the controls in reach.
             .children(strip.filter(|_| shown.snapshot.is_some()).map(|text| {

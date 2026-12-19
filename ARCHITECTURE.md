@@ -3202,15 +3202,24 @@ came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
 `pool_notes` follows Core's reason with what `confinement_reason`,
 `opencode_unconfined` and `caveats` say of running it there. A caveat this
-version does not know says nothing. Above those notes Usage says what is
-left of moving a CLI's earlier login to an account Core keeps, from the
-read-only `GET /api/profile/auth-migration` (`Connection::auth_migration`),
-whose entries cover every machine of the profile, online or not:
-`user_action` `sign_in_once` asks for one sign-in and says whether the
-CLI's agents keep working, `pending` says the move is under way, and
+version does not know says nothing. Above those notes Usage says what a
+CLI still needs before Core keeps an account for all its agents on the
+machine, from the read-only `GET /api/profile/auth-migration`
+(`Connection::auth_migration`), whose entries cover every machine of the
+profile, online or not. Core takes over no login a CLI had on a machine:
+`user_action` `sign_in_once` means the CLI's agents there have no account
+of Core's, so Usage asks for one sign-in and says whether they keep
+working until then; `pending` means its accounts work and older ones lack
+who they are signed in as, which `agent-interface runtimes
+migrate-sign-ins --apply` on that machine records and waiting does not;
 `migrated` and `none` say nothing. Its states and actions are closed sets,
-so an answer with any other is not read, and a Core without the route
-leaves the notes out. It is read as the view is shown and after a sign-in.
+so an answer with any other is not read. The route is required: a read
+that fails for any reason drops what was last said and shows one notice
+with Retry, never an old sign-in prompt. It is read as the view is shown
+and on each poll while it is, after a sign-in, on an `account.changed`
+event of kind `slot` and on a resync. Reads are one at a time, and one
+asked for again before it answered is not shown, so an answer from before
+a sign-in can't bring its prompt back.
 
 The roster also reads what needs the owner's eye and what each agent does
 about it (`runtime_accounts::alerts` and `runtime_accounts::strategies`);

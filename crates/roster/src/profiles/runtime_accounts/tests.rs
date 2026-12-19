@@ -780,11 +780,11 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
     }
 }
 
-/// Core's own account of each CLI's earlier login, machine by machine: a
-/// login it can't move asks for one sign-in, and a state this version
-/// doesn't know is not read as one it does.
+/// Core's own account of what each CLI still needs, machine by machine:
+/// one whose agents have no account Core keeps asks for one sign-in, and a
+/// state this version doesn't know is not read as one it does.
 #[test]
-fn an_earlier_login_says_whether_it_moved_or_needs_one_sign_in() {
+fn each_cli_says_whether_it_still_needs_one_sign_in() {
     let mut newer = fixture("auth-migration");
     newer["entries"][0]["state"] = "compat_keychain".into();
     let (c, server) = served(vec![(200, fixture("auth-migration")), (200, newer)]);

@@ -166,6 +166,12 @@ impl BoundViewHarness {
             "/api/profile/join-requests",
             FakeReply::ok(serde_json::json!({ "items": [] })),
         );
+        // No CLI needs a sign-in unless a test says one does.
+        core.route(
+            "GET",
+            "/api/profile/auth-migration",
+            FakeReply::ok(serde_json::json!({ "revision": 1, "entries": [] })),
+        );
         setup(&core);
         let connection = core.connection();
         let agents_slot: Rc<RefCell<Option<LiveAgents>>> = Rc::new(RefCell::new(None));

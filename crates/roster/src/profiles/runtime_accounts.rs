@@ -785,18 +785,19 @@ impl From<Error> for Failure {
     }
 }
 
-/// How a CLI's login from before Core kept accounts stands on a machine,
-/// from `GET /api/profile/auth-migration`. The states and actions are
-/// Core's closed sets: an answer with any other is not read.
+/// Whether a CLI on a machine still needs something before Core keeps an
+/// account for all its agents there, from `GET /api/profile/auth-migration`.
+/// Core takes over no login the CLI had on the machine. The states and
+/// actions are Core's closed sets: an answer with any other is not read.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Migration {
     /// The machine, by ID.
     pub machine_id: String,
     /// The CLI.
     pub runtime: String,
-    /// How far the login's move to an account Core keeps has come.
+    /// How the CLI's accounts stand there.
     pub state: MigrationState,
-    /// The account it became or is becoming, as named; none without one.
+    /// The account it is about, as named; none without one.
     pub account_label: Option<String>,
     /// What is left for the owner to do.
     pub user_action: MigrationAction,
@@ -804,21 +805,22 @@ pub struct Migration {
     pub agents_keep_working: bool,
 }
 
-/// How far a login's move to an account Core keeps has come.
+/// How a CLI's accounts stand on a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationState {
-    /// It is an account Core keeps.
+    /// Core keeps its accounts, each with who it is signed in as.
     Migrated,
-    /// Core is still moving it.
+    /// Its accounts work, and older ones still lack who they are signed in
+    /// as, until a command on that machine records it.
     Pending,
-    /// It can't be moved: the owner signs in once instead.
+    /// Its agents have no account Core keeps: the owner signs in once.
     NeedsSignIn,
-    /// There was no login to move.
+    /// Nothing to settle.
     None,
 }
 
-/// What a login's move leaves for the owner to do.
+/// What is left for the owner to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationAction {
@@ -1029,9 +1031,8 @@ impl Connection {
         self.account_delete(&path, None)
     }
 
-    /// How each CLI's earlier login stands on each of the profile's
-    /// machines, online or not. Read only; a Core without the route
-    /// refuses it. Runs on an I/O worker.
+    /// Whether each CLI still needs a sign-in on each of the profile's
+    /// machines, online or not. Read only. Runs on an I/O worker.
     pub fn auth_migration(&self) -> Result<Vec<Migration>, Failure> {
         #[derive(Deserialize)]
         struct Page {

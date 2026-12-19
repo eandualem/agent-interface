@@ -208,6 +208,18 @@ struct Machines {
     reading: bool,
 }
 
+/// Whether each CLI on each machine still needs a sign-in for Core to
+/// keep an account for it, as last read.
+#[derive(Default)]
+struct Migrations {
+    entries: Vec<Migration>,
+    /// The last read gave no answer: what it said before is gone with it.
+    unread: bool,
+    reading: bool,
+    /// Asked for again while reading, so that read is too old to show.
+    again: bool,
+}
+
 /// The pane's Accounts and Agents tabs over the profile's machines'
 /// accounts.
 pub(in crate::desktop) struct Pane {
@@ -216,8 +228,7 @@ pub(in crate::desktop) struct Pane {
     visible: Rc<Cell<bool>>,
     /// The profile's machines.
     machines: Machines,
-    /// How each CLI's earlier login stands on each machine, as last read.
-    migration: Vec<Migration>,
+    migration: Migrations,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
     /// The machine the Accounts tab shows, by ID.
@@ -304,7 +315,7 @@ impl Pane {
             connection,
             visible,
             machines: Machines::default(),
-            migration: Vec::new(),
+            migration: Migrations::default(),
             held: HashMap::new(),
             chosen,
             tab: Tab::Accounts,
@@ -530,6 +541,7 @@ impl Pane {
                             return false;
                         }
                         pane.read_machines(cx);
+                        pane.read_migration(cx);
                         // The Agents tab shows every machine; the Accounts
                         // tab one, the others' counts kept by the stream.
                         match pane.tab {
@@ -549,21 +561,35 @@ impl Pane {
         }
     }
 
-    /// Read how each CLI's earlier login stands on the profile's machines:
-    /// as the view is shown, and after a sign-in, which settles one. A
-    /// Core that doesn't say leaves what was last read.
+    /// Read which CLIs still need a sign-in on the profile's machines: as
+    /// the view is shown and while it is, after a sign-in, and when an
+    /// account is added or changed anywhere. One read at a time: a read
+    /// asked for again before it answered may be older than what settled
+    /// it, so it is not shown and another follows. A read that fails
+    /// drops what was last said, and the pane says it couldn't be read.
     fn read_migration(&mut self, cx: &mut Context<Self>) {
+        if self.migration.reading {
+            self.migration.again = true;
+            return;
+        }
+        self.migration.reading = true;
         let connection = self.connection.clone();
         let read = cx
             .background_executor()
             .spawn(async move { connection.auth_migration() });
         cx.spawn(async move |this, cx| {
-            let Ok(entries) = read.await else {
-                return;
-            };
+            let read = read.await;
             let _ = this.update(cx, |pane, cx| {
-                if pane.migration != entries {
-                    pane.migration = entries;
+                pane.migration.reading = false;
+                if std::mem::take(&mut pane.migration.again) {
+                    pane.read_migration(cx);
+                    return;
+                }
+                let unread = read.is_err();
+                let entries = read.unwrap_or_default();
+                if pane.migration.entries != entries || pane.migration.unread != unread {
+                    pane.migration.entries = entries;
+                    pane.migration.unread = unread;
                     cx.notify();
                 }
             });
@@ -571,11 +597,12 @@ impl Pane {
         .detach();
     }
 
-    /// What is left of moving `runtime`'s earlier login on the machine
-    /// shown, in words; nothing once it is settled.
+    /// What `runtime` still needs on the machine shown before Core keeps
+    /// an account for all its agents, in words; nothing once settled.
     fn migration_note(&self, runtime: &str) -> Option<String> {
         let entry = self
             .migration
+            .entries
             .iter()
             .find(|entry| entry.machine_id == self.chosen && entry.runtime == runtime)?;
         let local = self.chosen == self.local();
@@ -1731,6 +1758,11 @@ impl Stream {
                             if machine != pane.local() && pane.listed_machine(&machine).is_none() {
                                 return;
                             }
+                            // An account added or signed in to, here or in
+                            // a terminal, can settle a sign-in asked for.
+                            if change.kind == "slot" {
+                                pane.read_migration(cx);
+                            }
                             if pane.announced(&machine, change.revision, cx) {
                                 pane.read(machine, cx);
                             }
@@ -1739,6 +1771,7 @@ impl Stream {
                             if let Some((dialog, _)) = &pane.sign_in {
                                 dialog.update(cx, |dialog, cx| dialog.hold(cx));
                             }
+                            pane.read_migration(cx);
                             pane.read_all(cx);
                         }
                     }

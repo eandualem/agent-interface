@@ -825,31 +825,40 @@ pub(super) fn pool_reason(pool: &Pool, name: &str, local: bool) -> Option<String
     Some(reason_words(code, pool, &on_machine(name, local)))
 }
 
-/// What is left of moving a CLI's earlier login on a machine to an account
-/// Core keeps, above its other notes: one sign-in where Core can't move
-/// it, or that it is still being moved. Nothing once it is settled.
+/// Said once, with Retry, when Core didn't answer which CLIs still need a
+/// sign-in: nothing it said before is shown meanwhile.
+pub(super) const SIGN_INS_UNREAD: &str = "Agent Interface Core didn\u{2019}t say which CLIs \
+     still need a sign-in on each machine, so none is asked for here.";
+
+/// What a CLI still needs on a machine before Core keeps an account for
+/// all its agents there, above its other notes. Core takes over no login a
+/// CLI had on the machine: where the CLI's agents have no account of
+/// Core's, the owner signs in once; where older accounts lack who they are
+/// signed in as, a command on that machine records it. Nothing once
+/// settled.
 pub(super) fn migration_note(entry: &Migration, name: &str, local: bool) -> Option<String> {
     let (cli, on) = (runtime_label(&entry.runtime), on_machine(name, local));
     if entry.user_action == MigrationAction::SignInOnce {
         let agents = if entry.agents_keep_working {
             ""
         } else {
-            " Its agents there won\u{2019}t keep working until you do."
+            " They won\u{2019}t keep working until you do."
         };
         return Some(format!(
-            "Sign in to {cli} once on {on}: the login it used there can\u{2019}t be carried \
-             over to an account Agent Interface Core keeps.{agents}"
+            "Sign in to {cli} once on {on}: its agents there have no account that Agent \
+             Interface Core keeps yet.{agents}"
         ));
     }
     (entry.state == MigrationState::Pending).then(|| {
         let agents = if entry.agents_keep_working {
-            " Its agents keep working meanwhile."
+            " They keep working as they are."
         } else {
             ""
         };
         format!(
-            "Agent Interface Core is still moving the login {cli} used on {on} to an account \
-             it keeps.{agents}"
+            "Some {cli} accounts on {on} were added before Agent Interface Core recorded who \
+             they are signed in as.{agents} To record it, run \u{201c}agent-interface runtimes \
+             migrate-sign-ins --apply\u{201d} there; waiting doesn\u{2019}t finish it."
         )
     })
 }

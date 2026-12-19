@@ -500,10 +500,11 @@ fn the_line_under_an_accounts_windows_says_a_read_under_way_and_how_old_they_are
     assert_eq!(words::under(account, true), None);
 }
 
-/// Core's own account of each CLI's earlier login: only one that asks
-/// for a sign-in, or is still being moved, is said.
+/// Core's own account of what each CLI still needs: only one whose agents
+/// have no account Core keeps, or whose older accounts lack who they are
+/// signed in as, is said; neither is said to be moved by Core.
 #[test]
-fn a_cli_says_what_is_left_of_moving_its_earlier_login() {
+fn a_cli_says_what_it_still_needs_before_core_keeps_its_accounts() {
     #[derive(serde::Deserialize)]
     struct Page {
         entries: Vec<agent_interface_roster::profiles::runtime_accounts::Migration>,
@@ -517,16 +518,16 @@ fn a_cli_says_what_is_left_of_moving_its_earlier_login() {
         .iter()
         .map(|entry| words::migration_note(entry, "srv1", false))
         .collect();
-    // Each machine's four CLIs in turn: only Codex on the first, still being
-    // moved, and Claude Code on the second, which asks for a sign-in, speak.
-    let moving = "Agent Interface Core is still moving the login Codex used on srv1 to an account it keeps. Its agents keep working meanwhile.";
-    let sign_in = "Sign in to Claude Code once on srv1: the login it used there can’t be carried over to an account Agent Interface Core keeps. Its agents there won’t keep working until you do.";
+    // Each machine's four CLIs in turn: only Codex on the first, with older
+    // accounts to record, and Claude Code on the second, with none, speak.
+    let record = "Some Codex accounts on srv1 were added before Agent Interface Core recorded who they are signed in as. They keep working as they are. To record it, run “agent-interface runtimes migrate-sign-ins --apply” there; waiting doesn’t finish it.";
+    let sign_in = "Sign in to Claude Code once on srv1: its agents there have no account that Agent Interface Core keeps yet. They won’t keep working until you do.";
     assert_eq!(
         said,
         [
             None,
             None,
-            Some(moving.to_owned()),
+            Some(record.to_owned()),
             None,
             None,
             Some(sign_in.to_owned()),
@@ -534,6 +535,115 @@ fn a_cli_says_what_is_left_of_moving_its_earlier_login() {
             None,
         ]
     );
+}
+
+/// One CLI that needs a sign-in on the machine the test app runs on.
+fn needs_sign_in() -> serde_json::Value {
+    serde_json::json!({"revision": 2, "entries": [{
+        "machine_id": "machine-work",
+        "runtime": "claude",
+        "state": "needs_sign_in",
+        "account_label": null,
+        "user_action": "sign_in_once",
+        "agents_keep_working": false
+    }]})
+}
+
+/// A read of which CLIs need a sign-in that fails, whether the route is
+/// missing, Core fails or it answers with a state this version doesn't
+/// know, drops the sign-in asked for and says so, until one succeeds.
+#[gpui::test]
+fn a_failed_read_of_needed_sign_ins_asks_for_none_and_says_so(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    const ROUTE: &str = "/api/profile/auth-migration";
+    let mut unknown = needs_sign_in();
+    unknown["entries"][0]["state"] = "compat_keychain".into();
+    let mut harness = BoundViewHarness::open("work", View::of(ViewKind::Usage), |_| {}, cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    for failed in [
+        FakeReply::raw(404, ""),
+        FakeReply::raw(500, ""),
+        FakeReply::ok(unknown),
+    ] {
+        harness
+            .core
+            .route("GET", ROUTE, FakeReply::ok(needs_sign_in()));
+        harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_migration(cx)));
+        harness.wait_until(|_, cx| {
+            let pane = accounts.read(cx);
+            !pane.migration.unread && pane.migration_note("claude").is_some()
+        });
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("accounts-retry-migration")
+                .is_none()
+        );
+
+        harness.core.route("GET", ROUTE, failed);
+        harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_migration(cx)));
+        harness.wait_until(|_, cx| accounts.read(cx).migration.unread);
+        assert!(harness.read(|_, cx| accounts.read(cx).migration_note("claude").is_none()));
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("accounts-retry-migration")
+                .is_some()
+        );
+    }
+    harness.finish();
+}
+
+/// A read sent before a sign-in settled, which answers after the read
+/// asked for since, is not shown: the sign-in is not asked for again.
+#[gpui::test]
+fn a_read_of_needed_sign_ins_overtaken_by_a_newer_ask_is_not_shown(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // 0 until the sign-in; then one more than the reads answered since.
+    let since = std::sync::Arc::new(AtomicUsize::new(0));
+    let served = since.clone();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        move |core| {
+            core.route_fn("GET", "/api/profile/auth-migration", move |_| {
+                // The first read answered after the sign-in was sent
+                // before it, and still asks for one.
+                let settled =
+                    served.load(Ordering::SeqCst) > 0 && served.fetch_add(1, Ordering::SeqCst) > 1;
+                FakeReply::ok(if settled {
+                    serde_json::json!({"revision": 3, "entries": []})
+                } else {
+                    needs_sign_in()
+                })
+            });
+        },
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).migration_note("claude").is_some());
+    since.store(1, Ordering::SeqCst);
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.read_migration(cx);
+            pane.read_migration(cx);
+        })
+    });
+    harness.wait_until(|_, cx| {
+        since.load(Ordering::SeqCst) > 2 && !accounts.read(cx).migration.reading
+    });
+    harness.read(|_, cx| {
+        let pane = accounts.read(cx);
+        assert!(!pane.migration.unread && pane.migration_note("claude").is_none());
+    });
+    harness.finish();
 }
 
 /// Core's own capability cases, as a CLI's notes under its accounts.
