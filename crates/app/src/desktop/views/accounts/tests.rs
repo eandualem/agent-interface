@@ -1251,6 +1251,24 @@ fn an_alert_already_ended_is_let_go_silently(cx: &mut gpui::TestAppContext) {
         let alerts = &accounts.read(cx).alerts.list;
         alerts.iter().any(|alert| alert.id == SIGNED_OUT)
     }));
+
+    // Core's count of a machine's accounts needing the owner moves with
+    // its alerts and not with its accounts' revision, so an alert the
+    // stream sends reads its machine again.
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        !pane.held_of(pane.local()).reading
+    });
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let local = pane.local().to_owned();
+            let mut began = pane.alerts.list[0].clone();
+            began.id = "019c2d3e4f5a7b6c8d7e8f90a1b2c3ff".into();
+            began.machine_id = local.clone();
+            pane.take_alert(began, cx);
+            assert!(pane.held_of(&local).reading);
+        })
+    });
     harness.finish();
 }
 

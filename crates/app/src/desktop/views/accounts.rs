@@ -755,6 +755,7 @@ impl Pane {
         // A read under way may be older than this.
         self.alerts.again |= self.alerts.reading;
         let at = self.alerts.list.iter().position(|held| held.id == alert.id);
+        let machine = alert.machine_id.clone();
         match (alert.state == AlertState::Active, at) {
             (true, Some(at)) if self.alerts.list[at] == alert => return,
             (true, Some(at)) => self.alerts.list[at] = alert,
@@ -764,7 +765,18 @@ impl Pane {
             }
             (false, None) => return,
         }
+        self.recount(&machine, cx);
         cx.notify();
+    }
+
+    /// Read `machine`'s accounts again for Core's count of those needing
+    /// the owner, which moves with its alerts while the revision of its
+    /// accounts stays: no account change announces it.
+    fn recount(&mut self, machine: &str, cx: &mut Context<Self>) {
+        let followed = machine == self.local() || self.listed_machine(machine).is_some();
+        if followed && !self.offline(machine) {
+            self.read(machine.to_owned(), cx);
+        }
     }
 
     /// Dismiss the alert `id`: Core keeps it dismissed until the trouble
@@ -791,7 +803,11 @@ impl Pane {
                             && refused.reason.as_deref() == Some("alert_missing") =>
                     {
                         pane.alerts.again |= pane.alerts.reading;
-                        pane.alerts.list.retain(|alert| alert.id != id);
+                        let ended = pane.alerts.list.iter().position(|alert| alert.id == id);
+                        if let Some(ended) = ended {
+                            let machine = pane.alerts.list.remove(ended).machine_id;
+                            pane.recount(&machine, cx);
+                        }
                     }
                     Err(failure) => {
                         pane.notice = Some(words::refusal(failure, None));
