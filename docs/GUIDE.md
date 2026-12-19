@@ -900,10 +900,12 @@ a profile already needs Pro to join another, and the page shows the Pro card;
 the join goes on once you are signed in. Each machine keeps a profile's work in
 a folder of its own: type its full path before joining, or leave it empty and,
 when Agent Interface Core asks for one, type it then and choose **Join with this
-folder**. When a profile lacks a workspace root on a machine, the page names the
-profile and the machine; set one there under **Terminals**, then choose **Check
-again**. Opening a profile for joining, or getting a join code, names the
-machines of the profile that still lack one. A join code you used is kept.
+folder**. To join with a code from the command line, run
+`agent-interface profile join CODE --root DIR`. When a profile lacks a workspace
+root on a machine, the page names the profile and the machine; set one there
+under **Terminals**, then choose **Check again**. Opening a profile for joining,
+or getting a join code, names the machines of the profile that still lack one.
+A join code you used is kept.
 
 ### Approve a machine that asks to join
 
@@ -1255,7 +1257,9 @@ Each grant shows its status badge: **Active in launch**, **Configured (next
 launch)** (for launch-carried grants such as folders, secrets and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
-**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Interface Core can't complete at once shows
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
+Revoking active access excludes it from future launches and can stop the running
+agent. A revocation Agent Interface Core can't complete at once shows
 **Revocation pending** with its reason, and one it hasn't said is done shows
 **Revocation not confirmed yet**.
 
@@ -1415,9 +1419,10 @@ through Agent Interface.
 
 **YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
 with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
-GitHub**) and which agents act as you once you do; the tab follows it until
-you are signed in, then shows your account and its scopes, or why the sign-in
-didn't finish, until you leave the tab. When the profile already has a GitHub
+GitHub**) and which agents act as you once you do. Device sign-in requires the
+profile owner to set `github.oauth_client_id`. The tab follows it until you are
+signed in, then shows your account and its scopes, or why the sign-in didn't
+finish, until you leave the tab. When the profile already has a GitHub
 credential, signing in asks first and says what Agent Interface Core changes.
 **Paste a token** opens the form to store a personal access token. Agents using
 a personal token act as you with that token's permissions. The GitHub App above

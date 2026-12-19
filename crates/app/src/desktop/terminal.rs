@@ -2089,7 +2089,7 @@ mod tests {
             source: Err("remote".into()),
         };
         let (terminal, vcx) = cx.add_window_view(|_, cx| LiveTerminal::new(target, None, None, cx));
-        let mut settle = |asked: usize| {
+        let settle = |vcx: &mut gpui::VisualTestContext, asked: usize| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 vcx.run_until_parked();
@@ -2102,15 +2102,15 @@ mod tests {
                 assert!(Instant::now() < deadline, "{made} of {asked} attempts");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            terminal.update(vcx, |terminal, cx| {
-                assert!(terminal.error.is_some());
-                terminal.switching = true;
-                terminal.start_window(None, None, false, cx);
-            });
+            terminal.read_with(vcx, |terminal, _| assert!(terminal.error.is_some()));
         };
-        settle(1);
+        settle(vcx, 1);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.switching = true;
+            terminal.start_window(None, None, false, cx);
+        });
         // The switch, then the window shown, once.
-        settle(3);
+        settle(vcx, 3);
     }
 
     #[gpui::test]

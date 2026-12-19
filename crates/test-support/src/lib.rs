@@ -146,6 +146,7 @@ fn sweep_process_dirs(parent: &Path, prefix: &str, own: &Path) {
             continue;
         };
         if lock.try_lock().is_ok()
+            && clear_registry(&candidate.join("r"), uid, deadline)
             && clear_registry(
                 &candidate.join(format!("agent-interface-{uid}")),
                 uid,

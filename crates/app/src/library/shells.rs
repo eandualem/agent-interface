@@ -107,13 +107,14 @@ pub(crate) const TEST_REGISTRY: &str = "ai-t-";
 fn socket_directory(uid: u32) -> io::Result<PathBuf> {
     #[cfg(test)]
     {
+        let _ = uid;
         // A new private folder per test process, so no run reads another's registry.
         static TESTS: std::sync::LazyLock<agent_interface_test_support::ProcessDir> =
             std::sync::LazyLock::new(|| {
                 use agent_interface_test_support::{process_dir, short_temp_dir};
                 process_dir(short_temp_dir(), TEST_REGISTRY).expect("test registry folder")
             });
-        Ok(TESTS.path().join(format!("agent-interface-{uid}")))
+        Ok(TESTS.path().join("r"))
     }
     #[cfg(not(test))]
     registry_in(std::env::var_os("TMUX_TMPDIR"), uid)
@@ -330,6 +331,16 @@ mod tests {
         let uid = uzers::get_current_uid();
         let root = socket_directory(uid).unwrap();
         assert_ne!(root, PathBuf::from(format!("/tmp/agent-interface-{uid}")));
+        let longest = root
+            .join(format!("{}-terminals.sock", "0".repeat(32)))
+            .as_os_str()
+            .len();
+        assert!(
+            longest < SOCKET_PATH_LIMIT,
+            "test socket path ({longest} bytes) must fit in {} bytes: {}",
+            SOCKET_PATH_LIMIT - 1,
+            root.display()
+        );
     }
 
     #[test]

@@ -719,10 +719,18 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
             .action()
             .is_some_and(|action| action.id == "s9")
     });
+    // Adopted from a running renewal: dropping leaves it alone, while
+    // explicit Close still cancels it.
+    assert!(harness.read(|_, cx| {
+        let dialog = renewing.read(cx);
+        dialog.adopted && dialog.abandon_id().is_none()
+    }));
     harness
         .core
         .route("DELETE", &path("/sign-ins/s9"), FakeReply::raw(204, ""));
+    let close_since = harness.core.request_cursor();
     harness.update(|_, _, cx| renewing.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.drive_until_request(close_since, "DELETE", &path("/sign-ins/s9"));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
 
     // A code to enter on the site is shown, never looked for on the
@@ -3299,6 +3307,38 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
         dialog.update(cx, |d, cx| {
             let field = d.typing.as_ref().expect("the refused code").0.clone();
             assert_eq!(field.read(cx).value(), "example-code");
+            field.update(cx, |f, cx| f.set_value("edited-code", cx));
+        })
+    });
+    // A transient poll failure blocks sending and restores the edited code once
+    // the same waiting challenge is confirmed again.
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::raw(503, ""),
+    );
+    beat(&mut harness);
+    harness.wait_until(|_, cx| dialog.read(cx).unreachable && !dialog.read(cx).reading);
+    harness.draw();
+    assert!(harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        !d.wants_code() && d.typing.is_none()
+    }));
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::ok(&action),
+    );
+    beat(&mut harness);
+    harness.wait_until(|_, cx| {
+        let d = dialog.read(cx);
+        !d.unreachable && !d.reading && d.wants_code()
+    });
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("edited code restored").0.clone();
+            assert_eq!(field.read(cx).value(), "edited-code");
             field.update(cx, |_, cx| cx.emit(super::NameEvent::Cancel));
         })
     });
@@ -3347,5 +3387,44 @@ fn a_dropped_dialog_cancels_a_sign_in_still_waiting(cx: &mut gpui::TestAppContex
     let cancels = harness.core.requests();
     let cancels = cancels.iter().filter(|r| r.method == "DELETE").count();
     assert_eq!(cancels, 2, "a code already given is left to finish");
+
+    // Ownership decision for late start replies: only direct, matching Waiting.
+    let renew = super::Start::Renew {
+        runtime: "codex".into(),
+        account_id: "a".into(),
+    };
+    let mut waiting_renew = sign_in("s9", "waiting", "open_url", None);
+    waiting_renew["account_id"] = "a".into();
+    let waiting_renew: super::SignIn = serde_json::from_value(waiting_renew).unwrap();
+    let code_received: super::SignIn =
+        serde_json::from_value(sign_in("s9", "code_received", "none", None)).unwrap();
+    assert!(super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        false,
+        &waiting_renew
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        true,
+        &waiting_renew
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        false,
+        &code_received
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        PEER,
+        true,
+        false,
+        &waiting_renew
+    ));
     harness.finish();
 }

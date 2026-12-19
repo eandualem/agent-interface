@@ -412,8 +412,17 @@ impl Render for Browser {
                             && !browser.quick.keyed()
                             && !onboarding_active
                         {
-                            let shown = browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
+                            let shown = !browser.profile_flow_here(cx)
+                                && browser.keyboard_pane().is_some_and(|leaf| leaf.id == id);
                             let focused = window.focused(cx);
+                            // Jump or an inline rename already holding the keys
+                            // keeps them across both Connected events.
+                            let typing =
+                                browser.jump.as_ref().is_some_and(|jump| {
+                                    jump.field.read(cx).focus.is_focused(window)
+                                }) || browser.editing.as_ref().is_some_and(|edit| {
+                                    edit.field.read(cx).focus.is_focused(window)
+                                });
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -422,6 +431,7 @@ impl Render for Browser {
                             });
                             let waits = shown
                                 && browser.profile_picker.is_none()
+                                && !typing
                                 && !moved
                                 && !terminal
                                     .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
@@ -1695,6 +1705,9 @@ impl Browser {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
+        if self.profile_flow_here(cx) {
+            return false;
+        }
         let Some(leaf) = self.keyboard_pane() else {
             return false;
         };
@@ -1727,6 +1740,7 @@ impl Browser {
             .flatten();
         let waiting = closed
             .as_ref()
+            .filter(|_| !self.profile_flow_here(cx))
             .and(self.terminal_to_focus.as_ref())
             .filter(|id| selected.as_ref() == Some(*id))
             .and_then(|id| self.terminals.get(id))
