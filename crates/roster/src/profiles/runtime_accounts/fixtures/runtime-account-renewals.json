@@ -1,0 +1,110 @@
+{
+  "renewed": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3/renew?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {},
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a07",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "usage",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a07",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "usage",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "renewed",
+      "previous_account_id": null,
+      "error": null
+    }
+  },
+  "different_identity": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3/renew?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {
+      "surface": "terminal"
+    },
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a08",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "terminal",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a08",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "terminal",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "error": null
+    }
+  },
+  "identity_unrecorded": {
+    "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a05",
+    "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+    "runtime": "claude",
+    "surface": "usage",
+    "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+    "expires_at": "2026-12-19T12:10:00Z",
+    "state": "failed",
+    "url": null,
+    "user_code": null,
+    "code_format": null,
+    "next_action": "none",
+    "outcome": null,
+    "previous_account_id": null,
+    "error": {
+      "code": "identity_unrecorded",
+      "message": "This account cannot be signed in to again. Add the login as a new account."
+    }
+  },
+  "stop_required": {
+    "detail": {
+      "code": "conflict",
+      "message": "Stop the agents running on this account, then sign in.",
+      "reason": "stop_required",
+      "running_agents": [
+        "guide",
+        "writer"
+      ]
+    }
+  }
+}

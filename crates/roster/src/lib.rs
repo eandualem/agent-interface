@@ -56,6 +56,10 @@ pub struct AgentDetails {
     pub runtime: Option<String>,
     /// How it is confined, when the service says.
     pub mode: Option<profiles::access::Mode>,
+    /// How its running session is confined; none while it does not run.
+    pub live_mode: Option<profiles::access::Mode>,
+    /// Whether `mode` applies only once it restarts.
+    pub mode_pending_until_restart: bool,
     /// The model reported by the service and where that value came from.
     pub model: Option<String>,
     /// Whether the runtime reported the model or the service used its configuration.
@@ -86,6 +90,17 @@ pub struct AgentDetails {
     /// Its clean browser, in short, while it has one; absent from an older
     /// service.
     pub browser: Option<AgentBrowserLink>,
+}
+
+impl AgentDetails {
+    /// How it is confined now and from its next start.
+    pub fn confinement(&self) -> profiles::access::Confinement {
+        profiles::access::Confinement {
+            next: self.mode,
+            live: self.live_mode,
+            pending: self.mode_pending_until_restart,
+        }
+    }
 }
 
 /// An agent's clean browser, in short, as its record carries it and the
@@ -535,6 +550,10 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                 online: field("online").and_then(|value| serde_json::from_str(value).ok()),
                 runtime: field("runtime").and_then(|value| serde_json::from_str(value).ok()),
                 mode: field("mode").and_then(|value| serde_json::from_str(value).ok()),
+                live_mode: field("live_mode").and_then(profiles::access::live_mode),
+                mode_pending_until_restart: field("mode_pending_until_restart")
+                    .and_then(|value| serde_json::from_str(value).ok())
+                    .unwrap_or(false),
                 model: field("model").and_then(|value| serde_json::from_str(value).ok()),
                 model_source: field("model_source")
                     .and_then(|value| serde_json::from_str(value).ok()),
@@ -814,6 +833,93 @@ mod tests {
             }]
         );
         assert!(snapshot.swarms_read);
+    }
+
+    #[test]
+    fn a_running_session_keeps_its_mode_until_the_agent_restarts() {
+        use profiles::access::{AgentAccess, Mode};
+        let (_, details) = decode(
+            br#"{"items":[
+            {"name":"switched","mode":"unsandboxed","live_mode":"sandboxed",
+             "mode_pending_until_restart":true},
+            {"name":"steady","mode":"sandboxed","live_mode":"sandboxed",
+             "mode_pending_until_restart":false},
+            {"name":"stopped","mode":"unsandboxed","live_mode":null,
+             "mode_pending_until_restart":false},
+            {"name":"newer","mode":"sandboxed","live_mode":"jailed",
+             "mode_pending_until_restart":true},
+            {"name":"garbled","mode":"unsandboxed","live_mode":[],
+             "mode_pending_until_restart":false},
+            {"name":"tagged","mode":"unsandboxed","live_mode":{"unsandboxed":null},
+             "mode_pending_until_restart":false},
+            {"name":"older","mode":"sandboxed"}
+        ]}"#,
+        )
+        .unwrap();
+        let of = |name: &str| details[name].confinement();
+        // The pane's files and its shield go by the session that runs.
+        assert_eq!(of("switched").now(), Some(Mode::Sandboxed));
+        assert_eq!(
+            of("switched").waiting(),
+            Some((Mode::Sandboxed, Mode::Unsandboxed))
+        );
+        assert_eq!(of("steady").running(), Some(Mode::Sandboxed));
+        assert_eq!(of("steady").waiting(), None);
+        // One that does not run has only the mode it starts in.
+        for name in ["stopped", "older"] {
+            assert_eq!(of(name).running(), None, "{name}");
+            assert_eq!(of(name).now(), details[name].mode, "{name}");
+            assert_eq!(of(name).waiting(), None, "{name}");
+        }
+        // A running mode this version does not know is not guessed at.
+        assert_eq!(details["newer"].live_mode, Some(Mode::Unknown));
+        assert_eq!(of("newer").running(), None);
+        assert_eq!(of("newer").waiting(), None);
+        // Its files are handed over as to a sandboxed session, as are those
+        // of one whose change waits with no running mode named.
+        let unsure = profiles::access::Confinement {
+            next: Some(Mode::Unsandboxed),
+            live: Some(Mode::Unknown),
+            pending: true,
+        };
+        assert_eq!(unsure.now(), Some(Mode::Unsandboxed));
+        assert_eq!(unsure.for_files(), Some(Mode::Sandboxed));
+        let unnamed = profiles::access::Confinement {
+            live: None,
+            ..unsure
+        };
+        assert_eq!(unnamed.for_files(), Some(Mode::Sandboxed));
+        assert_eq!(of("switched").for_files(), Some(Mode::Sandboxed));
+        assert_eq!(of("stopped").for_files(), Some(Mode::Unsandboxed));
+        // A running mode that can't be read is one not known, not a session
+        // that does not run.
+        // Nor is an object that names a mode read as that mode.
+        for name in ["garbled", "tagged"] {
+            assert_eq!(details[name].live_mode, Some(Mode::Unknown), "{name}");
+            assert_eq!(of(name).for_files(), Some(Mode::Sandboxed), "{name}");
+        }
+        // A change that waits is said even when what runs is not known.
+        assert_eq!(of("newer").waiting_unseen(), Some(Mode::Sandboxed));
+        assert_eq!(unnamed.waiting_unseen(), Some(Mode::Unsandboxed));
+        assert_eq!(of("switched").waiting_unseen(), None);
+        assert_eq!(of("stopped").waiting_unseen(), None);
+
+        // An access record carries the same three, read as leniently.
+        let record: AgentAccess = serde_json::from_str(
+            r#"{"mode":"sandboxed","live_mode":"unsandboxed","mode_pending_until_restart":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            record.confinement().waiting(),
+            Some((Mode::Unsandboxed, Mode::Sandboxed))
+        );
+        let record: AgentAccess = serde_json::from_str(
+            r#"{"mode":"sandboxed","live_mode":7,"mode_pending_until_restart":"yes"}"#,
+        )
+        .unwrap();
+        assert_eq!(record.live_mode, Some(Mode::Unknown));
+        assert_eq!(record.confinement().now(), Some(Mode::Sandboxed));
+        assert_eq!(record.confinement().waiting(), None);
     }
 
     #[test]

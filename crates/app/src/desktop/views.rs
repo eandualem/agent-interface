@@ -34,9 +34,7 @@ use super::{
     name::{NameEvent, NameField},
 };
 pub(super) use access::refusal as access_refusal;
-pub(super) use accounts::{
-    BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, low as running_low, pane_account,
-};
+pub(super) use accounts::{BEHIND_EVERY, BEHIND_TRIES, PaneAccount, follow_accounts, pane_account};
 use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
@@ -44,6 +42,7 @@ use source::Source;
 
 mod access;
 mod accounts;
+pub(super) use accounts::Tab as UsageTab;
 mod activity;
 mod additions;
 mod agent;
@@ -422,13 +421,9 @@ impl ViewPane {
         self.access.as_ref()?.read(cx).agent_access(name)
     }
 
-    /// The account Usage shows on its Accounts tab.
     #[cfg(test)]
-    pub(in crate::desktop) fn usage_account(&self, cx: &gpui::App) -> Option<String> {
-        let accounts = self.accounts.as_ref()?.read(cx);
-        (accounts.tab == accounts::Tab::Accounts)
-            .then(|| accounts.selected_id().map(str::to_owned))
-            .flatten()
+    pub(in crate::desktop) fn selected_usage_tab(&self) -> UsageTab {
+        self.usage_tab
     }
 
     #[cfg(test)]
@@ -881,7 +876,7 @@ impl ViewPane {
             || self
                 .accounts
                 .as_ref()
-                .is_some_and(|accounts| accounts.read(cx).unfinished(cx))
+                .is_some_and(|accounts| accounts.read(cx).unfinished())
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
@@ -1630,14 +1625,6 @@ impl ViewPane {
         }
     }
 
-    /// Show the account `id` on Usage's Accounts tab.
-    pub(super) fn show_account(&mut self, id: String, cx: &mut Context<Self>) {
-        self.show_usage_tab(accounts::Tab::Accounts, cx);
-        if let Some(accounts) = &self.accounts {
-            accounts.update(cx, |accounts, cx| accounts.select(id, cx));
-        }
-    }
-
     /// Show a tab of the Usage view.
     pub(super) fn show_usage_tab(&mut self, tab: accounts::Tab, cx: &mut Context<Self>) {
         if self.accounts.is_none() || self.usage_tab == tab {
@@ -1651,6 +1638,23 @@ impl ViewPane {
             });
         }
         cx.notify();
+    }
+
+    /// Sign `agent` in on `machine` from its pane, in the Usage view's
+    /// sign-in dialog.
+    pub(super) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| {
+                accounts.sign_in_agent(agent, machine, runtime, window, cx)
+            });
+        }
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -2760,7 +2764,16 @@ impl ViewPane {
                 .flex_col()
                 .bg(colors().surface)
                 .child(usage::toolbar(self, cx))
-                .child(div().flex_1().min_h_0().child(accounts));
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .child(accounts),
+                );
         }
         if let Some(view) = self
             .interactions

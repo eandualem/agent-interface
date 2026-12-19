@@ -24,9 +24,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    close_browser, jump_chord, next_tab_chord, next_workspace_chord, open_bound_browser,
-    reload_layout, route_default_core, start_tmux_session, terminal_screen_text, wait_for_request,
-    wait_for_request_prefix, wait_for_save, wait_for_terminal_text, wait_until,
+    bind_workspace, close_browser, jump_chord, next_tab_chord, next_workspace_chord,
+    open_bound_browser, reload_layout, route_default_core, start_tmux_session,
+    terminal_screen_text, wait_for_request, wait_for_request_prefix, wait_for_save,
+    wait_for_terminal_text, wait_until,
 };
 use crate::desktop::peer_inbox::Selection as PeerSelection;
 use crate::desktop::tests::{FakeCore, FakeReply};
@@ -981,6 +982,201 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
+/// Settings › Profiles' Open Usage shows Usage over the profile's
+/// workspace. A profile with none gets one, as Open connections makes it,
+/// with no tab and no agent; Usage opens over it once the profile is
+/// reached, and opening again reuses it.
+#[gpui::test]
+fn open_usage_from_profiles_shows_the_profiles_usage(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("profile-usage");
+    route_default_core(&core);
+    let other_core = FakeCore::start("profile-usage-other");
+    route_default_core(&other_core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    let other = other_core.profile_id().to_owned();
+    let spaces = |browser: &crate::desktop::Browser| {
+        browser.layout.as_ref().unwrap().model().workspaces.len()
+    };
+    let before = window
+        .read_with(&vcx, |browser, _| spaces(browser))
+        .expect("read browser");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_profile_usage(
+                &other,
+                "Other",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            )
+        })
+        .expect("open Usage for a profile with no workspace");
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.saving && browser.pending_save.is_none()
+    });
+    let (made, index) = window
+        .read_with(&vcx, |browser, _| {
+            assert_eq!(spaces(browser), before + 1);
+            let model = browser.layout.as_ref().unwrap().model();
+            let space = model.workspace().expect("a workspace is shown");
+            assert_eq!(space.profile_id.as_deref(), Some(other.as_str()));
+            assert_eq!(space.name, "Other");
+            assert!(space.tabs.is_empty(), "no tab, so no agent");
+            let index = model
+                .workspaces
+                .iter()
+                .position(|s| s.id == space.id)
+                .unwrap();
+            (space.id.clone(), index)
+        })
+        .expect("read browser");
+    // Assign accounts survives creation of the target workspace.
+    bind_workspace(window, &mut vcx, index, &other_core);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab()
+                == crate::desktop::views::UsageTab::Agents
+    });
+    // Open Usage reuses that workspace and supersedes any deferred tab.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.usage_to_open = Some((made.clone(), crate::desktop::views::UsageTab::Agents));
+            browser.open_profile_usage(
+                &other,
+                "Other",
+                crate::desktop::views::UsageTab::Accounts,
+                window,
+                cx,
+            );
+            assert!(browser.usage_to_open.is_none());
+            assert_eq!(
+                browser.quick.shown().unwrap().read(cx).selected_usage_tab(),
+                crate::desktop::views::UsageTab::Accounts
+            );
+            assert_eq!(spaces(browser), before + 1);
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(model.selected, made);
+        })
+        .expect("open Usage again");
+    // A profile with a workspace shows Usage over it, never another's.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_profile_usage(
+                &profile,
+                "Work",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            );
+            assert_eq!(browser.quick.open(), Some(Quick::Usage));
+            assert_eq!(
+                browser.quick.shown().unwrap().read(cx).selected_usage_tab(),
+                crate::desktop::views::UsageTab::Agents
+            );
+            assert_eq!(spaces(browser), before + 1);
+            let model = browser.layout.as_ref().unwrap().model();
+            assert_eq!(
+                model.workspace().unwrap().profile_id.as_deref(),
+                Some(profile.as_str())
+            );
+        })
+        .expect("open Usage from Profiles");
+    close_browser(window, &mut vcx);
+}
+
+/// Open Usage asked of Settings › Profiles during a save is done once the
+/// save ends, not dropped.
+#[gpui::test]
+fn open_usage_during_a_save_opens_once_it_ends(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    let core = FakeCore::start("profile-usage-saving");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.save(cx);
+            assert!(browser.saving);
+            browser.open_profile_usage(
+                &profile,
+                "Work",
+                crate::desktop::views::UsageTab::Agents,
+                window,
+                cx,
+            );
+            assert_ne!(browser.quick.open(), Some(Quick::Usage));
+        })
+        .expect("open Usage during a save");
+    wait_until(&mut vcx, window, |browser, cx| {
+        !browser.saving
+            && browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab()
+                == crate::desktop::views::UsageTab::Agents
+    });
+    close_browser(window, &mut vcx);
+}
+
+#[gpui::test]
+fn open_sign_in_from_setup_opens_usage_accounts(cx: &mut TestAppContext) {
+    use crate::desktop::{profile_management::Open, quick::Quick, views::UsageTab};
+    let core = FakeCore::start("setup-sign-in-usage");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
+    let profile = core.profile_id().to_owned();
+    let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
+    let show_path = cli_dir.path().join(format!("{profile}.json"));
+    let show = json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "profile_id": profile,
+        "display_name": "Work",
+        "instance_id": core.identity_json()["instance_id"],
+        "machine": {"id": core.connection().identity().installation_id},
+        "socket": core.socket_path(),
+        "tmux_socket": cli_dir.path().join("tmux.sock"),
+        "credential_reference": {"type": "socket"},
+    });
+    std::fs::write(&show_path, show.to_string()).unwrap();
+    let cli_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"profiles\" ] && [ \"$2\" = \"show\" ] && [ \"$3\" = \"--json\" ] && [ \"$4\" = \"--\" ]; then\n  /bin/cat \"{base}/$5.json\"\n  exit 0\nfi\nexit 9\n",
+        base = cli_dir.path().display()
+    );
+    let cli_exec = crate::desktop::tests::write_test_script(cli_dir.path(), "core", &cli_script);
+    let profile_client = crate::profiles::Client::new(cli_exec, "/usr/bin:/bin".into())
+        .expect("profile discovery client");
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.profile_client = Some(Ok(profile_client));
+            browser.open_from_setup(
+                Open::SignIn {
+                    profile_id: profile.clone(),
+                },
+                Some("Work".into()),
+                window,
+                cx,
+            );
+        })
+        .expect("open sign-in from setup");
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.quick.open() == Some(Quick::Usage)
+            && browser.quick.shown().unwrap().read(cx).selected_usage_tab() == UsageTab::Accounts
+    });
+    close_browser(window, &mut vcx);
+}
+
 /// Settings opened over a quick view leaves what had the keys before the
 /// quick view saved: closing both gives the keys back to it.
 #[gpui::test]
@@ -1758,20 +1954,29 @@ fn switching_workspaces_retains_quick_view_conversation_drafts_for_bound_profile
     close_browser(window, &mut vcx);
 }
 
-/// The status row marks Usage with a dot while the machine's accounts need
-/// the owner, as Core counts it, and clears it once they do not.
+/// The status row marks Usage with a dot while accounts on the machines
+/// that are connected need the owner, as Core counts them, and clears it
+/// once none does.
 #[gpui::test]
 fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext) {
     use crate::desktop::quick::Quick;
     let core = FakeCore::start("usage-dot");
     route_default_core(&core);
     let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json"
+        "../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
     .unwrap();
     snapshot["machine"] = "machine-usage-dot".into();
     let path = "/api/runtime-accounts?machine=machine-usage-dot";
-    core.route("GET", path, FakeReply::ok(snapshot.clone()));
+    core.route("GET", path, FakeReply::ok(snapshot));
+    let attention = |count: u32| {
+        FakeReply::ok(
+            serde_json::json!({"revision": 1, "total": count, "by_machine": [
+                {"machine_id": "machine-usage-dot", "attention_count": count, "online": true}
+            ]}),
+        )
+    };
+    core.route("GET", "/api/runtime-accounts/attention", attention(1));
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let usage_count = |vcx: &mut VisualTestContext, want: usize| {
         for _ in 0..40 {
@@ -1789,8 +1994,7 @@ fn the_status_row_marks_usage_while_an_account_needs_you(cx: &mut TestAppContext
     };
     usage_count(&mut vcx, 1);
 
-    snapshot["attention_count"] = 0.into();
-    core.route("GET", path, FakeReply::ok(snapshot));
+    core.route("GET", "/api/runtime-accounts/attention", attention(0));
     usage_count(&mut vcx, 0);
     close_browser(window, &mut vcx);
 }

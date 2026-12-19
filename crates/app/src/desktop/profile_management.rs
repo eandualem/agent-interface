@@ -22,10 +22,8 @@ use std::{
     },
 };
 
-mod accounts;
 mod choices;
 pub(super) mod flow;
-pub(in crate::desktop) mod github;
 mod machines;
 pub(super) mod secrets;
 mod setup;
@@ -75,17 +73,65 @@ fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
     }
 }
 
-/// Each CLI's sign-in, one request each. An unanswered read can't be told from
-/// a signed-out CLI, so it's reported as unavailable. Runs on an I/O worker.
+/// Each CLI's sign-in readiness on the profile's local machine, as
+/// [`read_machine_accounts`] reads it. Runs on an I/O worker.
 fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Authentication)> {
-    ids.into_iter()
-        .map(|id| {
-            let status = connection
-                .account_status(&id)
-                .unwrap_or(Authentication::Unavailable);
-            (id, status)
-        })
-        .collect()
+    let machine = connection.identity().installation_id.clone();
+    read_machine_accounts(connection, &machine, ids)
+}
+
+/// Each CLI's sign-in readiness on the profile's machine `machine`, this
+/// one or another: the state of the default managed account an unpinned
+/// launch uses there, from its `/api/runtime-accounts`. A read that fails,
+/// or an incompatible schema, leaves each `Unavailable`. Runs on an I/O
+/// worker.
+fn read_machine_accounts(
+    connection: &Connection,
+    machine: &str,
+    ids: Vec<String>,
+) -> Vec<(String, Authentication)> {
+    use agent_interface_roster::profiles::runtime_accounts::{Pool, QuotaState};
+    fn pool_authentication(pool: &Pool) -> Authentication {
+        let active_id = pool.default_account_id.as_deref();
+        let active = active_id
+            .and_then(|id| pool.items.iter().find(|account| account.id == id))
+            .or_else(|| {
+                active_id
+                    .is_none()
+                    .then(|| pool.items.iter().find(|account| account.is_default))
+                    .flatten()
+            });
+        if let Some(account) = active {
+            return if account.quota.state != QuotaState::SignedOut {
+                Authentication::Authenticated
+            } else {
+                Authentication::NotAuthenticated
+            };
+        }
+        if !pool.items.is_empty() || pool.capabilities.sign_in {
+            Authentication::NotAuthenticated
+        } else {
+            Authentication::Unavailable
+        }
+    }
+
+    match connection.runtime_accounts(machine, None) {
+        Ok(snapshot) => ids
+            .into_iter()
+            .map(|id| {
+                let status = snapshot
+                    .runtimes
+                    .iter()
+                    .find(|pool| pool.runtime == id)
+                    .map_or(Authentication::Unavailable, pool_authentication);
+                (id, status)
+            })
+            .collect(),
+        Err(_) => ids
+            .into_iter()
+            .map(|id| (id, Authentication::Unavailable))
+            .collect(),
+    }
 }
 
 pub(super) struct Back;
@@ -99,7 +145,6 @@ pub(super) enum Open {
     },
     SignIn {
         profile_id: String,
-        runtime: String,
     },
     /// A profile shell to show, by its session on the profile's tmux server.
     Shell {
@@ -144,6 +189,9 @@ enum Page {
 }
 
 pub(super) struct ShowConnections(pub String, pub String);
+/// Show Usage for a profile, by ID and name.
+#[derive(Clone)]
+pub(super) struct ShowUsage(pub String, pub String, pub super::views::UsageTab);
 pub(super) struct Management {
     peer_identity: Option<PeerIdentity>,
     copied_peer_id: bool,
@@ -159,10 +207,6 @@ pub(super) struct Management {
     secrets: Option<gpui::Entity<secrets::Section>>,
     /// The profile's machines, and adding one.
     machines: Option<gpui::Entity<machines::Section>>,
-    /// The CLI sign-ins of a profile on the Rust service.
-    logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
-    /// Who the profile's agents act as on GitHub.
-    github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
     /// The profile's workspace root, and where its new terminals start.
     terminals: Option<gpui::Entity<terminals::Section>>,
     controller: Option<Arc<Controller>>,
@@ -176,6 +220,7 @@ pub(super) struct Management {
 }
 impl EventEmitter<Back> for Management {}
 impl EventEmitter<ShowConnections> for Management {}
+impl EventEmitter<ShowUsage> for Management {}
 impl EventEmitter<Open> for Management {}
 impl Management {
     pub fn new(
@@ -195,8 +240,6 @@ impl Management {
             sign_in: None,
             secrets: None,
             machines: None,
-            logins: None,
-            github: None,
             terminals: None,
             controller: None,
             page: Page::Loading,
@@ -232,17 +275,6 @@ impl Management {
         })
         .detach();
         pane
-    }
-
-    /// A sign-in pane for this profile closed: the Sign-in section reads that
-    /// CLI again.
-    pub fn sign_in_ended(&mut self, profile_id: &str, runtime: &str, cx: &mut Context<Self>) {
-        if self.profile_id.as_deref() != Some(profile_id) {
-            return;
-        }
-        if let Some((logins, _)) = &self.logins {
-            logins.update(cx, |section, cx| section.sign_in_ended(runtime, cx));
-        }
     }
 
     /// A profile's Sign-in and Secrets panes, which only a serving profile has.
@@ -288,27 +320,17 @@ impl Management {
             });
         })
         .detach();
-        let logins = cx.new(|cx| accounts::Section::new(profile.clone(), cx));
-        let subscription = cx.subscribe(&logins, |_, _, open: &Open, cx| cx.emit(open.clone()));
-        self.logins = Some((logins, subscription));
         let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
         self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
-        let github = profile.clone();
-        let github = cx.new(|cx| github::Section::new(github, cx));
-        // The gate reports a mode's missing credential on its secret.
-        let subscription = cx.subscribe(&github, |pane, _, _: &github::IdentityChanged, cx| {
-            if let Some(secrets) = &pane.secrets {
-                secrets.update(cx, |section, cx| section.refresh(cx));
-            }
-        });
-        self.github = Some((github, subscription));
         let terminals = profile.clone();
         self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
         let profile = profile.clone();
-        self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
+        // The gate reports a mode's missing credential on its secret, and
+        // who agents act as is changed in Access.
+        self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx).following_github()));
     }
 
     fn complete(&mut self, result: Result<Page, controller::Error>) {
@@ -959,14 +981,42 @@ impl Render for Management {
                         ),
                     );
                 }
-                if self.logins.is_some() {
-                    body = body.child(ui::group_title("Sign-in", ""));
-                }
-                if let Some((section, _)) = &self.logins {
-                    body = body.child(section.clone());
-                }
-                if let Some((section, _)) = &self.github {
-                    body = body.child(ui::group_card().child(section.clone()));
+                if has_served_panes(item) {
+                    let (id, name) = (item.profile_id.clone(), item.display_name.clone());
+                    let accounts =
+                        ShowUsage(id.clone(), name.clone(), super::views::UsageTab::Accounts);
+                    let agents = ShowUsage(id, name, super::views::UsageTab::Agents);
+                    let actions = div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("open-profile-usage", "Open Usage", ui::Button::Secondary)
+                                .on_click(
+                                    cx.listener(move |_, _, _, cx| cx.emit(accounts.clone())),
+                                ),
+                        )
+                        .child(
+                            ui::button(
+                                "assign-profile-accounts",
+                                "Assign accounts",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(agents.clone()))),
+                        );
+                    let help = "Set a default for each CLI on each machine. Assign an account to any agent, or choose Use default to reset it.";
+                    body = body.child(ui::group_title("CLI accounts", "")).child(
+                        ui::group_card().child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(t.space.s8))
+                                .py(px(t.space.s8))
+                                .px(px(t.space.s14))
+                                .child(meta(help.into()))
+                                .child(actions),
+                        ),
+                    );
                 }
                 if let Some((pane, _)) = &self.sign_in {
                     body = body.child(pane.clone());
@@ -1136,6 +1186,16 @@ impl Render for Management {
                 // not, before it leaves the page; the page then takes focus
                 // back, so the next Escape leaves.
                 let detail = matches!(pane.page, Page::Detail(_));
+                if detail
+                    && let Some(section) = pane
+                        .machines
+                        .clone()
+                        .filter(|section| section.read(cx).editing(cx))
+                {
+                    section.update(cx, |section, cx| section.close_field(cx));
+                    window.focus(&pane.focus, cx);
+                    return;
+                }
                 let closed = match (pane.terminals.clone(), pane.secrets.clone()) {
                     (Some(section), _) if detail && section.read(cx).editing() => {
                         section.update(cx, |section, cx| section.close(cx));

@@ -1,22 +1,30 @@
 //! The Usage view's Accounts and Agents tabs: each CLI's accounts on this
-//! machine, what is left on each and who uses it, what happens when one
-//! runs low, and which account every agent starts on. It reads Agent
-//! Interface Core's runtime-accounts snapshot live; every change goes to
-//! Core with the configuration revision it was drawn up against, and the
-//! pane shows what Core returns, a refusal and its reason included.
+//! machine, what is left on each and who uses it, and which account every
+//! agent starts on. It reads Agent Interface Core's runtime-accounts
+//! snapshot live; every change goes to Core with the configuration revision
+//! it was drawn up against, and the pane shows what Core returns, a refusal
+//! and its reason included.
 use crate::desktop::name::{NameEvent, NameField};
-use agent_interface_roster::profiles::{
-    Connection, Error,
-    runtime_accounts::{
-        Account, Binding, BindingKind, Capture, Changed, Failure, Refusal, RestartStatus,
-        Restarted, Selection, Snapshot, Written,
+use agent_interface_roster::{
+    MachineState, ProfileMachine,
+    profiles::{
+        Connection, Error,
+        runtime_accounts::{
+            Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
+            Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Saved, Selection,
+            Snapshot, Strategy, Trigger, Unavailable, ValidTarget, Written,
+        },
     },
 };
 use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, EventEmitter, Task};
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
-pub(in crate::desktop) mod low;
 mod render;
 mod sign_in;
 #[cfg(test)]
@@ -52,8 +60,8 @@ impl Tab {
     /// What the header says the tab shows.
     pub(super) fn line(self) -> &'static str {
         match self {
-            Self::Accounts => "what is left on each account, and who is using it",
-            Self::Agents => "which account each agent runs on",
+            Self::Accounts => "defaults and usage by machine",
+            Self::Agents => "choose an account for each agent",
         }
     }
 }
@@ -63,11 +71,6 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
     MakeDefault(String),
-    LowPolicy {
-        account: String,
-        enabled: bool,
-        target: Option<String>,
-    },
     Remove(String),
     /// Pin the agent's registration on its CLI to an account, or let it
     /// follow the default.
@@ -81,16 +84,52 @@ enum Change {
     Restart {
         agent: String,
         selection: Selection,
-        /// The account it runs on as shown, checked by the app alone.
-        effective: Option<String>,
     },
-    /// Keep a login made in an agent's terminal as an account.
-    Keep {
-        capture: String,
+    /// Give the account a new name.
+    Rename {
+        account: String,
         label: String,
     },
-    /// Let a login made in an agent's terminal go.
-    Dismiss(String),
+}
+
+/// An account's name field, open.
+struct Renaming {
+    account: String,
+    field: gpui::Entity<NameField>,
+    _events: gpui::Subscription,
+    /// The name it was opened on, and the configuration revision then drawn:
+    /// the new name is sent against it, so a rename made elsewhere since is
+    /// refused rather than undone.
+    from: String,
+    at: u64,
+}
+
+/// The field naming a model for an agent's move to another CLI, open in
+/// place of its strategy line: Core takes any model the CLI's launch
+/// accepts, and the ones it lists are only suggestions.
+struct Modelling {
+    registration_id: String,
+    /// Where the agent would move: the CLI and the account there.
+    runtime: String,
+    account: String,
+    /// The account's name, for the line over the field.
+    label: String,
+    field: gpui::Entity<NameField>,
+    _events: gpui::Subscription,
+    /// The strategies' revision drawn as it opened, which the save names:
+    /// the field hides the strategy, so a change made elsewhere since is
+    /// refused rather than undone.
+    at: u64,
+}
+
+/// Changes to an account just added, sent one after another.
+struct Pinning {
+    machine: String,
+    /// Those still to send, the next last.
+    changes: Vec<Change>,
+    /// The configuration revision the last one was written at: the next is
+    /// sent against it, and only while the snapshot shows no other change.
+    after: Option<u64>,
 }
 
 /// What a change Core made leaves the pane to do.
@@ -99,10 +138,6 @@ struct Sent {
     awaiting: Option<Awaiting>,
     /// A restart Core took, by registration and CLI, to hold.
     restart: Option<((String, String), (String, i64))>,
-    /// The account to show.
-    select: Option<String>,
-    /// A login dismissed.
-    let_go: Option<String>,
 }
 
 impl Sent {
@@ -138,17 +173,22 @@ impl Awaiting {
     }
 }
 
-/// The pane's Accounts and Agents tabs over one machine's accounts.
-pub(in crate::desktop) struct Pane {
-    selection: std::cell::RefCell<super::selection::Selection>,
-    connection: Connection,
-    visible: Rc<Cell<bool>>,
+/// One machine's accounts as last read, and the reads and changes under way
+/// for it.
+#[derive(Default)]
+struct Held {
     /// The snapshot last read; kept, with actions held, when a read fails.
     snapshot: Option<Snapshot>,
     /// Why the last read failed.
     error: Option<String>,
+    /// The last read failed because the machine couldn't report its
+    /// accounts, not because Core is unreachable or too old.
+    unreadable: bool,
     reading: bool,
     again: bool,
+    /// Core is being asked to read its accounts from their providers;
+    /// asking again meanwhile would add nothing.
+    asking: bool,
     /// The newest revision an event announced: a read behind it reads again,
     /// and the controls wait.
     wanted: u64,
@@ -157,19 +197,161 @@ pub(in crate::desktop) struct Pane {
     /// The configuration revision Core said is current when it refused a
     /// change as stale: the controls wait for a read that reaches it.
     floor: u64,
+    /// The revisions Core gave the last change it made; the controls wait
+    /// until a snapshot shows them.
+    awaiting: Option<Awaiting>,
+    /// The configuration revision of the snapshot last drawn, which every
+    /// change is sent against: a click lands on the controls drawn.
+    drawn: u64,
+    /// How many times its alerts changed, and how many of those changes
+    /// the snapshot held was asked for after. While they differ, Core's
+    /// count of its accounts needing the owner may have moved since, so a
+    /// poll reads it again: a snapshot asked for before a change says
+    /// nothing of it.
+    recount: u64,
+    counted: u64,
+}
+
+impl Held {
+    /// Whether its alerts changed after the snapshot held was asked for.
+    fn owed(&self) -> bool {
+        self.counted < self.recount
+    }
+
+    /// Whether a change can be sent: the snapshot is fresh and shows the
+    /// last change Core made.
+    fn current(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
+        }) && self.error.is_none()
+            && self.awaiting.is_none()
+    }
+
+    /// Whether it is behind a revision Core announced, its quick rereads
+    /// spent: its controls wait for a later read.
+    fn stale(&self) -> bool {
+        self.behind > BEHIND_TRIES
+    }
+}
+
+/// The profile's machines, as the machine column lists them.
+#[derive(Default)]
+struct Machines {
+    /// In Core's order, the machine the app runs on first.
+    list: Vec<ProfileMachine>,
+    /// A failed refresh keeps the last list and its selection.
+    error: Option<&'static str>,
+    reading: bool,
+}
+
+/// Whether each CLI on each machine still needs a sign-in for Core to
+/// keep an account for it, as last read.
+#[derive(Default)]
+struct Migrations {
+    entries: Vec<Migration>,
+    /// The last read gave no answer: what it said before is gone with it.
+    unread: bool,
+    reading: bool,
+    /// Asked for again while reading, so that read is too old to show.
+    again: bool,
+}
+
+/// The accounts that need the owner's eye over the profile's machines,
+/// those away too, as Core's alerts say: read as the view is shown and
+/// while it is, and kept by the stream between reads.
+#[derive(Default)]
+struct Alerts {
+    /// Those that stand, in Core's order, then as they began.
+    list: Vec<Alert>,
+    reading: bool,
+    /// Asked for again, or changed by the stream or a dismissal, while
+    /// reading: that read may be older than what is held.
+    again: bool,
+    /// Those being dismissed, by ID.
+    dismissing: HashSet<String>,
+}
+
+/// What every agent does when its account gives out, as last read for the
+/// Agents tab.
+#[derive(Default)]
+struct Strategies {
+    /// Their revision, and the one last drawn, which a change names: a
+    /// click lands on the strategy drawn.
+    revision: u64,
+    drawn: u64,
+    list: Vec<AgentStrategy>,
+    /// The last read gave no answer: none is shown, and the tab says so.
+    unread: bool,
+    reading: bool,
+    /// Asked for again while reading: that read is shown, then made again.
+    again: bool,
+    /// Changed by a save or the stream while reading: that read may be
+    /// older than what is held, so it is not shown.
+    stale: bool,
+    /// The revision of each row shown ahead of the list, as a save's
+    /// answer or the stream sent it, by registration, until the list is
+    /// read whole.
+    ahead: HashMap<String, u64>,
+    /// The agent whose strategy is being saved, by registration: the
+    /// others wait, since each save names the revision before it.
+    saving: Option<String>,
+    /// A save was answered and the list not read whole since: what is
+    /// held may mix revisions, so nothing can be changed.
+    settling: bool,
+}
+
+impl Strategies {
+    /// The revision the agent's row is shown at.
+    fn shown_at(&self, registration_id: &str) -> u64 {
+        let ahead = self.ahead.get(registration_id).copied();
+        ahead.map_or(self.revision, |at| at.max(self.revision))
+    }
+}
+
+/// One thing the owner changes of an agent's strategy; the rest is sent
+/// as it stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Plan {
+    /// What it does: `NotifyOnly` puts it back to only telling the owner.
+    Kind(Strategy),
+    Exhausted(bool),
+    ExpiredLogin(bool),
+    UsedPct(Option<u8>),
+    Grace(u32),
+}
+
+/// The pane's Accounts and Agents tabs over the profile's machines'
+/// accounts.
+pub(in crate::desktop) struct Pane {
+    selection: std::cell::RefCell<super::selection::Selection>,
+    connection: Connection,
+    visible: Rc<Cell<bool>>,
+    /// The profile's machines.
+    machines: Machines,
+    migration: Migrations,
+    alerts: Alerts,
+    strategies: Strategies,
+    /// The agent whose strategy menu is open, by registration.
+    planning: Option<String>,
+    planning_dismissed: Option<(String, std::time::Instant)>,
+    /// The model being named for an agent's move to another CLI.
+    modelling: Option<Modelling>,
+    /// Each machine's accounts, by machine ID.
+    held: HashMap<String, Held>,
+    /// The machine the Accounts tab shows, by ID.
+    chosen: String,
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
     /// An account just made, shown once a read has it.
     showing: Option<String>,
-    /// The agent whose account menu is open, by registration and CLI.
-    menu: Option<(String, String)>,
-    dismissed: Option<((String, String), std::time::Instant)>,
-    /// The change in flight; the controls wait while it is.
-    sending: Option<Change>,
-    /// The revisions Core gave the last change it made; the controls wait
-    /// until a snapshot shows them.
-    awaiting: Option<Awaiting>,
+    /// The agent whose account menu is open: its machine, registration and
+    /// CLI.
+    menu: Option<(String, String, String)>,
+    dismissed: Option<((String, String, String), std::time::Instant)>,
+    /// The change in flight, and the machine it is for; the controls wait
+    /// while it is.
+    sending: Option<(String, Change)>,
     /// What Core said about the last change it did not make.
     notice: Option<String>,
     /// Why restarts Core took failed, beside any refusal.
@@ -180,35 +362,36 @@ pub(in crate::desktop) struct Pane {
     unseen: bool,
     /// The account whose removal waits to be confirmed.
     removing: Option<String>,
-    /// Logins dismissed, offered no more while a read still shows them.
-    let_go: std::collections::HashSet<String>,
-    /// Restarts Core took, by registration and CLI, with the agent and the
-    /// restart's ID: held, with no second Restart now, until it ends.
-    restarts: HashMap<(String, String), (String, i64)>,
+    /// The account being renamed, and its name field.
+    renaming: Option<Renaming>,
+    /// Restarts Core took, by registration and CLI, with the agent's
+    /// machine, the agent and the restart's ID: held, with no second
+    /// Restart now, until it ends.
+    restarts: HashMap<(String, String), (String, String, i64)>,
     /// The sign-in dialog, while open.
-    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 2])>,
-    /// The name field of the login offered to keep, by the capture's ID.
-    /// With the name suggested, replaced while untouched.
-    capture: Option<(String, gpui::Entity<NameField>, gpui::Subscription, String)>,
-    /// Under `accounts_narrow`, as last drawn: the Accounts tab stacks.
+    sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
+    /// Changes to an account just added, sent one after another once its
+    /// machine's snapshot shows the last.
+    pinning: Option<Pinning>,
+    /// Whether the active tab needs a stacked layout at the last measured width.
     narrow: bool,
-    /// The configuration revision of the snapshot last drawn, which every
-    /// change is sent against: a click lands on the controls drawn.
-    drawn: u64,
+    #[cfg(test)]
+    geometry: Option<tests::Geometry>,
+    /// Narrow, whether the shown account takes the place of the list.
+    opened: bool,
     _poll: Option<Task<()>>,
     _stream: Option<Stream>,
 }
 
 /// Asks the Usage view to show another tab, such as Agents from an
-/// account's "Choose its agents".
+/// account's "Assign accounts".
 pub(in crate::desktop) struct ShowTab(pub Tab);
 
 impl EventEmitter<ShowTab> for Pane {}
 
 impl EventEmitter<super::KeysBack> for Pane {}
 
-/// The `account.changed` stream, followed on an I/O worker while the pane
-/// lives.
+/// The accounts' stream, followed on an I/O worker while the pane lives.
 struct Stream {
     live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
@@ -232,35 +415,39 @@ impl Pane {
         visible: Rc<Cell<bool>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let chosen = connection.identity().installation_id.clone();
         let mut pane = Self {
             selection: Default::default(),
             connection,
             visible,
-            snapshot: None,
-            error: None,
-            reading: false,
-            again: false,
-            wanted: 0,
-            behind: 0,
-            floor: 0,
-            drawn: 0,
+            machines: Machines::default(),
+            migration: Migrations::default(),
+            alerts: Alerts::default(),
+            strategies: Strategies::default(),
+            planning: None,
+            planning_dismissed: None,
+            modelling: None,
+            held: HashMap::new(),
+            chosen,
             tab: Tab::Accounts,
             selected: None,
             menu: None,
             dismissed: None,
             sending: None,
-            awaiting: None,
             notice: None,
             failures: Vec::new(),
             untracked: HashMap::new(),
             unseen: false,
             removing: None,
+            renaming: None,
             restarts: HashMap::new(),
             sign_in: None,
-            capture: None,
+            pinning: None,
             showing: None,
-            let_go: Default::default(),
             narrow: false,
+            #[cfg(test)]
+            geometry: None,
+            opened: false,
             _poll: None,
             _stream: None,
         };
@@ -274,29 +461,175 @@ impl Pane {
         pane
     }
 
-    /// The machine whose accounts are shown: the one the connection is
-    /// bound to.
+    /// The machine the app runs on, by ID.
+    fn local(&self) -> &str {
+        &self.connection.identity().installation_id
+    }
+
+    /// The machine the Accounts tab shows, by ID.
     fn machine(&self) -> String {
-        self.connection.identity().installation_id.clone()
+        self.chosen.clone()
+    }
+
+    /// What is held of the machine the Accounts tab shows.
+    fn shown(&self) -> &Held {
+        self.held_of(&self.chosen)
+    }
+
+    fn held_of(&self, machine: &str) -> &Held {
+        static NONE: std::sync::LazyLock<Held> = std::sync::LazyLock::new(Held::default);
+        self.held.get(machine).unwrap_or(&NONE)
+    }
+
+    fn snapshot(&self) -> Option<&Snapshot> {
+        self.shown().snapshot.as_ref()
+    }
+
+    /// The machines the column lists: the one the app runs on first, then
+    /// the others in Core's order. Before the list is read, or when it
+    /// lacks this machine, this machine stands alone at its head.
+    fn listed(&self) -> Vec<ProfileMachine> {
+        let local = self.local();
+        let mut list: Vec<ProfileMachine> = self
+            .machines
+            .list
+            .iter()
+            .filter(|machine| machine.id != local)
+            .cloned()
+            .collect();
+        let this = self
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.id == local)
+            .cloned()
+            .unwrap_or_else(|| ProfileMachine {
+                id: local.to_owned(),
+                name: String::new(),
+                home: false,
+                state: MachineState::Online,
+                joined_at: None,
+                last_seen: None,
+            });
+        list.insert(0, this);
+        list
+    }
+
+    fn several(&self) -> bool {
+        self.machines
+            .list
+            .iter()
+            .any(|machine| machine.id != self.local())
+    }
+
+    /// The Accounts selection does not limit the Agents tab.
+    fn machine_scope(&self) -> String {
+        if self.tab == Tab::Agents && self.several() {
+            return "All machines".into();
+        }
+        if self.chosen != self.local() {
+            return self.machine_name(&self.chosen);
+        }
+        let here = words::this_machine();
+        let name = self
+            .machines
+            .list
+            .iter()
+            .find(|machine| machine.id == self.local())
+            .map(|machine| machine.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.connection.machine_name());
+        name.map_or_else(|| here.into(), |name| format!("{here} ({name})"))
+    }
+
+    /// The machine `id` as listed, when it is.
+    fn listed_machine(&self, id: &str) -> Option<ProfileMachine> {
+        self.listed().into_iter().find(|machine| machine.id == id)
+    }
+
+    /// A machine's name as the person knows it: "This Mac" for the one the
+    /// app runs on.
+    fn machine_name(&self, id: &str) -> String {
+        if id == self.local() {
+            return words::this_machine().into();
+        }
+        self.listed_machine(id)
+            .map(|machine| machine.name)
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                self.held_of(id)
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.machine_name.clone())
+                    .filter(|name| !name.trim().is_empty())
+            })
+            .unwrap_or_else(|| words::short_id(id))
+    }
+
+    /// Whether `id` is the machine the app runs on or one the profile
+    /// lists.
+    fn followed(&self, id: &str) -> bool {
+        id == self.local() || self.listed_machine(id).is_some()
+    }
+
+    /// Whether `id` is listed as offline: its accounts aren't read.
+    fn offline(&self, id: &str) -> bool {
+        id != self.local()
+            && self
+                .listed_machine(id)
+                .is_some_and(|machine| machine.state == MachineState::Offline)
+    }
+
+    /// Show `machine` on the Accounts tab, and read it.
+    pub(in crate::desktop) fn choose_machine(&mut self, machine: String, cx: &mut Context<Self>) {
+        if self.chosen == machine {
+            return;
+        }
+        self.chosen = machine;
+        self.selected = None;
+        self.showing = None;
+        self.opened = false;
+        self.menu = None;
+        self.removing = None;
+        self.renaming = None;
+        self.notice = None;
+        self.failures.clear();
+        self.keep_selection();
+        let chosen = self.chosen.clone();
+        if !self.offline(&chosen) {
+            self.read(chosen.clone(), cx);
+            self.ask(chosen, cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the machines and the one shown again, on the person's asking:
+    /// an offline machine may be back, an unreadable one readable.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.read_machines(cx);
+        self.read(self.machine(), cx);
+        cx.notify();
     }
 
     /// Whether one of its menus is open.
     pub(in crate::desktop) fn menu_open(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.planning.is_some()
     }
 
     /// Show `tab`, closing what was open over the last one; the Usage view
     /// says which.
     pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
-            if self.tab == Tab::Accounts && self.capture.is_some() {
-                // The login's name field goes with the tab, but would keep
-                // the keys out of sight.
-                cx.emit(super::KeysBack);
-            }
             self.tab = tab;
             self.menu = None;
+            self.planning = None;
+            self.modelling = None;
             self.removing = None;
+            // Every machine's agents show there, each with its strategy.
+            if tab == Tab::Agents {
+                self.read_all(cx);
+                self.read_strategies(cx);
+            }
             cx.notify();
         }
     }
@@ -313,7 +646,14 @@ impl Pane {
         if let Some((dialog, _)) = &self.sign_in {
             dialog.update(cx, |dialog, cx| dialog.follow(cx));
         }
-        self.read(cx);
+        self.read_machines(cx);
+        self.read_migration(cx);
+        self.read_alerts(cx);
+        if self.tab == Tab::Agents {
+            self.read_strategies(cx);
+        }
+        self.read_all(cx);
+        self.ask_all(cx);
         if self._poll.is_none() {
             self._poll = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -324,7 +664,7 @@ impl Pane {
                             pane._stream = None;
                             return false;
                         }
-                        pane.read(cx);
+                        pane.poll(cx);
                         true
                     });
                     if !matches!(keep, Ok(true)) {
@@ -335,35 +675,778 @@ impl Pane {
         }
     }
 
+    /// What is read again every `EVERY` while the pane is shown.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        self.read_machines(cx);
+        // A poll changes nothing a read under way could have missed, so it
+        // never asks for that read to be thrown away: one slower than the
+        // poll would then never be shown.
+        if !self.migration.reading {
+            self.read_migration(cx);
+        }
+        if !self.alerts.reading {
+            self.read_alerts(cx);
+        }
+        // The Agents tab shows every machine; the Accounts tab one, the
+        // others' counts kept by the stream.
+        match self.tab {
+            Tab::Agents => {
+                if !self.strategies.reading {
+                    self.read_strategies(cx);
+                }
+                self.read_all(cx)
+            }
+            Tab::Accounts if !self.offline(&self.chosen) => self.read(self.machine(), cx),
+            Tab::Accounts => {}
+        }
+        // A machine whose alerts changed and whose read has not answered;
+        // one that left the profile is not read, though still held.
+        let owed: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(machine, held)| {
+                held.owed() && !held.reading && self.followed(machine) && !self.offline(machine)
+            })
+            .map(|(machine, _)| machine.clone())
+            .collect();
+        for machine in owed {
+            self.read(machine, cx);
+        }
+    }
+
+    /// Read which CLIs still need a sign-in on the profile's machines: as
+    /// the view is shown and while it is, after a sign-in, and when an
+    /// account is added or changed anywhere. One read at a time: a read
+    /// asked for again before it answered, because something changed, may
+    /// be older than what settled it, so its answer is not shown and
+    /// another follows. A read that fails drops what was last said, and
+    /// the pane says it couldn't be read, also while another follows.
+    fn read_migration(&mut self, cx: &mut Context<Self>) {
+        if self.migration.reading {
+            self.migration.again = true;
+            return;
+        }
+        self.migration.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.auth_migration() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.migration.reading = false;
+                let again = std::mem::take(&mut pane.migration.again);
+                if again {
+                    pane.read_migration(cx);
+                    // Its answer may be too old to show; its failure is not.
+                    if read.is_ok() {
+                        return;
+                    }
+                }
+                let unread = read.is_err();
+                let entries = read.unwrap_or_default();
+                if pane.migration.entries != entries || pane.migration.unread != unread {
+                    pane.migration.entries = entries;
+                    pane.migration.unread = unread;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Read the alerts that stand: as the view is shown and while it is,
+    /// and when the stream may have missed some. One read at a time, and
+    /// one overtaken by the stream or a dismissal is not shown: another
+    /// follows. A read that fails keeps what was last held, which the
+    /// next one puts right.
+    fn read_alerts(&mut self, cx: &mut Context<Self>) {
+        if self.alerts.reading {
+            self.alerts.again = true;
+            return;
+        }
+        self.alerts.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.account_alerts() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.alerts.reading = false;
+                if std::mem::take(&mut pane.alerts.again) {
+                    pane.read_alerts(cx);
+                    return;
+                }
+                let Ok(read) = read else {
+                    return;
+                };
+                let list: Vec<Alert> = read
+                    .alerts
+                    .into_iter()
+                    .filter(|alert| alert.state == AlertState::Active)
+                    .collect();
+                if pane.alerts.list != list {
+                    // The machines with an alert begun or ended since:
+                    // the stream may say so later, or never.
+                    let held = &pane.alerts.list;
+                    let only = |these: &[Alert], those: &[Alert]| {
+                        let new = |alert: &&Alert| those.iter().all(|other| other.id != alert.id);
+                        let machines = these.iter().filter(new);
+                        machines
+                            .map(|alert| alert.machine_id.clone())
+                            .collect::<HashSet<_>>()
+                    };
+                    let mut moved = only(held, &list);
+                    moved.extend(only(&list, held));
+                    pane.alerts.list = list;
+                    for machine in moved {
+                        pane.recount(&machine, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Take `alert` as the stream or its dismissal gave it: one that
+    /// stands is held, as it is now; one dismissed or ended is let go.
+    fn take_alert(&mut self, alert: Alert, cx: &mut Context<Self>) {
+        // A read under way may be older than this.
+        self.alerts.again |= self.alerts.reading;
+        let at = self.alerts.list.iter().position(|held| held.id == alert.id);
+        let machine = alert.machine_id.clone();
+        match (alert.state == AlertState::Active, at) {
+            (true, Some(at)) if self.alerts.list[at] == alert => return,
+            (true, Some(at)) => self.alerts.list[at] = alert,
+            (true, None) => self.alerts.list.push(alert),
+            (false, Some(at)) => {
+                self.alerts.list.remove(at);
+            }
+            (false, None) => return,
+        }
+        self.recount(&machine, cx);
+        cx.notify();
+    }
+
+    /// Read `machine`'s accounts again for Core's count of those needing
+    /// the owner, which moves with its alerts while the revision of its
+    /// accounts stays: no account change announces it.
+    fn recount(&mut self, machine: &str, cx: &mut Context<Self>) {
+        if !self.followed(machine) {
+            return;
+        }
+        // Owed until a read asked for from here on answers: this one may
+        // fail, or the machine be away now.
+        self.held.entry(machine.to_owned()).or_default().recount += 1;
+        if !self.offline(machine) {
+            self.read(machine.to_owned(), cx);
+        }
+    }
+
+    /// Dismiss the alert `id`: Core keeps it dismissed until the trouble
+    /// ends, for a machine that is away too.
+    fn dismiss_alert(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.alerts.dismissing.insert(id.clone()) {
+            return;
+        }
+        cx.notify();
+        let connection = self.connection.clone();
+        let of = id.clone();
+        let sent = cx
+            .background_executor()
+            .spawn(async move { connection.dismiss_alert(&of) });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.alerts.dismissing.remove(&id);
+                match sent {
+                    Ok(alert) => pane.take_alert(alert, cx),
+                    // It ended before it was dismissed: nothing to say.
+                    Err(Failure::Refused(refused))
+                        if refused.status == 404
+                            && refused.reason.as_deref() == Some("alert_missing") =>
+                    {
+                        pane.alerts.again |= pane.alerts.reading;
+                        let ended = pane.alerts.list.iter().position(|alert| alert.id == id);
+                        if let Some(ended) = ended {
+                            let machine = pane.alerts.list.remove(ended).machine_id;
+                            pane.recount(&machine, cx);
+                        }
+                    }
+                    Err(failure) => {
+                        pane.notice = Some(words::refusal(failure, None));
+                        pane.unseen = true;
+                        // Whatever Core answered, its list says what stands.
+                        pane.read_alerts(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read every agent's strategy: as the Agents tab is shown and while
+    /// it is, on a resync, after each save, and as the stream says a
+    /// strategy or any machine's accounts changed. One read at a time:
+    /// asked for again meanwhile, it is shown and then made again, so that
+    /// accounts changing all the while can't keep it from being shown.
+    fn read_strategies(&mut self, cx: &mut Context<Self>) {
+        if self.strategies.reading {
+            self.strategies.again = true;
+            return;
+        }
+        self.strategies.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.account_strategies() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| pane.take_strategies(read, cx));
+        })
+        .detach();
+    }
+
+    /// Take the list as read. One overtaken by a save or by a strategy the
+    /// stream sent is not shown. A read that fails drops what was last
+    /// read, since a change names its revision, and the tab says so.
+    fn take_strategies(
+        &mut self,
+        read: Result<agent_interface_roster::profiles::runtime_accounts::Strategies, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.strategies.reading = false;
+        let stale = std::mem::take(&mut self.strategies.stale);
+        if std::mem::take(&mut self.strategies.again) {
+            self.read_strategies(cx);
+        }
+        // Its answer may be too old to show; its failure is not.
+        if stale && read.is_ok() {
+            return;
+        }
+        let held = &mut self.strategies;
+        // Sent after the last save was answered: the list whole.
+        held.ahead.clear();
+        if std::mem::take(&mut held.settling) {
+            cx.notify();
+        }
+        let unread = read.is_err();
+        let read = read.unwrap_or_default();
+        if held.unread != unread || held.revision != read.revision || held.list != read.strategies {
+            held.unread = unread;
+            held.revision = read.revision;
+            held.list = read.strategies;
+            if unread {
+                self.planning = None;
+            }
+            // A model can't be named for an agent no longer read.
+            if let Some(modelling) = &self.modelling
+                && self.strategy(&modelling.registration_id).is_none()
+            {
+                self.modelling = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The agent's strategy as last read, by its registration.
+    fn strategy(&self, registration_id: &str) -> Option<&AgentStrategy> {
+        self.strategies
+            .list
+            .iter()
+            .find(|entry| entry.registration_id == registration_id)
+    }
+
+    /// Whether the agent's strategy can be changed now: it is read, no
+    /// save is under way or answered without the list read since, and
+    /// its machine is not listed offline.
+    fn plannable(&self, registration_id: &str) -> bool {
+        self.strategies.saving.is_none()
+            && !self.strategies.settling
+            && self
+                .strategy(registration_id)
+                .is_some_and(|entry| !self.offline(&entry.machine_id))
+    }
+
+    /// Change one thing of the agent's strategy, sending the rest as it
+    /// stands, against the revision drawn. A strategy first made to act
+    /// with no condition set acts when nothing is left or the login has
+    /// ended, so it is never one that can't act.
+    fn plan(&mut self, registration_id: &str, edit: Plan, cx: &mut Context<Self>) {
+        self.plan_against(registration_id, edit, self.strategies.drawn, cx)
+    }
+
+    /// The same against the revision `expected`, for a change drawn up
+    /// earlier: one made elsewhere since is refused rather than undone.
+    fn plan_against(
+        &mut self,
+        registration_id: &str,
+        edit: Plan,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.planning = None;
+        cx.notify();
+        if !self.plannable(registration_id) {
+            return;
+        }
+        let Some(entry) = self.strategy(registration_id) else {
+            return;
+        };
+        let mut choice = Choice {
+            strategy: entry.strategy.clone(),
+            trigger: entry.trigger,
+            grace_seconds: Some(entry.grace_seconds),
+        };
+        match edit {
+            Plan::Kind(strategy) => {
+                if choice.trigger == Trigger::default() {
+                    (choice.trigger.exhausted, choice.trigger.expired_login) = (true, true);
+                }
+                choice.strategy = strategy;
+            }
+            Plan::Exhausted(on) => choice.trigger.exhausted = on,
+            Plan::ExpiredLogin(on) => choice.trigger.expired_login = on,
+            Plan::UsedPct(pct) => choice.trigger.used_pct = pct,
+            Plan::Grace(seconds) => choice.grace_seconds = Some(seconds),
+        }
+        let clear = choice.strategy == Strategy::NotifyOnly;
+        // Choosing what it already has changes nothing.
+        let same = if clear {
+            entry.strategy == Strategy::NotifyOnly
+        } else {
+            (&choice.strategy, choice.trigger, choice.grace_seconds)
+                == (&entry.strategy, entry.trigger, Some(entry.grace_seconds))
+        };
+        if same {
+            return;
+        }
+        let agent = entry.agent.clone();
+        let registration_id = registration_id.to_owned();
+        self.strategies.saving = Some(registration_id.clone());
+        self.notice = None;
+        self.failures.clear();
+        let connection = self.connection.clone();
+        let (name, asked) = (agent.clone(), choice.strategy.clone());
+        let sent = cx.background_executor().spawn(async move {
+            if clear {
+                connection.clear_strategy(&name, expected)
+            } else {
+                connection.save_strategy(&name, &choice, expected)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.planned(&registration_id, &agent, &asked, sent, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Take Core's answer to a save of the agent's strategy. Its row is
+    /// shown as the answer has it, unless the list or the stream already
+    /// showed it at that revision or a newer one: a move's progress leaves
+    /// the revision as it was, so at the same one the answer is the older.
+    /// The answer is of one agent, so it says nothing of the others at its
+    /// revision: no strategy can be changed until the list is read whole
+    /// again, and only that read sets the revision a change names.
+    fn planned(
+        &mut self,
+        registration_id: &str,
+        agent: &str,
+        asked: &Strategy,
+        sent: Result<Saved, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        let held = &mut self.strategies;
+        held.saving = None;
+        held.settling = true;
+        // A read under way was sent before this answer.
+        held.stale |= held.reading;
+        let shown_at = held.shown_at(registration_id);
+        let row = held
+            .list
+            .iter_mut()
+            .find(|entry| entry.registration_id == registration_id);
+        // The agent runs another CLI than its strategy was made for: the
+        // same move asked again is refused whatever its model. A move
+        // elsewhere is refused for its own account or model.
+        let moved_cli = row.as_ref().is_some_and(|row| {
+            let same = match (&row.strategy, asked) {
+                (
+                    Strategy::SwitchCli {
+                        runtime: was,
+                        target_account_id: to,
+                        ..
+                    },
+                    Strategy::SwitchCli {
+                        runtime,
+                        target_account_id,
+                        ..
+                    },
+                ) => was == runtime && to == target_account_id,
+                _ => false,
+            };
+            same && row.target_unavailable == Some(Unavailable::CliChanged)
+        });
+        // Only the agent asked about, and only what is not shown yet.
+        let newer = |entry: &AgentStrategy, at: u64| {
+            entry.registration_id == registration_id && at > shown_at
+        };
+        match sent {
+            Ok(saved) => {
+                if let Some(row) = row
+                    && newer(&saved.entry, saved.revision)
+                {
+                    *row = saved.entry;
+                    held.ahead
+                        .insert(registration_id.to_owned(), saved.revision);
+                }
+            }
+            Err(failure) => {
+                // Core's refusal says how the strategy stands, or where
+                // the agent can move: shown at once.
+                if let (Failure::Refused(refused), Some(row)) = (&failure, row) {
+                    if let (Some(current), Some(at)) = (&refused.current, refused.current_revision)
+                        && newer(current, at)
+                    {
+                        *row = current.clone();
+                        held.ahead.insert(registration_id.to_owned(), at);
+                    }
+                    if refused.reason.as_deref() == Some("target_not_valid") {
+                        row.valid_targets = refused.valid_targets.clone();
+                    }
+                }
+                self.notice = Some(words::strategy_refusal(failure, agent, asked, moved_cli));
+                self.unseen = true;
+            }
+        }
+        // After success, a refusal or an unknown outcome alike, Core says
+        // what holds now.
+        self.read_strategies(cx);
+        cx.notify();
+    }
+
+    /// Take an agent's strategy as the stream sent it: saved or cleared,
+    /// here or elsewhere, or its move come further. As with the answer to
+    /// a save, its row is shown unless a newer one is, the revision
+    /// is left to the list, and no strategy can be changed until that is
+    /// read whole again. A move's progress comes at the revision held, so
+    /// a read under way can't be told from one sent before it, and is not
+    /// shown. A tab not shown reads the list as it is.
+    fn take_strategy(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        if self.tab != Tab::Agents {
+            return;
+        }
+        let held = &mut self.strategies;
+        held.settling = true;
+        held.stale |= held.reading;
+        let registration_id = saved.entry.registration_id.clone();
+        let shown_at = held.shown_at(&registration_id);
+        let row = held
+            .list
+            .iter_mut()
+            .find(|entry| entry.registration_id == registration_id);
+        if let Some(row) = row
+            && saved.revision >= shown_at
+        {
+            *row = saved.entry;
+            held.ahead.insert(registration_id, saved.revision);
+        }
+        self.read_strategies(cx);
+        cx.notify();
+    }
+
+    /// Give the agent's strategy line a field naming the model it runs on
+    /// `target`, another CLI's account, starting from `model`.
+    fn name_model(
+        &mut self,
+        registration_id: &str,
+        target: &ValidTarget,
+        model: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.planning = None;
+        cx.notify();
+        if !self.plannable(registration_id) {
+            return;
+        }
+        let field = cx.new(|cx| NameField::new(model, window, cx));
+        let events = cx.subscribe(&field, |pane, field, event, cx| match event {
+            NameEvent::Save => {
+                let model = field.read(cx).value().trim().to_owned();
+                pane.finish_model(model, cx);
+            }
+            NameEvent::Cancel => {
+                pane.modelling = None;
+                cx.emit(super::KeysBack);
+                cx.notify();
+            }
+            NameEvent::Changed(_) => cx.notify(),
+        });
+        self.modelling = Some(Modelling {
+            registration_id: registration_id.to_owned(),
+            runtime: target.runtime.clone(),
+            account: target.account_id.clone(),
+            label: target.label.clone(),
+            field,
+            _events: events,
+            at: self.strategies.drawn,
+        });
+    }
+
+    /// Save the move with the model typed; an empty one changes nothing.
+    /// While a strategy can't be saved, the field stays open with the
+    /// model typed.
+    fn finish_model(&mut self, model: String, cx: &mut Context<Self>) {
+        let Some(modelling) = &self.modelling else {
+            return;
+        };
+        if !model.is_empty() && !self.plannable(&modelling.registration_id) {
+            self.notice = Some(words::MODEL_WAITS.into());
+            cx.notify();
+            return;
+        }
+        let Some(Modelling {
+            registration_id,
+            runtime,
+            account,
+            at,
+            ..
+        }) = self.modelling.take()
+        else {
+            return;
+        };
+        cx.emit(super::KeysBack);
+        cx.notify();
+        if !model.is_empty() {
+            let strategy = Strategy::SwitchCli {
+                runtime,
+                model,
+                target_account_id: account,
+            };
+            self.plan_against(&registration_id, Plan::Kind(strategy), at, cx);
+        }
+    }
+
+    /// What `runtime` still needs on the machine shown before Core keeps
+    /// an account for all its agents, in words; nothing once settled.
+    fn migration_note(&self, runtime: &str) -> Option<String> {
+        let entry = self
+            .migration
+            .entries
+            .iter()
+            .find(|entry| entry.machine_id == self.chosen && entry.runtime == runtime)?;
+        let local = self.chosen == self.local();
+        words::migration_note(entry, &self.machine_name(&self.chosen), local)
+    }
+
+    /// Read the profile's machines.
+    fn read_machines(&mut self, cx: &mut Context<Self>) {
+        if self.machines.reading {
+            return;
+        }
+        self.machines.reading = true;
+        let connection = self.connection.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { connection.machines() });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.machines.reading = false;
+                // Polls with the same outcome need no redraw or dialog update.
+                match read {
+                    Ok(list) if list == pane.machines.list => {
+                        if pane.machines.error.take().is_none() {
+                            return;
+                        }
+                    }
+                    Ok(list) => {
+                        pane.machines.error = None;
+                        // Machines first seen, listed again or back online:
+                        // their accounts are as old as their last reading.
+                        // The one the app runs on is asked as the view shows.
+                        let new: Vec<String> = list
+                            .iter()
+                            .filter(|machine| {
+                                let was = pane.machines.list.iter().any(|m| m.id == machine.id);
+                                machine.id != pane.local() && (!was || pane.offline(&machine.id))
+                            })
+                            .map(|machine| machine.id.clone())
+                            .collect();
+                        pane.machines.list = list;
+                        for machine in new {
+                            if !pane.offline(&machine) {
+                                pane.read(machine.clone(), cx);
+                                pane.ask(machine, cx);
+                            }
+                        }
+                        // A chosen machine that left the profile gives way.
+                        if pane.listed_machine(&pane.chosen).is_none() {
+                            let local = pane.local().to_owned();
+                            pane.choose_machine(local, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let message = match error {
+                            _ if !pane.machines.list.is_empty() => {
+                                "Couldn't refresh machines. Showing the last known list."
+                            }
+                            Error::Unsupported | Error::Refused(404) => {
+                                "Core doesn't support listing machines for this profile."
+                            }
+                            _ => {
+                                "Couldn't load this profile's machines. Showing only this machine."
+                            }
+                        };
+                        if pane.machines.error.replace(message) == Some(message) {
+                            return;
+                        }
+                    }
+                }
+                // Discovery can invalidate a choice even with no account event.
+                if let Some((dialog, _)) = &pane.sign_in {
+                    let spots = pane.spots();
+                    dialog.update(cx, |dialog, cx| dialog.machines(spots, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read every machine that isn't offline.
+    fn read_all(&mut self, cx: &mut Context<Self>) {
+        for machine in self.listed() {
+            if !self.offline(&machine.id) {
+                self.read(machine.id, cx);
+            }
+        }
+    }
+
     /// Escape closes what is open over the tab. Returns whether it did.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some((dialog, _)) = &self.sign_in {
             dialog.update(cx, |dialog, cx| dialog.close(cx));
             return true;
         }
-        if self.menu.take().is_some() || self.removing.take().is_some() {
+        if self.menu.take().is_some()
+            || self.planning.take().is_some()
+            || self.modelling.take().is_some()
+            || self.removing.take().is_some()
+            || self.renaming.take().is_some()
+        {
+            cx.notify();
+            return true;
+        }
+        if self.narrow && std::mem::take(&mut self.opened) {
             cx.notify();
             return true;
         }
         false
     }
 
-    /// Read the snapshot. A read asked for while one is under way follows it.
-    fn read(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
-            self.again = true;
+    /// Refresh: have Core read the shown machine's accounts from their
+    /// providers, and read the machine again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.ask(self.machine(), cx);
+    }
+
+    /// Have Core read `machine`'s accounts from their providers, whether
+    /// or not an agent runs on them, then read the machine. Core reuses a
+    /// recent reading and sends the new ones as changes, so asking is
+    /// cheap; one that keeps no route for it is only read.
+    fn ask(&mut self, machine: String, cx: &mut Context<Self>) {
+        let held = self.held.entry(machine.clone()).or_default();
+        if held.asking {
             return;
         }
-        let machine = self.machine();
-        self.reading = true;
+        held.asking = true;
+        let connection = self.connection.clone();
+        let of = machine.clone();
+        let asked = cx
+            .background_executor()
+            .spawn(async move { connection.refresh_accounts(&of) });
+        cx.spawn(async move |this, cx| {
+            let asked = asked.await;
+            let _ = this.update(cx, |pane, cx| {
+                let Some(held) = pane.held.get_mut(&machine) else {
+                    return;
+                };
+                held.asking = false;
+                // A read behind what Core said it is checking reads again.
+                if let Ok(asked) = asked {
+                    pane.announced(&machine, asked.revision, cx);
+                }
+                cx.notify();
+                // Not a machine that left or went offline meanwhile.
+                let listed = pane.listed().iter().any(|listed| listed.id == machine);
+                if listed && !pane.offline(&machine) {
+                    pane.read(machine, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Core said `machine`'s accounts are at `revision`, in a change or in
+    /// its answer to being asked. Returns whether that is newer than what
+    /// is shown: the controls wait for a read that reaches it, with tries
+    /// of its own, and an Add dialog on the machine starts nothing new
+    /// meanwhile.
+    fn announced(&mut self, machine: &str, revision: u64, cx: &mut Context<Self>) -> bool {
+        let held = self.held.entry(machine.to_owned()).or_default();
+        let shown = held.snapshot.as_ref().map_or(0, |s| s.revision);
+        if revision <= shown {
+            return false;
+        }
+        if revision > held.wanted {
+            held.behind = 0;
+        }
+        held.wanted = held.wanted.max(revision);
+        if let Some((dialog, _)) = &self.sign_in
+            && dialog.read(cx).machine() == machine
+        {
+            dialog.update(cx, |dialog, cx| dialog.hold(cx));
+        }
+        true
+    }
+
+    /// Ask for every machine that isn't offline, as the view is shown.
+    fn ask_all(&mut self, cx: &mut Context<Self>) {
+        for machine in self.listed() {
+            if !self.offline(&machine.id) {
+                self.ask(machine.id, cx);
+            }
+        }
+    }
+
+    /// Read `machine`'s snapshot. A read asked for while one is under way
+    /// follows it.
+    fn read(&mut self, machine: String, cx: &mut Context<Self>) {
+        let held = self.held.entry(machine.clone()).or_default();
+        if held.reading {
+            held.again = true;
+            return;
+        }
+        held.reading = true;
+        // The alert changes this read is asked for after.
+        let counted = held.recount;
         let connection = self.connection.clone();
         // Under the agent's name now: it may have been renamed since.
-        let held: Vec<_> = self
+        let restarts: Vec<_> = self
             .restarts
             .iter()
-            .map(|(key, (agent, id))| {
+            .filter(|(_, (on, ..))| *on == machine)
+            .map(|(key, (_, agent, id))| {
                 let agent = self
-                    .binding(&key.0, &key.1)
+                    .binding(&machine, &key.0, &key.1)
                     .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
                 (key.clone(), agent, *id)
             })
@@ -371,7 +1454,7 @@ impl Pane {
         // Side by side, so a slow history holds the snapshot no longer
         // than one request's limit.
         let executor = cx.background_executor().clone();
-        let histories: Vec<_> = held
+        let histories: Vec<_> = restarts
             .into_iter()
             .map(|(key, agent, id)| {
                 let connection = connection.clone();
@@ -381,7 +1464,8 @@ impl Pane {
                 })
             })
             .collect();
-        let snapshot = executor.spawn(async move { connection.runtime_accounts(&machine, None) });
+        let of = machine.clone();
+        let snapshot = executor.spawn(async move { connection.runtime_accounts(&of, None) });
         let read = async move {
             let restarts = futures::future::join_all(histories).await;
             (snapshot.await, restarts)
@@ -389,96 +1473,110 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let (read, restarts) = read.await;
             let behind = this.update(cx, |pane, cx| {
-                pane.reading = false;
+                let held = pane.held.entry(machine.clone()).or_default();
+                held.reading = false;
                 // Whether this read's bindings are the ones shown: only they
                 // can say a missing restart was read under the agent's name.
                 let fresh = read.as_ref().is_ok_and(|read| {
-                    pane.snapshot
+                    held.snapshot
                         .as_ref()
                         .is_none_or(|shown| shown.revision <= read.revision)
                 });
-                let behind = pane.apply(read);
+                let behind = pane.apply(&machine, read, counted);
                 // Against the bindings just read, so a name reused since is
                 // not taken for the agent's. Every failure is named.
                 for (key, agent, restarted) in restarts {
-                    if let Some(failed) = pane.follow_restart(key, &agent, restarted, fresh) {
+                    if let Some(failed) =
+                        pane.follow_restart(&machine, key, &agent, restarted, fresh)
+                    {
                         pane.failures.push(failed);
                         pane.unseen = true;
                     }
                 }
-                if let (Some((dialog, _)), Some(snapshot)) = (&pane.sign_in, &pane.snapshot) {
-                    let writable = pane.writable();
-                    dialog.update(cx, |dialog, cx| dialog.sync(snapshot, writable, cx));
-                }
+                pane.sync_dialog(&machine, fresh, cx);
+                pane.pin_next(cx);
                 cx.notify();
-                if std::mem::take(&mut pane.again) {
-                    pane.read(cx);
+                let held = pane.held.entry(machine.clone()).or_default();
+                if std::mem::take(&mut held.again) {
+                    pane.read(machine.clone(), cx);
                     return false;
                 }
                 behind
             });
             if matches!(behind, Ok(true)) {
                 cx.background_executor().timer(BEHIND_EVERY).await;
-                let _ = this.update(cx, |pane, cx| pane.read(cx));
+                let _ = this.update(cx, |pane, cx| pane.read(machine, cx));
             }
         })
         .detach();
     }
 
-    /// Take a read; returns whether it is behind the newest revision an
-    /// event announced, so the pane reads again.
-    fn apply(&mut self, read: Result<Snapshot, Failure>) -> bool {
+    /// Take a read of `machine`, asked for after `counted` changes of its
+    /// alerts; returns whether it is behind the newest revision an event
+    /// announced, so the pane reads again.
+    fn apply(&mut self, machine: &str, read: Result<Snapshot, Failure>, counted: u64) -> bool {
+        let shown = machine == self.chosen;
+        let held = self.held.entry(machine.to_owned()).or_default();
         match read {
             Ok(snapshot) => {
                 // An older snapshot than the one shown is ignored, and
                 // leaves a failed read's warning standing.
-                let older = self
+                let older = held
                     .snapshot
                     .as_ref()
                     .is_some_and(|shown| shown.revision > snapshot.revision);
                 if !older {
                     // A restart of an agent no longer there, or a dismissed
                     // login now gone, is let go.
-                    self.restarts.retain(|(registration_id, runtime), _| {
-                        snapshot.agents.iter().any(|binding| {
-                            binding.registration_id == *registration_id
-                                && binding.runtime == *runtime
-                        })
-                    });
+                    self.restarts
+                        .retain(|(registration_id, runtime), (on, ..)| {
+                            on != machine
+                                || snapshot.agents.iter().any(|binding| {
+                                    binding.registration_id == *registration_id
+                                        && binding.runtime == *runtime
+                                })
+                        });
                     self.untracked
                         .retain(|key, _| self.restarts.contains_key(key));
-                    self.let_go
-                        .retain(|id| snapshot.captures.iter().any(|capture| capture.id == *id));
-                    self.error = None;
-                    self.snapshot = Some(snapshot);
-                    self.keep_selection();
+                    held.error = None;
+                    held.unreadable = false;
+                    held.counted = held.counted.max(counted);
+                    held.snapshot = Some(snapshot);
                 }
-                if let (Some(awaiting), Some(shown)) = (&self.awaiting, &self.snapshot)
+                if let (Some(awaiting), Some(shown)) = (&held.awaiting, &held.snapshot)
                     && awaiting.seen(shown)
                 {
-                    self.awaiting = None;
+                    held.awaiting = None;
                 }
-                let revision = self.snapshot.as_ref().map_or(0, |s| s.revision);
+                let revision = held.snapshot.as_ref().map_or(0, |s| s.revision);
                 // A few quick tries; after them the view stays stale, its
                 // controls held, until a later read reaches the revision.
-                let behind = revision < self.wanted;
+                let behind = revision < held.wanted;
                 if behind {
-                    self.behind = self.behind.saturating_add(1);
+                    held.behind = held.behind.saturating_add(1);
                 } else {
-                    (self.wanted, self.behind) = (0, 0);
+                    (held.wanted, held.behind) = (0, 0);
+                }
+                let tries = held.behind;
+                if shown {
+                    self.keep_selection();
                 }
                 // A menu for an agent that is gone, or can't be pinned now,
                 // closes.
-                if let Some((registration_id, runtime)) = &self.menu
-                    && !self.pinnable(registration_id, runtime)
+                if let Some((on, registration_id, runtime)) = self.menu.clone()
+                    && on == machine
+                    && !self.pinnable(&on, &registration_id, &runtime)
                 {
                     self.menu = None;
                 }
-                behind && self.behind <= BEHIND_TRIES
+                behind && tries <= BEHIND_TRIES
             }
             Err(failure) => {
-                self.error = Some(words::failure(&failure));
-                self.menu = None;
+                held.unreadable = words::unreadable_failure(&failure);
+                held.error = Some(words::failure(&failure));
+                if self.menu.as_ref().is_some_and(|(on, ..)| on == machine) {
+                    self.menu = None;
+                }
                 false
             }
         }
@@ -489,6 +1587,7 @@ impl Pane {
     /// a fresh read to be the agent's under that name, is held on.
     fn follow_restart(
         &mut self,
+        machine: &str,
         key: (String, String),
         agent: &str,
         restarted: Result<Option<Restarted>, Failure>,
@@ -517,7 +1616,7 @@ impl Pane {
             Ok(None)
                 if !fresh
                     || self
-                        .binding(&key.0, &key.1)
+                        .binding(machine, &key.0, &key.1)
                         .is_some_and(|binding| binding.agent != agent) =>
             {
                 None
@@ -534,147 +1633,252 @@ impl Pane {
         }
     }
 
-    /// Whether a sign-in is open, a change is in flight, a restart is
-    /// followed, or what Core answered is not yet seen: a profile switch
-    /// must not drop the pane.
-    pub(in crate::desktop) fn unfinished(&self, cx: &gpui::App) -> bool {
-        // A name typed for a login still offered.
-        let named = self.capture.as_ref().is_some_and(|(id, field, _, given)| {
-            field.read(cx).value() != given.as_str()
-                && self.offered().is_some_and(|offered| offered.id == *id)
-        });
-        named
-            || self.sign_in.is_some()
+    /// Whether a sign-in is open, a change, a strategy's save or an
+    /// alert's dismissal is in flight, a restart is followed, or what Core
+    /// answered is not yet seen: a profile switch must not drop the pane.
+    pub(in crate::desktop) fn unfinished(&self) -> bool {
+        self.sign_in.is_some()
+            || self.pinning.is_some()
             || self.sending.is_some()
+            || self.strategies.saving.is_some()
+            || !self.alerts.dismissing.is_empty()
             || !self.restarts.is_empty()
             || self.showing.is_some()
             || self.unseen
     }
 
-    /// Whether an account of some CLI can be signed in to from here.
+    /// The picker can open even if only another machine allows sign-in.
     pub(in crate::desktop) fn can_sign_in(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot
-                .runtimes
-                .iter()
-                .any(|pool| pool.capabilities.sign_in)
-        })
-    }
-
-    /// The first login made in an agent's terminal that can be kept, where
-    /// Core can keep one for its CLI.
-    fn offered(&self) -> Option<&Capture> {
-        let snapshot = self.snapshot.as_ref()?;
-        snapshot.captures.iter().find(|capture| {
-            !self.let_go.contains(&capture.id)
-                && !words::past(capture.expires_at.as_deref())
-                && snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == capture.runtime && pool.capabilities.capture)
-        })
-    }
-
-    /// Give the login offered a name field, suggesting a name none of its
-    /// CLI's accounts has; a name typed stays while the same login is
-    /// offered, and an untouched suggestion avoids names taken since.
-    fn name_capture(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let Some(capture) = self.offered() else {
-            self.capture = None;
-            return;
-        };
-        let (id, runtime) = (capture.id.clone(), capture.runtime.clone());
-        let labels: Vec<String> = self
-            .snapshot
+        self.listed()
             .iter()
-            .flat_map(|snapshot| &snapshot.runtimes)
-            .filter(|pool| pool.runtime == runtime)
-            .flat_map(|pool| pool.items.iter().map(|account| account.label.clone()))
-            .collect();
-        let suggested = words::suggested_label(&runtime, &labels);
-        if let Some((shown, field, _, given)) = &mut self.capture
-            && *shown == id
-        {
-            if *given != suggested && field.read(cx).value() == given.as_str() {
-                field.update(cx, |field, cx| field.set_value(&suggested, cx));
-                *given = suggested;
-            }
-            return;
-        }
-        // It arrives on its own: it never takes the keyboard from what has it.
-        let field = cx.new(|cx| NameField::bare(&suggested, window, cx));
-        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
-            NameEvent::Save if pane.tab == Tab::Accounts && pane.sign_in.is_none() => {
-                pane.keep_capture(cx)
-            }
-            NameEvent::Save => {}
-            NameEvent::Changed(_) => cx.notify(),
-            // Escape leaves the field, the login still offered.
-            NameEvent::Cancel => cx.emit(super::KeysBack),
-        });
-        self.capture = Some((id, field, events, suggested));
+            .any(|machine| self.sign_in_pool(&machine.id, None))
     }
 
-    /// Keep the login offered, under the name given, while it still can be.
-    fn keep_capture(&mut self, cx: &mut Context<Self>) {
-        let Some((capture, field, ..)) = &self.capture else {
+    fn signs_in(&self, machine: &str, runtime: &str) -> bool {
+        self.sign_in_pool(machine, Some(runtime))
+    }
+
+    fn sign_in_pool(&self, machine: &str, runtime: Option<&str>) -> bool {
+        let local = machine == self.local();
+        (local || self.remote_available(machine))
+            && self
+                .held_of(machine)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.runtimes.iter().any(|pool| {
+                        runtime.is_none_or(|name| name == pool.runtime) && pool.can_sign_in(local)
+                    })
+                })
+    }
+
+    fn remote_available(&self, machine: &str) -> bool {
+        self.machines.error.is_none()
+            && self
+                .machines
+                .list
+                .iter()
+                .any(|m| m.id == machine && m.state == MachineState::Online)
+    }
+
+    /// The machines the sign-in dialog lists.
+    fn spots(&self) -> Vec<sign_in::Spot> {
+        self.listed()
+            .into_iter()
+            .map(|machine| sign_in::Spot {
+                unavailable: machine.id != self.local() && !self.remote_available(&machine.id),
+                place: self.place(&machine.id),
+            })
+            .collect()
+    }
+
+    fn place(&self, machine: &str) -> sign_in::Place {
+        sign_in::Place {
+            machine: machine.to_owned(),
+            name: self.machine_name(machine),
+            local: machine == self.local(),
+        }
+    }
+
+    /// Give the dialog `machine`'s accounts as last read, when it has that
+    /// machine picked.
+    fn sync_dialog(&self, machine: &str, fresh: bool, cx: &mut Context<Self>) {
+        let Some((dialog, _)) = &self.sign_in else {
             return;
         };
-        if self.offered().is_none_or(|offered| offered.id != *capture) {
-            cx.notify();
+        if dialog.read(cx).machine() != machine {
             return;
         }
-        let label = field.read(cx).value().trim().to_owned();
-        if !label.is_empty() {
-            let capture = capture.clone();
-            self.send(Change::Keep { capture, label }, cx);
+        let held = self.held_of(machine);
+        if let Some(snapshot) = &held.snapshot {
+            let writable = self.writable(machine);
+            // A queued reread may have been requested after this one began.
+            dialog.update(cx, |dialog, cx| {
+                dialog.sync(snapshot, writable, fresh && !held.again, cx)
+            });
+        } else if held.error.is_some() {
+            dialog.update(cx, |dialog, cx| dialog.hold(cx));
         }
     }
 
-    /// Open the Add an account dialog: for `runtime` alone, or for a CLI
-    /// the owner picks.
+    /// Pin the next agent chosen for an account just added, once its
+    /// machine's snapshot shows the last change.
+    fn pin_next(&mut self, cx: &mut Context<Self>) {
+        let Some(machine) = self.pinning.as_ref().map(|p| p.machine.clone()) else {
+            return;
+        };
+        if !self.writable(&machine) {
+            return;
+        }
+        let now = self
+            .held_of(&machine)
+            .snapshot
+            .as_ref()
+            .map(|s| s.config_revision);
+        let Some(pinning) = &mut self.pinning else {
+            return;
+        };
+        if pinning.changes.is_empty() {
+            self.pinning = None;
+            return;
+        }
+        let expected = match pinning.after {
+            Some(after) if now != Some(after) => {
+                // Another change came between: what is left isn't sent over it.
+                self.pinning = None;
+                self.notice = Some(words::PINNING_STOPPED.into());
+                self.unseen = true;
+                cx.notify();
+                return;
+            }
+            Some(after) => after,
+            None => self.held_of(&machine).drawn,
+        };
+        let Some(change) = self.pinning.as_mut().and_then(|p| p.changes.pop()) else {
+            return;
+        };
+        self.send_against(machine, change, expected, cx);
+    }
+
+    /// Open the Add an account dialog on the machine shown: for `runtime`
+    /// alone, or for a CLI the owner picks.
     pub(in crate::desktop) fn add_account(
         &mut self,
         runtime: Option<String>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(snapshot) = &self.snapshot else {
-            return;
-        };
-        // Held, like every other change, while the accounts shown may be
-        // behind or another change is under way.
-        if self.sign_in.is_some() || !self.writable() {
+        let machine = self.machine();
+        self.add_account_on(machine, runtime, window, cx);
+    }
+
+    /// Keep the selected destination even when sign-in there is unavailable.
+    fn add_account_on(
+        &mut self,
+        machine: String,
+        runtime: Option<String>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sign_in.is_some() || self.pinning.is_some() {
             return;
         }
-        let (connection, machine) = (self.connection.clone(), self.machine());
+        let local = machine == self.local();
+        let snapshot = self.held_of(&machine).snapshot.as_ref();
+        let writable = self.writable(&machine);
+        let (place, spots) = (self.place(&machine), self.spots());
+        let connection = self.connection.clone();
         let visible = self.visible.clone();
         let dialog = cx.new(|cx| {
-            sign_in::Dialog::add(connection, machine, visible, snapshot, runtime, window, cx)
+            sign_in::Dialog::add(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.map(|snapshot| (snapshot, writable)),
+                runtime,
+                window,
+                cx,
+            )
+        });
+        self.open_sign_in(dialog, window, cx);
+        if !local && self.remote_available(&machine) {
+            self.read(machine, cx);
+        }
+    }
+
+    /// Sign `agent` in on `machine`, where it runs `runtime`, as its pane
+    /// asks: to its account again, or to its CLI's first there. Core says
+    /// which, and who shares the login.
+    pub(in crate::desktop) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sign_in.is_some() || self.pinning.is_some() {
+            return;
+        }
+        self.choose_machine(machine.to_owned(), cx);
+        let snapshot = self.held_of(machine).snapshot.as_ref();
+        let writable = self.writable(machine);
+        let (place, spots) = (self.place(machine), self.spots());
+        let connection = self.connection.clone();
+        let visible = self.visible.clone();
+        let (agent, runtime) = (agent.to_owned(), runtime.to_owned());
+        let dialog = cx.new(|cx| {
+            sign_in::Dialog::for_agent(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.map(|snapshot| (snapshot, writable)),
+                agent,
+                runtime,
+                window,
+                cx,
+            )
         });
         self.open_sign_in(dialog, window, cx);
     }
 
-    /// Sign in to `account` again.
+    /// Sign in to `account`, on the machine shown, again.
     fn sign_in_again(
         &mut self,
         account: &Account,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        let machine = self.machine();
+        let local = machine == self.local();
+        let writable = self.writable(&machine);
         if self.sign_in.is_some()
-            || !self.writable()
+            || (!local && !self.remote_available(&machine))
+            || !writable
             || !self
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.renewable(&account.runtime))
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.renewable(&account.runtime, local))
         {
             return;
         }
-        let (connection, machine) = (self.connection.clone(), self.machine());
+        let snapshot = self.held_of(&machine).snapshot.as_ref();
+        let (place, spots) = (self.place(&machine), self.spots());
+        let connection = self.connection.clone();
         let visible = self.visible.clone();
-        let dialog =
-            cx.new(|cx| sign_in::Dialog::renew(connection, machine, visible, account, window, cx));
+        let dialog = cx.new(|cx| {
+            sign_in::Dialog::renew(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.map(|snapshot| (snapshot, writable)),
+                account,
+                window,
+                cx,
+            )
+        });
         self.open_sign_in(dialog, window, cx);
     }
 
@@ -686,13 +1890,68 @@ impl Pane {
     ) {
         self.menu = None;
         self.removing = None;
-        let ended = cx.subscribe(&dialog, |pane, _, ended: &sign_in::Ended, cx| {
-            pane.sign_in = None;
-            if let sign_in::Ended::SignedIn(account) = ended {
-                pane.showing = account.clone();
-                pane.read(cx);
+        let ended = cx.subscribe(&dialog, |pane, dialog, ended: &sign_in::Ended, cx| {
+            // Its own machine, whichever is shown now.
+            let machine = dialog.read(cx).machine().to_owned();
+            match ended {
+                sign_in::Ended::SignedIn { account, stays } => {
+                    if !stays {
+                        pane.sign_in = None;
+                    }
+                    if machine == pane.chosen {
+                        pane.showing = account.clone();
+                    }
+                    pane.read(machine, cx);
+                    pane.read_migration(cx);
+                }
+                sign_in::Ended::Closed => pane.sign_in = None,
+                sign_in::Ended::Apply {
+                    runtime,
+                    account,
+                    make_default,
+                    agents,
+                } => {
+                    if !pane.writable(&machine) {
+                        dialog.update(cx, |dialog, cx| dialog.apply_waits(cx));
+                        if !pane.offline(&machine) {
+                            pane.read(machine, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    pane.sign_in = None;
+                    let mut changes: Vec<Change> = agents
+                        .iter()
+                        .map(|registration_id| Change::Pin {
+                            registration_id: registration_id.clone(),
+                            runtime: runtime.clone(),
+                            account: Some(account.clone()),
+                        })
+                        .collect();
+                    if *make_default {
+                        changes.push(Change::MakeDefault(account.clone()));
+                    }
+                    // Popped from the end: the first chosen goes first.
+                    changes.reverse();
+                    pane.pinning = Some(Pinning {
+                        machine,
+                        changes,
+                        after: None,
+                    });
+                    pane.pin_next(cx);
+                }
             }
             cx.notify();
+        });
+        // A machine picked in the dialog is read, and its accounts given back.
+        let picked = cx.subscribe(&dialog, |pane, _, picked: &sign_in::Picked, cx| {
+            let machine = picked.0.clone();
+            if machine == pane.local() {
+                pane.sync_dialog(&machine, true, cx);
+            }
+            if !pane.offline(&machine) {
+                pane.read(machine, cx);
+            }
         });
         let keys = cx.subscribe_in(
             &dialog,
@@ -704,14 +1963,18 @@ impl Pane {
                 }
             },
         );
-        self.sign_in = Some((dialog, [ended, keys]));
+        self.sign_in = Some((dialog, [ended, keys, picked]));
         cx.notify();
     }
 
     /// Show an account just made once a read has it; else keep the shown
     /// account while it exists, else show the first.
     fn keep_selection(&mut self) {
-        let Some(snapshot) = &self.snapshot else {
+        let Some(snapshot) = self
+            .held
+            .get(&self.chosen)
+            .and_then(|h| h.snapshot.as_ref())
+        else {
             return;
         };
         if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
@@ -737,41 +2000,56 @@ impl Pane {
         self.selected.as_deref()
     }
 
-    fn selected_account(&self) -> Option<&Account> {
-        self.snapshot.as_ref()?.account(self.selected.as_deref()?)
+    /// Whether a change on the machine shown can be sent now.
+    #[cfg(test)]
+    fn writable_here(&self) -> bool {
+        self.writable(&self.chosen)
     }
 
-    /// Whether a change can be sent now: the snapshot is fresh, shows the
-    /// last change Core made, and nothing else is in flight.
-    fn writable(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.revision >= self.wanted && snapshot.config_revision >= self.floor
-        }) && self.error.is_none()
-            && self.sending.is_none()
-            && self.awaiting.is_none()
+    fn selected_account(&self) -> Option<&Account> {
+        self.snapshot()?.account(self.selected.as_deref()?)
+    }
+
+    /// Whether a change on `machine` can be sent now: it is online, its
+    /// snapshot is fresh, shows the last change Core made, and nothing else
+    /// is in flight.
+    fn writable(&self, machine: &str) -> bool {
+        !self.offline(machine) && self.held_of(machine).current() && self.sending.is_none()
     }
 
     /// Show the account `id` on the Accounts tab; the first stands in once
     /// a read lacks it.
     pub(in crate::desktop) fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        self.opened = true;
         if self.selected.as_ref() != Some(&id) {
             self.showing = None;
             self.selected = Some(id);
             self.removing = None;
-            cx.notify();
+            self.renaming = None;
         }
+        cx.notify();
     }
 
-    /// Send `change` to Core against the configuration revision shown,
-    /// then read again whatever Core answered.
-    fn send(&mut self, change: Change, cx: &mut Context<Self>) {
-        if !self.writable() {
+    /// Send `change` on `machine` to Core against the configuration
+    /// revision drawn, then read again whatever Core answered.
+    fn send(&mut self, machine: String, change: Change, cx: &mut Context<Self>) {
+        let expected = self.held_of(&machine).drawn;
+        self.send_against(machine, change, expected, cx);
+    }
+
+    /// Send `change` on `machine` against the configuration revision
+    /// `expected`, then read again whatever Core answered.
+    fn send_against(
+        &mut self,
+        machine: String,
+        change: Change,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.writable(&machine) {
             return;
         }
-        let machine = self.machine();
-        let expected = self.drawn;
-        let shown = self.snapshot.as_ref().map_or(0, |s| s.revision);
-        self.sending = Some(change.clone());
+        self.sending = Some((machine.clone(), change.clone()));
         self.notice = None;
         self.failures.clear();
         self.menu = None;
@@ -779,18 +2057,13 @@ impl Pane {
         cx.notify();
         let connection = self.connection.clone();
         let request = uuid::Uuid::now_v7().simple().to_string();
+        let on = machine.clone();
         let sent = cx.background_executor().spawn(async move {
             let id = request.as_str();
+            let machine = on;
             match change {
                 Change::MakeDefault(account) => connection
                     .make_default_account(&machine, &account, expected, id)
-                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::LowPolicy {
-                    account,
-                    enabled,
-                    target,
-                } => connection
-                    .set_low_policy(&machine, &account, enabled, target.as_deref(), expected, id)
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
                 Change::Remove(account) => connection
                     .remove_account(&machine, &account, expected, id)
@@ -809,31 +2082,30 @@ impl Pane {
                         id,
                     )
                     .map(|written| Sent::awaiting(Awaiting::Written(written))),
-                Change::Restart {
-                    agent,
-                    selection,
-                    effective,
-                } => {
-                    // Core checks the selection, not whether the agent still
-                    // waits to move: one another window restarted onto its
-                    // account would be restarted again.
-                    let Ok(now) = connection.runtime_accounts(&machine, None) else {
+                Change::Restart { agent, selection } => {
+                    // Older Core peers do not check whether the agent is still running
+                    // at guarded admission; recheck the live snapshot before posting
+                    // `start: true` so intentionally stopped work is never restarted.
+                    let Ok(latest) = connection.runtime_accounts(&machine, None) else {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_UNCHECKED.into(),
                             ..Refusal::default()
                         })));
                     };
-                    let waits = now.revision >= shown
-                        && now.agents.iter().any(|binding| {
+                    let still_restartable = latest
+                        .agents
+                        .iter()
+                        .find(|binding| {
                             binding.registration_id == selection.registration_id
                                 && binding.runtime == selection.runtime
-                                && binding.mode == selection.mode
-                                && binding.effective_account_id == effective
-                                && binding.pending_until_restart
+                        })
+                        .is_some_and(|binding| {
+                            binding.mode == selection.mode
                                 && binding.next_account_id.as_deref()
                                     == Some(selection.next_account_id.as_str())
+                                && restartable(&latest, binding)
                         });
-                    if !waits {
+                    if !still_restartable {
                         return Err(Failure::Refused(Box::new(Refusal {
                             message: words::RESTART_CHANGED.into(),
                             ..Refusal::default()
@@ -847,18 +2119,9 @@ impl Pane {
                         }
                     })
                 }
-                Change::Keep { capture, label } => connection
-                    .keep_capture(&machine, &capture, &label, expected, id)
-                    .map(|(account, written)| Sent {
-                        select: Some(account),
-                        ..Sent::awaiting(Awaiting::Written(written))
-                    }),
-                Change::Dismiss(capture) => connection
-                    .dismiss_capture(&machine, &capture, expected, id)
-                    .map(|()| Sent {
-                        let_go: Some(capture),
-                        ..Sent::default()
-                    }),
+                Change::Rename { account, label } => connection
+                    .rename_account(&machine, &account, &label, expected, id)
+                    .map(|written| Sent::awaiting(Awaiting::Written(written))),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -866,45 +2129,105 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 pane.sending = None;
                 match sent {
-                    Ok(Sent {
-                        awaiting,
-                        restart,
-                        select,
-                        let_go,
-                    }) => {
-                        pane.let_go.extend(let_go);
-                        if let Some((key, held)) = restart {
-                            pane.restarts.insert(key, held);
+                    Ok(Sent { awaiting, restart }) => {
+                        if let Some((key, (agent, id))) = restart {
+                            pane.restarts.insert(key, (machine.clone(), agent, id));
                         }
+                        let held = pane.held.entry(machine.clone()).or_default();
                         if let Some(Awaiting::Written(written)) = &awaiting {
-                            pane.wanted = pane.wanted.max(written.revision);
+                            held.wanted = held.wanted.max(written.revision);
+                            if let Some(pinning) = &mut pane.pinning
+                                && pinning.machine == machine
+                            {
+                                pinning.after = Some(written.config_revision);
+                            }
                         }
-                        pane.awaiting = awaiting;
-                        if select.is_some() {
-                            pane.showing = select;
-                        }
+                        held.awaiting = awaiting;
                     }
                     Err(failure) => {
+                        // Agents still to pin to a new account wait for no
+                        // refusal: what was pinned shows, and why not.
+                        pane.pinning = None;
+                        let held = pane.held.entry(machine.clone()).or_default();
                         if let Failure::Refused(refusal) = &failure {
-                            pane.floor = pane.floor.max(refusal.current_revision.unwrap_or(0));
+                            held.floor = held.floor.max(refusal.current_revision.unwrap_or(0));
                         }
-                        pane.notice = Some(words::refusal(failure, pane.snapshot.as_ref()));
+                        pane.notice = Some(words::refusal(
+                            failure,
+                            pane.held_of(&machine).snapshot.as_ref(),
+                        ));
                         pane.unseen = true;
                     }
                 }
                 // After success, a refusal or an unknown outcome alike, the
                 // snapshot says what holds now.
-                pane.read(cx);
+                pane.read(machine, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn binding(&self, registration_id: &str, runtime: &str) -> Option<&Binding> {
-        self.snapshot.as_ref()?.agents.iter().find(|binding| {
-            binding.registration_id == registration_id && binding.runtime == runtime
-        })
+    /// Give the account shown a name field in place of its name.
+    fn rename(&mut self, account: &Account, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.writable(&self.chosen) {
+            return;
+        }
+        let field = cx.new(|cx| NameField::new(&account.label, window, cx));
+        let events = cx.subscribe(&field, |pane, field, event, cx| match event {
+            NameEvent::Save => {
+                let label = field.read(cx).value().trim().to_owned();
+                pane.finish_rename(label, cx);
+            }
+            NameEvent::Cancel => {
+                pane.renaming = None;
+                cx.emit(super::KeysBack);
+                cx.notify();
+            }
+            NameEvent::Changed(_) => cx.notify(),
+        });
+        self.removing = None;
+        self.renaming = Some(Renaming {
+            account: account.id.clone(),
+            field,
+            _events: events,
+            from: account.label.clone(),
+            at: self.held_of(&self.chosen).drawn,
+        });
+        cx.notify();
+    }
+
+    /// Send the new name; an empty or unchanged one changes nothing. While
+    /// a change can't be sent, the field stays open with the name typed.
+    fn finish_rename(&mut self, label: String, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let unchanged = label.is_empty() || label == renaming.from;
+        if !unchanged && !self.writable(&self.chosen) {
+            self.notice = Some(words::RENAME_WAITS.into());
+            cx.notify();
+            return;
+        }
+        let Some(Renaming { account, at, .. }) = self.renaming.take() else {
+            return;
+        };
+        cx.emit(super::KeysBack);
+        if !unchanged {
+            self.send_against(self.machine(), Change::Rename { account, label }, at, cx);
+        }
+        cx.notify();
+    }
+
+    fn binding(&self, machine: &str, registration_id: &str, runtime: &str) -> Option<&Binding> {
+        self.held_of(machine)
+            .snapshot
+            .as_ref()?
+            .agents
+            .iter()
+            .find(|binding| {
+                binding.registration_id == registration_id && binding.runtime == runtime
+            })
     }
 
     pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
@@ -914,23 +2237,26 @@ impl Pane {
         self.selection.borrow_mut().key(key, cx)
     }
 
-    /// Whether the view is behind a revision Core announced, its quick
-    /// rereads spent: its controls wait for a later read.
-    fn stale(&self) -> bool {
-        self.behind > BEHIND_TRIES
-    }
-
     /// Whether the agent's account can be chosen now: it is shown, its CLI
     /// can pin, and a change can be sent.
-    fn pinnable(&self, registration_id: &str, runtime: &str) -> bool {
-        self.writable()
-            && self.binding(registration_id, runtime).is_some()
-            && self.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .runtimes
-                    .iter()
-                    .any(|pool| pool.runtime == runtime && pool.capabilities.pin)
-            })
+    fn pinnable(&self, machine: &str, registration_id: &str, runtime: &str) -> bool {
+        let Some(binding) = self.binding(machine, registration_id, runtime) else {
+            return false;
+        };
+        self.writable(machine)
+            && self
+                .held_of(machine)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime == runtime
+                            && pool.capabilities.pin
+                            && (binding.pinned_account_id.is_some()
+                                || !pool.items.is_empty()
+                                || self.signs_in(machine, runtime))
+                    })
+                })
     }
 }
 
@@ -943,89 +2269,104 @@ pub(in crate::desktop) struct PaneAccount {
     pub tip: String,
     /// Drawn in the attention colour: signed out, used up or low.
     pub low: bool,
+    /// The machine to sign the agent in on, by ID, when its pane offers
+    /// that: its account is signed out, or its CLI has none there yet.
+    pub sign_in: Option<String>,
 }
 
 /// The account the agent registered as `registration_id` runs `runtime` on,
 /// as Core verified its running launch; none while Core does not know it.
 /// Never the default: an agent may run on another account until it
-/// restarts.
+/// restarts. Where the app can sign in on the machine (`local` or not), a
+/// signed-out account and a CLI with no account yet offer it.
 pub(in crate::desktop) fn pane_account(
     snapshot: &Snapshot,
     registration_id: &str,
     runtime: &str,
+    local: bool,
 ) -> Option<PaneAccount> {
     let binding = snapshot
         .agents
         .iter()
         .find(|binding| binding.registration_id == registration_id && binding.runtime == runtime)?;
     let Some(id) = binding.effective_account_id.as_deref() else {
-        return (binding.binding == BindingKind::Host).then(|| PaneAccount {
-            label: "Host login".into(),
-            tip: "Uses the login on the machine running the agent".into(),
-            low: false,
+        // Only the machine's first account of the CLI: with one kept, the
+        // agent starts on it, or is pinned in Usage.
+        let first = binding.next_account_id.is_none()
+            && binding.pinned_account_id.is_none()
+            && snapshot.runtimes.iter().any(|pool| {
+                pool.runtime == runtime && pool.items.is_empty() && pool.can_sign_in(local)
+            });
+        return first.then(|| PaneAccount {
+            label: "No account".into(),
+            tip: format!(
+                "{} has no account on this machine yet",
+                words::runtime_label(runtime)
+            ),
+            low: true,
+            sign_in: Some(snapshot.machine.clone()),
         });
     };
     if binding.binding != BindingKind::Managed {
         return None;
     }
     let account = snapshot.account(id)?;
-    let (week, session) = (
-        words::week_left(&account.quota),
-        words::session_left(&account.quota),
-    );
-    // The window that is low, the one with less left when both are (a
-    // limited account marks both), else the week; the session when only
-    // its reading is known.
-    let less = match (session.fraction, week.fraction) {
-        (Some(session), Some(week)) => session < week,
-        (session, week) => session.is_some() && week.is_none(),
-    };
-    let by_session = match (session.low, week.low) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => less,
-    };
-    let (left, window) = if by_session {
-        (session, "this session")
-    } else {
-        (week, "this week")
-    };
+    // The one window the account's row reads.
+    let read = words::tightest(&account.quota);
+    let (left, window) = (words::week_left(&read.quota), read.this());
+    let group = read
+        .group
+        .map(|group| format!("{group}: "))
+        .unwrap_or_default();
     let tip = match left.fraction {
-        Some(_) => format!("Runs on {} · {} {window}", account.label, left.text),
+        Some(_) => format!("Runs on {} · {group}{} {window}", account.label, left.text),
         None => format!("Runs on {} · {}", account.label, left.text),
     };
     Some(PaneAccount {
         label: account.label.clone(),
         tip,
         low: words::needs_attention(&account.quota),
+        sign_in: (account.quota.state == QuotaState::SignedOut
+            && snapshot.renewable(runtime, local))
+        .then(|| snapshot.machine.clone()),
     })
+}
+
+/// Whether **Restart now** can be sent: Core refuses it while a change of
+/// mode waits, so that moving to an account never applies one unasked.
+pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
+    can_move(snapshot, binding) && !binding.mode_pending_until_restart
 }
 
 /// Whether a restart can start the agent on its next account: the account
 /// is one of its CLI's, and the CLI runs agents on Core's accounts in the
 /// agent's mode.
-pub(super) fn restartable(snapshot: &Snapshot, binding: &Binding) -> bool {
-    let next = binding.next_account_id.as_deref();
-    snapshot.runtimes.iter().any(|pool| {
-        pool.runtime == binding.runtime
-            && pool.capabilities.managed
-            && pool.capabilities.managed_modes.contains(&binding.mode)
-            && next.is_some_and(|next| pool.items.iter().any(|account| account.id == next))
-    })
+pub(super) fn can_move(snapshot: &Snapshot, binding: &Binding) -> bool {
+    let Some(next) = binding.next_account_id.as_deref() else {
+        return false;
+    };
+    binding.binding != BindingKind::Stopped
+        && binding.effective_account_id.as_deref() != Some(next)
+        && snapshot.runtimes.iter().any(|pool| {
+            pool.runtime == binding.runtime
+                && pool.capabilities.managed
+                && pool.capabilities.managed_modes.contains(&binding.mode)
+                && pool.items.iter().any(|account| account.id == next)
+        })
 }
 
-/// Follow `account.changed` on an I/O worker of its own until the returned
-/// token is stopped, opening the stream again two seconds after it ends,
-/// unless Core has none. Each change is sent on, or `None` when changes may
-/// have been missed, so the snapshot is read again.
+/// Follow the accounts' stream on an I/O worker of its own until the
+/// returned token is stopped, opening the stream again two seconds after it
+/// ends, unless Core has none. Each change, alert and strategy is sent on, or `None`
+/// when some may have been missed, so what they are about is read again.
 pub(in crate::desktop) fn follow_accounts(
     connection: Connection,
 ) -> (
     agent_interface_roster::StreamCancel,
-    futures::channel::mpsc::UnboundedReceiver<Option<Changed>>,
+    futures::channel::mpsc::UnboundedReceiver<Option<AccountEvent>>,
 ) {
     let live = agent_interface_roster::StreamCancel::new();
-    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<Changed>>();
+    let (sender, changes) = futures::channel::mpsc::unbounded::<Option<AccountEvent>>();
     let following = live.clone();
     let started = std::thread::Builder::new()
         .name("runtime accounts stream".into())
@@ -1049,8 +2390,9 @@ pub(in crate::desktop) fn follow_accounts(
 }
 
 impl Stream {
-    /// Follow `account.changed` while the pane lives: a change for this
-    /// machine at a newer revision than shown, or a resync, reads again.
+    /// Follow the stream while the pane lives: a change for a machine at a
+    /// newer revision than held, or a resync, reads again; an alert and an
+    /// agent's strategy are taken as sent.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
         let (live, mut changes) = follow_accounts(connection);
         let task = cx.spawn(async move |this, cx| {
@@ -1061,23 +2403,40 @@ impl Stream {
                         return;
                     }
                     match change {
-                        Some(change) => {
-                            let ours = pane.machine() == change.machine;
-                            let shown = pane.snapshot.as_ref().map_or(0, |s| s.revision);
-                            if ours && change.revision > shown {
-                                if change.revision > pane.wanted {
-                                    // A newer revision earns its own tries.
-                                    pane.behind = 0;
-                                }
-                                pane.wanted = pane.wanted.max(change.revision);
-                                // Nothing new starts from the dialog either.
-                                if let Some((dialog, _)) = &pane.sign_in {
-                                    dialog.update(cx, |dialog, cx| dialog.hold(cx));
-                                }
-                                pane.read(cx);
+                        Some(AccountEvent::Alert(alert)) => pane.take_alert(alert, cx),
+                        Some(AccountEvent::Strategy(saved)) => pane.take_strategy(saved, cx),
+                        Some(AccountEvent::Changed(change)) => {
+                            // Where an agent can move follows the accounts
+                            // of every machine, and no event says so.
+                            if pane.tab == Tab::Agents {
+                                pane.read_strategies(cx);
+                            }
+                            let machine = change.machine;
+                            // A machine left out of the profile's list
+                            // isn't followed.
+                            if machine != pane.local() && pane.listed_machine(&machine).is_none() {
+                                return;
+                            }
+                            // An account added or signed in to, here or in
+                            // a terminal, can settle a sign-in asked for.
+                            if change.kind == "slot" {
+                                pane.read_migration(cx);
+                            }
+                            if pane.announced(&machine, change.revision, cx) {
+                                pane.read(machine, cx);
                             }
                         }
-                        None => pane.read(cx),
+                        None => {
+                            if let Some((dialog, _)) = &pane.sign_in {
+                                dialog.update(cx, |dialog, cx| dialog.hold(cx));
+                            }
+                            pane.read_migration(cx);
+                            pane.read_alerts(cx);
+                            if pane.tab == Tab::Agents {
+                                pane.read_strategies(cx);
+                            }
+                            pane.read_all(cx);
+                        }
                     }
                 });
                 if kept.is_err() {

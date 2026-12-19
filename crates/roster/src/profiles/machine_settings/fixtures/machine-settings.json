@@ -1,0 +1,45 @@
+{
+  "machine_id": "machine-1",
+  "revision": 3,
+  "contract_version": 1,
+  "scope": "machine",
+  "editable": true,
+  "toolchains": {
+    "detected": [
+      {
+        "path": "/opt/homebrew/Cellar/gh/2.102.0",
+        "label": "gh",
+        "enabled": true
+      },
+      {
+        "path": "/opt/tools/bin",
+        "label": "git, git-lfs",
+        "enabled": false
+      }
+    ],
+    "custom": [
+      "/opt/homebrew/bin",
+      "~/.cargo/bin"
+    ],
+    "disabled": [
+      "/opt/tools/bin"
+    ]
+  },
+  "writable_dirs": [
+    {
+      "path": "/Users/owner/ws/shared-cache",
+      "validation": {
+        "state": "ok"
+      }
+    },
+    {
+      "path": "~/.cache/uv",
+      "validation": {
+        "state": "refused",
+        "reason": "outside_root"
+      }
+    }
+  ],
+  "shell_directory": null,
+  "opencode_unconfined": false
+}

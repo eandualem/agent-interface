@@ -1,0 +1,9 @@
+{
+  "detail": {
+    "code": "invalid_request",
+    "message": "agents.writable_dirs: path '/Users/owner/.cache/uv' lies outside this profile's Dedicated Workspace Root '/Users/owner/ws'",
+    "setting": "agents.writable_dirs",
+    "path": "~/.cache/uv",
+    "reason": "outside_root"
+  }
+}

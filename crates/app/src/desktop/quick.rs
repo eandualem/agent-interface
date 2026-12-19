@@ -15,7 +15,10 @@ use std::{
 
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::{
-    profiles::{Connection, ConnectionKey, Identity, runtime_accounts::Snapshot},
+    profiles::{
+        Connection, ConnectionKey, Identity,
+        runtime_accounts::{AccountEvent, Snapshot},
+    },
     views::{
         Data, ReportPage, ReportQuery, Request,
         decisions::{DecisionQuery, DecisionState},
@@ -204,6 +207,10 @@ pub(super) struct QuickViews {
     /// returning to that workspace restores them cleanly without crossing
     /// profile boundaries.
     parked: HashMap<(ConnectionKey, Quick), (Entity<views::ViewPane>, Subscription)>,
+    /// The newest accounts revision Core announced that no read has reached,
+    /// by profile connection: kept across a switch to another profile and
+    /// back, so the read made on return is still tried again soon.
+    wanted: HashMap<ConnectionKey, Rc<Cell<u64>>>,
     /// The one shown now.
     open: Option<Quick>,
     /// Whether the shown one has the keys: it takes them when it opens or
@@ -231,25 +238,6 @@ pub(super) struct QuickViews {
     gesture: Option<Gesture>,
     /// The panel's and its layer's bounds, as last drawn.
     drawn: Rc<Cell<[Option<Bounds<Pixels>>; 2]>>,
-    /// The owner's answers to running-low cards, by profile connection,
-    /// then move and registration: kept across a switch of profile, so one
-    /// still on its way is not sent again and Core's refusal is still said.
-    answers: HashMap<ConnectionKey, HashMap<(String, String), Answer>>,
-    /// What Core said it has that no read has reached, by profile
-    /// connection: cards wait for a read of it.
-    revisions: HashMap<ConnectionKey, Revisions>,
-    /// Where each running-low card was last drawn, by leaf.
-    low_drawn: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
-}
-
-/// What Core said it has for one profile connection that no read may have
-/// reached, kept across a switch to another profile and back.
-#[derive(Clone, Default)]
-struct Revisions {
-    /// The newest snapshot revision Core announced or took an answer at.
-    wanted: Rc<Cell<u64>>,
-    /// The owner's choices' revision Core said it has.
-    floor: Rc<Cell<u64>>,
 }
 
 /// Which edges of the lifted panel a press holds; none moves it whole.
@@ -336,11 +324,10 @@ const GRIPS: [(&str, Grip, CursorStyle); 8] = [
 ];
 
 /// What the status row counts beside Decisions, Responses and Usage for one
-/// profile: its open decisions, its newest responses and what this
-/// machine's accounts need of you, read every half minute while the window
-/// shows, and the accounts at once when Core says they changed. The
-/// accounts' read also names each agent pane's account and shows its
-/// running-low card.
+/// profile: its open decisions, its newest responses and what the accounts
+/// on every online machine need of you, read every half minute while the
+/// window shows, and the accounts at once when Core says they changed. The
+/// accounts' read also names each agent pane's account.
 struct Counts {
     owner: ConnectionKey,
     connection: Connection,
@@ -353,10 +340,15 @@ struct Counts {
     /// row is drawn: opening one in the inbox reads it at once.
     responses_page: Option<ReportPage>,
     /// This machine's accounts, as last read, and whether the latest read
-    /// failed: the count stands, but panes name no account from it.
+    /// failed: panes name no account from one that did.
     accounts: Rc<RefCell<Option<Rc<Snapshot>>>>,
     accounts_failed: Rc<Cell<bool>>,
-    /// Only machines hosting a visible pane. Never used for Usage or actions.
+    /// How many accounts need the owner on the profile's machines that are
+    /// connected, as Core last counted them: the status row's count. A
+    /// read that fails keeps it.
+    attention: Rc<Cell<usize>>,
+    /// The other machines hosting a visible pane, read for the pane's
+    /// account: never counted, never used for actions.
     remote: HashMap<String, RemoteAccounts>,
     /// Whether the accounts are read, and a nudge to read them at once.
     accounts_active: Rc<Cell<bool>>,
@@ -365,18 +357,18 @@ struct Counts {
     /// Core's `account.changed` stream, which wakes the accounts' read.
     accounts_live: agent_interface_roster::StreamCancel,
     _accounts_changed: Task<()>,
-    /// Agents restarted on another account by a move the reads saw under
-    /// way, said until dismissed.
-    moved: Rc<RefCell<Option<views::running_low::Moved>>>,
-    /// Where that notice was last drawn, cut out of native pages under it.
-    moved_drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// What Core said it has that no read has reached, shared with
-    /// [`QuickViews::revisions`].
-    revisions: Revisions,
     _updates: Task<()>,
     /// A response opened or archived anywhere changes what is unread.
     _unread: [Subscription; 2],
 }
+
+/// What the accounts' read keeps for the window: the snapshot shown,
+/// whether the latest read of it failed, and Core's attention count.
+type AccountsRead = (
+    Rc<RefCell<Option<Rc<Snapshot>>>>,
+    Rc<Cell<bool>>,
+    Rc<Cell<usize>>,
+);
 
 struct RemoteAccounts {
     shown: Option<Rc<Snapshot>>,
@@ -440,17 +432,6 @@ impl RemoteAccounts {
     }
 }
 
-/// An answer to a running-low card.
-enum Answer {
-    /// On its way to Core.
-    Sending,
-    /// Taken by Core at this snapshot revision, which a read has yet to
-    /// reach.
-    Taken(u64),
-    /// Not taken, and why.
-    Failed(String),
-}
-
 impl Drop for Counts {
     // Stopping a read waits for its current request; never on the UI thread.
     fn drop(&mut self) {
@@ -463,7 +444,7 @@ impl Drop for Counts {
 impl Counts {
     fn start(
         connection: &Connection,
-        revisions: Revisions,
+        wanted: Rc<Cell<u64>>,
         cx: &mut Context<Browser>,
     ) -> Option<Self> {
         let (wake, mut woken) = mpsc::unbounded();
@@ -493,23 +474,21 @@ impl Counts {
         });
         let accounts = Rc::new(RefCell::new(None));
         let accounts_failed = Rc::new(Cell::new(false));
+        let attention = Rc::new(Cell::new(0));
         let accounts_active = Rc::new(Cell::new(false));
-        let moved = Rc::new(RefCell::new(None));
         let (accounts_wake, accounts_woken) = mpsc::unbounded();
         let read_accounts = Self::read_accounts(
             connection.clone(),
-            accounts.clone(),
-            accounts_failed.clone(),
+            (accounts.clone(), accounts_failed.clone(), attention.clone()),
             accounts_active.clone(),
-            moved.clone(),
-            revisions.clone(),
+            wanted.clone(),
             accounts_woken,
             cx,
         );
         let (accounts_live, accounts_changed) = Self::follow_accounts(
             connection,
             accounts.clone(),
-            revisions.wanted.clone(),
+            wanted,
             accounts_wake.clone(),
             cx,
         );
@@ -522,39 +501,34 @@ impl Counts {
             responses_page: None,
             accounts,
             accounts_failed,
+            attention,
             remote: HashMap::new(),
             accounts_active,
             accounts_wake,
             _accounts: read_accounts,
             accounts_live,
             _accounts_changed: accounts_changed,
-            moved,
-            moved_drawn: Rc::default(),
-            revisions,
             _updates: updates,
             _unread: unread,
         })
     }
 
     /// Read the local machine's accounts every half minute while active,
-    /// and at once when woken. Core's `attention_count` is the whole
-    /// machine's, so the snapshot is read for every CLI.
-    #[allow(clippy::too_many_arguments)]
+    /// and at once when woken; with them, how many accounts need the owner
+    /// on the machines that are connected, which Core counts.
     fn read_accounts(
         connection: Connection,
-        shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
-        failed: Rc<Cell<bool>>,
+        (shown, failed, attention): AccountsRead,
         active: Rc<Cell<bool>>,
-        moved: Rc<RefCell<Option<views::running_low::Moved>>>,
-        Revisions { wanted, floor }: Revisions,
+        wanted: Rc<Cell<u64>>,
         mut woken: mpsc::UnboundedReceiver<()>,
         cx: &mut Context<Browser>,
     ) -> Task<()> {
         cx.spawn(async move |browser, cx| {
             // Reads made again since one came back behind the announced
-            // revision or the owner's choices Core said it has, and whether
-            // to try once more soon. A newer goal earns its own tries.
-            let (mut behind, mut again, mut target) = (0u8, false, (0, 0));
+            // revision, and whether to try once more soon. A newer goal
+            // earns its own tries.
+            let (mut behind, mut again, mut target) = (0u8, false, 0);
             loop {
                 let every = if again {
                     views::BEHIND_EVERY
@@ -576,12 +550,22 @@ impl Counts {
                 }
                 let machine = connection.identity().installation_id.clone();
                 let connection = connection.clone();
-                let read = cx
+                let (read, needing) = cx
                     .background_executor()
-                    .spawn(async move { connection.runtime_accounts(&machine, None) })
+                    .spawn(async move {
+                        (
+                            connection.runtime_accounts(&machine, None),
+                            connection.account_attention(),
+                        )
+                    })
                     .await;
-                // A failed read keeps the last count; an agent may have
-                // moved since, so panes stop naming its account.
+                // A count that could not be read stands as it was.
+                let counted = needing.is_ok_and(|needing| {
+                    let online = needing.online() as usize;
+                    attention.replace(online) != online
+                });
+                // After a failed read an agent may have moved, so panes
+                // stop naming its account.
                 let changed = match read {
                     Ok(snapshot) => {
                         // An older snapshot than the one shown is ignored.
@@ -592,13 +576,7 @@ impl Counts {
                         let was_failed = !older && failed.replace(false);
                         let same = older || shown.borrow().as_deref() == Some(&snapshot);
                         if !same {
-                            let before = shown.replace(Some(Rc::new(snapshot)));
-                            let after = shown.borrow();
-                            if let (Some(before), Some(after)) = (before, after.as_deref())
-                                && let Some(notice) = views::running_low::moved(&before, after)
-                            {
-                                moved.replace(Some(notice));
-                            }
+                            *shown.borrow_mut() = Some(Rc::new(snapshot));
                         }
                         was_failed || !same
                     }
@@ -606,25 +584,21 @@ impl Counts {
                 };
                 // A few quick tries for what Core said it has; after them the
                 // half-minute read catches up.
-                let read = shown
-                    .borrow()
-                    .as_ref()
-                    .map_or((0, 0), |shown| (shown.revision, shown.config_revision));
-                let goal = (wanted.get(), floor.get());
+                let read = shown.borrow().as_ref().map_or(0, |shown| shown.revision);
+                let goal = wanted.get();
                 if goal != target {
                     (target, behind) = (goal, 0);
                 }
-                if read.0 < goal.0 || read.1 < goal.1 {
+                if read < goal {
                     behind = behind.saturating_add(1);
                 } else {
                     behind = 0;
                     wanted.set(0);
                 }
                 again = behind > 0 && behind <= views::BEHIND_TRIES;
-                if changed
+                if (changed || counted)
                     && browser
                         .update(cx, |browser, cx| {
-                            browser.forget_answers();
                             if !browser.window_hidden {
                                 cx.notify();
                             }
@@ -638,7 +612,8 @@ impl Counts {
     }
 
     /// Wake the accounts' read when Core says this machine's accounts moved
-    /// past the shown revision, or that changes may have been missed.
+    /// past the shown revision, that an alert began, was dismissed or ended
+    /// on any machine, or that some of either may have been missed.
     fn follow_accounts(
         connection: &Connection,
         shown: Rc<RefCell<Option<Rc<Snapshot>>>>,
@@ -649,7 +624,20 @@ impl Counts {
         let machine = connection.identity().installation_id.clone();
         let (live, mut changes) = views::follow_accounts(connection.clone());
         let task = cx.spawn(async move |browser, cx| {
-            while let Some(change) = changes.next().await {
+            while let Some(event) = changes.next().await {
+                let change = match event {
+                    // The count may have moved with it.
+                    Some(AccountEvent::Alert(_)) => {
+                        if wake.unbounded_send(()).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    // The count is of accounts, not of strategies.
+                    Some(AccountEvent::Strategy(_)) => continue,
+                    Some(AccountEvent::Changed(change)) => Some(change),
+                    None => None,
+                };
                 if change
                     .as_ref()
                     .is_none_or(|change| change.machine != machine)
@@ -683,7 +671,6 @@ impl Counts {
                 if !newer {
                     continue;
                 }
-                // Cards wait while the read is behind it.
                 let shown = browser.update(cx, |browser, cx| {
                     if !browser.window_hidden {
                         cx.notify();
@@ -807,6 +794,106 @@ impl Browser {
         } else {
             self.open_quick(kind, window, cx);
         }
+    }
+
+    pub(super) fn open_usage_tab(
+        &mut self,
+        tab: views::UsageTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick(Quick::Usage, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| pane.show_usage_tab(tab, cx));
+        }
+    }
+
+    /// Sign `agent` in from its pane: in Usage's own sign-in dialog, over
+    /// the accounts of the machine it runs on.
+    pub(super) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_usage_tab(views::UsageTab::Accounts, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| {
+                pane.sign_in_agent(agent, machine, runtime, window, cx)
+            });
+        }
+    }
+
+    /// Show Usage for `profile`, as Settings › Profiles asks: over the
+    /// workspace shown when it is that profile's, else its first one, else
+    /// in a workspace made for it.
+    pub(super) fn open_profile_usage(
+        &mut self,
+        profile: &str,
+        name: &str,
+        tab: views::UsageTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(update) = self
+            .library
+            .as_ref()
+            .and_then(crate::library::Library::take_update)
+        {
+            self.apply(update);
+        }
+        // A newer Settings request supersedes a deferred tab, even for the same workspace.
+        self.usage_to_open = None;
+        if self.saving {
+            self.profile_usage = Some((profile.to_owned(), name.to_owned(), tab));
+            return;
+        }
+        self.profile_usage = None;
+        if self.save_failed {
+            return;
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let model = layout.model();
+        let of = |space: &&agent_interface_model::Workspace| {
+            space.profile_id.as_deref() == Some(profile)
+        };
+        let Some(space) = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .map(|space| space.id.clone())
+        else {
+            // None yet: make the profile's workspace, as Open connections
+            // does, with no tab. Usage opens over it once it is saved and
+            // the profile is reached (see `usage_to_open`). Later opens find it.
+            self.draft = None;
+            self.usage_to_open = self
+                .create_profile_workspace(profile, name, None, cx)
+                .map(|id| (id, tab));
+            if self.usage_to_open.is_some() {
+                window.activate_window();
+                self.reset_focus = true;
+            }
+            cx.notify();
+            return;
+        };
+        layout.model_mut().choose_workspace(&space);
+        self.sync_quick(cx);
+        self.open_usage_tab(tab, window, cx);
+        if self.quick.open != Some(Quick::Usage) {
+            self.save_notice = Some(format!(
+                "{name} can't be reached yet, so Usage can't open. Try again in a moment."
+            ));
+        }
+        cx.notify();
     }
 
     pub(super) fn open_quick(&mut self, kind: Quick, window: &mut Window, cx: &mut Context<Self>) {
@@ -1033,10 +1120,9 @@ impl Browser {
         self.quick.parked.retain(|(key, _), (pane, _)| {
             self.workspace_profiles.has_connection(key) && pane.read(cx).has_unfinished_work(cx)
         });
-        // Running-low answers and what Core said, of connections now gone.
-        let bound = |key: &ConnectionKey| self.workspace_profiles.has_connection(key);
-        self.quick.answers.retain(|key, _| bound(key));
-        self.quick.revisions.retain(|key, _| bound(key));
+        self.quick
+            .wanted
+            .retain(|key, _| self.workspace_profiles.has_connection(key));
         if let Some(current) = &self.quick.owner {
             let restore: Vec<Quick> = self
                 .quick
@@ -1073,7 +1159,7 @@ impl Browser {
     }
 
     /// Keep one independent reader per visible remote host. Dropping its
-    /// task also discards its snapshot when the last pane leaves the tab.
+    /// task also discards its snapshot.
     pub(super) fn follow_remote_accounts(
         &mut self,
         drawn: &[agent_interface_model::Leaf],
@@ -1116,13 +1202,13 @@ impl Browser {
         let owner = connection.map(Connection::connection_key);
         if self.quick.counts.as_ref().map(|counts| &counts.owner) != owner.as_ref() {
             self.quick.counts = connection.and_then(|connection| {
-                let revisions = self
+                let wanted = self
                     .quick
-                    .revisions
+                    .wanted
                     .entry(connection.connection_key())
                     .or_default()
                     .clone();
-                Counts::start(connection, revisions, cx)
+                Counts::start(connection, wanted, cx)
             });
         }
         if let Some(counts) = &self.quick.counts {
@@ -1179,11 +1265,7 @@ impl Browser {
                 counts.open + joining + asking
             }
             Quick::Responses => counts.unread(),
-            Quick::Usage => counts
-                .accounts
-                .borrow()
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.attention_count as usize),
+            Quick::Usage => counts.attention.get(),
             _ => 0,
         }
     }
@@ -1799,14 +1881,10 @@ impl Browser {
         }
     }
 
-    /// Whether the quick view, the after-move notice or a running-low card
-    /// lies over `at`.
+    /// Whether the quick view lies over `at`.
     fn hidden_by_panel(&self, at: Point<Pixels>) -> bool {
-        [self.quick_panel_bounds(), self.moved_bounds()]
-            .into_iter()
-            .flatten()
-            .chain(self.quick.low_drawn.borrow().values().copied())
-            .any(|panel| panel.contains(&at))
+        self.quick_panel_bounds()
+            .is_some_and(|panel| panel.contains(&at))
     }
 
     /// The held note is `over` input `input` at `at`, or has left it. The
@@ -1886,7 +1964,7 @@ impl Browser {
             .is_some_and(|current| current.connection_key() == connection.connection_key())
             && self.active_agents().is_some_and(|roster| {
                 roster.freshly_registered(agent)
-                    && roster.get(agent).mode == Some(Mode::Unsandboxed)
+                    && roster.get(agent).confinement.for_files() == Some(Mode::Unsandboxed)
                     && roster
                         .machine(agent)
                         .is_some_and(|m| m.id == connection.identity().installation_id)
@@ -2042,9 +2120,6 @@ fn reshaped(
         area,
     )
 }
-
-mod running_low;
-pub(super) use running_low::LowDrawn;
 
 #[cfg(test)]
 mod tests {

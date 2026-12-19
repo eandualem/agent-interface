@@ -1,0 +1,321 @@
+{
+  "save": {
+    "method": "PUT",
+    "path": "/api/agents/builder/account-strategy",
+    "status": 200,
+    "request": {
+      "strategy": {
+        "kind": "switch_cli",
+        "runtime": "claude",
+        "model": "opus",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4"
+      },
+      "trigger": {
+        "used_pct": 90,
+        "exhausted": true
+      },
+      "grace_seconds": 600,
+      "expected_revision": 3
+    },
+    "reply": {
+      "revision": 4,
+      "agent": "builder",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "strategy": {
+        "kind": "switch_cli",
+        "runtime": "claude",
+        "model": "opus",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4"
+      },
+      "trigger": {
+        "used_pct": 90,
+        "exhausted": true,
+        "expired_login": false
+      },
+      "grace_seconds": 600,
+      "target": {
+        "runtime": "claude",
+        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+        "label": "Personal",
+        "model": "opus"
+      },
+      "target_unavailable": null,
+      "valid_targets": [
+        {
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+          "label": "Work",
+          "models": [
+            "opus",
+            "sonnet"
+          ]
+        },
+        {
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+          "label": "Personal",
+          "models": [
+            "opus",
+            "sonnet"
+          ]
+        }
+      ],
+      "handoff": null
+    }
+  },
+  "save_defaults": {
+    "method": "PUT",
+    "path": "/api/agents/guide/account-strategy",
+    "status": 200,
+    "request": {
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "expected_revision": 4
+    },
+    "reply": {
+      "revision": 5,
+      "agent": "guide",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "trigger": {
+        "used_pct": null,
+        "exhausted": false,
+        "expired_login": false
+      },
+      "grace_seconds": 300,
+      "target": null,
+      "target_unavailable": null,
+      "valid_targets": [
+        {
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+          "label": "Personal",
+          "models": [
+            "opus",
+            "sonnet"
+          ]
+        },
+        {
+          "runtime": "codex",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+          "label": "Default",
+          "models": [
+            "gpt-example"
+          ]
+        }
+      ],
+      "handoff": null
+    }
+  },
+  "clear": {
+    "method": "DELETE",
+    "path": "/api/agents/builder/account-strategy?expected_revision=5",
+    "status": 200,
+    "request": null,
+    "reply": {
+      "revision": 6,
+      "agent": "builder",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "strategy": {
+        "kind": "notify_only"
+      },
+      "trigger": {
+        "used_pct": null,
+        "exhausted": false,
+        "expired_login": false
+      },
+      "grace_seconds": 300,
+      "target": null,
+      "target_unavailable": null,
+      "valid_targets": [
+        {
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+          "label": "Work",
+          "models": [
+            "opus",
+            "sonnet"
+          ]
+        },
+        {
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+          "label": "Personal",
+          "models": [
+            "opus",
+            "sonnet"
+          ]
+        }
+      ],
+      "handoff": null
+    }
+  },
+  "stale_revision": {
+    "method": "PUT",
+    "path": "/api/agents/builder/account-strategy",
+    "status": 409,
+    "request": {
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "expected_revision": 3
+    },
+    "reply": {
+      "detail": {
+        "code": "conflict",
+        "message": "Reload the strategies before saving.",
+        "reason": "stale_revision",
+        "current_revision": 6,
+        "current": {
+          "agent": "builder",
+          "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
+          "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
+          "strategy": {
+            "kind": "notify_only"
+          },
+          "trigger": {
+            "used_pct": null,
+            "exhausted": false,
+            "expired_login": false
+          },
+          "grace_seconds": 300,
+          "target": null,
+          "target_unavailable": null,
+          "valid_targets": [
+            {
+              "runtime": "claude",
+              "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+              "label": "Work",
+              "models": [
+                "opus",
+                "sonnet"
+              ]
+            },
+            {
+              "runtime": "claude",
+              "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+              "label": "Personal",
+              "models": [
+                "opus",
+                "sonnet"
+              ]
+            }
+          ],
+          "handoff": null
+        }
+      }
+    }
+  },
+  "grace_out_of_range": {
+    "method": "PUT",
+    "path": "/api/agents/builder/account-strategy",
+    "status": 422,
+    "request": {
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "grace_seconds": 901,
+      "expected_revision": 6
+    },
+    "reply": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "Choose a grace from 0 to 900 seconds.",
+        "reason": "out_of_range",
+        "field": "grace_seconds",
+        "min": 0,
+        "max": 900
+      }
+    }
+  },
+  "used_pct_out_of_range": {
+    "method": "PUT",
+    "path": "/api/agents/builder/account-strategy",
+    "status": 422,
+    "request": {
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "trigger": {
+        "used_pct": 0
+      },
+      "expected_revision": 6
+    },
+    "reply": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "Choose a percentage from 1 to 100.",
+        "reason": "out_of_range",
+        "field": "trigger.used_pct",
+        "min": 1,
+        "max": 100
+      }
+    }
+  },
+  "runtime_unsupported": {
+    "method": "PUT",
+    "path": "/api/agents/terminal/account-strategy",
+    "status": 409,
+    "request": {
+      "strategy": {
+        "kind": "stop_and_wait"
+      },
+      "expected_revision": 6
+    },
+    "reply": {
+      "detail": {
+        "code": "conflict",
+        "message": "This agent's CLI has no managed sign-in.",
+        "reason": "runtime_unsupported"
+      }
+    }
+  },
+  "target_not_valid": {
+    "method": "PUT",
+    "path": "/api/agents/builder/account-strategy",
+    "status": 422,
+    "request": {
+      "strategy": {
+        "kind": "switch_account",
+        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8"
+      },
+      "trigger": {
+        "exhausted": true
+      },
+      "expected_revision": 6
+    },
+    "reply": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "Choose an account this agent can move to.",
+        "reason": "target_not_valid",
+        "valid_targets": [
+          {
+            "runtime": "claude",
+            "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+            "label": "Work",
+            "models": [
+              "opus",
+              "sonnet"
+            ]
+          },
+          {
+            "runtime": "claude",
+            "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+            "label": "Personal",
+            "models": [
+              "opus",
+              "sonnet"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

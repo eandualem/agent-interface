@@ -1256,9 +1256,8 @@ impl Render for Pane {
                                 profile_id: s.profile_id.clone(),
                                 name: s.agent_name.clone(),
                             },
-                            s.runtime.clone().map(|runtime| Open::SignIn {
+                            s.runtime.as_ref().map(|_| Open::SignIn {
                                 profile_id: s.profile_id.clone(),
-                                runtime,
                             }),
                         );
                         body = body.child(

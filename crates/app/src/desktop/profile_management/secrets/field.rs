@@ -43,6 +43,11 @@ impl Masked {
         agent_interface_roster::profiles::secrets::is_value(&self.value)
     }
 
+    /// Whether nothing is typed.
+    pub fn is_empty(&self) -> bool {
+        self.value.is_empty()
+    }
+
     /// The value, leaving the field empty.
     pub fn take(&mut self) -> String {
         std::mem::take(&mut self.value)

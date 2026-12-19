@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "machine": "m1",
+  "machine_name": "laptop",
+  "revision": 104,
+  "config_revision": 42,
+  "runtimes": [
+    {
+      "runtime": "codex",
+      "default_account_id": "a",
+      "capabilities": {
+        "managed": true,
+        "managed_modes": [
+          "sandboxed",
+          "unsandboxed"
+        ],
+        "sign_in": true,
+        "renew": {
+          "supported": false,
+          "reason": null
+        },
+        "pin": true,
+        "quota": true,
+        "reason": null
+      },
+      "items": [
+        {
+          "id": "a",
+          "runtime": "codex",
+          "label": "Personal",
+          "hint": "p•••@example.org",
+          "is_default": true,
+          "quota": {
+            "state": "healthy",
+            "week_used_pct": 91,
+            "week_resets_at": "2026-12-21T00:00:00Z",
+            "session_used_pct": 34,
+            "session_resets_at": "2026-12-14T12:00:00Z",
+            "observed_at": "2026-12-14T09:00:00Z",
+            "fresh": true
+          },
+          "week_start": "2026-12-14T00:00:00Z",
+          "usage_coverage": "measured",
+          "usage_by_agent": [
+            {
+              "agent": "writer",
+              "registration_id": "r1",
+              "mode": "sandboxed",
+              "share_pct": 75
+            },
+            {
+              "agent": "editor",
+              "registration_id": "r2",
+              "mode": "unsandboxed",
+              "share_pct": 25
+            }
+          ]
+        },
+        {
+          "id": "b",
+          "runtime": "codex",
+          "label": "Work Max",
+          "hint": null,
+          "is_default": false,
+          "quota": {
+            "state": "healthy",
+            "week_used_pct": 22,
+            "week_resets_at": "2026-12-21T00:00:00Z",
+            "session_used_pct": 12,
+            "session_resets_at": "2026-12-14T12:00:00Z",
+            "observed_at": "2026-12-14T09:00:00Z",
+            "fresh": true
+          },
+          "week_start": "2026-12-14T00:00:00Z",
+          "usage_coverage": "measured",
+          "usage_by_agent": [
+            {
+              "agent": "editor",
+              "registration_id": "r2",
+              "mode": "unsandboxed",
+              "share_pct": 100
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "agent": "writer",
+      "registration_id": "r1",
+      "runtime": "codex",
+      "mode": "sandboxed",
+      "pinned_account_id": null,
+      "effective_account_id": "a",
+      "next_account_id": "a",
+      "pending_until_restart": false,
+      "binding": "managed"
+    },
+    {
+      "agent": "editor",
+      "registration_id": "r2",
+      "runtime": "codex",
+      "mode": "unsandboxed",
+      "pinned_account_id": "a",
+      "effective_account_id": "b",
+      "next_account_id": "a",
+      "pending_until_restart": true,
+      "binding": "managed"
+    }
+  ],
+  "attention_count": 1
+}

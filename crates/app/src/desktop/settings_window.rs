@@ -191,18 +191,6 @@ fn open(cx: &App) -> Option<(WindowHandle<Browser>, Entity<SettingsWindow>)> {
     Some((open.host, open.view.upgrade()?))
 }
 
-/// Tell an open Settings › Profiles page that a profile's sign-in pane closed.
-pub fn sign_in_ended(profile_id: &str, runtime: &str, cx: &mut App) {
-    let Some((_, view)) = open(cx) else {
-        return;
-    };
-    view.update(cx, |view, cx| {
-        if let Some(profiles) = &view.profiles {
-            profiles.update(cx, |page, cx| page.sign_in_ended(profile_id, runtime, cx));
-        }
-    });
-}
-
 /// Whether `window` may close now: always, unless Settings is over it
 /// holding unsaved theme edits, which it asks about on the first request.
 pub fn may_close_window(window: gpui::AnyWindowHandle, cx: &mut App) -> bool {

@@ -5,7 +5,7 @@
     "status": 201,
     "body": {
       "runtime": "codex",
-      "label": "New"
+      "surface": "usage"
     },
     "response": {
       "id": "s1",
@@ -22,12 +22,9 @@
   },
   {
     "method": "POST",
-    "path": "/sign-ins",
+    "path": "/b/renew",
     "status": 201,
-    "body": {
-      "runtime": "codex",
-      "account_id": "b"
-    },
+    "body": {},
     "response": {
       "id": "s1",
       "runtime": "codex",
@@ -58,6 +55,23 @@
       "runtime": "codex",
       "machine": "m1",
       "account_id": null,
+      "state": "waiting",
+      "next_action": "enter_on_site",
+      "url": "https://example.org/device",
+      "user_code": "EXAMPLE-ONLY",
+      "expires_at": "2026-12-14T09:10:00Z",
+      "error": null
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/b/renew/s1",
+    "status": 200,
+    "response": {
+      "id": "s1",
+      "runtime": "codex",
+      "machine": "m1",
+      "account_id": "b",
       "state": "waiting",
       "next_action": "enter_on_site",
       "url": "https://example.org/device",
@@ -117,75 +131,6 @@
     }
   },
   {
-    "method": "POST",
-    "path": "/b/check",
-    "status": 200,
-    "body": {},
-    "response": {
-      "id": "b",
-      "runtime": "codex",
-      "label": "Work Max",
-      "hint": null,
-      "is_default": false,
-      "covering_for": [],
-      "quota": {
-        "state": "healthy",
-        "week_used_pct": 22,
-        "week_resets_at": "2026-12-21T00:00:00Z",
-        "session_used_pct": 12,
-        "session_resets_at": "2026-12-14T12:00:00Z",
-        "observed_at": "2026-12-14T09:00:00Z",
-        "fresh": true
-      },
-      "week_start": "2026-12-14T00:00:00Z",
-      "usage_coverage": "measured",
-      "usage_by_agent": [
-        {
-          "agent": "editor",
-          "registration_id": "r2",
-          "mode": "unsandboxed",
-          "share_pct": 100
-        }
-      ],
-      "low_policy": {
-        "available": true,
-        "enabled": false,
-        "trigger_mode": "threshold_10pct",
-        "threshold_pct": 10,
-        "target_account_id": "a",
-        "last_fired_at": null,
-        "reason": null
-      }
-    }
-  },
-  {
-    "method": "PUT",
-    "path": "/a/low-policy",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "enabled": true,
-      "target_account_id": "b"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "PUT",
-    "path": "/a/low-policy",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "enabled": false
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
     "method": "DELETE",
     "path": "/b?expected_revision=42",
     "status": 204
@@ -217,50 +162,5 @@
       "revision": 105,
       "config_revision": 43
     }
-  },
-  {
-    "method": "POST",
-    "path": "/transitions/t1/restart-now",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "registration_id": "r1"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "POST",
-    "path": "/transitions/t1/keep",
-    "status": 200,
-    "body": {
-      "expected_revision": 42,
-      "registration_id": "r1"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43
-    }
-  },
-  {
-    "method": "POST",
-    "path": "/captures/k1/keep",
-    "status": 201,
-    "body": {
-      "expected_revision": 42,
-      "label": "Personal Max"
-    },
-    "response": {
-      "revision": 105,
-      "config_revision": 43,
-      "account_id": "c"
-    }
-  },
-  {
-    "method": "DELETE",
-    "path": "/captures/k1?expected_revision=42",
-    "status": 204
   }
 ]

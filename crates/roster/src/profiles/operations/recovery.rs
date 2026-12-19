@@ -126,6 +126,11 @@ impl Prepared {
             Some(Some("copy")) => Self::create_copying_git_identity(id, name)?,
             Some(_) => return Err(Error::Invalid),
         };
+        let prepared = match body.get("root").map(Value::as_str) {
+            None => prepared,
+            Some(Some(root)) => prepared.with_root(root)?,
+            Some(None) => return Err(Error::Invalid),
+        };
         // Only bytes produced by the original preparation API are accepted.
         // This also rejects duplicate keys, extra fields and altered encoding;
         // recovery never silently normalizes an original request for replay.

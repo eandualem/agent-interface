@@ -818,6 +818,7 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
         .unwrap();
     worker["machine"]["id"] = json!("remote");
     worker["mode"] = json!("unsandboxed");
+    worker["live_mode"] = json!("unsandboxed");
     worker["state"] = json!("busy");
     service.route("GET", "/api/agents", FakeReply::ok(agents));
     let frames = service.enable_remote_terminal("worker", "type", 80, 20, b"FILE_READY".to_vec());
@@ -1008,6 +1009,7 @@ fn only_sandboxed_local_agents_receive_a_copy(cx: &mut TestAppContext) {
         let mut agents = local_agents_fixture(&service, "busy");
         for agent in agents["items"].as_array_mut().unwrap() {
             agent["mode"] = json!(mode);
+            agent["live_mode"] = json!(mode);
         }
         service.route("GET", "/api/agents", FakeReply::ok(agents));
         service.route(

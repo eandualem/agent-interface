@@ -54,3 +54,19 @@ fn corrupt_or_unknown_checkpoints_do_not_normalize_or_replace_requests() {
     assert!(Prepared::restore(&vec![b' '; CHECKPOINT_LIMIT + 1]).is_err());
     assert!(Prepared::restore(&bytes(&json!([1, original["request"], null]))).is_err());
 }
+
+#[test]
+fn a_request_with_a_root_is_restored_with_it() {
+    let rooted = create()
+        .with_root(" /Users/me/agent-interface/work ")
+        .unwrap();
+    assert_eq!(
+        rooted.root().as_deref(),
+        Some("/Users/me/agent-interface/work")
+    );
+    assert_eq!(create().root(), None);
+    assert!(create().with_root(" ").is_err());
+    let restored = Prepared::restore(&rooted.checkpoint().unwrap()).unwrap();
+    assert_eq!(restored.bytes(), rooted.bytes());
+    assert_eq!(restored.root(), rooted.root());
+}

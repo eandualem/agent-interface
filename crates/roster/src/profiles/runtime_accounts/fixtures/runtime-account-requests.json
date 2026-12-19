@@ -1,0 +1,113 @@
+{
+  "rename": {
+    "method": "PATCH",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 200,
+    "request": {
+      "label": "Work",
+      "expected_revision": 7
+    },
+    "reply": {
+      "revision": 13,
+      "config_revision": 8
+    }
+  },
+  "make_default": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3/make-default?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 200,
+    "request": {
+      "expected_revision": 8
+    },
+    "reply": {
+      "revision": 14,
+      "config_revision": 9
+    }
+  },
+  "pin": {
+    "method": "PUT",
+    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 200,
+    "request": {
+      "runtime": "claude",
+      "pinned_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+      "expected_revision": 9
+    },
+    "reply": {
+      "revision": 15,
+      "config_revision": 10
+    }
+  },
+  "follow_default": {
+    "method": "PUT",
+    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 200,
+    "request": {
+      "runtime": "claude",
+      "pinned_account_id": null,
+      "expected_revision": 10
+    },
+    "reply": {
+      "revision": 16,
+      "config_revision": 11
+    }
+  },
+  "remove": {
+    "method": "DELETE",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c4?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=11",
+    "status": 204
+  },
+  "refresh": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/refresh?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 202,
+    "request": {},
+    "reply": {
+      "revision": 16,
+      "checking": [
+        "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+        "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5"
+      ]
+    }
+  },
+  "stale_revision": {
+    "detail": {
+      "code": "conflict",
+      "message": "Refresh the account list before saving.",
+      "reason": "stale_revision",
+      "current_revision": 11
+    }
+  },
+  "label_taken": {
+    "detail": {
+      "code": "conflict",
+      "message": "Choose a different label for this account.",
+      "reason": "label_taken"
+    }
+  },
+  "changed": [
+    {
+      "event": "account.changed",
+      "data": {
+        "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+        "runtime": "claude",
+        "revision": 13,
+        "kind": "slot",
+        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+        "origin": "usage",
+        "change": "renamed"
+      }
+    },
+    {
+      "event": "account.changed",
+      "data": {
+        "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+        "runtime": "claude",
+        "revision": 15,
+        "kind": "binding",
+        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+        "registration_id": "019a7b201f007a528b136c4d2e9f0a17"
+      }
+    }
+  ]
+}

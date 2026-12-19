@@ -120,15 +120,29 @@ fn place(model: &Layout, chooser: Option<&str>, new_tab: bool) -> Option<Place> 
     })
 }
 
-/// Add a tab, named Connections, that shows the Connections view.
-fn add_connections_tab(model: &mut Layout) -> bool {
-    let name = super::views::about(ViewKind::Connections).label;
+/// Show `kind` in the selected workspace's visible empty pane, else in a new
+/// tab named after it.
+fn show_in_new_pane(model: &mut Layout, kind: ViewKind) -> bool {
+    if let Some(leaf) = visible_empty(model).map(str::to_owned) {
+        let Some(tab) = model.tab() else {
+            return false;
+        };
+        let tab = tab.id.clone();
+        model.choose_pane(&leaf);
+        return model.show_view(&tab, &leaf, View::of(kind));
+    }
+    add_view_tab(model, kind)
+}
+
+/// Add a tab, named after `kind`, that shows that view.
+fn add_view_tab(model: &mut Layout, kind: ViewKind) -> bool {
+    let name = super::views::about(kind).label;
     if !model.add_tab(Some(name.into()), "/".into(), true) {
         return false;
     }
     let tab = model.tab().expect("added tab").id.clone();
     let pane = model.pane().expect("new tab has a pane").id.clone();
-    model.show_view(&tab, &pane, View::of(ViewKind::Connections))
+    model.show_view(&tab, &pane, View::of(kind))
 }
 
 /// How many connection rows the panel shows before "N more".
@@ -276,44 +290,50 @@ impl Browser {
             model.choose_workspace(&id);
             model.choose_tab(&t);
             model.choose_pane(&p);
-        } else {
-            let (base, mut proposed) = if let Some(space) = existing {
-                let (base, mut proposed) = layout.save_snapshot();
-                proposed.choose_workspace(&space.id);
-                (base, proposed)
-            } else {
-                let Some((base, mut proposed)) = super::workspace::create_profile(layout, name)
-                else {
-                    return;
-                };
-                let id = proposed.selected.clone();
-                let Some(space) = proposed.workspaces.iter_mut().find(|s| s.id == id) else {
-                    return;
-                };
-                space.profile_id = Some(profile.to_owned());
-                (base, proposed)
-            };
-            let added = match visible_empty(&proposed).map(str::to_owned) {
-                Some(leaf) => {
-                    let Some(tab) = proposed.tab() else {
-                        return;
-                    };
-                    let tab = tab.id.clone();
-                    proposed.choose_pane(&leaf);
-                    proposed.show_view(&tab, &leaf, View::of(ViewKind::Connections))
-                }
-                None => add_connections_tab(&mut proposed),
-            };
-            if !added {
+        } else if let Some(space) = existing {
+            let (base, mut proposed) = layout.save_snapshot();
+            proposed.choose_workspace(&space.id);
+            if !show_in_new_pane(&mut proposed, ViewKind::Connections) {
                 return;
             }
             self.creation_from = Some(Selection::capture(layout.model()));
             self.pending_save = Some((base, proposed));
             self.save(cx);
+        } else if self
+            .create_profile_workspace(profile, name, Some(ViewKind::Connections), cx)
+            .is_none()
+        {
+            return;
         }
         window.activate_window();
         self.reset_focus = true;
         cx.notify();
+    }
+
+    /// Make a workspace for `profile`, named `name`, showing `kind` in its
+    /// pane (with none, it has no tab yet), and save it. Starts no agent.
+    /// Returns its ID once the save has started.
+    pub(super) fn create_profile_workspace(
+        &mut self,
+        profile: &str,
+        name: &str,
+        kind: Option<ViewKind>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let layout = self.layout.as_ref()?;
+        let (base, mut proposed) = super::workspace::create_profile(layout, name)?;
+        let id = proposed.selected.clone();
+        let space = proposed.workspaces.iter_mut().find(|s| s.id == id)?;
+        space.profile_id = Some(profile.to_owned());
+        if let Some(kind) = kind
+            && !show_in_new_pane(&mut proposed, kind)
+        {
+            return None;
+        }
+        self.creation_from = Some(Selection::capture(layout.model()));
+        self.pending_save = Some((base, proposed));
+        self.save(cx);
+        Some(id)
     }
 
     /// Open Connections where [`place`] says; `new_tab` is Option-click.
@@ -398,7 +418,7 @@ impl Browser {
         }
         let layout = self.layout.as_ref().unwrap();
         let (base, mut proposed) = layout.save_snapshot();
-        if !add_connections_tab(&mut proposed) {
+        if !add_view_tab(&mut proposed, ViewKind::Connections) {
             return false;
         }
         self.creation_from = Some(Selection::capture(layout.model()));

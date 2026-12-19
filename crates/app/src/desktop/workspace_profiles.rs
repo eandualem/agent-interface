@@ -439,8 +439,8 @@ impl Browser {
         self.workspace_profiles.reason(space).map(str::to_owned)
     }
 
-    /// Show a session setup left waiting, in that profile's workspace. A sign-in
-    /// session comes from the provider, so it needs a verified connection first.
+    /// Show a session setup left waiting, in that profile's workspace, or open
+    /// Usage › Accounts when setup asks to sign in.
     pub(super) fn open_from_setup(
         &mut self,
         open: super::profile_management::Open,
@@ -449,6 +449,10 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         use super::profile_management::Open;
+        enum Target {
+            Session(String),
+            Usage,
+        }
         // Whether first run asked travels with the request, so another
         // request never answers for it.
         let first_run = std::mem::take(&mut self.first_open);
@@ -466,7 +470,7 @@ impl Browser {
             let unavailable = "The profile could not be reached. Try again.";
             let profile_id = match &open {
                 Open::Agent { profile_id, .. }
-                | Open::SignIn { profile_id, .. }
+                | Open::SignIn { profile_id }
                 | Open::Shell { profile_id, .. } => profile_id.clone(),
             };
             let profile = client.show(&profile_id, &live).map_err(|_| unavailable)?;
@@ -474,20 +478,16 @@ impl Browser {
             if profile.item().state == agent_interface_roster::profiles::State::Locked {
                 return Err(agent_interface_roster::pro::Feature::InactiveProfile.needs_pro());
             }
-            let session = match open {
-                Open::Agent { name, .. } => name,
+            let target = match open {
+                Open::Agent { name, .. } => Target::Session(name),
                 // Started and checked by the sign-in pane on the same profile.
-                Open::Shell { session, .. } => session,
-                Open::SignIn { runtime, .. } => profile
-                    .connect()
-                    .map_err(|_| unavailable)?
-                    .sign_in_session(&runtime)
-                    .map_err(super::new_pane::sign_in_refusal)?,
+                Open::Shell { session, .. } => Target::Session(session),
+                Open::SignIn { .. } => Target::Usage,
             };
             let label = label
                 .filter(|label| !label.trim().is_empty())
                 .unwrap_or_else(|| profile.item().display_name.clone());
-            Ok::<_, &'static str>((session, profile_id, label))
+            Ok::<_, &'static str>((target, profile_id, label))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -497,7 +497,7 @@ impl Browser {
                     return;
                 }
                 let opened = match result {
-                    Ok((session, profile_id, label)) => {
+                    Ok((Target::Session(session), profile_id, label)) => {
                         if browser.open_setup_agent(
                             &session,
                             &profile_id,
@@ -510,6 +510,17 @@ impl Browser {
                         } else {
                             Err("Couldn't open it in a workspace. Try again.")
                         }
+                    }
+                    Ok((Target::Usage, profile_id, label)) => {
+                        browser.profile_flow = None;
+                        browser.open_profile_usage(
+                            &profile_id,
+                            &label,
+                            super::views::UsageTab::Accounts,
+                            window,
+                            cx,
+                        );
+                        Ok(())
                     }
                     Err(error) => Err(error),
                 };

@@ -143,6 +143,11 @@ each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+
+If a session ends before you choose **Stop**, the notice says no session
+was running. If Core confirms it cleared a previous session record, the
+notice reports that cleanup instead.
+
 Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
@@ -270,9 +275,15 @@ A terminal pane's header shows who is in it on the left and, for an agent,
 what it runs on at the right: the account it runs on, for an agent on this
 machine whose account Agent Interface Core knows, with what is left on hover and in the attention colour while the
 account is low; the mark the agent's CLI shows in its own terminal, named on hover; and
-a shield, with a check when the agent is set to start sandboxed and a cross when
-it is not. A change to that setting applies from the agent's next start, and so
-does a change of account.
+a shield, with a check when the agent's running session is sandboxed and a
+cross when it is not; for an agent that is not running, it shows how it is set
+to start. A change to that setting applies from the agent's next start, and so
+does a change of account. Until then the shield stays with the running
+session and its hover says both, such as **Running sandboxed, unsandboxed from
+next start**. Where Agent Interface Core doesn't say which mode the session
+runs in, the shield is plain and says **Running mode not known** with the mode
+of the next start. The agent's card says the same under **Mode**, as do its
+**Runs** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -289,22 +300,27 @@ Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
 
 In **Settings → Profiles**, choose **New profile** (or **New Profile…** in the
-application menu) to create a profile, or open a profile to manage it. A
-profile's page shows its **Connection identity** (when supported), **Sign-in**
-rows for Claude Code, Codex and Antigravity (showing login status with **Sign
-in**, **Check** where supported (on macOS it may ask for keychain access), and **Open
-shell** for signing in manually), a **Claude Code for sandboxed agents** row
-for the login the profile's sandboxed Claude Code agents use (with **Switch
-account…** once Agent Interface Core supports it: after you confirm, it signs
-in again in a confined session, keeps the current login unless the new one
-succeeds, and the sign-in pane says which happened; stop those agents first),
-**Terminals** (the profile's workspace
-root and, for a Flexible profile, the folder a new profile terminal starts in:
-**Change** sets it, **Use automatic** lets Agent Interface Core pick the common
-agent folder in your home folder, or your home folder; a split usually keeps
+application menu) to create a profile, or open a profile to manage it. Every
+profile after a computer's first keeps its work in a folder of its own: type
+its full path under **Workspace root**. Agent Interface Core says when one is
+needed, when the folder can't be used, or when another profile on the computer
+still lacks one, which you set on that profile's page under **Terminals**. A
+profile's page shows its **Connection identity** (when supported), **CLI accounts**
+(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
+root on this machine: **Set a root** or **Change** takes a folder, **Check** asks
+Agent Interface Core whether the folder exists or can be made, which other
+profile's root it overlaps, and which agents, grants and settings it would
+leave outside, each with a choice of **Forget**, **Keep read-only** or
+**Leave out** as Core offers them, and **Set root** appears once each has an
+answer; typing another folder and checking again is always a way out. While
+no machine of the profile must have a root, **Use Flexible** takes the profile
+back to having none, once you confirm it. A Dedicated profile's new terminals
+start in the machine's workspace root; a Flexible profile's start in the folder
+chosen for each machine under **Machines**; a split usually keeps
 the folder of the pane it splits), **Secrets**
-(`GITHUB_TOKEN` and custom secrets, whose values are never shown back),
-**Machines**, and **Add agent**
+(one set for the profile, kept on its home machine only, and whose values are
+never shown back),
+**Machines** (shared by the whole profile: the same list on every machine), and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
@@ -314,8 +330,7 @@ closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
 original request ID.
 
-**Who agents act as on GitHub.** A profile's page in **Settings → Profiles**
-has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
+**Who agents act as on GitHub.** Agents reach GitHub through Agent
 Interface Core, as one of two identities: **Bot**, the profile's GitHub App, whose
 tokens GitHub narrows to each agent's repositories, or **You**, your own
 account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
@@ -327,13 +342,8 @@ writes carry your token, so **Read + issues** doesn't stop code changes through
 GitHub's API: your token's own scope is the only limit there, and a
 fine-grained token narrows it.
 **Automatic** picks the bot when the GitHub App is set up, else you when your
-token is stored. The row says which one agents act as now and whether that
-credential is missing. It also says what GitHub last said of the App:
-connected (with its bot account), suspended, uninstalled, refused, or that
-its state couldn't be told, and why. Only the profile's owner can change it. When a
-credential an agent needs is missing or GitHub refused it, the **Secrets** list
-shows why under that secret. Set up the App, or sign in with your own account,
-in **Access → GitHub**.
+token is stored. Only the profile's owner can change it. Choose it, set up the
+App, or sign in with your own account, in **Access → GitHub**.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
@@ -454,26 +464,115 @@ Linux) opens a registered agent's card in a pane, with its status,
 background runs, connections, skills, next-start policies and usage;
 **Activity** shows a timeline of the last hour above recent deliveries and
 events, filtered by **All**, **Deliveries**, **GitHub** or **Held**; and
-**Usage** shows the accounts each CLI is signed in to on this machine.
-Its **Accounts** tab lists them by CLI with how much of the session and
+**Usage** shows the accounts each CLI is signed in to on the profile's
+machines. Check the profile and machine above the accounts before signing
+in. To see a different profile, choose **Switch profile…**, then **Open Usage**
+on that profile in **Settings → Profiles**. If the machine list fails to load,
+**Retry** asks Core for it again. Until then, Usage keeps the last list or
+shows just this machine if it has no list yet.
+
+The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see when Core checked it. **Unavailable** means
+older reading. Select the account to see when Core checked it. **Refresh**
+reads the machine's accounts again; Core checks providers on its own
+schedule. **Rename** changes the account's name: Agent Interface Core names a new
+account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
+Agent Interface Core doesn't take over a login a CLI already had on a
+machine. Where a CLI's agents have no account Core keeps yet, the CLI's
+accounts say **Sign in to … once** on that machine and whether its agents
+keep working until you do. Where Core hasn't confirmed who every account
+is signed in as, the accounts keep working and Usage says so. If some were
+added before Core recorded that, run `agent-interface runtimes
+migrate-sign-ins --apply` on that machine: waiting doesn't record them. If
+Core can't say
+which CLIs need a sign-in, Usage says so with **Retry** and asks for none.
 An agent's pane header shows the account it runs on, even on another
-machine. The Usage dot still reports only this machine's accounts.
-A CLI that limits what
-its accounts can do here says why under its name. Choose an account to make
-it its CLI's default, decide what its agents do when it runs low, or remove
-it. The **Agents** tab shows which account each agent runs on: keep an agent
-on the default or give it an account of its own, which takes effect when it
-next starts or when you restart it there. A CLI session cannot change
-accounts, so moving an agent is a restart, not a resume.
-Where Agent Interface Core can sign in to a CLI, **Add account** (or a CLI's
-**Sign in**, an account's **Sign in again** where Core can renew one, and
-**Add a … account…** at the foot of an agent's account menu) names the account and opens
-the provider's sign-in page in your browser. If **Finish in your browser**
-shows a device code, the app copies it to the clipboard. Paste it on the
+machine. When that account is signed out, or the agent's CLI has no account
+on its machine yet, the header also offers **Sign in** where the app can
+sign in there. It is a shortcut: it opens Usage on the agent's machine and
+runs the same sign-in dialog, and the CLI's own login in the terminal works
+as before. If other agents share the login, the dialog names them before it
+starts, since signing in changes it for them too; agents still running on
+it must be stopped first. If stopping an agent moves it to another account,
+the dialog shows that account and who shares it, and waits for you again.
+The account is shown by its name, or by its ID until Usage has read that
+machine's accounts. If Core then starts a sign-in for yet another account,
+the dialog shows nothing of it and says whether Core confirmed cancelling
+it; one it couldn't confirm may run until it expires. If the agent is pinned to an account its machine
+doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on the profile's machines
+that are connected; a machine that is away is left out, even while one of
+its agents' panes is still shown.
+Every agent runs on a managed account, sandboxed or not. On the Agents tab,
+an agent with no default and no account of its own shows **No managed account
+selected**, and one running before Core has confirmed its account shows
+**Current account unknown**.
+
+Under each agent's account, the Agents tab says what the agent does when
+its account gives out. Click the line to change it: **Only tell me**,
+**Stop and wait**, or **Move to** another account of its CLI or to another
+CLI and model, from the accounts Agent Interface Core says it can move to.
+Core suggests models for some CLIs. To run any other, choose the account's
+**other model…** entry, type the model as that CLI names it, and press
+Enter or **Save**; Escape leaves the strategy as it was. Core refuses a
+model the CLI can't start with.
+For a strategy that acts, the same menu sets when (at a percentage used,
+when nothing is left, when its login has ended) and how long the agent gets
+to save its work first. Each choice is saved as you make it. If Core
+refuses one, the notice above the tabs says why, and the line shows the
+strategy as Core has it.
+
+Each CLI has one **Default** per profile and machine. The first account you
+add becomes the default. On **Accounts**, choose another account and
+**Make default** to change it. You can also remove the account. A
+temporary substitute leaves the default in place.
+
+To reuse a login, open **Agents** or choose **Assign accounts** in the
+profile’s settings. Find the agent under its machine and CLI. Where Core
+manages a CLI's accounts in both modes, sandboxed and unsandboxed agents
+choose from the same list; the tab says so only once every listed machine
+has answered and that holds on each, and otherwise each agent's own line
+says what applies to it.
+
+- **Use default** shows the default’s name. Choose it to clear an assignment
+  and follow future changes.
+- **Always** followed by a name keeps that account fixed, even if you choose
+  today’s default and the default changes later.
+
+Neither choice requires signing in again. Changes apply at the next start.
+When the running account differs, the row shows both accounts. If Core
+cannot verify the current account, the row says so. **Restart now**, when
+available, starts a fresh session. Leave the agent running to keep its
+current session. While a change to the agent's mode also waits for a restart,
+**Restart now** isn't offered: choose **Restart** in the agent's own menu to
+apply both, or undo the mode change.
+
+Only use **Add account** for a new login. Where supported, choose which
+machine keeps the login, then the CLI. The app opens the provider's
+sign-in page in your browser. The new account is named after its CLI:
+use **Rename** in Usage afterwards to change it. An account added from the
+terminal or from an agent's pane appears in Usage by itself and says where
+it came from. Under a CLI's accounts, Usage notes what limits it on that
+machine, such as running without a sandbox or not reporting usage limits. Check the profile and machine
+shown in the dialog. The login stays on that machine. You can add Claude
+Code, Codex or OpenCode accounts remotely when both machines support it.
+For remote Codex or OpenCode, enter the device code on the provider’s page.
+For remote Claude Code, choose **Enter code**, paste the complete code with
+the `#` in the middle and choose **Send code**. Remote sign-in never reads
+the clipboard automatically. To renew an existing account, open Usage and
+select its machine. If the CLI supports renewing an existing login, choose
+**Renew login** or, if signed out, **Sign in again**. You can do this
+remotely when both machines support remote sign-in. Otherwise, use the
+account's own machine. If renewal is unavailable, follow the instructions
+on the account card. Agents running on the account must be stopped first:
+the dialog names any that still run. If you sign in with a different
+provider account, that login is kept as a new account and the original is
+left as it was.
+
+For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
+default, or gives it only to the agents you choose. For local sign-in,
+if **Finish in your browser** shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
 When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
@@ -482,20 +581,16 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
-Where Core can keep a
-login you made in an agent's terminal, the Accounts tab asks whether to keep
-it as an account, under a name you choose, or dismiss it.
-A dot beside **Usage** in the status row means something there needs
-you, such as an account that is signed out or running low with nothing
-to cover it; it clears once that is dealt with, not when you open Usage.
+A dot beside **Usage** in the status row means accounts on connected
+machines need you, as Agent Interface Core counts them. Another account
+with room does not hide it, and it clears once Core's count does, not when
+you open Usage.
 
-When an account runs low and Agent Interface Core moves the agents that
-follow it to another account, each of those agents on this machine shows a
-card over its pane while it saves its place: **Restart now** restarts it on
-the other account without waiting, and **Keep it here** leaves it on the
-low account. Agents pinned to an account stay where they are. Once agents
-have restarted, a notice at the top right says how many moved and where,
-and **See usage** opens Usage with that account.
+Usage lists each account in trouble above its tabs, on any machine of the
+profile: one running low, one with nothing left, one signed out, or one
+Core couldn't check, with the agents that use it. One on a machine that is
+away is shown as last known. **Dismiss** hides an alert until its trouble
+ends; if the same trouble begins again, it is a new alert.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
 a changed state. It is also read again two seconds after each completed request,
@@ -788,7 +883,12 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in.
+the join goes on once you are signed in. A machine that serves another profile
+keeps each profile's work in a folder of its own: when Agent Interface Core
+asks for one, the page takes a full folder path and **Join with this folder**
+starts the join again with it. When a profile lacks a workspace root on a
+machine, the page names the profile and the machine; set one there under
+**Terminals**, then choose **Check again**. A join code you used is kept.
 
 ### Approve a machine that asks to join
 
@@ -815,6 +915,61 @@ a profile** page, enter the code and choose **Join**. The code approves the
 join, so there is no fingerprint to compare. The **Machines** section also lists
 the profile's machines, which is home and whether each is online;
 **Refresh** reads them again.
+
+**Settings** on a machine's row opens that machine's own settings, which the
+other machines of the profile don't share:
+
+- **Command folders**: folders of tools that its sandboxed agents may read and
+  run. They don't change where a terminal looks for commands.
+- **Found command folders**: the tool folders the machine found itself, each
+  with the tools in it. They are added to what its sandboxed agents may read
+  and run when an agent next starts. **Turn off** stops one being added and
+  **Turn on** adds it again, each saved at once; a folder also listed under
+  **Command folders** stays in use while it is off. One turned off that the
+  machine no longer finds stays listed as **Not found now**; while the machine
+  can't be asked, the list and each such folder say **Not checked**.
+- **Writable folders**: folders outside their workspaces that its agents may
+  write. A folder the machine doesn't take says why, such as **Refused: outside
+  the profile's workspace root**; one it couldn't be asked about says **Not
+  checked**, as while the machine is offline.
+- **New terminals start in**: a folder, or **Automatic**, which is the folder
+  the machine's agents share. It is used while the profile is Flexible: a
+  Dedicated profile's terminals start in its workspace root. Where the
+  folder is missing, or the machine has no agents or they share no folder in
+  your home folder, a new terminal starts in your home folder.
+- **Run OpenCode without a sandbox**: off unless you turn it on. It applies
+  only on a Linux machine that can't sandbox agents: OpenCode then runs
+  there without a sandbox, and other programs on that machine can reach its
+  listener. Usage says, under OpenCode's accounts on that machine, whether
+  it is on and whether Core verified that the listener is on loopback only.
+
+**Add a folder** and **Change** open a field, and **Save** sends what it
+holds; one field is open at a time, and what it holds stays until you save or
+cancel it. **Remove** marks a folder as **To be removed**, and **Remove
+marked** takes every marked folder off together, which is how to clear several
+folders the machine refuses. Nothing else removes a marked folder: **Save**,
+**Use automatic**, **Turn off** and **Turn on** each send only their own
+change and leave the marks as they are. **Use automatic** saves at once.
+Agent Interface Core checks a folder on the machine it belongs to and refuses
+a whole change for one it can't use, in its own words. When it refuses both a
+listed folder and the starting folder, mark the folder and choose **Remove
+marked and use automatic**, which sends both in one change. If the settings were changed somewhere else meanwhile,
+nothing is changed from here and they are shown as they are now, beside
+anything you had typed. If they can't be read again either, they are put out
+of sight and nothing can be sent, while what you typed and marked is kept:
+**Read again** shows them once Agent Interface Core answers. Only the profile's owner changes them; anyone else
+sees them shown only.
+
+**Secrets** on a machine's row opens the secrets kept on that machine for the
+programs its agents run, such as `API_KEY`. Only names are listed, each **Set**
+or **Not set**; values are never shown. One an agent is granted there but that
+was never set on the machine is listed as **Not set**, ready to fill in. **Add a secret**, **Set**, **Replace**
+and **Remove** change them on that machine alone, and agents follow when they
+next start. Adding one here doesn't grant it: choose which agents get it under
+**Secrets** in **Access**. The machine must be online, and only the profile's
+owner can see or change its secrets. If a machine doesn't confirm a change, the
+app says it may have been made and reads the list again. The profile's own
+secrets, such as `GITHUB_TOKEN`, stay under **Secrets** on the profile's page.
 
 ## Watch and use an agent's browser
 
@@ -1054,6 +1209,10 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   mode first checks what switching does: it lists why it can't switch, or says
   when switching starts a fresh CLI session or turns **Skip prompts** off,
   with Agent Interface Core's warning, before **Switch to MODE** confirms it.
+  A switch takes effect when the agent next starts: while a session started
+  in the other mode still runs, the setting is labelled **Next start** and the
+  row says which mode it runs in and which it starts in next, or that the
+  running mode is not known.
   **Skip prompts**, offered only unsandboxed (and enforced as owner-only by
   Agent Interface Core), lets its CLI run commands
   without asking for permission; a warning below it says that, with it on,
@@ -1206,9 +1365,15 @@ status without locking the record).
 
 ### The GitHub tab
 
-**GitHub** is where the profile's GitHub App is set up and checked, and where
-you sign in with your own GitHub account. Both happen only on the profile's
-home machine; on another machine the tab names the machine to open instead.
+**GitHub** is where you choose who the profile's agents act as, where its
+GitHub App is set up and checked, where you sign in with your own GitHub
+account, and where you set the Git author of agents' commits. All of it is
+changed only on the profile's home machine; on another machine the tab shows
+the same state without its buttons and names the machine to open instead.
+
+**Agents act as**, shown to the profile's owner, sets the profile's default:
+**Automatic**, **Bot** or **You**. With **Automatic** the row says which one
+it comes to now. An agent set apart in its own **Acts as** row keeps its own.
 
 **GITHUB APP** shows the App's bot, what GitHub last said of it (**Connected**,
 **Suspended**, **Uninstalled** and so on) and any problem. Without an App,
@@ -1238,6 +1403,12 @@ GitHub**) and which agents act as you once you do; the tab follows it until
 you are signed in, then shows your account and its scopes, or why the sign-in
 didn't finish, until you leave the tab. When the profile already has a GitHub
 credential, signing in asks first and says what Agent Interface Core changes.
+**Paste a token** stores a token you created on GitHub yourself instead; it
+replaces the one stored and is never shown again. **Remove** asks first:
+agents acting as you are refused on GitHub until another token is stored.
+
+**GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
+author** or **Change** takes both; **Remove** clears it.
 
 ## Pro
 

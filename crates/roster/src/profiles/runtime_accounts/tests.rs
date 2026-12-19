@@ -2,20 +2,42 @@ use super::*;
 use crate::profiles::secrets::tests::served;
 use serde_json::json;
 
+/// The machine in Agent Interface Core's own fixtures.
+const CORES_MACHINE: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+/// The second machine in them, where there is one.
+const CORES_OTHER_MACHINE: &str =
+    "0202020202020202020202020202020202020202020202020202020202020202";
+
 fn fixture(name: &str) -> Value {
     serde_json::from_str(match name {
+        "desktop-accounts" => include_str!("fixtures/desktop-accounts.json"),
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
+        "agent-sign-ins" => include_str!("fixtures/agent-sign-ins.json"),
+        "auth-migration" => include_str!("fixtures/auth-migration.json"),
+        "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
+        "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
+        "runtime-account-renewals" => include_str!("fixtures/runtime-account-renewals.json"),
+        "runtime-account-capabilities" => {
+            include_str!("fixtures/runtime-account-capabilities.json")
+        }
+        "stream-account-changed" => include_str!("fixtures/stream-account-changed.json"),
+        "runtime-account-attention" => include_str!("fixtures/runtime-account-attention.json"),
+        "runtime-account-alerts" => include_str!("fixtures/runtime-account-alerts.json"),
+        "stream-account-alert" => include_str!("fixtures/stream-account-alert.json"),
+        "stream-account-strategy" => include_str!("fixtures/stream-account-strategy.json"),
+        "runtime-account-alert-dismissal" => {
+            include_str!("fixtures/runtime-account-alert-dismissal.json")
+        }
+        "runtime-account-strategies" => include_str!("fixtures/runtime-account-strategies.json"),
+        "runtime-account-strategy-requests" => {
+            include_str!("fixtures/runtime-account-strategy-requests.json")
+        }
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
-        "low-policy-on-limit" => include_str!("fixtures/low-policy-on-limit.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
         "sign-in-paste-into-app" => include_str!("fixtures/sign-in-paste-into-app.json"),
         "sign-in-signed-in" => include_str!("fixtures/sign-in-signed-in.json"),
         "sign-in-states" => include_str!("fixtures/sign-in-states.json"),
-        "capture" => include_str!("fixtures/capture.json"),
-        "transition-partial" => include_str!("fixtures/transition-partial.json"),
-        "event-account-changed" => include_str!("fixtures/event-account-changed.json"),
-        "agent-host-binding" => include_str!("fixtures/agent-host-binding.json"),
         "requests" => include_str!("fixtures/requests.json"),
         "errors" => include_str!("fixtures/errors.json"),
         _ => unreachable!("no fixture {name}"),
@@ -29,7 +51,7 @@ fn read<T: serde::de::DeserializeOwned>(name: &str) -> T {
 
 #[test]
 fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
-    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let (c, server) = served(vec![(200, fixture("desktop-accounts"))]);
     let snapshot = c.runtime_accounts("m1", Some("codex")).unwrap();
     assert_eq!(
         server.join().unwrap()[1].lines().next(),
@@ -38,14 +60,12 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert_eq!((snapshot.revision, snapshot.config_revision), (104, 42));
     assert_eq!(snapshot.machine_name.as_deref(), Some("laptop"));
     let pool = &snapshot.runtimes[0];
-    assert!(pool.capabilities.managed && !pool.capabilities.capture);
+    assert!(pool.capabilities.managed);
     let personal = snapshot.account("a").unwrap();
     assert!(personal.is_default);
     assert_eq!(personal.quota.week_left(), Some(9.0));
     assert_eq!(personal.quota.session_left(), Some(66.0));
     assert_eq!(personal.usage_coverage, Coverage::Measured);
-    assert_eq!(personal.low_policy.trigger_mode, Some(Trigger::Threshold));
-    assert_eq!(personal.low_policy.target_account_id.as_deref(), Some("b"));
     assert_eq!(snapshot.account("b").unwrap().hint, None);
 
     // A pinned agent still running on another account moves at its restart.
@@ -55,22 +75,17 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert!(editor.pending_until_restart);
     assert_eq!(editor.binding, BindingKind::Managed);
 
-    let handoff = &snapshot.transitions[0];
-    assert_eq!(
-        (handoff.reason, handoff.state, handoff.agents[0].phase),
-        (Reason::Low, TransitionState::Handoff, Phase::Saving)
-    );
     assert_eq!(snapshot.attention_count, 1);
 
     // Another machine's snapshot is never taken for this one's.
-    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let (c, server) = served(vec![(200, fixture("desktop-accounts"))]);
     assert_eq!(
         c.runtime_accounts("m2", None),
         Err(Failure::Connection(Error::Invalid))
     );
     server.join().unwrap();
     // Nor one of another schema; and a refusal keeps Core's reason.
-    let mut newer = fixture("runtime-accounts");
+    let mut newer = fixture("desktop-accounts");
     newer["schema_version"] = 2.into();
     let offline = json!({"detail": {"code": "unavailable", "message": "Reconnect that machine."}});
     let (c, _server) = served(vec![(200, newer), (503, offline)]);
@@ -84,15 +99,119 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
     assert_eq!(refused.message, "Reconnect that machine.");
 }
 
+/// Core's own snapshot, as its contract's second version has it.
+#[test]
+fn cores_snapshot_reads_every_cli_and_agent() {
+    let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
+    let snapshot = c.runtime_accounts(CORES_MACHINE, None).unwrap();
+    server.join().unwrap();
+    assert_eq!((snapshot.revision, snapshot.config_revision), (12, 7));
+    let pools: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .map(|pool| {
+            (
+                pool.runtime.as_str(),
+                pool.capabilities.managed,
+                pool.can_sign_in(true),
+                pool.capabilities.reason.as_deref(),
+                pool.items.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pools,
+        [
+            ("antigravity", false, false, Some("not_installed"), 0),
+            ("claude", true, true, None, 2),
+            ("codex", true, true, None, 1),
+            ("opencode", true, true, None, 0),
+        ]
+    );
+    // An account is signed in to again where Core says it can be, and
+    // where it can't Core says why.
+    let renew: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .map(|pool| {
+            (
+                snapshot.renewable(&pool.runtime, true),
+                pool.capabilities.renew.reason.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        renew,
+        [
+            (false, Some("not_installed")),
+            (true, None),
+            (true, None),
+            (false, Some("renew_unsupported")),
+        ]
+    );
+    let origins: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .flat_map(|pool| &pool.items)
+        .map(|account| (account.label.as_str(), account.origin))
+        .collect();
+    assert_eq!(
+        origins,
+        [
+            ("Work", Origin::Usage),
+            ("Personal", Origin::Pane),
+            ("Default", Origin::Migrated),
+        ]
+    );
+    let work = &snapshot.runtimes[1].items[0];
+    assert_eq!(work.quota.week_left(), Some(58.5));
+    let groups = work.quota.groups.as_deref().unwrap();
+    assert_eq!(
+        (
+            groups.len(),
+            groups[1].label.as_deref(),
+            groups[1].windows[0].left()
+        ),
+        (2, Some("Opus"), Some(36.5))
+    );
+    let personal = &snapshot.runtimes[1].items[1];
+    assert_eq!(
+        (
+            personal.quota.state,
+            personal.quota.week_left(),
+            personal.usage_coverage
+        ),
+        (QuotaState::SignedOut, None, Coverage::Unavailable)
+    );
+    let limited = &snapshot.runtimes[2].items[0].quota;
+    assert!(limited.state == QuotaState::Limited && limited.checking);
+    // A pinned agent still running on another account moves at its restart.
+    let guide = &snapshot.agents[0];
+    assert_eq!(
+        guide.pinned_account_id.as_deref(),
+        Some(personal.id.as_str())
+    );
+    assert_eq!(
+        guide.effective_account_id.as_deref(),
+        Some(work.id.as_str())
+    );
+    assert!(guide.pending_until_restart);
+    let builder = &snapshot.agents[1];
+    assert_eq!(builder.binding, BindingKind::Stopped);
+    // `mode` is the next start's; only a running session has a live one.
+    assert_eq!(guide.live_mode.as_deref(), Some("sandboxed"));
+    assert_eq!(
+        (builder.mode.as_str(), builder.live_mode.as_deref()),
+        ("unsandboxed", None)
+    );
+    assert!(!guide.mode_pending_until_restart && !builder.mode_pending_until_restart);
+}
+
 #[test]
 fn what_is_not_known_stays_unknown() {
     let quota: Quota = read("quota-unknown");
     assert_eq!(quota.state, QuotaState::Unknown);
     assert_eq!((quota.week_left(), quota.session_left()), (None, None));
-
-    let on_limit: LowPolicy = read("low-policy-on-limit");
-    assert_eq!(on_limit.trigger_mode, Some(Trigger::OnLimit));
-    assert_eq!(on_limit.threshold_pct, None);
 
     let unsupported: Pool = read("runtime-unsupported");
     assert_eq!(
@@ -108,28 +227,35 @@ fn what_is_not_known_stays_unknown() {
     let pool: Pool = serde_json::from_value(json!({"runtime": "opencode", "items": []})).unwrap();
     assert_eq!(pool.capabilities, Capabilities::default());
     // An account is signed in to again only where Core says it can both
-    // sign in and renew.
-    let renewable = |sign_in: bool, renew: Option<bool>| {
-        let mut value = fixture("runtime-accounts");
+    // sign in (for local or remote) and renew.
+    let renewable = |sign_in: bool, remote: Option<bool>, renew: Option<bool>, local: bool| {
+        let mut value = fixture("desktop-accounts");
         let capabilities = &mut value["runtimes"][0]["capabilities"];
         capabilities["sign_in"] = sign_in.into();
+        if let Some(remote) = remote {
+            capabilities["remote_sign_in"] = remote.into();
+        }
         match renew {
-            Some(renew) => capabilities["renew"] = renew.into(),
+            Some(renew) => capabilities["renew"] = json!({"supported": renew, "reason": null}),
             None => drop(capabilities.as_object_mut().unwrap().remove("renew")),
         }
         let snapshot: Snapshot = serde_json::from_value(value).unwrap();
-        snapshot.renewable("codex")
+        snapshot.renewable("codex", local)
     };
-    assert!(renewable(true, Some(true)));
-    assert!(!renewable(true, Some(false)) && !renewable(true, None));
-    assert!(!renewable(false, Some(true)));
+    assert!(renewable(true, None, Some(true), true));
+    assert!(!renewable(true, None, Some(false), true) && !renewable(true, None, None, true));
+    assert!(!renewable(false, None, Some(true), true));
+    assert!(!renewable(true, None, Some(true), false));
+    assert!(!renewable(true, Some(false), Some(true), false));
+    assert!(renewable(true, Some(true), Some(true), false));
+    assert!(!renewable(true, Some(true), Some(false), false));
+    // `renew` in any shape but Core's object fails the read.
+    for renew in [json!(true), json!([true, null]), json!(null)] {
+        let pool = json!({"runtime": "codex", "capabilities": {"renew": renew}, "items": []});
+        assert!(serde_json::from_value::<Pool>(pool).is_err());
+    }
     // A pool without its accounts is not read as one with none.
     assert!(serde_json::from_value::<Pool>(json!({"runtime": "opencode"})).is_err());
-    let host: Binding = read("agent-host-binding");
-    assert_eq!(
-        (host.binding, host.effective_account_id),
-        (BindingKind::Host, None)
-    );
     let later: Binding = serde_json::from_value(json!({
         "agent": "a", "registration_id": "r", "runtime": "codex", "binding": "remote"
     }))
@@ -144,7 +270,126 @@ fn what_is_not_known_stays_unknown() {
 }
 
 #[test]
-fn sign_ins_captures_moves_and_events_read() {
+fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
+    let pool = |runtime: &str, sign_in: bool, remote: Value| {
+        let mut value = fixture("desktop-accounts")["runtimes"][0].take();
+        value["runtime"] = runtime.into();
+        value["capabilities"]["sign_in"] = sign_in.into();
+        value["capabilities"]["remote_sign_in"] = remote;
+        serde_json::from_value::<Pool>(value).unwrap()
+    };
+    for runtime in ["claude", "codex", "opencode", "antigravity", "future"] {
+        assert!(pool(runtime, true, json!(true)).can_sign_in(false));
+        assert!(!pool(runtime, false, json!(true)).can_sign_in(false));
+        for flag in [json!(null), json!(false), json!("true"), json!(1)] {
+            let local_only = pool(runtime, true, flag);
+            assert!(local_only.can_sign_in(true));
+            assert!(!local_only.can_sign_in(false));
+        }
+    }
+}
+
+/// Core's own sign-ins: a new account's and a renewal's each go to their
+/// route, and say what they did once signed in.
+#[test]
+fn cores_sign_ins_say_where_they_started_and_what_they_did() {
+    let (added, renewals) = (
+        fixture("runtime-account-sign-ins"),
+        fixture("runtime-account-renewals"),
+    );
+    let asked = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3";
+    let new = |runtime: &str, surface| Start::New {
+        runtime: runtime.into(),
+        surface,
+    };
+    let cases = [
+        (
+            &added["usage_added"],
+            new("claude", Surface::Usage),
+            Surface::Usage,
+            Outcome::Added,
+        ),
+        (
+            &added["terminal_added"],
+            new("codex", Surface::Terminal),
+            Surface::Terminal,
+            Outcome::Added,
+        ),
+        // Usage's renewal names nothing but the account, in its route.
+        (
+            &renewals["renewed"],
+            Start::Renew {
+                runtime: "claude".into(),
+                account_id: asked.into(),
+            },
+            Surface::Usage,
+            Outcome::Renewed,
+        ),
+    ];
+    let replies = cases
+        .iter()
+        .map(|(case, ..)| {
+            (
+                case["status"].as_u64().unwrap() as u16,
+                case["reply"].clone(),
+            )
+        })
+        .collect();
+    let (c, server) = served(replies);
+    for (case, start, surface, outcome) in &cases {
+        let begun = c.start_account_sign_in(CORES_MACHINE, start).unwrap();
+        assert_eq!(
+            (begun.state, begun.surface, begun.outcome),
+            (SignInState::Waiting, Some(*surface), None),
+            "{start:?}"
+        );
+        let ended: SignIn = serde_json::from_value(case["ended"].clone()).unwrap();
+        assert_eq!(
+            (ended.state, ended.surface, ended.outcome),
+            (SignInState::SignedIn, Some(*surface), Some(*outcome)),
+            "{start:?}"
+        );
+        assert_eq!(ended.previous_account_id, None);
+        assert_eq!(
+            ended.account_id.as_deref() == Some(asked),
+            *outcome == Outcome::Renewed
+        );
+    }
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, (case, ..)) in requests.iter().zip(&cases) {
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{request}");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            case["request"]
+        );
+    }
+    // A renewal with another provider account's login names the account
+    // it was started for, left as it was, and the new one that holds it.
+    let other: SignIn =
+        serde_json::from_value(renewals["different_identity"]["ended"].clone()).unwrap();
+    assert_eq!(other.outcome, Some(Outcome::DifferentIdentity));
+    assert_eq!(other.previous_account_id.as_deref(), Some(asked));
+    assert!(other.account_id.is_some() && other.account_id.as_deref() != Some(asked));
+    // This app never names an account it starts, so Core's labelled start
+    // is only read: with no surface asked for, it is Usage's.
+    let labelled: SignIn = serde_json::from_value(added["labelled"]["reply"].clone()).unwrap();
+    assert_eq!(labelled.surface, Some(Surface::Usage));
+    // An account with no recorded identity can't be signed in to again.
+    let unrecorded: SignIn =
+        serde_json::from_value(renewals["identity_unrecorded"].clone()).unwrap();
+    assert_eq!(unrecorded.state, SignInState::Failed);
+    assert_eq!(
+        unrecorded.error.map(|error| error.code).as_deref(),
+        Some("identity_unrecorded")
+    );
+}
+
+#[test]
+fn sign_ins_and_events_read() {
     let device: SignIn = read("sign-in-enter-on-site");
     assert_eq!(
         (
@@ -186,22 +431,138 @@ fn sign_ins_captures_moves_and_events_read() {
         ]
     );
 
-    let capture: Capture = read("capture");
+    let events: Vec<Changed> = fixture("runtime-account-requests")["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::from_value(event["data"].clone()).unwrap())
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| (event.machine.as_str(), event.revision, event.kind.as_str()))
+        .collect();
     assert_eq!(
-        capture.hint.as_deref(),
-        Some("w\u{2022}\u{2022}\u{2022}@example.org")
+        events,
+        [(CORES_MACHINE, 13, "slot"), (CORES_MACHINE, 15, "binding")]
     );
-    let partial: Transition = read("transition-partial");
-    assert_eq!(partial.state, TransitionState::Partial);
-    assert_eq!(partial.agents[1].reason.as_deref(), Some("handoff_missing"));
-    let event: Changed = read("event-account-changed");
+}
+
+/// Core's own account events: one about an account itself says where the
+/// account came from and what became of it; the others say neither.
+#[test]
+fn cores_account_events_say_what_became_of_an_account() {
+    let events: Vec<Changed> = fixture("stream-account-changed")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            assert_eq!(event["event"], "account.changed");
+            serde_json::from_value(event["data"].clone()).unwrap()
+        })
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert!(event.machine == CORES_MACHINE && event.account_id.is_some());
+            (
+                event.revision,
+                event.kind.as_str(),
+                event.origin,
+                event.change,
+            )
+        })
+        .collect();
     assert_eq!(
+        events,
+        [
+            (13, "slot", Some(Origin::Usage), Some(SlotChange::Added)),
+            (14, "slot", Some(Origin::Terminal), Some(SlotChange::Added)),
+            (15, "slot", Some(Origin::Pane), Some(SlotChange::Renewed)),
+            (
+                16,
+                "slot",
+                Some(Origin::Migrated),
+                Some(SlotChange::Renamed)
+            ),
+            (
+                17,
+                "slot",
+                Some(Origin::Terminal),
+                Some(SlotChange::Removed)
+            ),
+            (18, "quota", None, None),
+            (19, "binding", None, None),
+        ]
+    );
+}
+
+/// Core's own capabilities, by case: each says whether its accounts can
+/// be signed in to again, and why not.
+#[test]
+fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
+    let pack = fixture("runtime-account-capabilities");
+    let caps = |name: &str| -> Capabilities { serde_json::from_value(pack[name].clone()).unwrap() };
+    let read = |name: &str| {
+        let capabilities = caps(name);
+        (capabilities.renew.supported, capabilities.renew.reason)
+    };
+    for name in ["confined_mac_claude", "no_account"] {
+        assert_eq!(read(name), (true, None), "{name}");
+    }
+    assert_eq!(
+        read("sandboxless_codex"),
+        (false, Some("confinement_unavailable".into()))
+    );
+    for name in ["opencode_off", "opencode_opted_in", "opencode_unverified"] {
+        assert_eq!(
+            read(name),
+            (false, Some("renew_unsupported".into())),
+            "{name}"
+        );
+    }
+    // Where its agents can't start sandboxed, Core says why, how OpenCode
+    // stands there, and what else the owner should know.
+    let sandboxless: Vec<_> = [
+        "confined_mac_claude",
+        "sandboxless_codex",
+        "opencode_off",
+        "opencode_opted_in",
+        "opencode_unverified",
+    ]
+    .iter()
+    .map(|name| {
+        let caps = caps(name);
         (
-            event.kind.as_str(),
-            event.restarted_count,
-            event.target_account_id.as_deref()
-        ),
-        ("restarted", Some(1), Some("b"))
+            caps.confinement_reason,
+            caps.opencode_unconfined
+                .map(|unconfined| (unconfined.state, unconfined.warning)),
+            caps.caveats.join(" "),
+        )
+    })
+    .collect();
+    let unavailable = || Some("confinement_unavailable".to_owned());
+    let listener = || Some("loopback_listener".to_owned());
+    assert_eq!(
+        sandboxless,
+        [
+            (None, None, "keychain_refresh_unsandboxed_macos".to_owned()),
+            (unavailable(), None, String::new()),
+            (
+                unavailable(),
+                Some(("off".to_owned(), None)),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("opted_in".to_owned(), listener())),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("unverified".to_owned(), listener())),
+                "quota_provider_unsupported listener_unverified".to_owned()
+            ),
+        ]
     );
 }
 
@@ -252,7 +613,7 @@ fn changes_are_sent_as_the_contract_has_them() {
             "m1",
             &Start::New {
                 runtime: "codex".into(),
-                label: "New".into()
+                surface: Surface::Usage,
             }
         )
         .unwrap()
@@ -275,7 +636,10 @@ fn changes_are_sent_as_the_contract_has_them() {
             state: SignInState::Waiting
         }]
     );
-    c.account_sign_in("m1", "s1").unwrap();
+    c.account_sign_in("m1", "s1", None).unwrap();
+    // A renewal is read under the account it was started for.
+    let renewal = c.account_sign_in("m1", "s1", Some("b")).unwrap();
+    assert_eq!(renewal.account_id.as_deref(), Some("b"));
     assert_eq!(
         c.send_sign_in_code("m1", "s2", "EXAMPLE-ONLY")
             .unwrap()
@@ -292,29 +656,10 @@ fn changes_are_sent_as_the_contract_has_them() {
         written
     );
     assert_eq!(c.make_default_account("m1", "b", 42, id).unwrap(), written);
-    assert_eq!(c.check_account("m1", "b").unwrap().label, "Work Max");
-    c.set_low_policy("m1", "a", true, Some("b"), 42, id)
-        .unwrap();
-    c.set_low_policy("m1", "a", false, Some("b"), 42, id)
-        .unwrap();
     c.remove_account("m1", "b", 42, id).unwrap();
     c.pin_account("m1", "r1", "codex", Some("b"), 42, id)
         .unwrap();
     c.pin_account("m1", "r1", "codex", None, 42, id).unwrap();
-    c.answer_transition("m1", "t1", "r1", true, 42, id).unwrap();
-    c.answer_transition("m1", "t1", "r1", false, 42, id)
-        .unwrap();
-    assert_eq!(
-        c.keep_capture("m1", "k1", "Personal Max", 42, id).unwrap(),
-        (
-            "c".to_owned(),
-            Written {
-                revision: 105,
-                config_revision: 43
-            }
-        )
-    );
-    c.dismiss_capture("m1", "k1", 42, id).unwrap();
 
     // The connection reads its identity first.
     let requests = &server.join().unwrap()[1..];
@@ -337,15 +682,239 @@ fn changes_are_sent_as_the_contract_has_them() {
             case.get("body").cloned().unwrap_or(Value::Null),
             "{line}"
         );
-        // Only the owner's choices carry a request ID; a sign-in or check
-        // never does.
+        // Only the owner's choices carry a request ID; a sign-in never does.
         let keyed = head
             .to_ascii_lowercase()
             .contains("x-agent-interface-request-id: rq-1");
-        let unkeyed =
-            case["path"].as_str().unwrap().starts_with("/sign-ins") || line.contains("/check?");
+        let path = case["path"].as_str().unwrap();
+        let unkeyed = path.starts_with("/sign-ins") || path.contains("/renew");
         assert_eq!(keyed, !unkeyed, "{line}");
     }
+}
+
+/// Each change's route, body and reply as Core's own fixture has them.
+#[test]
+fn changes_carry_cores_bodies_and_read_its_replies() {
+    let pack = fixture("runtime-account-requests");
+    let sent = [
+        "rename",
+        "make_default",
+        "pin",
+        "follow_default",
+        "remove",
+        "refresh",
+    ];
+    let replies = sent
+        .iter()
+        .map(|name| {
+            let status = pack[*name]["status"].as_u64().unwrap() as u16;
+            (status, pack[*name]["reply"].clone())
+        })
+        .chain([
+            (409, pack["stale_revision"].clone()),
+            (409, pack["label_taken"].clone()),
+        ])
+        .collect();
+    let (c, server) = served(replies);
+    let (machine, account, agent) = (
+        CORES_MACHINE,
+        "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+        "019a7b201f007a528b136c4d2e9f0a17",
+    );
+    // The account Core's fixture removes is one that is not the default.
+    let removed = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4";
+    let written = |revision, config_revision| {
+        Ok(Written {
+            revision,
+            config_revision,
+        })
+    };
+    assert_eq!(
+        c.rename_account(machine, account, "Work", 7, "rq"),
+        written(13, 8)
+    );
+    assert_eq!(
+        c.make_default_account(machine, account, 8, "rq"),
+        written(14, 9)
+    );
+    let pinned = pack["pin"]["request"]["pinned_account_id"].as_str();
+    assert_eq!(
+        c.pin_account(machine, agent, "claude", pinned, 9, "rq"),
+        written(15, 10)
+    );
+    assert_eq!(
+        c.pin_account(machine, agent, "claude", None, 10, "rq"),
+        written(16, 11)
+    );
+    assert_eq!(c.remove_account(machine, removed, 11, "rq"), Ok(()));
+    assert_eq!(c.refresh_accounts(machine), Ok(Refreshing { revision: 16 }));
+    // A change drawn up against older choices says where they stand now.
+    let Err(Failure::Refused(stale)) = c.rename_account(machine, account, "Work", 7, "rq") else {
+        panic!("a stale revision is refused")
+    };
+    assert_eq!(
+        (stale.reason.as_deref(), stale.current_revision),
+        (Some("stale_revision"), Some(11))
+    );
+    assert_eq!((stale.status, stale.code.as_str()), (409, "conflict"));
+    // A label another account of the tool has is refused in Core's words.
+    let Err(Failure::Refused(taken)) = c.rename_account(machine, account, "Work", 7, "rq") else {
+        panic!("a taken label is refused")
+    };
+    assert_eq!(taken.reason.as_deref(), Some("label_taken"));
+    assert_eq!((taken.status, taken.code.as_str()), (409, "conflict"));
+    assert_eq!(
+        Some(taken.message.as_str()),
+        pack["label_taken"]["detail"]["message"].as_str()
+    );
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, name) in requests.iter().zip(sent) {
+        let case = &pack[name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        // Removing an account sends no body: its revision is in the path.
+        match case.get("request") {
+            Some(expected) => {
+                assert_eq!(
+                    &serde_json::from_str::<Value>(body).unwrap(),
+                    expected,
+                    "{name}"
+                )
+            }
+            None => assert_eq!(body, "", "{name}"),
+        }
+    }
+}
+
+/// Core's own account of what each CLI still needs, machine by machine:
+/// one whose agents have no account Core keeps asks for one sign-in, and a
+/// state this version doesn't know is not read as one it does.
+#[test]
+fn each_cli_says_whether_it_still_needs_one_sign_in() {
+    let mut newer = fixture("auth-migration");
+    newer["entries"][0]["state"] = "compat_keychain".into();
+    let (c, server) = served(vec![(200, fixture("auth-migration")), (200, newer)]);
+    let entries: Vec<_> = c
+        .auth_migration()
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.machine_id,
+                entry.runtime,
+                entry.state,
+                entry.account_label,
+                entry.user_action,
+                entry.agents_keep_working,
+            )
+        })
+        .collect();
+    let entry = |machine: &str, runtime: &str, state, label: Option<&str>, action, keep| {
+        (
+            machine.to_owned(),
+            runtime.to_owned(),
+            state,
+            label.map(str::to_owned),
+            action,
+            keep,
+        )
+    };
+    use MigrationAction::{None as Nothing, SignInOnce};
+    use MigrationState::{Migrated, NeedsSignIn, None as NoLogin, Pending};
+    let (one, other) = (CORES_MACHINE, CORES_OTHER_MACHINE);
+    assert_eq!(
+        entries,
+        [
+            entry(one, "antigravity", NoLogin, None, Nothing, true),
+            entry(one, "claude", Migrated, Some("Work"), Nothing, true),
+            entry(one, "codex", Pending, Some("Default"), Nothing, true),
+            entry(one, "opencode", NoLogin, None, Nothing, true),
+            entry(other, "antigravity", NoLogin, None, Nothing, true),
+            entry(other, "claude", NeedsSignIn, None, SignInOnce, false),
+            entry(other, "codex", NoLogin, None, Nothing, true),
+            entry(other, "opencode", NoLogin, None, Nothing, true),
+        ]
+    );
+    assert_eq!(c.auth_migration(), Err(Failure::Connection(Error::Invalid)));
+    let requests = server.join().unwrap();
+    let asked =
+        |request: &&String| request.starts_with("GET /api/profile/auth-migration HTTP/1.1\r\n");
+    assert_eq!(requests.iter().filter(asked).count(), 2);
+}
+
+#[test]
+fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
+    let pack = fixture("agent-sign-ins");
+    let reply = |name: &str| {
+        let status = pack[name]["status"].as_u64().unwrap() as u16;
+        (status, pack[name]["reply"].clone())
+    };
+    let (c, server) = served(vec![
+        reply("account"),
+        reply("shared"),
+        (409, pack["stop_required"].clone()),
+        (409, pack["pin_unavailable"].clone()),
+    ]);
+    let others = ["reviewer", "writer"];
+    let account = c.agent_account("guide").unwrap();
+    assert_eq!(account.machine, CORES_MACHINE);
+    assert_eq!(account.runtime, "claude");
+    assert_eq!(
+        account.account_id.as_deref(),
+        Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c3")
+    );
+    assert_eq!(account.other_agents, others);
+    assert!(account.running_agents.is_empty());
+
+    let started = c.start_agent_sign_in("guide").unwrap();
+    assert_eq!(started.registration_id, account.registration_id);
+    assert_eq!(started.other_agents, others);
+    assert_eq!(started.sign_in.surface, Some(Surface::Pane));
+    assert_eq!(started.sign_in.account_id, account.account_id);
+    assert_eq!(started.sign_in.machine.as_deref(), Some(CORES_MACHINE));
+    assert_eq!(started.sign_in.next_action, NextAction::PasteIntoApp);
+
+    let Err(Failure::Refused(stop)) = c.start_agent_sign_in("guide") else {
+        panic!("a sign-in under running agents is refused")
+    };
+    assert_eq!(stop.reason.as_deref(), Some("stop_required"));
+    assert_eq!(stop.running_agents, ["guide", "writer"]);
+    assert_eq!(stop.other_agents, others);
+    let Err(Failure::Refused(pin)) = c.agent_account("guide") else {
+        panic!("a pin to an account elsewhere is refused")
+    };
+    assert_eq!(pin.reason.as_deref(), Some("pin_unavailable"));
+    assert_eq!(
+        Some(pin.message.as_str()),
+        pack["pin_unavailable"]["detail"]["message"].as_str()
+    );
+
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, name) in requests.iter().zip(["account", "shared"]) {
+        let case = &pack[name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
+    }
+    let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        pack["shared"]["request"]
+    );
+    // A first sign-in has no account yet and nobody to share with.
+    let first: AgentSignIn =
+        serde_json::from_value(pack["first_account"]["reply"].clone()).unwrap();
+    assert_eq!(first.sign_in.account_id, None);
+    assert!(first.other_agents.is_empty());
+    // A name that could leave the agent's path is never sent.
+    assert_eq!(
+        c.agent_account("a/b"),
+        Err(Failure::Connection(Error::Invalid))
+    );
 }
 
 #[test]
@@ -376,23 +945,37 @@ fn refusals_keep_their_reason_and_who_still_uses_the_account() {
         c.remove_account("m1", "a", 42, "rq"),
         Err(Failure::Connection(Error::Refused(409)))
     );
-    // A server failure may have made the change, whatever it says.
-    let (c, _server) = served(vec![(502, json!({"detail": {"message": "Bad gateway."}}))]);
+    // Unstructured 5xx and explicit outcome_unknown stay uncertain, while
+    // structured Core 500/502 errors keep their message.
+    let (c, _server) = served(vec![
+        (502, json!({"detail": {"message": "Bad gateway."}})),
+        (
+            504,
+            json!({"detail": {"code": "outcome_unknown", "message": "Timed out."}}),
+        ),
+        (
+            500,
+            json!({"detail": {"code": "internal", "message": "Account store unreadable."}}),
+        ),
+    ]);
     assert_eq!(
         c.remove_account("m1", "a", 42, "rq"),
         Err(Failure::Connection(Error::Refused(502)))
     );
-    // Only 204 confirms a removal, a cancel or a dismissal; another
-    // success is an unknown outcome.
-    let (c, _server) = served(vec![(202, json!({})), (200, json!({})), (202, json!({}))]);
+    assert_eq!(
+        c.remove_account("m1", "a", 42, "rq"),
+        Err(Failure::Connection(Error::Refused(504)))
+    );
+    let Err(Failure::Refused(internal)) = c.remove_account("m1", "a", 42, "rq") else {
+        panic!("structured 500 refusal")
+    };
+    assert_eq!(internal.message, "Account store unreadable.");
+    // Only 204 confirms a removal or a cancel; another success is an
+    // unknown outcome.
+    let (c, _server) = served(vec![(202, json!({})), (200, json!({}))]);
     let unknown = Err(Failure::Connection(Error::Invalid));
     assert_eq!(c.remove_account("m1", "a", 42, "rq"), unknown);
     assert_eq!(c.cancel_account_sign_in("m1", "s1"), unknown);
-    assert_eq!(c.dismiss_capture("m1", "c1", 42, "rq"), unknown);
-    assert_eq!(
-        c.check_account("m1", ""),
-        Err(Failure::Connection(Error::Invalid))
-    );
 }
 
 #[test]
@@ -471,4 +1054,446 @@ fn a_restart_onto_the_next_account_names_the_binding_and_is_followed_by_its_id()
     assert!(requests[3].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=start "));
     assert!(requests[4].starts_with("GET /api/agents/coder/restarts?limit=10&cursor=older "));
     assert!(requests[5].starts_with("GET /api/agents/coder/restarts?limit=5&cursor=older "));
+}
+
+/// Core's own count of the accounts that need the owner's eye: a machine
+/// that is away is in the total, and not in what is known to be so now.
+#[test]
+fn what_needs_the_owners_eye_is_counted_by_machine() {
+    let (c, server) = served(vec![(200, fixture("runtime-account-attention"))]);
+    let attention = c.account_attention().unwrap();
+    assert!(
+        server.join().unwrap()[1].starts_with("GET /api/runtime-accounts/attention HTTP/1.1\r\n")
+    );
+    assert_eq!((attention.revision, attention.total), (21, 3));
+    let machines: Vec<_> = attention
+        .by_machine
+        .iter()
+        .map(|m| (m.machine_id.as_str(), m.attention_count, m.online))
+        .collect();
+    assert_eq!(
+        machines,
+        [(CORES_MACHINE, 2, true), (CORES_OTHER_MACHINE, 1, false)]
+    );
+    assert_eq!(attention.online(), 2);
+}
+
+/// Core's own alerts: each names its account, CLI and the agents on it; one
+/// about a machine that is away is stale and can still be dismissed. A
+/// dismissed or ended alert comes again under its ID, and a kind this
+/// version doesn't know is not read as one it does.
+#[test]
+fn alerts_say_which_account_is_in_trouble_and_are_dismissed_by_id() {
+    let dismissal = fixture("runtime-account-alert-dismissal");
+    let mut later = fixture("runtime-account-alerts");
+    later["alerts"][0]["kind"] = "throttled".into();
+    let (c, server) = served(vec![
+        (200, fixture("runtime-account-alerts")),
+        (200, later),
+        (200, dismissal["reply"].clone()),
+    ]);
+    let alerts = c.account_alerts().unwrap();
+    assert_eq!(alerts.revision, 21);
+    let read: Vec<_> = alerts
+        .alerts
+        .iter()
+        .map(|alert| {
+            assert!(alert.state == AlertState::Active && alert.dismissible);
+            (
+                alert.kind,
+                alert.machine_id.as_str(),
+                alert.runtime.as_str(),
+                alert.account_label.as_deref(),
+                alert.window_id.as_deref(),
+                alert.dependents.len(),
+                alert.stale,
+            )
+        })
+        .collect();
+    let (one, other) = (CORES_MACHINE, CORES_OTHER_MACHINE);
+    assert_eq!(
+        read,
+        [
+            (
+                AlertKind::SignedOut,
+                other,
+                "claude",
+                Some("Backup"),
+                None,
+                0,
+                true
+            ),
+            (
+                AlertKind::Low,
+                one,
+                "claude",
+                Some("Work"),
+                Some("week"),
+                1,
+                false
+            ),
+            (
+                AlertKind::Exhausted,
+                one,
+                "codex",
+                Some("Default"),
+                Some("session"),
+                1,
+                false
+            ),
+            (
+                AlertKind::CheckFailed,
+                one,
+                "claude",
+                Some("Personal"),
+                None,
+                0,
+                false
+            ),
+        ]
+    );
+    let low = &alerts.alerts[1];
+    assert_eq!(
+        (low.dependents[0].agent.as_str(), low.dependents[0].running),
+        ("guide", true)
+    );
+    assert_eq!(
+        c.account_alerts().unwrap().alerts[0].kind,
+        AlertKind::Unknown
+    );
+
+    let dismissed = c.dismiss_alert(&low.id).unwrap();
+    assert_eq!(
+        (
+            dismissed.id.as_str(),
+            dismissed.state,
+            dismissed.dismissible
+        ),
+        (low.id.as_str(), AlertState::Dismissed, false)
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("GET /api/runtime-accounts/alerts HTTP/1.1\r\n"));
+    let line = format!("POST {} HTTP/1.1\r\n", dismissal["path"].as_str().unwrap());
+    assert!(requests[3].starts_with(&line), "{}", requests[3]);
+    assert_eq!(requests[3].split_once("\r\n\r\n").unwrap().1, "");
+
+    let frames: Vec<Alert> = fixture("stream-account-alert")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| {
+            assert_eq!(frame["event"], "account.alert");
+            serde_json::from_value(frame["data"].clone()).unwrap()
+        })
+        .collect();
+    let frames: Vec<_> = frames
+        .iter()
+        .map(|alert| (&alert.id[30..], alert.state, alert.dismissible))
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            ("01", AlertState::Active, true),
+            ("01", AlertState::Dismissed, false),
+            ("02", AlertState::Active, true),
+            ("02", AlertState::Cleared, false),
+        ]
+    );
+}
+
+/// Core's own strategy events: each is an agent's strategy whole with the
+/// strategies' revision beside it, which a save and a clear move and a
+/// move's progress does not.
+#[test]
+fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
+    let frames: Vec<Saved> = fixture("stream-account-strategy")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| {
+            assert_eq!(frame["event"], "account.strategy");
+            Saved::read(frame["data"].to_string().as_bytes()).unwrap()
+        })
+        .collect();
+    let frames: Vec<_> = frames
+        .iter()
+        .map(|saved| {
+            assert_eq!(saved.entry.machine_id, CORES_MACHINE);
+            (
+                saved.revision,
+                saved.entry.agent.as_str(),
+                saved.entry.target_unavailable,
+                saved.entry.handoff.as_ref().map(|handoff| handoff.state),
+            )
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            (5, "guide", None, None),
+            (6, "guide", None, None),
+            (6, "builder", None, Some(HandoffState::Saving)),
+            (6, "builder", None, Some(HandoffState::Starting)),
+            (
+                6,
+                "builder",
+                Some(Unavailable::CliChanged),
+                Some(HandoffState::Done)
+            ),
+            (
+                6,
+                "reviewer",
+                Some(Unavailable::SignedOut),
+                Some(HandoffState::Failed)
+            ),
+        ]
+    );
+}
+
+/// Core's own strategies: what each agent does when its account gives out,
+/// where it moves and whether it can, and where else it could. A strategy
+/// of a kind this version doesn't know is not read.
+#[test]
+fn each_agents_strategy_says_what_it_does_and_where_it_could_move() {
+    let mut later = fixture("runtime-account-strategies");
+    later["strategies"][0]["strategy"]["kind"] = "ask_first".into();
+    let (c, server) = served(vec![
+        (200, fixture("runtime-account-strategies")),
+        (200, later),
+    ]);
+    let strategies = c.account_strategies().unwrap();
+    assert_eq!(strategies.revision, 4);
+    let personal = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4";
+    let read: Vec<_> = strategies
+        .strategies
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry.machine_id, CORES_MACHINE);
+            (
+                entry.agent.as_str(),
+                entry.strategy.clone(),
+                entry.trigger,
+                entry.grace_seconds,
+                entry.target_unavailable,
+                entry.handoff.as_ref().map(|handoff| handoff.state),
+            )
+        })
+        .collect();
+    let trigger = |used_pct, exhausted, expired_login| Trigger {
+        used_pct,
+        exhausted,
+        expired_login,
+    };
+    assert_eq!(
+        read,
+        [
+            (
+                "guide",
+                Strategy::NotifyOnly,
+                trigger(None, false, false),
+                300,
+                None,
+                None
+            ),
+            (
+                "builder",
+                Strategy::SwitchCli {
+                    runtime: "claude".into(),
+                    model: "opus".into(),
+                    target_account_id: personal.into(),
+                },
+                trigger(Some(90), true, false),
+                600,
+                None,
+                Some(HandoffState::Saving),
+            ),
+            (
+                "reviewer",
+                Strategy::SwitchAccount {
+                    target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8".into(),
+                },
+                trigger(None, true, false),
+                300,
+                Some(Unavailable::SignedOut),
+                Some(HandoffState::Failed),
+            ),
+            (
+                "writer",
+                Strategy::StopAndWait,
+                trigger(Some(95), false, true),
+                0,
+                None,
+                Some(HandoffState::Done),
+            ),
+        ]
+    );
+    let builder = &strategies.strategies[1];
+    let target = builder.target.as_ref().unwrap();
+    assert_eq!(
+        (target.label.as_str(), target.model.as_deref()),
+        ("Personal", Some("opus"))
+    );
+    let targets: Vec<_> = builder
+        .valid_targets
+        .iter()
+        .map(|target| (target.label.as_str(), target.models.len()))
+        .collect();
+    assert_eq!(targets, [("Work", 2), ("Personal", 2)]);
+    let failed = strategies.strategies[2].handoff.as_ref().unwrap();
+    assert_eq!(failed.reason.as_deref(), Some("target_unavailable"));
+
+    assert_eq!(
+        c.account_strategies(),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("GET /api/runtime-accounts/strategies HTTP/1.1\r\n"));
+}
+
+/// A strategy is set and put back with Core's own bodies, only the
+/// conditions that are set sent; its refusals say where the strategy
+/// stands, what was out of range, and where the agent can move.
+#[test]
+fn a_strategy_is_saved_as_the_contract_has_it_and_refusals_say_what_to_fix() {
+    let pack = fixture("runtime-account-strategy-requests");
+    let sent = [
+        "save",
+        "save_defaults",
+        "clear",
+        "stale_revision",
+        "grace_out_of_range",
+        "used_pct_out_of_range",
+        "target_not_valid",
+    ];
+    let replies = sent
+        .iter()
+        .map(|name| {
+            let status = pack[*name]["status"].as_u64().unwrap() as u16;
+            (status, pack[*name]["reply"].clone())
+        })
+        .collect();
+    let (c, server) = served(replies);
+    let choice = |strategy, trigger, grace_seconds| Choice {
+        strategy,
+        trigger,
+        grace_seconds,
+    };
+    let stop = || Strategy::StopAndWait;
+    let exhausted = Trigger {
+        exhausted: true,
+        ..Trigger::default()
+    };
+
+    let moved = Strategy::SwitchCli {
+        runtime: "claude".into(),
+        model: "opus".into(),
+        target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4".into(),
+    };
+    let at_ninety = Trigger {
+        used_pct: Some(90),
+        ..exhausted
+    };
+    let saved = c
+        .save_strategy("builder", &choice(moved.clone(), at_ninety, Some(600)), 3)
+        .unwrap();
+    assert_eq!(
+        (
+            saved.revision,
+            &saved.entry.strategy,
+            saved.entry.grace_seconds
+        ),
+        (4, &moved, 600)
+    );
+    assert_eq!(saved.entry.machine_id, CORES_MACHINE);
+    let saved = c
+        .save_strategy("guide", &choice(stop(), Trigger::default(), None), 4)
+        .unwrap();
+    assert_eq!(
+        (
+            saved.revision,
+            saved.entry.agent.as_str(),
+            saved.entry.grace_seconds
+        ),
+        (5, "guide", 300)
+    );
+    let cleared = c.clear_strategy("builder", 5).unwrap();
+    assert_eq!(
+        (cleared.revision, cleared.entry.strategy),
+        (6, Strategy::NotifyOnly)
+    );
+
+    let refused = |result: Result<Saved, Failure>| match result {
+        Err(Failure::Refused(refused)) => refused,
+        other => panic!("a refusal, not {other:?}"),
+    };
+    let stale = refused(c.save_strategy("builder", &choice(stop(), Trigger::default(), None), 3));
+    assert_eq!(
+        (
+            stale.status,
+            stale.reason.as_deref(),
+            stale.current_revision
+        ),
+        (409, Some("stale_revision"), Some(6))
+    );
+    assert_eq!(
+        stale.current.as_ref().unwrap().strategy,
+        Strategy::NotifyOnly
+    );
+    let grace =
+        refused(c.save_strategy("builder", &choice(stop(), Trigger::default(), Some(901)), 6));
+    assert_eq!(
+        (
+            grace.reason.as_deref(),
+            grace.field.as_deref(),
+            grace.min,
+            grace.max
+        ),
+        (
+            Some("out_of_range"),
+            Some("grace_seconds"),
+            Some(0),
+            Some(900)
+        )
+    );
+    let nothing = Trigger {
+        used_pct: Some(0),
+        ..Trigger::default()
+    };
+    let used = refused(c.save_strategy("builder", &choice(stop(), nothing, None), 6));
+    assert_eq!(
+        (used.status, used.field.as_deref(), used.min, used.max),
+        (422, Some("trigger.used_pct"), Some(1), Some(100))
+    );
+    let gone = Strategy::SwitchAccount {
+        target_account_id: "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8".into(),
+    };
+    let target = refused(c.save_strategy("builder", &choice(gone, exhausted, None), 6));
+    assert_eq!(target.reason.as_deref(), Some("target_not_valid"));
+    let labels: Vec<_> = target
+        .valid_targets
+        .iter()
+        .map(|target| target.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Work", "Personal"]);
+
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, name) in requests.iter().zip(sent) {
+        let case = &pack[name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        // Putting a strategy back sends no body: its revision is in the path.
+        match &case["request"] {
+            Value::Null => assert_eq!(body, "", "{name}"),
+            expected => {
+                assert_eq!(
+                    &serde_json::from_str::<Value>(body).unwrap(),
+                    expected,
+                    "{name}"
+                )
+            }
+        }
+    }
 }

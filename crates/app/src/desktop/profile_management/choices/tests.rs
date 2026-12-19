@@ -318,7 +318,7 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     );
     assert_eq!(
         guide_card(by_id("codex"), false, None),
-        ("Sign in when it starts", false, false, None)
+        ("Installed", false, false, None)
     );
 
     // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.
@@ -565,6 +565,28 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     cx.refresh().unwrap();
     cx.run_until_parked();
 
+    // Whether a tool is signed in there is that machine's accounts' to say.
+    server.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={remote_id}"),
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": remote_id,
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [{
+                "runtime": "opencode",
+                "default_account_id": "work",
+                "items": [{
+                    "id": "work",
+                    "runtime": "opencode",
+                    "label": "Work",
+                    "is_default": true,
+                    "quota": {"state": "healthy"}
+                }]
+            }]
+        })),
+    );
     form.update_in(cx, |view, _, cx| {
         assert_eq!(view.machines.len(), 2);
         view.choose_machine(Some(remote_id.into()), cx);
@@ -575,9 +597,102 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     form.update_in(cx, |view, _, cx| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
+        assert_eq!(
+            view.accounts.get("opencode"),
+            Some(&Authentication::Authenticated)
+        );
         // Arrow keys must not switch back to the local machine's Codex.
         view.step_tool(1, cx);
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
+    });
+}
+
+#[gpui::test]
+fn sign_in_answers_count_only_from_the_latest_read_and_never_move_a_pick(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeCore::start("choices-account-reads");
+    let remote_id = "remotedesk01";
+    setup_remote_machine_routes(&server, remote_id);
+    // Codex is listed first; only Claude is signed in on this machine.
+    let home_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={home_id}"),
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": home_id,
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [{
+                "runtime": "claude",
+                "default_account_id": "work",
+                "items": [{
+                    "id": "work",
+                    "runtime": "claude",
+                    "label": "Work",
+                    "is_default": true,
+                    "quota": {"state": "healthy"}
+                }]
+            }]
+        })),
+    );
+    let wire = json!({"schema_version": 1, "items": [
+        {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true,
+         "models": [], "efforts": [], "authentication": "unknown"},
+        {"id": "claude", "display_name": "Claude Code", "available": true,
+         "setup_supported": true, "models": ["opus"], "efforts": [],
+         "authentication": "unknown"}
+    ]});
+    let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    // Another machine and back before its tools arrive: this machine's
+    // sign-ins are read again, and its signed-in tool is chosen again.
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.choose_machine(Some(remote_id.into()), cx);
+        view.choose_machine(None, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.accounts.is_empty());
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.machine, None);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        // An earlier read that answers late changes nothing.
+        let codex = |state| vec![("codex".to_owned(), state)];
+        let latest = view.accounts_read;
+        view.accounts_arrived(latest - 1, codex(Authentication::Authenticated), cx);
+        assert_eq!(
+            view.accounts.get("codex"),
+            Some(&Authentication::Unavailable)
+        );
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        // Choosing a model is choosing its tool: a later answer that says
+        // only Codex is signed in leaves both.
+        assert!(view.choose_model(Some("opus".into())));
+        view.accounts_arrived(latest, codex(Authentication::Authenticated), cx);
+        assert_eq!(
+            view.accounts.get("codex"),
+            Some(&Authentication::Authenticated)
+        );
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert_eq!(view.model.as_deref(), Some("opus"));
     });
 }
 
@@ -688,24 +803,38 @@ fn setup_guide_fixture(
     .unwrap();
     server.route(
         "GET",
-        "/api/profile/accounts/status?runtime=codex",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::ok(json!({
             "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "codex",
-            "storage": "missing"
-        })),
-    );
-    server.route(
-        "GET",
-        "/api/profile/accounts/status?runtime=claude",
-        crate::desktop::tests::FakeReply::ok(json!({
-            "schema_version": 1,
-            "profile_id": profile_id,
-            "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-            "runtime": "claude",
-            "storage": "present"
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [
+                {
+                    "runtime": "codex",
+                    "default_account_id": "codex-expired",
+                    "capabilities": {"sign_in": true},
+                    "items": [{
+                        "id": "codex-expired",
+                        "runtime": "codex",
+                        "label": "Expired Codex",
+                        "is_default": true,
+                        "quota": {"state": "signed_out"}
+                    }]
+                },
+                {
+                    "runtime": "claude",
+                    "default_account_id": "claude-active",
+                    "capabilities": {"sign_in": true},
+                    "items": [{
+                        "id": "claude-active",
+                        "runtime": "claude",
+                        "label": "Personal",
+                        "is_default": true,
+                        "quota": {"state": "ok"}
+                    }]
+                }
+            ]
         })),
     );
     let wire = json!({
@@ -733,24 +862,13 @@ fn guide_mode_switches_from_initial_tool_to_signed_in_tool_when_accounts_arrive(
     let (_server, guide_profile, connection, client) =
         setup_guide_fixture("choices-guide-pref", &root, None);
 
-    // Start in guide mode without a connection so initial selection picks the
-    // first catalog entry ("codex"), keeping project inside the tempdir.
+    // The catalogue lists Codex first, so that is the initial choice; the
+    // machine's accounts then say only Claude is signed in, and it is chosen.
     let (form, cx) = cx.add_window_view(|window, cx| {
         let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
         form.project = Some(project);
-        form.as_guide(false, None, window, cx);
+        form.as_guide(false, Some(connection), window, cx);
         form
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    form.read_with(cx, |view, _| {
-        assert_eq!(view.runtime.as_deref(), Some("codex"));
-    });
-
-    // Attaching the connection reads account statuses and switches selection to
-    // the signed-in runtime ("claude").
-    form.update_in(cx, |view, window, cx| {
-        view.as_guide(false, Some(connection), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
@@ -815,4 +933,96 @@ fn guide_mode_submit_emits_opened_agent_on_ready_result(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
 
     assert_eq!(*opened.borrow(), Some((profile_id, "orchestrator".into())));
+}
+
+#[test]
+fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, _profile, connection, _client) =
+        setup_guide_fixture("choices-no-accounts-route", &root, None);
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
+    );
+    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+}
+
+#[test]
+fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, _profile, connection, _client) =
+        setup_guide_fixture("choices-default-and-schema", &root, None);
+
+    // Mixed pools:
+    // - codex: signed-out default + healthy secondary -> NotAuthenticated (default is used on launch)
+    // - claude: healthy configured default + signed-out secondary -> Authenticated
+    // - opencode: healthy secondary with NO configured default -> NotAuthenticated
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 2,
+            "config_revision": 2,
+            "runtimes": [
+                {
+                    "runtime": "codex",
+                    "default_account_id": "codex-default",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "codex-default", "runtime": "codex", "label": "Default", "is_default": true, "quota": {"state": "signed_out"}},
+                        {"id": "codex-backup", "runtime": "codex", "label": "Backup", "quota": {"state": "ok"}}
+                    ]
+                },
+                {
+                    "runtime": "claude",
+                    "default_account_id": "claude-default",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "claude-default", "runtime": "claude", "label": "Default", "is_default": true, "quota": {"state": "ok"}},
+                        {"id": "claude-spare", "runtime": "claude", "label": "Spare", "quota": {"state": "signed_out"}}
+                    ]
+                },
+                {
+                    "runtime": "opencode",
+                    "capabilities": {"sign_in": true},
+                    "items": [
+                        {"id": "oc-1", "runtime": "opencode", "label": "Spare", "quota": {"state": "ok"}}
+                    ]
+                }
+            ]
+        })),
+    );
+    let read = super::super::read_accounts(
+        &connection,
+        vec!["codex".into(), "claude".into(), "opencode".into()],
+    );
+    assert_eq!(
+        read,
+        vec![
+            ("codex".into(), Authentication::NotAuthenticated),
+            ("claude".into(), Authentication::Authenticated),
+            ("opencode".into(), Authentication::NotAuthenticated),
+        ]
+    );
+
+    // Incompatible HTTP 200 schema_version: 2 must stay Unavailable.
+    server.route(
+        "GET",
+        "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 2,
+            "machine": "5f2c9e0d1b7a4e38",
+            "revision": 3,
+            "config_revision": 3,
+            "runtimes": []
+        })),
+    );
+    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
 }
