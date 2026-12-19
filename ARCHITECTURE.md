@@ -1528,7 +1528,10 @@ append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
 deduplicated in memory and appended in batches on a background writer (prefixed
 with a newline so any torn prior final line stays isolated and ignored on load,
 and requeued for the next mark if an append fails) without rewriting legacy
-`seen.json` or the full set per read.
+`seen.json` or the full set per read. On quit, `desktop::views::seen::finish_saves`
+kicks any idle queued marks once and waits up to two seconds (the same
+unmeasured bound `settings::finish_saves` uses) for the background writer to
+finish.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a

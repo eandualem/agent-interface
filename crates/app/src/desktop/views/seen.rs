@@ -9,7 +9,7 @@ use std::{
     collections::HashSet,
     fmt::Write,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Condvar, LazyLock, Mutex},
 };
 
 use agent_interface_roster::profiles::Identity;
@@ -148,18 +148,27 @@ struct PendingState {
     writing: bool,
 }
 
-struct PendingQueue(Mutex<PendingState>);
+struct PendingQueue {
+    state: Mutex<PendingState>,
+    done: Condvar,
+}
 
 impl PendingQueue {
     const fn new() -> Self {
-        Self(Mutex::new(PendingState {
-            keys: Vec::new(),
-            writing: false,
-        }))
+        Self {
+            state: Mutex::new(PendingState {
+                keys: Vec::new(),
+                writing: false,
+            }),
+            done: Condvar::new(),
+        }
     }
 
     fn begin_flush(&self, added: Vec<String>) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         state.keys.extend(added);
         if state.writing || state.keys.is_empty() {
             return false;
@@ -171,9 +180,13 @@ impl PendingQueue {
     fn drain(&self, path: &Path) {
         loop {
             let mut batch = {
-                let mut state = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
                 if state.keys.is_empty() {
                     state.writing = false;
+                    self.done.notify_all();
                     return;
                 }
                 std::mem::take(&mut state.keys)
@@ -185,13 +198,27 @@ impl PendingQueue {
                     %error,
                     "Could not save {DELTA_FILE}"
                 );
-                let mut state = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
                 batch.extend(std::mem::take(&mut state.keys));
                 state.keys = batch;
                 state.writing = false;
+                self.done.notify_all();
                 return;
             }
         }
+    }
+
+    fn wait_until_idle(&self, limit: std::time::Duration) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _ = self
+            .done
+            .wait_timeout_while(state, limit, |state| state.writing);
     }
 }
 
@@ -205,14 +232,22 @@ fn enqueue_append(added: Vec<String>) {
     }
     let Some(path) = delta_path() else {
         let mut state = PENDING
-            .0
+            .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         state.keys.clear();
         state.writing = false;
+        PENDING.done.notify_all();
         return;
     };
     std::thread::spawn(move || PENDING.drain(&path));
+}
+
+/// Before the process exits, kick any idle queued read marks once and wait at
+/// most `limit` for the background writer to finish.
+pub(in crate::desktop) fn finish_saves(limit: std::time::Duration) {
+    enqueue_append(Vec::new());
+    PENDING.wait_until_idle(limit);
 }
 
 /// Read JSON file `name` stored beside the settings, returning `T::default()`
@@ -557,6 +592,39 @@ mod tests {
 
         let reloaded = Seen::load_from(&legacy, &delta);
         assert!(reloaded.contains(&key));
+    }
+
+    #[test]
+    fn quit_drain_flushes_queued_marks_and_bounds_wait() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let legacy = dir.path().join(LEGACY_FILE);
+        let delta = dir.path().join(DELTA_FILE);
+        let key = "bound:[\"p\",\"i\",\"l\"]|document|99".to_owned();
+        let queue = std::sync::Arc::new(PendingQueue::new());
+
+        // Queue a mark on a failed append so it sits idle waiting for a kick.
+        std::fs::create_dir(&delta).unwrap();
+        assert!(queue.begin_flush(vec![key.clone()]));
+        queue.drain(&delta);
+        std::fs::remove_dir(&delta).unwrap();
+
+        // Quit kicks the idle dirty queue once and waits until persistence finishes.
+        assert!(queue.begin_flush(Vec::new()));
+        let worker = std::thread::spawn({
+            let queue = std::sync::Arc::clone(&queue);
+            let delta = delta.clone();
+            move || queue.drain(&delta)
+        });
+        queue.wait_until_idle(std::time::Duration::from_secs(2));
+        // Must already be persisted and idle before joining the worker thread.
+        assert!(Seen::load_from(&legacy, &delta).contains(&key));
+        assert!(!queue.begin_flush(Vec::new()));
+        worker.join().unwrap();
+
+        // If a writer stays active past the quit budget, wait returns bounded.
+        assert!(queue.begin_flush(vec!["bound:[\"p\",\"i\",\"l\"]|document|100".into()]));
+        queue.wait_until_idle(std::time::Duration::from_millis(10));
+        assert!(!queue.begin_flush(Vec::new()));
     }
 
     #[test]

@@ -72,6 +72,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 flush_windows(cx);
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
+                super::views::seen::finish_saves(std::time::Duration::from_secs(2));
                 notes::flush();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
