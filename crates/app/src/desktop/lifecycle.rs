@@ -394,14 +394,16 @@ impl Browser {
         }
     }
 
-    /// Save a layout edit that removes panes, leaving nothing half-edited
-    /// and focus on the navigation.
+    /// Save a layout edit that removes panes, leaving nothing half-edited.
+    /// The panel has the keys until the save lands, then the terminal left
+    /// selected.
     pub(super) fn save_edit(
         &mut self,
         proposal: (Document, Layout),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.terminal_to_focus = proposal.1.pane().map(|leaf| leaf.id.clone());
         self.pending_save = Some(proposal);
         self.editing = None;
         self.chooser = None;

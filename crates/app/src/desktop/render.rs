@@ -1491,28 +1491,10 @@ impl Render for Browser {
                         for (view, _) in browser.views.values() {
                             view.read(cx).focus_native();
                         }
-                        if let Some(focus) = &browser.navigation {
+                        if navigated {
+                            browser.focus_selected(window, cx);
+                        } else if let Some(focus) = &browser.navigation {
                             window.focus(focus, cx);
-                        }
-                        if navigated
-                            && let Some(leaf) = browser
-                                .layout
-                                .as_ref()
-                                .and_then(|layout| layout.model().pane())
-                        {
-                            if let Some(chooser) = browser
-                                .chooser
-                                .as_ref()
-                                .filter(|chooser| chooser.destination.pane == leaf.id)
-                            {
-                                let focus = chooser.view.read(cx).focus_handle(cx);
-                                window.focus(&focus, cx);
-                            } else if let Some(terminal) = browser.terminals.get(&leaf.id)
-                                && terminal.read(cx).target.matches_leaf(leaf)
-                            {
-                                terminal
-                                    .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-                            }
                         }
                         browser.close_menus();
                         cx.stop_propagation();
@@ -1706,6 +1688,34 @@ impl Browser {
             new_pane::NewPaneEvent::Dismiss => {}
         }
     }
+    /// Give the keys to the selected pane: its chooser or connected
+    /// terminal, whose taking them it returns; else to the panel, which
+    /// passes them to a view.
+    pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        let Some(leaf) = self.keyboard_pane() else {
+            return false;
+        };
+        if let Some(chooser) = self
+            .chooser
+            .as_ref()
+            .filter(|chooser| chooser.destination.pane == leaf.id)
+        {
+            let focus = chooser.view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            return false;
+        }
+        self.terminals
+            .get(&leaf.id)
+            .filter(|terminal| terminal.read(cx).target.matches_leaf(leaf))
+            .cloned()
+            .is_some_and(|terminal| {
+                terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+            })
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -1765,8 +1775,16 @@ impl Browser {
                     .as_ref()
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
-            if !restored && let Some(focus) = &self.navigation {
-                window.focus(focus, cx);
+            if !restored {
+                if self.terminal_to_focus.is_some() && self.terminal_to_focus == selected {
+                    // Left selected by a pane that closed: it has the keys
+                    // at once when connected, else as it connects.
+                    if self.focus_selected(window, cx) {
+                        self.terminal_to_focus = None;
+                    }
+                } else if let Some(focus) = &self.navigation {
+                    window.focus(focus, cx);
+                }
             }
         }
     }

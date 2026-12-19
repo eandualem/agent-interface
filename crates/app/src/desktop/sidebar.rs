@@ -955,8 +955,8 @@ impl Browser {
                                 .is_some_and(|(id, active)| id == &tab_id && *active);
                         if edit {
                             browser.begin_name_from(true, origin.as_ref(), window, cx);
-                        } else if let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
+                        } else {
+                            browser.focus_selected(window, cx);
                         }
                         cx.notify();
                     }),
@@ -1106,9 +1106,7 @@ impl Browser {
                         {
                             return;
                         }
-                        if let Some(focus) = &browser.navigation {
-                            window.focus(focus, cx);
-                        }
+                        browser.focus_selected(window, cx);
                         cx.notify();
                     })),
             );
