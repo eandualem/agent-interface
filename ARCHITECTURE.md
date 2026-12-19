@@ -3788,8 +3788,8 @@ generation pinning:
   on the local machine's `service.sock` without a profile header, independent
   of home reachability. Preflight verifies local machine ID and generation and
   counts open panes in bound `Browser` windows and reads the
-  unsent draft count from the local draft store (unknown when its file is
-  unreadable). Unknown or unrecognized leave outcomes persist in
+  count of unsent or unconfirmed drafts from the local draft store (unknown
+  when its file is unreadable). Unknown or unrecognized leave outcomes persist in
   app state and poll `GET /api/machine/leaves/{operation_id}` until resolved
   (HTTP 404 reports "no longer known"); `partial_stop` requires a fresh
   preflight and new operation ID. **Saved requests** (`Page::History`, and even

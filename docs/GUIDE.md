@@ -947,7 +947,8 @@ on disk always stay where they are:
 - **Leave** (shown on a member machine's own row only, never on home or for
   another machine): checks locally which agents on this machine will stop, how
   many local items are unsynced, whether home is reachable, open panes in
-  this profile that will close, and how many unsent drafts the profile has.
+  this profile that will close, and how many unsent or unconfirmed
+  drafts the profile has.
   Leaving reports whether home acknowledged it, whether this machine left
   locally without telling home yet, whether agents only partly stopped (which
   keeps this machine in the profile until you run a fresh check), or whether

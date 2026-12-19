@@ -1747,7 +1747,7 @@ impl Conversation {
     /// Whether a definitively refused message came from a different
     /// installation or profile lifecycle, blocking direct retry (explicit Edit
     /// still lets the person send on the current binding).
-    pub(super) fn not_sent_origin_mismatch(&self, message: &Message) -> bool {
+    fn not_sent_origin_mismatch(&self, message: &Message) -> bool {
         matches!(message.delivery, Delivery::NotSent(_))
             && message
                 .origin

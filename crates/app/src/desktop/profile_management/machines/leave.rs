@@ -530,8 +530,8 @@ impl Section {
                 n => format!("Open panes in this profile that will close: {n}."),
             };
             let drafts_line = match impact.unsent_drafts {
-                Some(n) => format!("Unsent drafts in this profile: {n}."),
-                None => "Unsent drafts in this profile could not be counted.".into(),
+                Some(n) => format!("Unsent or unconfirmed drafts in this profile: {n}."),
+                None => "Unsent or unconfirmed drafts in this profile could not be counted.".into(),
             };
             return Some(
                 ui::info_card()
