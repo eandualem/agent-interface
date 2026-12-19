@@ -1679,13 +1679,13 @@ impl Pane {
                 })
     }
 
+    /// Whether another machine was online when the machines were last read:
+    /// a read that failed says nothing of it.
     fn remote_available(&self, machine: &str) -> bool {
-        self.machines.error.is_none()
-            && self
-                .machines
-                .list
-                .iter()
-                .any(|m| m.id == machine && m.state == MachineState::Online)
+        self.machines
+            .list
+            .iter()
+            .any(|m| m.id == machine && m.state == MachineState::Online)
     }
 
     /// The machines the sign-in dialog lists.

@@ -2833,6 +2833,8 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         assert!(pane.several());
         assert_eq!(pane.chosen, devbox);
         assert_eq!(pane.machine_scope(), "devbox");
+        // Nor end a sign-in there: it was online when last read.
+        assert!(pane.spots().iter().all(|spot| !spot.unavailable));
     });
     harness.core.route(
         "GET",
@@ -2845,6 +2847,7 @@ fn a_machine_gone_offline_keeps_its_last_read_but_takes_no_changes(cx: &mut gpui
         let pane = accounts.read(cx);
         assert!(pane.held_of(devbox).snapshot.is_some(), "kept as last read");
         assert!(!pane.writable(devbox));
+        assert!(!pane.remote_available(devbox));
         assert!(!pane.pinnable(devbox, "r1", "codex"));
     });
     harness.finish();
