@@ -101,8 +101,8 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                             let _ = browser.update(cx, |browser, window, cx| {
                                 browser.close_pane(window, cx);
                             });
-                        } else if settings_window::may_close_window(window, cx) {
-                            let _ = window.update(cx, |_, window, _| window.remove_window());
+                        } else {
+                            close_window(window, cx);
                         }
                     });
                 }
@@ -132,16 +132,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             });
             cx.on_action(|_: &CloseWindow, cx| {
                 if let Some(window) = cx.active_window() {
-                    cx.defer(move |cx| {
-                        if settings_window::may_close_window(window, cx) {
-                            if let Some(browser) = window.downcast::<Browser>() {
-                                let _ = browser.update(cx, |browser, window, cx| {
-                                    browser.flush_window(window, cx)
-                                });
-                            }
-                            let _ = window.update(cx, |_, window, _| window.remove_window());
-                        }
-                    });
+                    cx.defer(move |cx| close_window(window, cx));
                 }
             });
             // The source chooses its library at launch; keep the native choice in
@@ -159,14 +150,10 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             cx.on_action(|_: &Quit, cx| {
                 // Deferred: the action may have come from Settings.
                 // Termination by the system (the Dock's Quit, logging out)
-                // does not pass here and cannot be refused; edits not yet
-                // saved in the theme editor are then lost, as the editor's
-                // "Unsaved changes" line warns.
-                cx.defer(|cx| {
-                    if settings_window::may_quit(cx) {
-                        cx.quit();
-                    }
-                });
+                // does not pass here and cannot be refused; on_app_quit still
+                // runs a best-effort Notes flush, while unsaved edits in the
+                // theme editor or a Notes save that cannot be written are lost.
+                cx.defer(quit_app);
             });
             cx.on_action(|_: &NewWindow, cx| {
                 if waiting_for_terms(cx) {
@@ -593,14 +580,11 @@ pub(super) fn open_browser_with_status(
             })
             .detach();
             // Closed by its window manager: ask about Settings' unsaved theme
-            // edits, then keep a size still settling.
+            // edits and (for the last window) unsaved Notes edits, then keep a
+            // size still settling.
             let (handle, closing) = (window.window_handle(), cx.entity().downgrade());
             window.on_window_should_close(cx, move |window, cx| {
-                let may = settings_window::may_close_window(handle, cx);
-                if may {
-                    let _ = closing.update(cx, |browser, cx| browser.flush_window(window, cx));
-                }
-                may
+                should_close_window(handle, &closing, window, cx)
             });
             ACTIVE_WINDOW.store(window_id(window), std::sync::atomic::Ordering::Relaxed);
             cx.observe_window_activation(window, |_, window, _| {
@@ -624,4 +608,170 @@ pub(super) fn open_browser_with_status(
     })
     .map(|_| ())
     .map_err(|error| error.to_string())
+}
+
+/// What quitting or closing the last window finishes once Notes edits settle.
+#[derive(Clone, Copy)]
+enum NotesExit {
+    Quit,
+    CloseWindow(gpui::AnyWindowHandle),
+}
+
+static NOTES_EXIT_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct NotesExitGuard;
+
+impl Drop for NotesExitGuard {
+    fn drop(&mut self) {
+        NOTES_EXIT_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn finish_close_window(window: gpui::AnyWindowHandle, cx: &mut App) {
+    if let Some(browser) = window.downcast::<Browser>() {
+        let _ = browser.update(cx, |browser, window, cx| browser.flush_window(window, cx));
+    }
+    let _ = window.update(cx, |_, window, _| window.remove_window());
+}
+
+fn close_window(window: gpui::AnyWindowHandle, cx: &mut App) {
+    if cx.windows().len() <= 1 {
+        confirm_notes_exit(NotesExit::CloseWindow(window), cx);
+        return;
+    }
+    if settings_window::may_close_window(window, cx) {
+        finish_close_window(window, cx);
+    }
+}
+
+fn quit_app(cx: &mut App) {
+    confirm_notes_exit(NotesExit::Quit, cx);
+}
+
+fn should_close_window(
+    handle: gpui::AnyWindowHandle,
+    closing: &gpui::WeakEntity<Browser>,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> bool {
+    if cx.windows().len() <= 1 {
+        cx.defer(move |cx| confirm_notes_exit(NotesExit::CloseWindow(handle), cx));
+        return false;
+    }
+    if !settings_window::may_close_window(handle, cx) {
+        return false;
+    }
+    let _ = closing.update(cx, |browser, cx| browser.flush_window(window, cx));
+    true
+}
+
+/// Flush pending Notes edits off the UI thread before quitting or closing the
+/// last window. If saving fails, prompt to Retry, Discard, or Cancel; then
+/// check Settings once before committing discard and exit so a cancelled Notes
+/// prompt never tears down open Settings state and a Settings veto never
+/// discards dirty Notes.
+fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
+    let host_of = move |cx: &App| match action {
+        NotesExit::CloseWindow(window) => Some(window),
+        NotesExit::Quit => browser_window(cx)
+            .map(Into::into)
+            .or_else(|| cx.active_window()),
+    };
+    if NOTES_EXIT_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if let Some(window) = host_of(cx) {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        return;
+    }
+    let discard_label = match action {
+        NotesExit::Quit => "Discard and quit",
+        NotesExit::CloseWindow(_) => "Discard and close",
+    };
+    let another_window_open = move |cx: &mut gpui::AsyncApp| {
+        matches!(action, NotesExit::CloseWindow(_)) && cx.update(|cx| cx.windows().len() > 1)
+    };
+    cx.spawn(async move |cx| {
+        let _guard = NotesExitGuard;
+        let mut discard = false;
+        let mut generation = 0;
+        loop {
+            if another_window_open(cx) {
+                break;
+            }
+            generation = cx.update(|cx| notes::edit_generation(cx));
+            let failed = cx
+                .background_executor()
+                .spawn(async { notes::flush_for_quit() })
+                .await;
+            cx.update(|cx| cx.refresh_windows());
+            if cx.update(|cx| notes::edit_generation(cx)) != generation {
+                continue;
+            }
+            let Some(reason) = failed else {
+                break;
+            };
+            if another_window_open(cx) {
+                break;
+            }
+            let detail = format!("{reason}\n\nRetry saving, or discard the unsaved note changes.");
+            let Some(answer) = cx.update(|cx| {
+                host_of(cx)?
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Notes could not be saved",
+                            Some(&detail),
+                            &[
+                                gpui::PromptButton::ok("Retry save"),
+                                gpui::PromptButton::new(discard_label),
+                                gpui::PromptButton::cancel("Cancel"),
+                            ],
+                            cx,
+                        )
+                    })
+                    .ok()
+            }) else {
+                // Could not show the prompt: cancel rather than silently dropping edits.
+                return;
+            };
+            match answer.await {
+                Ok(0) => continue,
+                Ok(1) => {
+                    if cx.update(|cx| notes::edit_generation(cx)) != generation {
+                        continue;
+                    }
+                    discard = true;
+                    break;
+                }
+                _ => return,
+            }
+        }
+        // Final generation check, Settings gate, discard, and exit run together
+        // on the UI thread with no await gap.
+        cx.update(|cx| {
+            let another_open =
+                matches!(action, NotesExit::CloseWindow(_)) && cx.windows().len() > 1;
+            if !another_open && notes::edit_generation(cx) != generation {
+                return;
+            }
+            let may_exit = match action {
+                NotesExit::Quit => settings_window::may_quit(cx),
+                NotesExit::CloseWindow(window) => settings_window::may_close_window(window, cx),
+            };
+            if !may_exit {
+                return;
+            }
+            if discard && !another_open {
+                notes::discard_unsaved();
+                cx.refresh_windows();
+            }
+            match action {
+                NotesExit::Quit => cx.quit(),
+                NotesExit::CloseWindow(window) => finish_close_window(window, cx),
+            }
+        });
+    })
+    .detach();
 }

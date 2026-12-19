@@ -53,7 +53,7 @@ fn save_change(
 }
 
 #[test]
-fn a_drop_made_during_a_save_lands_after_it_unless_it_fails_conflicts_or_is_gone() {
+fn a_drop_made_during_a_save_lands_after_it_or_waits_for_retry_unless_it_conflicts_or_is_gone() {
     let directory = library(&[("Work", &["First", "Second", "Third"]), ("Other", &[])]);
     let mut library = store(directory.path());
     let mut browser = super::Browser {
@@ -104,14 +104,16 @@ fn a_drop_made_during_a_save_lands_after_it_unless_it_fails_conflicts_or_is_gone
     let (_, proposed) = browser.reorder_proposal(queued).unwrap();
     assert_eq!(workspace_names(&proposed), ["Other", "Working"]);
 
-    // A drop made during a save that fails is discarded.
+    // A drop made during a save that fails is retained until Retry succeeds.
     browser.saving = true;
     assert!(browser.reorder_proposal(drop(1, 0)).is_none());
     browser.saving = false;
     assert!(browser.finish_queued_reorder(None).is_none());
+    assert!(browser.queued_reorder.is_some());
+    assert!(browser.finish_queued_reorder(Some(&stored)).is_some());
     assert!(browser.queued_reorder.is_none());
-    // So is one made during a save that conflicts: the window's notice
-    // that its edit was not saved stays, and no further save hides it.
+    // A drop made during a save that conflicts is discarded so the window's
+    // notice that its edit was not saved stays, and no further save hides it.
     browser.saving = true;
     assert!(browser.reorder_proposal(drop(1, 0)).is_none());
     let mut stale = library.load().unwrap();
@@ -369,4 +371,41 @@ fn attention_and_attachment_state_respect_profile_server_boundaries() {
     };
     assert_eq!(browser.attachment_state(&remote, Some(&states)), None);
     assert_eq!(browser.attachment_state(&same, None), None);
+}
+
+#[gpui::test]
+fn discard_save_clears_retained_queued_reorder(cx: &mut gpui::TestAppContext) {
+    let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+        None,
+        true,
+        agent_interface_roster::Snapshot::default(),
+        cx,
+    );
+    harness
+        .window
+        .update(&mut vcx, |browser, _, cx| {
+            let space = browser
+                .layout
+                .as_ref()
+                .unwrap()
+                .model()
+                .workspace()
+                .unwrap();
+            let reorder = Reorder::Pin {
+                origin: browser.selected_navigation_origin(),
+                workspace: space.id.clone(),
+                tab: space.tabs[0].id.clone(),
+            };
+            browser.saving = true;
+            assert!(browser.reorder_proposal(reorder).is_none());
+            browser.saving = false;
+            assert!(browser.finish_queued_reorder(None).is_none());
+            assert!(browser.queued_reorder.is_some());
+            browser.save_failed = true;
+            browser.discard_save(cx);
+            assert!(browser.queued_reorder.is_none());
+            assert!(!browser.save_failed);
+        })
+        .unwrap();
+    harness.close(&mut vcx);
 }

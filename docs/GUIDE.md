@@ -255,7 +255,12 @@ they all fit (up to four per message). Otherwise the draft includes their
 file paths.
 
 If a note fails to save, the pad shows **Not saved** and the reason under
-the list until a save succeeds.
+the list until a save succeeds. When you quit from the menu or shortcut, or
+close the last window, the app tries to save pending note edits and, if saving
+fails, asks you to **Retry save**, **Discard and quit** (or **Discard and
+close**), or **Cancel** even if the notes pad is already closed. The app cannot
+stop a Dock quit or logout. It tries to save once more, but unsaved edits may
+be lost.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added
 when that name is taken) before this copy saves.
@@ -1487,7 +1492,9 @@ opened again before editing it.
 The original name starts selected; Enter saves it, Escape or
 clicking elsewhere cancels, and Ctrl-U clears the field. Names are limited to 80
 characters. A failed save retains the edit and offers **Retry saving** or
-**Discard**. Discard restores the last shared arrangement and
+**Discard**. A tab or workspace reorder dropped while that save was running is
+kept until **Retry saving** succeeds, and dropped if you choose **Discard**.
+Discard restores the last shared arrangement and
 resumes polling with surviving local navigation. Panes that remain displayed keep
 their connections.
 A conflicting peer edit refreshes the saved arrangement and asks you to repeat
