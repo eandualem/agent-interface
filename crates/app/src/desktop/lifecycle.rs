@@ -2347,6 +2347,36 @@ mod tests {
         }
 
         #[gpui::test]
+        fn inline_rename_outlives_a_change_made_elsewhere(cx: &mut TestAppContext) {
+            let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.begin_name(false, window, cx)
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.simulate_keystrokes(select_all_chord());
+            vcx.simulate_input("Back");
+            // What another window's change to the tab shown asks for.
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.reset_focus = true;
+                    cx.notify();
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.simulate_input("end");
+            vcx.simulate_keystrokes("enter");
+            harness.wait_for_save(&mut vcx);
+            assert_eq!(harness.reload_model().workspace().unwrap().name, "Backend");
+            harness.close(&mut vcx);
+        }
+
+        #[gpui::test]
         fn inline_rename_keeps_editor_open_on_empty_input(cx: &mut TestAppContext) {
             let (harness, mut vcx) = BrowserHarness::start(None, true, Snapshot::default(), cx);
             let original = harness.reload_model().workspace().unwrap().name.clone();

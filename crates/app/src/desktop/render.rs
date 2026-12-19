@@ -1753,6 +1753,12 @@ impl Browser {
         {
             // First run covers the window and keeps the focus it placed,
             // until it starts to fade.
+        } else if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
+        {
+            // A name being typed keeps the keys: losing them cancels it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {
