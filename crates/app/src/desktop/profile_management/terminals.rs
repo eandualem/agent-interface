@@ -80,10 +80,31 @@ impl Checked {
                 .is_none_or(|folder| folder.exists || folder.creatable)
                 && said.overlaps.is_empty()
                 && !said.conflicts.is_empty()
-                && said
-                    .conflicts
-                    .iter()
-                    .all(|conflict| self.answers.contains_key(&conflict.id)))
+                && said.conflicts.iter().all(|conflict| {
+                    self.goes_with_agent(conflict) || self.answers.contains_key(&conflict.id)
+                }))
+    }
+
+    /// Whether `conflict` is a grant of an agent to be forgotten, which
+    /// takes its grants with it: Core needs no answer, and refuses some.
+    fn goes_with_agent(&self, conflict: &Conflict) -> bool {
+        conflict.kind == ConflictKind::Grant
+            && self.preflight.conflicts.iter().any(|agent| {
+                agent.kind == ConflictKind::Agent
+                    && agent.name == conflict.name
+                    && self.answers.get(&agent.id) == Some(&Resolution::Forget)
+            })
+    }
+
+    /// The answers to set the root with.
+    fn settled(&self) -> BTreeMap<String, Resolution> {
+        let mut answers = self.answers.clone();
+        for conflict in &self.preflight.conflicts {
+            if self.goes_with_agent(conflict) {
+                answers.remove(&conflict.id);
+            }
+        }
+        answers
     }
 }
 
@@ -270,7 +291,7 @@ impl Section {
             rooting.machine_id.clone(),
             checked.root.clone(),
             checked.preflight.revision,
-            checked.answers.clone(),
+            checked.settled(),
         );
         self.busy = true;
         self.note = None;
@@ -672,6 +693,9 @@ impl Render for Section {
                     ));
                 }
                 for (index, conflict) in said.conflicts.iter().enumerate() {
+                    if checked.goes_with_agent(conflict) {
+                        continue;
+                    }
                     let picked = checked.answers.get(&conflict.id).copied();
                     let mut choices = ui::pill_group();
                     let mut offered = false;
@@ -804,6 +828,27 @@ mod tests {
             Some(again),
         );
         assert!(narrowed.answers.is_empty() && !narrowed.ready());
+
+        // A forgotten agent takes its grants with it: no answer of theirs is
+        // needed, and one picked before is not sent.
+        let agent = serde_json::json!({
+            "id": "agent:1", "kind": "agent", "name": "worker", "path": "/out",
+            "reason": "outside_root", "resolutions": ["forget", "adjust_root"],
+        });
+        let grant = conflict(&["upgrade_external_read_only", "forget"]);
+        let mut together = checked(said(vec![agent, grant], serde_json::json!([])), None);
+        together
+            .answers
+            .insert("grant:1".into(), Resolution::UpgradeExternalReadOnly);
+        assert!(!together.ready());
+        together
+            .answers
+            .insert("agent:1".into(), Resolution::Forget);
+        assert!(together.ready());
+        assert_eq!(
+            together.settled(),
+            BTreeMap::from([("agent:1".to_owned(), Resolution::Forget)])
+        );
 
         // A refusal that names nothing to answer is not ready to be set.
         let mut bare = said(vec![], serde_json::json!([]));
