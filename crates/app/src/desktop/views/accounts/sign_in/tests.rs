@@ -2815,7 +2815,7 @@ fn a_pane_sign_in_says_who_shares_the_login_and_follows_cores_own_sign_in(
             .iter()
             .any(|request| request.method == "POST")
     );
-    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.start_agent(cx)));
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
     harness.wait_until(|_, cx| login.read(cx).action().is_some());
     beat(&mut harness);
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
@@ -2906,5 +2906,139 @@ fn a_pane_sign_in_points_to_the_pin_core_refuses_and_a_first_account_asks_nothin
     harness.read(|_, cx| assert_eq!(first.read(cx).name, "The new Codex account"));
     beat(&mut harness);
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+fn posts(harness: &BoundViewHarness, since: usize) -> usize {
+    harness.core.requests()[since..]
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count()
+}
+
+/// Stopping an agent can move it to the account it is pinned to next, with
+/// other agents on it: going on reads again, and starts only what is shown.
+#[gpui::test]
+fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let mut running = agent_account("guide", Some("a"), &[]);
+    running["running_agents"] = json!(["guide"]);
+    harness
+        .core
+        .route("GET", "/api/agents/guide/account", FakeReply::ok(running));
+    let since = harness.core.requests().len();
+    let login = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
+    harness.read(|_, cx| assert_eq!(login.read(cx).name, "Personal"));
+
+    // Stopped, it is on its next account, which the editor shares.
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("b"), &["editor"])),
+    );
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
+    harness.wait_until(|_, cx| !login.read(cx).busy);
+    harness.read(|_, cx| {
+        let dialog = login.read(cx);
+        assert!(matches!(&dialog.stage, super::Stage::Shared(account)
+            if account.account_id.as_deref() == Some("b") && account.other_agents == ["editor"]));
+        assert_eq!(dialog.name, "Work Max");
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
+    });
+    assert_eq!(posts(&harness, since), 0);
+
+    // Core then answers for yet another set of agents: nothing is shown
+    // of that sign-in, it is cancelled, and no other is started.
+    let mut started = sign_in("s9", "waiting", "none", None);
+    started["account_id"] = "b".into();
+    started["registration_id"] = "r1".into();
+    started["other_agents"] = json!(["editor", "writer"]);
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(201, started.clone()),
+    );
+    harness.core.route(
+        "DELETE",
+        &path("/sign-ins/s9"),
+        FakeReply::json(204, json!(null)),
+    );
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
+    harness.wait_until(|_, cx| !login.read(cx).busy);
+    harness.read(|_, cx| {
+        let dialog = login.read(cx);
+        assert!(dialog.action().is_none());
+        assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
+    });
+    assert_eq!(posts(&harness, since), 1);
+    assert!(
+        harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "DELETE" && request.path == path("/sign-ins/s9"))
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_pane_sign_in_points_to_the_pin_when_the_start_is_refused_and_a_failed_read_changed_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &[])),
+    );
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "pin_unavailable",
+                "message": "This agent is pinned to an account that is not on its machine."
+            }}),
+        ),
+    );
+    let refused = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| refused.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = refused.read(cx);
+        assert!(!dialog.unsure);
+        assert_eq!(
+            dialog.note.as_deref(),
+            Some(
+                "This agent is pinned to an account that is not on its machine. Change its pin \
+                 in Usage › Agents."
+            )
+        )
+    });
+    harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // A read that fails wrote nothing: it is not said to be a change
+    // whose outcome isn't known.
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::raw(500, "unavailable"),
+    );
+    let since = harness.core.requests().len();
+    let unread = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| unread.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        let dialog = unread.read(cx);
+        assert!(!dialog.unsure);
+        assert!(
+            dialog.note.as_deref().is_some_and(
+                |note| note.starts_with("Couldn\u{2019}t read the agent\u{2019}s account")
+            ),
+            "{:?}",
+            dialog.note
+        );
+    });
+    assert_eq!(posts(&harness, since), 0);
     harness.finish();
 }

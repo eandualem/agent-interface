@@ -486,7 +486,8 @@ sign in there. It is a shortcut: it opens Usage on the agent's machine and
 runs the same sign-in dialog, and the CLI's own login in the terminal works
 as before. If other agents share the login, the dialog names them before it
 starts, since signing in changes it for them too; agents still running on
-it must be stopped first. If the agent is pinned to an account its machine
+it must be stopped first. If stopping an agent moves it to another account,
+the dialog shows that account and who shares it, and waits for you again. If the agent is pinned to an account its machine
 doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on this machine and on
 every other machine of the profile that is online; a machine listed offline
 is left out, even while one of its agents' panes is still shown.

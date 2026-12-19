@@ -3263,10 +3263,18 @@ CLI's own login in the terminal. The button opens Usage's Accounts tab on
 the agent's machine and the same dialog (`Dialog::for_agent`), which first
 reads `GET /api/agents/{name}/account`: `409 pin_unavailable` shows Core's
 message and points to the agent's pin in Usage › Agents; `other_agents` or
-`running_agents` are named before anything starts, and the owner goes on
-from there. `POST /api/agents/{name}/sign-in` with `{}` then starts it, and
-Core chooses the account: the agent's own again, or its CLI's first on the
-machine. The sign-in is read, given its code and cancelled on the ordinary
+`running_agents` are all named before anything starts, and the owner goes
+on from there. Core chooses the account by the agent's name when
+`POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
+again, or its CLI's first on the machine. Stopping an agent can move it to
+the account it is pinned to next, which other agents may share, so going on
+reads the account again and starts only when the registration, machine,
+CLI, account and `other_agents` are the ones shown and nothing runs;
+otherwise it shows what holds now. The reply is checked the same way, on
+this machine too, before any page or code is shown: one for another account
+or other agents is cancelled and not followed. A read that fails says so as
+a read, since nothing was written; `pin_unavailable` points to the pin from
+the start as well. The sign-in is read, given its code and cancelled on the ordinary
 `/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine,
 never under the renew route, and a start is never repeated. A first
 account is its CLI's default as Core makes it, so who uses it is not asked;

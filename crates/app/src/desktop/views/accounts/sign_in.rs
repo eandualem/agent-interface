@@ -21,8 +21,8 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, AgentAccount, CodeFormat, Failure, NextAction, Outcome, SignIn, SignInState,
-        Snapshot, Start, Surface,
+        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, SignIn,
+        SignInState, Snapshot, Start, Surface,
     },
 };
 use gpui::{
@@ -187,6 +187,9 @@ pub(super) struct Dialog {
     /// The agent signed in from its pane, by name: Core picks its account,
     /// and its sign-in is followed as a new one's is.
     agent: Option<String>,
+    /// The names of the agent's CLI's accounts on its machine, by ID, as
+    /// the pane held them when the dialog opened.
+    labels: Vec<(String, String)>,
     /// The account's name: the one signed in to again, or a new one's as
     /// Core named it, once a read has it.
     name: String,
@@ -318,10 +321,29 @@ impl Dialog {
         if let Some((snapshot, writable)) = snapshot {
             dialog.sync(snapshot, writable, true, cx);
         }
-        dialog.agent = Some(agent.clone());
-        dialog.stage = Stage::Starting;
-        dialog.busy = true;
-        let connection = dialog.connection.clone();
+        dialog.agent = Some(agent);
+        dialog.labels = labels;
+        dialog.read_agent(cx);
+        dialog
+    }
+
+    /// Ask Core which account the agent would sign in to now, and who
+    /// shares it: when the dialog opens, and again when the owner goes on,
+    /// since stopping an agent can move it to the account it is pinned to
+    /// next. Nothing is started unless the answer is the one shown.
+    fn read_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        // What the owner saw and went on from; none when first opened.
+        let shown = match std::mem::replace(&mut self.stage, Stage::Starting) {
+            Stage::Shared(account) => Some(account),
+            _ => None,
+        };
+        self.busy = true;
+        self.note = None;
+        self.unsure = false;
+        let connection = self.connection.clone();
         let read = cx
             .background_executor()
             .spawn(async move { connection.agent_account(&agent) });
@@ -330,27 +352,23 @@ impl Dialog {
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match read {
-                    Ok(account) => dialog.confirm_agent(account, &labels, cx),
-                    Err(Failure::Refused(refused))
-                        if refused.reason.as_deref() == Some("pin_unavailable") =>
-                    {
-                        dialog.note = Some(format!("{} {}", refused.message, words::PIN_IN_USAGE));
-                    }
-                    Err(failure) => dialog.note = Some(dialog.refusal(failure)),
+                    Ok(account) => dialog.confirm_agent(account, shown, cx),
+                    Err(failure) => dialog.note = Some(words::agent_refusal(failure, true)),
                 }
                 cx.notify();
             });
         })
         .detach();
-        dialog
+        cx.notify();
     }
 
-    /// Take what Core says of the agent's account: start at once, or
-    /// first say who shares the login or still runs on it.
+    /// Take what Core says of the agent's account. It starts only when the
+    /// owner already went on from this very answer, or when nobody shares
+    /// the login and nothing runs on it; anything else is shown first.
     fn confirm_agent(
         &mut self,
         account: AgentAccount,
-        labels: &[(String, String)],
+        shown: Option<AgentAccount>,
         cx: &mut Context<Self>,
     ) {
         let Some(runtime) = self.runtime.clone() else {
@@ -365,23 +383,33 @@ impl Dialog {
             // Core names a first account; until a read has it, it is the
             // new one.
             None => format!("The new {cli} account"),
-            Some(id) => labels
+            Some(id) => self
+                .labels
                 .iter()
                 .find(|(known, _)| known == id)
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| format!("The agent's {cli} account")),
         };
         self.renewal_account = account.account_id.clone();
-        if account.other_agents.is_empty() && account.running_agents.is_empty() {
-            self.start_agent(cx);
+        let agreed = match &shown {
+            Some(shown) => same_target(shown, &account) && account.running_agents.is_empty(),
+            None => account.other_agents.is_empty() && account.running_agents.is_empty(),
+        };
+        if agreed {
+            self.start_agent(account, cx);
         } else {
+            if shown.is_some_and(|shown| !same_target(&shown, &account)) {
+                self.note = Some(words::AGENT_TARGET_MOVED.into());
+            }
             self.stage = Stage::Shared(account);
         }
     }
 
-    /// Ask Core to sign the agent in. Never asked twice: a lost answer
-    /// leaves whether it started unknown.
-    fn start_agent(&mut self, cx: &mut Context<Self>) {
+    /// Ask Core to sign the agent in to `confirmed`, the account the owner
+    /// went on from. Never asked twice: a lost answer leaves whether it
+    /// started unknown. Core picks the account by the agent's name, so its
+    /// answer is followed only when it is for the account and agents shown.
+    fn start_agent(&mut self, confirmed: AgentAccount, cx: &mut Context<Self>) {
         let Some(agent) = self.agent.clone().filter(|_| !self.busy) else {
             return;
         };
@@ -390,18 +418,26 @@ impl Dialog {
         self.note = None;
         self.unsure = false;
         self.stage = Stage::Starting;
-        let started = cx
-            .background_executor()
-            .spawn(async move { connection.start_agent_sign_in(&agent) });
+        let started = cx.background_executor().spawn(async move {
+            let started = connection.start_agent_sign_in(&agent);
+            // One begun for another account is not left to run unseen.
+            if let Ok(started) = &started
+                && !answers(started, &confirmed)
+            {
+                let _ = connection.cancel_account_sign_in(&confirmed.machine, &started.sign_in.id);
+            }
+            started.map(|started| answers(&started, &confirmed).then_some(started.sign_in))
+        });
         cx.spawn(async move |this, cx| {
             let started = started.await;
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
-                    Ok(started) => dialog.take(started.sign_in, cx),
+                    Ok(Some(action)) => dialog.take(action, cx),
+                    Ok(None) => dialog.note = Some(words::AGENT_TARGET_MOVED.into()),
                     Err(failure) => {
                         dialog.unsure = lost(&failure);
-                        dialog.note = Some(dialog.refusal(failure));
+                        dialog.note = Some(words::agent_refusal(failure, false));
                     }
                 }
                 cx.notify();
@@ -435,6 +471,7 @@ impl Dialog {
             scoped,
             renewal_account: None,
             agent: None,
+            labels: Vec::new(),
             name: String::new(),
             asked_for: None,
             stage: Stage::Choose,
@@ -1410,6 +1447,36 @@ impl Dialog {
     }
 }
 
+/// Whether Core's two answers name the same sign-in: the agent, where it
+/// runs, the account, and who shares its login.
+fn same_target(shown: &AgentAccount, now: &AgentAccount) -> bool {
+    (
+        &shown.registration_id,
+        &shown.machine,
+        &shown.runtime,
+        &shown.account_id,
+        &shown.other_agents,
+    ) == (
+        &now.registration_id,
+        &now.machine,
+        &now.runtime,
+        &now.account_id,
+        &now.other_agents,
+    )
+}
+
+/// Whether the sign-in Core `started` is the one `confirmed`: for the
+/// same agent, machine, CLI and account, with the same agents on its login.
+fn answers(started: &AgentSignIn, confirmed: &AgentAccount) -> bool {
+    let action = &started.sign_in;
+    started.registration_id == confirmed.registration_id
+        && action.machine.as_deref() == Some(confirmed.machine.as_str())
+        && action.runtime == confirmed.runtime
+        && action.account_id == confirmed.account_id
+        && started.other_agents == confirmed.other_agents
+        && !action.id.trim().is_empty()
+}
+
 /// Whether the renewal `start` asked for may be under way already: its
 /// answer was lost or unreadable, or Core says one is running.
 fn maybe_started(failure: &Failure, start: &Start) -> bool {
@@ -1596,6 +1663,8 @@ impl Dialog {
                         None => "Signing in".into(),
                     },
                 ))
+                .child(line(self, cx, self.name.clone()))
+                .children(self.note.clone().map(|text| warning(self, cx, text)))
                 .children(
                     (!account.other_agents.is_empty())
                         .then(|| line(self, cx, words::shared_login(agent, &account.other_agents))),
@@ -1612,7 +1681,7 @@ impl Dialog {
                         )
                         .child(
                             ui::button("sign-in-agent-continue", "Continue", Button::Primary)
-                                .on_click(cx.listener(|dialog, _, _, cx| dialog.start_agent(cx))),
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.read_agent(cx))),
                         ),
                 )
             }

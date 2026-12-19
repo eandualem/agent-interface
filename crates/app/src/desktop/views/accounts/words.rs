@@ -1057,32 +1057,48 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
 
 /// A few names, so a notice stays short enough to leave the controls in
 /// view.
-fn named<S: AsRef<str>>(names: &[S]) -> String {
-    let join = |names: &[S]| {
-        names
-            .iter()
-            .map(<S as AsRef<str>>::as_ref)
-            .collect::<Vec<&str>>()
-            .join(", ")
-    };
+fn named(names: &[&str]) -> String {
     match names.len() {
-        0..=HOLDERS_NAMED => join(names),
+        0..=HOLDERS_NAMED => names.join(", "),
         n => format!(
             "{} and {} more",
-            join(&names[..HOLDERS_NAMED]),
+            names[..HOLDERS_NAMED].join(", "),
             n - HOLDERS_NAMED
         ),
     }
 }
 
 /// Where an agent pinned to an account its machine lacks is put right.
-pub(super) const PIN_IN_USAGE: &str = "Change its pin in Usage › Agents.";
+const PIN_IN_USAGE: &str = "Change its pin in Usage › Agents.";
 
-/// Who else signing `agent` in from its pane changes the login for.
+/// What the dialog says when Core's answer for an agent's sign-in is no
+/// longer for the account or the agents it showed.
+pub(super) const AGENT_TARGET_MOVED: &str = "The agent\u{2019}s account, or who shares its login, \
+    changed since it was shown. Nothing was started for it; check what is shown now.";
+
+/// Why an agent's sign-in went no further: reading its account (`read`),
+/// which changes nothing, or starting it. An unavailable pin says where to
+/// change it either way.
+pub(super) fn agent_refusal(failure: Failure, read: bool) -> String {
+    match failure {
+        Failure::Refused(refused) if refused.reason.as_deref() == Some("pin_unavailable") => {
+            format!("{} {PIN_IN_USAGE}", refused.message)
+        }
+        Failure::Connection(_) if read => {
+            "Couldn\u{2019}t read the agent\u{2019}s account from Agent Interface Core. Nothing \
+             was changed; close and try again."
+                .into()
+        }
+        failure => refusal(failure, None),
+    }
+}
+
+/// Who else signing `agent` in from its pane changes the login for, every
+/// one of them.
 pub(super) fn shared_login(agent: &str, others: &[String]) -> String {
     format!(
         "{agent} shares this login with {}. Signing in changes it for them too.",
-        named(others)
+        others.join(", ")
     )
 }
 

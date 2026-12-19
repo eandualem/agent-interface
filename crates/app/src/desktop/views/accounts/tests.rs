@@ -698,6 +698,11 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         .map(String::from)
         .to_vec();
     assert_eq!(
+        words::shared_login("guide", &four.running_agents),
+        "guide shares this login with guide, writer, editor, reviewer. Signing in changes it \
+         for them too."
+    );
+    assert_eq!(
         words::refusal(Failure::Refused(Box::new(four)), None),
         "Stop the agents running on this account, then sign in. Running now: guide, writer, \
          editor, reviewer."
