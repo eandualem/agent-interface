@@ -132,8 +132,9 @@ pub(super) struct Form {
     connection: Option<Connection>,
     /// Whether each tool of the machine chosen is signed in, read once.
     accounts: BTreeMap<String, Authentication>,
-    /// The machine those are of: `None` is this one.
-    accounts_of: Option<String>,
+    /// The latest read of those: an earlier one's answer is dropped, as is
+    /// any asked before another machine was chosen.
+    accounts_read: u64,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
     /// The revision of the start's saved request after which the tools and
@@ -217,7 +218,7 @@ impl Form {
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
-            accounts_of: None,
+            accounts_read: 0,
             start: None,
             refreshed: None,
             changed: false,
@@ -263,6 +264,7 @@ impl Form {
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
                     form.changed = true;
+                    form.forget_accounts();
                     form.read_accounts(cx);
                 }
                 form.machines = machines;
@@ -310,6 +312,7 @@ impl Form {
         self.runtime = None;
         self.model = None;
         self.elsewhere = None;
+        self.forget_accounts();
         // A name the form filled in follows the new choice; a typed one stays.
         if !again {
             let (offers, from) = match self.machine {
@@ -510,15 +513,17 @@ impl Form {
         );
     }
 
+    /// Another machine is chosen: what was read of the last one is never
+    /// shown as its answers, and an answer still on its way is dropped.
+    fn forget_accounts(&mut self) {
+        self.accounts.clear();
+        self.accounts_read += 1;
+    }
+
     /// Read which tools of the machine chosen are signed in, once each, so
     /// their cards can say so: from that machine's runtime accounts, the
     /// one source for this machine and for another.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
-        // Another machine's answers are never shown as this one's.
-        if self.accounts_of != self.machine {
-            self.accounts.clear();
-            self.accounts_of = self.machine.clone();
-        }
         let Some(catalog) = self.catalog() else {
             return;
         };
@@ -531,15 +536,17 @@ impl Form {
         if ids.is_empty() {
             return;
         }
+        // This read asks for all an earlier one still owes, so it replaces it.
+        self.accounts_read += 1;
+        let asked = self.accounts_read;
         let (held, profile) = (self.connection.clone(), self.profile.clone());
         let machine = self.machine.clone();
-        let asked = machine.clone();
         let work = cx.background_executor().spawn(async move {
             let connection = match held {
                 Some(connection) => connection,
                 None => profile.connect().ok()?,
             };
-            Some(match asked {
+            Some(match machine {
                 Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
                 None => super::read_accounts(&connection, ids),
             })
@@ -547,32 +554,61 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |form, cx| {
-                let Some(read) = read.filter(|_| form.machine == machine) else {
-                    return;
-                };
-                form.accounts.extend(read);
-                // Prefer a signed-in tool while the person hasn't chosen and
-                // nothing has started, so Try again matches what is shown.
-                // An agent that is not the guide has no start to match.
-                if (!form.changed || !form.guide)
-                    && !form.picked
-                    && form.start.is_none()
-                    && let Some(catalog) = form.catalog()
-                    && let Some(id) = catalog
-                        .items()
-                        .iter()
-                        .find(|r| {
-                            eligible(r, form.guide)
-                                && form.accounts.get(&r.id) == Some(&Authentication::Authenticated)
-                        })
-                        .map(|r| r.id.clone())
-                {
-                    form.runtime = Some(id);
+                if let Some(read) = read {
+                    form.accounts_arrived(asked, read, cx);
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The answer of the account read numbered `asked`. Only the latest
+    /// read's counts: an earlier one may arrive after it, or after another
+    /// machine was chosen.
+    fn accounts_arrived(
+        &mut self,
+        asked: u64,
+        read: Vec<(String, Authentication)>,
+        cx: &mut Context<Self>,
+    ) {
+        if asked != self.accounts_read {
+            return;
+        }
+        self.accounts.extend(read);
+        // Prefer a signed-in tool while the person hasn't chosen and
+        // nothing has started, so Try again matches what is shown.
+        // An agent that is not the guide has no start to match.
+        if (!self.changed || !self.guide)
+            && !self.picked
+            && self.start.is_none()
+            && let Some(catalog) = self.catalog()
+            && let Some(id) = catalog
+                .items()
+                .iter()
+                .find(|r| {
+                    eligible(r, self.guide)
+                        && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
+                })
+                .map(|r| r.id.clone())
+        {
+            // Another tool's model is never kept.
+            choose_tool(&mut self.runtime, &mut self.model, &id);
+        }
+        cx.notify();
+    }
+
+    /// Choose `model` of the tool chosen, or its default. Choosing a model
+    /// is choosing its tool: a sign-in read later never moves the choice.
+    fn choose_model(&mut self, model: Option<String>) -> bool {
+        if !self
+            .runtime()
+            .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
+        {
+            return false;
+        }
+        self.model = model;
+        self.picked = true;
+        true
     }
 
     /// The guide's name field, for focus on arrival.

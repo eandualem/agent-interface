@@ -461,11 +461,13 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         (stale.reason.as_deref(), stale.current_revision),
         (Some("stale_revision"), Some(11))
     );
+    assert_eq!((stale.status, stale.code.as_str()), (409, "conflict"));
     // A label another account of the tool has is refused in Core's words.
     let Err(Failure::Refused(taken)) = c.rename_account(machine, account, "Work", 7, "rq") else {
         panic!("a taken label is refused")
     };
     assert_eq!(taken.reason.as_deref(), Some("label_taken"));
+    assert_eq!((taken.status, taken.code.as_str()), (409, "conflict"));
     assert_eq!(
         Some(taken.message.as_str()),
         pack["label_taken"]["detail"]["message"].as_str()

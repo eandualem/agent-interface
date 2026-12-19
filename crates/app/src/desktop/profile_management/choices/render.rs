@@ -579,11 +579,7 @@ impl Form {
                     {
                         return;
                     }
-                    if form
-                        .runtime()
-                        .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
-                    {
-                        form.model = model.clone();
+                    if form.choose_model(model.clone()) {
                         cx.notify();
                     }
                 })),

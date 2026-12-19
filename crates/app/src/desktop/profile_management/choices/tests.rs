@@ -597,7 +597,6 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     form.update_in(cx, |view, _, cx| {
         assert!(matches!(view.elsewhere, Some(Elsewhere::Listed { .. })));
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
-        assert_eq!(view.accounts_of.as_deref(), Some(remote_id));
         assert_eq!(
             view.accounts.get("opencode"),
             Some(&Authentication::Authenticated)
@@ -605,6 +604,95 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
         // Arrow keys must not switch back to the local machine's Codex.
         view.step_tool(1, cx);
         assert_eq!(view.runtime.as_deref(), Some("opencode"));
+    });
+}
+
+#[gpui::test]
+fn sign_in_answers_count_only_from_the_latest_read_and_never_move_a_pick(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::desktop::tests::FakeCore::start("choices-account-reads");
+    let remote_id = "remotedesk01";
+    setup_remote_machine_routes(&server, remote_id);
+    // Codex is listed first; only Claude is signed in on this machine.
+    let home_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        &format!("/api/runtime-accounts?machine={home_id}"),
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1,
+            "machine": home_id,
+            "revision": 1,
+            "config_revision": 1,
+            "runtimes": [{
+                "runtime": "claude",
+                "default_account_id": "work",
+                "items": [{
+                    "id": "work",
+                    "runtime": "claude",
+                    "label": "Work",
+                    "is_default": true,
+                    "quota": {"state": "healthy"}
+                }]
+            }]
+        })),
+    );
+    let wire = json!({"schema_version": 1, "items": [
+        {"id": "codex", "display_name": "Codex", "available": true, "setup_supported": true,
+         "models": [], "efforts": [], "authentication": "unknown"},
+        {"id": "claude", "display_name": "Claude Code", "available": true,
+         "setup_supported": true, "models": ["opus"], "efforts": [],
+         "authentication": "unknown"}
+    ]});
+    let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        Form::new(
+            client,
+            dir.path().to_path_buf(),
+            server.profile(),
+            "Cancel",
+            window,
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    // Another machine and back before its tools arrive: this machine's
+    // sign-ins are read again, and its signed-in tool is chosen again.
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.choose_machine(Some(remote_id.into()), cx);
+        view.choose_machine(None, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.accounts.is_empty());
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.machine, None);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        // An earlier read that answers late changes nothing.
+        let codex = |state| vec![("codex".to_owned(), state)];
+        let latest = view.accounts_read;
+        view.accounts_arrived(latest - 1, codex(Authentication::Authenticated), cx);
+        assert_eq!(
+            view.accounts.get("codex"),
+            Some(&Authentication::Unavailable)
+        );
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        // Choosing a model is choosing its tool: a later answer that says
+        // only Codex is signed in leaves both.
+        assert!(view.choose_model(Some("opus".into())));
+        view.accounts_arrived(latest, codex(Authentication::Authenticated), cx);
+        assert_eq!(
+            view.accounts.get("codex"),
+            Some(&Authentication::Authenticated)
+        );
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert_eq!(view.model.as_deref(), Some("opus"));
     });
 }
 
