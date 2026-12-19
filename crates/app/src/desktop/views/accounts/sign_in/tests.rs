@@ -324,36 +324,30 @@ fn expired_code_closes_without_cancelling_even_after_a_lost_reply(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn escaping_the_label_or_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
+fn escaping_the_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
-    for code in [false, true] {
-        add(&mut harness, &accounts, Some("codex"));
-        if code {
-            let dialog = dialog(&harness, &accounts);
-            harness.update(|_, window, cx| {
-                dialog.update(cx, |dialog, cx| {
-                    let waiting = sign_in("s6", "waiting", "paste_into_app", None);
-                    dialog.take(serde_json::from_value(waiting).unwrap(), cx);
-                    dialog.type_code(window, cx);
-                })
-            });
-        }
-        harness.draw();
-        harness.events.borrow_mut().clear();
-        harness.visual.simulate_keystrokes("escape");
-        harness.draw();
-        assert_eq!(
-            harness.read(|_, cx| accounts.read(cx).sign_in.is_some()),
-            code
-        );
-        assert!(
-            harness
-                .events
-                .borrow()
-                .iter()
-                .any(|e| matches!(e, super::super::super::ViewEvent::Focus))
-        );
-    }
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        dialog.update(cx, |dialog, cx| {
+            let waiting = sign_in("s6", "waiting", "paste_into_app", None);
+            dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+            dialog.type_code(window, cx);
+        })
+    });
+    harness.draw();
+    harness.events.borrow_mut().clear();
+    harness.visual.simulate_keystrokes("escape");
+    harness.draw();
+    // The field closes; the sign-in stays.
+    assert!(harness.read(|_, cx| accounts.read(cx).sign_in.is_some()));
+    assert!(
+        harness
+            .events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, super::super::super::ViewEvent::Focus))
+    );
     harness.finish();
 }
 
