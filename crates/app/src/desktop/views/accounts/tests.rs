@@ -41,7 +41,7 @@ fn a_last_known_allowance_does_not_raise_an_alert_or_erase_attribution() {
     quota.session_used_pct = None;
     assert_eq!(words::session_left(quota).fraction, None);
     assert_eq!(words::week_left(quota).fraction, Some(0.09));
-    let badge = super::pane_account(&snapshot, "r1", "codex").unwrap();
+    let badge = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
     assert_eq!(badge.tip, "Runs on Personal · Last known 9% left this week");
     assert!(!badge.low);
     assert_eq!(
@@ -54,7 +54,7 @@ fn a_last_known_allowance_does_not_raise_an_alert_or_erase_attribution() {
 fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
     let mut snapshot = snapshot();
     let account = |snapshot: &Snapshot, registration_id| {
-        super::pane_account(snapshot, registration_id, "codex")
+        super::pane_account(snapshot, registration_id, "codex", true)
     };
     // Low this week: in the attention colour.
     assert_eq!(
@@ -63,6 +63,7 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
             label: "Personal".into(),
             tip: "Runs on Personal · 9% left this week".into(),
             low: true,
+            sign_in: None,
         })
     );
     // Pinned to Personal from its next start, it still runs on Work Max.
@@ -110,9 +111,50 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
         "Runs on Work Max · Used up this session"
     );
     // Another CLI's binding, or none known: no badge.
-    assert_eq!(super::pane_account(&snapshot, "r1", "claude"), None);
+    assert_eq!(super::pane_account(&snapshot, "r1", "claude", true), None);
     snapshot.agents[0].effective_account_id = None;
     assert_eq!(account(&snapshot, "r1"), None);
+}
+
+#[test]
+fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can() {
+    let mut snapshot = snapshot();
+    let offer = |snapshot: &Snapshot, local| {
+        super::pane_account(snapshot, "r1", "codex", local).and_then(|account| account.sign_in)
+    };
+    let capabilities = |snapshot: &mut Snapshot, sign_in, renew| {
+        let capabilities = &mut snapshot.runtimes[0].capabilities;
+        (capabilities.sign_in, capabilities.renew.supported) = (sign_in, renew);
+    };
+    capabilities(&mut snapshot, true, true);
+    // Signed in: nothing to offer.
+    assert_eq!(offer(&snapshot, true), None);
+    // Signed out: on its machine, where Core can renew it from the app.
+    snapshot.runtimes[0].items[0].quota.state = QuotaState::SignedOut;
+    assert_eq!(offer(&snapshot, true), Some(snapshot.machine.clone()));
+    snapshot.runtimes[0].capabilities.remote_sign_in = None;
+    assert_eq!(offer(&snapshot, false), None);
+    capabilities(&mut snapshot, true, false);
+    assert_eq!(offer(&snapshot, true), None);
+
+    // No account yet: only the CLI's first on the machine is offered.
+    snapshot.agents[0].effective_account_id = None;
+    snapshot.agents[0].next_account_id = None;
+    snapshot.agents[0].pinned_account_id = None;
+    assert_eq!(offer(&snapshot, true), None);
+    snapshot.runtimes[0].items.clear();
+    let first = super::pane_account(&snapshot, "r1", "codex", true).unwrap();
+    assert_eq!(
+        (first.label.as_str(), first.tip.as_str(), first.low),
+        (
+            "No account",
+            "Codex has no account on this machine yet",
+            true
+        )
+    );
+    assert_eq!(first.sign_in, Some(snapshot.machine.clone()));
+    capabilities(&mut snapshot, false, false);
+    assert_eq!(offer(&snapshot, true), None);
 }
 
 #[test]

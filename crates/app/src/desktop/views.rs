@@ -1640,6 +1640,23 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// Sign `agent` in on `machine` from its pane, in the Usage view's
+    /// sign-in dialog.
+    pub(super) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| {
+                accounts.sign_in_agent(agent, machine, runtime, window, cx)
+            });
+        }
+    }
+
     /// Read the view source only while the pane can be seen and draws it.
     fn pace(&self) {
         if let Some(source) = &self.source {

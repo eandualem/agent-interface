@@ -1031,17 +1031,10 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
                     })
                     .collect()
             };
-            // A few names keep the notice short enough to leave the
-            // controls in view.
-            let named = match holders.len() {
-                0 => return refused.message,
-                1..=HOLDERS_NAMED => holders.join(", "),
-                n => format!(
-                    "{} and {} more",
-                    holders[..HOLDERS_NAMED].join(", "),
-                    n - HOLDERS_NAMED
-                ),
-            };
+            if holders.is_empty() {
+                return refused.message;
+            }
+            let named = named(&holders);
             let lead = if running {
                 "Running now"
             } else {
@@ -1059,6 +1052,45 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
         }
         Failure::Connection(_) => "Agent Interface Core didn't make that change.".into(),
     }
+}
+
+/// A few names, so a notice stays short enough to leave the controls in
+/// view.
+fn named<S: AsRef<str>>(names: &[S]) -> String {
+    let join = |names: &[S]| {
+        names
+            .iter()
+            .map(<S as AsRef<str>>::as_ref)
+            .collect::<Vec<&str>>()
+            .join(", ")
+    };
+    match names.len() {
+        0..=HOLDERS_NAMED => join(names),
+        n => format!(
+            "{} and {} more",
+            join(&names[..HOLDERS_NAMED]),
+            n - HOLDERS_NAMED
+        ),
+    }
+}
+
+/// Where an agent pinned to an account its machine lacks is put right.
+pub(super) const PIN_IN_USAGE: &str = "Change its pin in Usage › Agents.";
+
+/// Who else signing `agent` in from its pane changes the login for.
+pub(super) fn shared_login(agent: &str, others: &[String]) -> String {
+    format!(
+        "{agent} shares this login with {}. Signing in changes it for them too.",
+        named(others)
+    )
+}
+
+/// The agents to stop before Core starts a sign-in on their login.
+pub(super) fn stop_first(running: &[String]) -> String {
+    format!(
+        "Stop the agents running on this login first: {}.",
+        named(running)
+    )
 }
 
 /// What the pane says when a restart Core took ended without starting the

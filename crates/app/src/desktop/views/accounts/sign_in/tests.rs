@@ -2752,3 +2752,159 @@ fn a_new_remote_sign_in_never_takes_a_moved_answer(cx: &mut gpui::TestAppContext
     harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
     harness.finish();
 }
+
+/// What Core says of the account `agent` runs on, on the machine shown.
+fn agent_account(agent: &str, account: Option<&str>, others: &[&str]) -> Value {
+    json!({
+        "registration_id": "r1",
+        "agent": agent,
+        "machine": MACHINE,
+        "runtime": "codex",
+        "account_id": account,
+        "shared_slot": !others.is_empty(),
+        "other_agents": others,
+        "running_agents": []
+    })
+}
+
+fn sign_in_from_pane(
+    harness: &mut BoundViewHarness,
+    accounts: &Entity<super::super::Pane>,
+    agent: &str,
+) -> Entity<super::Dialog> {
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.sign_in_agent(agent, MACHINE, "codex", window, cx)
+        })
+    });
+    dialog(harness, accounts)
+}
+
+#[gpui::test]
+fn a_pane_sign_in_says_who_shares_the_login_and_follows_cores_own_sign_in(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &["reviewer"])),
+    );
+    let mut started = sign_in("s7", "waiting", "none", None);
+    started["account_id"] = "a".into();
+    started["registration_id"] = "r1".into();
+    started["other_agents"] = json!(["reviewer"]);
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(201, started.clone()),
+    );
+    let mut renewed = started;
+    renewed["state"] = "signed_in".into();
+    renewed["outcome"] = "renewed".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s7"), FakeReply::ok(renewed));
+    let since = harness.core.requests().len();
+    let login = sign_in_from_pane(&mut harness, &accounts, "guide");
+    // Another agent shares the login: nothing starts until the owner goes on.
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
+    harness.read(|_, cx| assert_eq!(login.read(cx).name, "Personal"));
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "POST")
+    );
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.start_agent(cx)));
+    harness.wait_until(|_, cx| login.read(cx).action().is_some());
+    beat(&mut harness);
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    let requests = &harness.core.requests()[since..];
+    let asked = requests
+        .iter()
+        .find(|request| request.method == "POST")
+        .expect("the agent's sign-in is asked for");
+    assert_eq!(asked.path, "/api/agents/guide/sign-in");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&asked.body).unwrap(),
+        json!({})
+    );
+    // Followed as any sign-in on its machine, never under the renew route.
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.path == path("/sign-ins/s7"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.path.contains("/renew"))
+    );
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_pane_sign_in_points_to_the_pin_core_refuses_and_a_first_account_asks_nothing_more(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "pin_unavailable",
+                "message": "This agent is pinned to an account that is not on its machine."
+            }}),
+        ),
+    );
+    let since = harness.core.requests().len();
+    let refused = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| refused.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        assert_eq!(
+            refused.read(cx).note.as_deref(),
+            Some(
+                "This agent is pinned to an account that is not on its machine. Change its pin \
+                 in Usage › Agents."
+            )
+        )
+    });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "POST")
+    );
+    harness.update(|_, _, cx| refused.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // The CLI's first account there: nobody shares it, so it starts at
+    // once, and Core makes it the default, so Who uses it is not asked.
+    harness.core.route(
+        "GET",
+        "/api/agents/builder/account",
+        FakeReply::ok(agent_account("builder", None, &[])),
+    );
+    let mut started = sign_in("s8", "waiting", "none", None);
+    started["registration_id"] = "r1".into();
+    harness.core.route(
+        "POST",
+        "/api/agents/builder/sign-in",
+        FakeReply::json(201, started.clone()),
+    );
+    let mut added = started;
+    added["state"] = "signed_in".into();
+    added["outcome"] = "added".into();
+    added["account_id"] = "c".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/s8"), FakeReply::ok(added));
+    let first = sign_in_from_pane(&mut harness, &accounts, "builder");
+    harness.wait_until(|_, cx| first.read(cx).action().is_some());
+    harness.read(|_, cx| assert_eq!(first.read(cx).name, "The new Codex account"));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}

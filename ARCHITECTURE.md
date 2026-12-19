@@ -3253,7 +3253,25 @@ since nothing ties a running one to the dialog. Past its `expires_at`, a
 sign-in's page and code are no longer offered. Closing cancels one under
 way; when Core can't confirm the cancel, closing again leaves it to
 expire. A sign-in Core no longer knows (404) ends the dialog. An account a
-sign-in made is selected once a read has it. The view has no token or
+sign-in made is selected once a read has it.
+
+A pane's account badge (`views::accounts::pane_account`) offers **Sign in**
+when the agent's account is signed out and its CLI can renew there, or when
+the agent has no account, no pin, and its CLI keeps none on the machine yet
+but can be signed in to. It is a convenience that never stands in for the
+CLI's own login in the terminal. The button opens Usage's Accounts tab on
+the agent's machine and the same dialog (`Dialog::for_agent`), which first
+reads `GET /api/agents/{name}/account`: `409 pin_unavailable` shows Core's
+message and points to the agent's pin in Usage › Agents; `other_agents` or
+`running_agents` are named before anything starts, and the owner goes on
+from there. `POST /api/agents/{name}/sign-in` with `{}` then starts it, and
+Core chooses the account: the agent's own again, or its CLI's first on the
+machine. The sign-in is read, given its code and cancelled on the ordinary
+`/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine,
+never under the renew route, and a start is never repeated. A first
+account is its CLI's default as Core makes it, so who uses it is not asked;
+`different_identity` goes on as for any renewal. `409 stop_required` shows
+Core's message with its `running_agents`. The view has no token or
 cost table: Usage is accounts and agents only. An agent's card still
 shows that agent's own token usage from `GET /api/usage`.
 

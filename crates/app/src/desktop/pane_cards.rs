@@ -749,6 +749,7 @@ impl Browser {
             _ => (None, Confinement::default()),
         };
         let shield = mode_shield(confinement);
+        let account_cli = runs_on.clone();
         // An agent's CLI by the mark it shows in its own terminal, named on
         // hover; one without a mark here by name.
         let mark = runs_on
@@ -807,6 +808,30 @@ impl Browser {
             .when(!show_choices, |el| {
                 el.child(div().min_w_0().text_ellipsis().child(account.label))
             })
+            // A convenience beside the CLI's own login in the terminal,
+            // which it never stands in the way of.
+            .children(
+                account
+                    .sign_in
+                    .zip(account_cli.clone())
+                    .zip(leaf.attachment.as_ref())
+                    .map(|((machine, runtime), attachment)| {
+                        let agent = attachment.session.clone();
+                        let origin = cards.origin.clone();
+                        div()
+                            .id(SharedString::from(format!("pane-sign-in-{}", leaf.id)))
+                            .debug_selector(|| "pane-sign-in".into())
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|el| el.text_color(c.text))
+                            .child("Sign in")
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                if browser.selected_origin_is_current(origin.as_ref()) {
+                                    browser.sign_in_agent(&agent, &machine, &runtime, window, cx);
+                                }
+                            }))
+                    }),
+            )
             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         });
         row.children(account)

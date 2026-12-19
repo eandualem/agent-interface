@@ -480,7 +480,14 @@ account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
 An agent's pane header shows the account it runs on, even on another
-machine. The Usage dot counts what needs attention on this machine and on
+machine. When that account is signed out, or the agent's CLI has no account
+on its machine yet, the header also offers **Sign in** where the app can
+sign in there. It is a shortcut: it opens Usage on the agent's machine and
+runs the same sign-in dialog, and the CLI's own login in the terminal works
+as before. If other agents share the login, the dialog names them before it
+starts, since signing in changes it for them too; agents still running on
+it must be stopped first. If the agent is pinned to an account its machine
+doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on this machine and on
 every other machine of the profile that is online; a machine listed offline
 is left out, even while one of its agents' panes is still shown.
 Every agent runs on a managed account, sandboxed or not. On the Agents tab,

@@ -10,8 +10,8 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         runtime_accounts::{
-            Account, Binding, BindingKind, Changed, Failure, Refusal, RestartStatus, Restarted,
-            Selection, Snapshot, Written,
+            Account, Binding, BindingKind, Changed, Failure, QuotaState, Refusal, RestartStatus,
+            Restarted, Selection, Snapshot, Written,
         },
     },
 };
@@ -1098,6 +1098,52 @@ impl Pane {
         }
     }
 
+    /// Sign `agent` in on `machine`, where it runs `runtime`, as its pane
+    /// asks: to its account again, or to its CLI's first there. Core says
+    /// which, and who shares the login.
+    pub(in crate::desktop) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sign_in.is_some() || self.pinning.is_some() {
+            return;
+        }
+        self.choose_machine(machine.to_owned(), cx);
+        let snapshot = self.held_of(machine).snapshot.as_ref();
+        let writable = self.writable(machine);
+        // The CLI's accounts there, by ID, for the name of the one renewed.
+        let labels: Vec<(String, String)> = snapshot
+            .into_iter()
+            .flat_map(|snapshot| &snapshot.runtimes)
+            .filter(|pool| pool.runtime == runtime)
+            .flat_map(|pool| &pool.items)
+            .map(|account| (account.id.clone(), account.label.clone()))
+            .collect();
+        let (place, spots) = (self.place(machine), self.spots());
+        let connection = self.connection.clone();
+        let visible = self.visible.clone();
+        let (agent, runtime) = (agent.to_owned(), runtime.to_owned());
+        let dialog = cx.new(|cx| {
+            sign_in::Dialog::for_agent(
+                connection,
+                spots,
+                place,
+                visible,
+                snapshot.map(|snapshot| (snapshot, writable)),
+                agent,
+                runtime,
+                labels,
+                window,
+                cx,
+            )
+        });
+        self.open_sign_in(dialog, window, cx);
+    }
+
     /// Sign in to `account`, on the machine shown, again.
     fn sign_in_again(
         &mut self,
@@ -1522,22 +1568,44 @@ pub(in crate::desktop) struct PaneAccount {
     pub tip: String,
     /// Drawn in the attention colour: signed out, used up or low.
     pub low: bool,
+    /// The machine to sign the agent in on, by ID, when its pane offers
+    /// that: its account is signed out, or its CLI has none there yet.
+    pub sign_in: Option<String>,
 }
 
 /// The account the agent registered as `registration_id` runs `runtime` on,
 /// as Core verified its running launch; none while Core does not know it.
 /// Never the default: an agent may run on another account until it
-/// restarts.
+/// restarts. Where the app can sign in on the machine (`local` or not), a
+/// signed-out account and a CLI with no account yet offer it.
 pub(in crate::desktop) fn pane_account(
     snapshot: &Snapshot,
     registration_id: &str,
     runtime: &str,
+    local: bool,
 ) -> Option<PaneAccount> {
     let binding = snapshot
         .agents
         .iter()
         .find(|binding| binding.registration_id == registration_id && binding.runtime == runtime)?;
-    let id = binding.effective_account_id.as_deref()?;
+    let Some(id) = binding.effective_account_id.as_deref() else {
+        // Only the machine's first account of the CLI: with one kept, the
+        // agent starts on it, or is pinned in Usage.
+        let first = binding.next_account_id.is_none()
+            && binding.pinned_account_id.is_none()
+            && snapshot.runtimes.iter().any(|pool| {
+                pool.runtime == runtime && pool.items.is_empty() && pool.can_sign_in(local)
+            });
+        return first.then(|| PaneAccount {
+            label: "No account".into(),
+            tip: format!(
+                "{} has no account on this machine yet",
+                words::runtime_label(runtime)
+            ),
+            low: true,
+            sign_in: Some(snapshot.machine.clone()),
+        });
+    };
     if binding.binding != BindingKind::Managed {
         return None;
     }
@@ -1557,6 +1625,9 @@ pub(in crate::desktop) fn pane_account(
         label: account.label.clone(),
         tip,
         low: words::needs_attention(&account.quota),
+        sign_in: (account.quota.state == QuotaState::SignedOut
+            && snapshot.renewable(runtime, local))
+        .then(|| snapshot.machine.clone()),
     })
 }
 

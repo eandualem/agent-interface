@@ -407,7 +407,8 @@ impl Browser {
                 let agents = agents?;
                 let runtime = leaf_agents.get(&leaf.id)?.0.as_deref()?;
                 let session = &leaf.attachment.as_ref()?.session;
-                let snapshot = if agents.runs_here(session) {
+                let local = agents.runs_here(session);
+                let snapshot = if local {
                     self.accounts_read()?
                 } else {
                     self.remote_accounts(&agents.machine(session)?.id)?
@@ -416,6 +417,7 @@ impl Browser {
                     &snapshot,
                     &agents.registration_id(session)?,
                     runtime,
+                    local,
                 )?;
                 Some((leaf.id.clone(), account))
             })

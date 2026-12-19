@@ -776,6 +776,26 @@ impl Browser {
         }
     }
 
+    /// Sign `agent` in from its pane: in Usage's own sign-in dialog, over
+    /// the accounts of the machine it runs on.
+    pub(super) fn sign_in_agent(
+        &mut self,
+        agent: &str,
+        machine: &str,
+        runtime: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_usage_tab(views::UsageTab::Accounts, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| {
+                pane.sign_in_agent(agent, machine, runtime, window, cx)
+            });
+        }
+    }
+
     /// Show Usage for `profile`, as Settings › Profiles asks: over the
     /// workspace shown when it is that profile's, else its first one, else
     /// in a workspace made for it.
