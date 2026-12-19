@@ -283,14 +283,29 @@ struct Strategies {
     /// The last read gave no answer: none is shown, and the tab says so.
     unread: bool,
     reading: bool,
-    /// Asked for again, or changed by a save, while reading.
+    /// Asked for again while reading: that read is shown, then made again.
     again: bool,
+    /// Changed by a save or the stream while reading: that read may be
+    /// older than what is held, so it is not shown.
+    stale: bool,
+    /// The revision of each row shown ahead of the list, as a save's
+    /// answer or the stream sent it, by registration, until the list is
+    /// read whole.
+    ahead: HashMap<String, u64>,
     /// The agent whose strategy is being saved, by registration: the
     /// others wait, since each save names the revision before it.
     saving: Option<String>,
     /// A save was answered and the list not read whole since: what is
     /// held may mix revisions, so nothing can be changed.
     settling: bool,
+}
+
+impl Strategies {
+    /// The revision the agent's row is shown at.
+    fn shown_at(&self, registration_id: &str) -> u64 {
+        let ahead = self.ahead.get(registration_id).copied();
+        ahead.map_or(self.revision, |at| at.max(self.revision))
+    }
 }
 
 /// One thing the owner changes of an agent's strategy; the rest is sent
@@ -875,9 +890,9 @@ impl Pane {
 
     /// Read every agent's strategy: as the Agents tab is shown and while
     /// it is, on a resync, after each save, and as the stream says a
-    /// strategy or any machine's accounts changed. One read at a time, and one
-    /// overtaken by a save is not shown. A read that fails drops what was
-    /// last read, since a change names its revision, and the tab says so.
+    /// strategy or any machine's accounts changed. One read at a time:
+    /// asked for again meanwhile, it is shown and then made again, so that
+    /// accounts changing all the while can't keep it from being shown.
     fn read_strategies(&mut self, cx: &mut Context<Self>) {
         if self.strategies.reading {
             self.strategies.again = true;
@@ -890,43 +905,51 @@ impl Pane {
             .spawn(async move { connection.account_strategies() });
         cx.spawn(async move |this, cx| {
             let read = read.await;
-            let _ = this.update(cx, |pane, cx| {
-                pane.strategies.reading = false;
-                if std::mem::take(&mut pane.strategies.again) {
-                    pane.read_strategies(cx);
-                    // Its answer may be too old to show; its failure is not.
-                    if read.is_ok() {
-                        return;
-                    }
-                }
-                let held = &mut pane.strategies;
-                // Sent after the last save was answered: the list whole.
-                if std::mem::take(&mut held.settling) {
-                    cx.notify();
-                }
-                let unread = read.is_err();
-                let read = read.unwrap_or_default();
-                if held.unread != unread
-                    || held.revision != read.revision
-                    || held.list != read.strategies
-                {
-                    held.unread = unread;
-                    held.revision = read.revision;
-                    held.list = read.strategies;
-                    if unread {
-                        pane.planning = None;
-                    }
-                    // A model can't be named for an agent no longer read.
-                    if let Some(modelling) = &pane.modelling
-                        && pane.strategy(&modelling.registration_id).is_none()
-                    {
-                        pane.modelling = None;
-                    }
-                    cx.notify();
-                }
-            });
+            let _ = this.update(cx, |pane, cx| pane.take_strategies(read, cx));
         })
         .detach();
+    }
+
+    /// Take the list as read. One overtaken by a save or by a strategy the
+    /// stream sent is not shown. A read that fails drops what was last
+    /// read, since a change names its revision, and the tab says so.
+    fn take_strategies(
+        &mut self,
+        read: Result<agent_interface_roster::profiles::runtime_accounts::Strategies, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.strategies.reading = false;
+        let stale = std::mem::take(&mut self.strategies.stale);
+        if std::mem::take(&mut self.strategies.again) {
+            self.read_strategies(cx);
+        }
+        // Its answer may be too old to show; its failure is not.
+        if stale && read.is_ok() {
+            return;
+        }
+        let held = &mut self.strategies;
+        // Sent after the last save was answered: the list whole.
+        held.ahead.clear();
+        if std::mem::take(&mut held.settling) {
+            cx.notify();
+        }
+        let unread = read.is_err();
+        let read = read.unwrap_or_default();
+        if held.unread != unread || held.revision != read.revision || held.list != read.strategies {
+            held.unread = unread;
+            held.revision = read.revision;
+            held.list = read.strategies;
+            if unread {
+                self.planning = None;
+            }
+            // A model can't be named for an agent no longer read.
+            if let Some(modelling) = &self.modelling
+                && self.strategy(&modelling.registration_id).is_none()
+            {
+                self.modelling = None;
+            }
+            cx.notify();
+        }
     }
 
     /// The agent's strategy as last read, by its registration.
@@ -1025,11 +1048,12 @@ impl Pane {
     }
 
     /// Take Core's answer to a save of the agent's strategy. Its row is
-    /// shown as the answer has it, unless a later read already showed a
-    /// newer one. The answer is of one agent, so it says nothing of the
-    /// others at its revision: no strategy can be changed until the list
-    /// is read whole again, and only that read sets the revision a change
-    /// names.
+    /// shown as the answer has it, unless the list or the stream already
+    /// showed it at that revision or a newer one: a move's progress leaves
+    /// the revision as it was, so at the same one the answer is the older.
+    /// The answer is of one agent, so it says nothing of the others at its
+    /// revision: no strategy can be changed until the list is read whole
+    /// again, and only that read sets the revision a change names.
     fn planned(
         &mut self,
         registration_id: &str,
@@ -1042,8 +1066,8 @@ impl Pane {
         held.saving = None;
         held.settling = true;
         // A read under way was sent before this answer.
-        held.again |= held.reading;
-        let revision = held.revision;
+        held.stale |= held.reading;
+        let shown_at = held.shown_at(registration_id);
         let row = held
             .list
             .iter_mut()
@@ -1069,9 +1093,9 @@ impl Pane {
             };
             same && row.target_unavailable == Some(Unavailable::CliChanged)
         });
-        // Only the agent asked about, and nothing older than what is held.
+        // Only the agent asked about, and only what is not shown yet.
         let newer = |entry: &AgentStrategy, at: u64| {
-            entry.registration_id == registration_id && at >= revision
+            entry.registration_id == registration_id && at > shown_at
         };
         match sent {
             Ok(saved) => {
@@ -1079,6 +1103,8 @@ impl Pane {
                     && newer(&saved.entry, saved.revision)
                 {
                     *row = saved.entry;
+                    held.ahead
+                        .insert(registration_id.to_owned(), saved.revision);
                 }
             }
             Err(failure) => {
@@ -1089,6 +1115,7 @@ impl Pane {
                         && newer(current, at)
                     {
                         *row = current.clone();
+                        held.ahead.insert(registration_id.to_owned(), at);
                     }
                     if refused.reason.as_deref() == Some("target_not_valid") {
                         row.valid_targets = refused.valid_targets.clone();
@@ -1106,7 +1133,7 @@ impl Pane {
 
     /// Take an agent's strategy as the stream sent it: saved or cleared,
     /// here or elsewhere, or its move come further. As with the answer to
-    /// a save, its row is shown unless a newer read is held, the revision
+    /// a save, its row is shown unless a newer one is, the revision
     /// is left to the list, and no strategy can be changed until that is
     /// read whole again. A move's progress comes at the revision held, so
     /// a read under way can't be told from one sent before it, and is not
@@ -1117,15 +1144,18 @@ impl Pane {
         }
         let held = &mut self.strategies;
         held.settling = true;
-        held.again |= held.reading;
+        held.stale |= held.reading;
+        let registration_id = saved.entry.registration_id.clone();
+        let shown_at = held.shown_at(&registration_id);
         let row = held
             .list
             .iter_mut()
-            .find(|entry| entry.registration_id == saved.entry.registration_id);
+            .find(|entry| entry.registration_id == registration_id);
         if let Some(row) = row
-            && saved.revision >= held.revision
+            && saved.revision >= shown_at
         {
             *row = saved.entry;
+            held.ahead.insert(registration_id, saved.revision);
         }
         self.read_strategies(cx);
         cx.notify();

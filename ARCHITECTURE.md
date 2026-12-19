@@ -3276,12 +3276,14 @@ save kept that move's CLI and account, where the model is not the cause
 and the owner is told to choose the move again;
 and a value out of range
 is said with its bounds. An answer to a save is of one agent: it replaces
-that agent's row unless a newer read is already held, never sets the
-list's revision, and blocks every change until the list is read whole
-again, so no row is sent against a revision it was not read at. An
+that agent's row unless the list or the stream already showed it at that
+revision or a newer one, never sets the list's revision, and blocks
+every change until the list is read whole again, so no row is sent against a revision it was not read at. An
 `account.strategy` event is taken the same way, and since a move's
 progress leaves the revision as it was, a list read under way as one
-arrives is not shown and is made again. Core's
+arrives, or as a save is answered, is not shown and is made again. One
+under way as accounts change is shown and then made again, so accounts
+changing all the while can't keep the list from being shown. Core's
 count of a machine's accounts needing the owner moves with its alerts
 while its accounts' revision stays, so a machine whose alerts begin or end,
 by the stream, a dismissal or a changed alerts read, is read again, and on

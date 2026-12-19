@@ -849,6 +849,20 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             format!("Moves to Team when nothing is left · can’t move there: {said}")
         );
     }
+    // One that stops its agent goes nowhere, whatever Core calls the state.
+    let mut stops = page.strategies[3].clone();
+    for (state, said) in [
+        ("saving", " · saving its work to stop now"),
+        ("starting", " · stopping now"),
+        ("done", ""),
+        ("failed", " · its last stop failed"),
+    ] {
+        stops.handoff.as_mut().unwrap().state = serde_json::from_value(state.into()).unwrap();
+        assert_eq!(
+            words::strategy_line(&stops),
+            format!("Stops and waits at 95% used or when its login has ended{said}")
+        );
+    }
     // One that acts with no condition set never does, and says so.
     let mut never = page.strategies[3].clone();
     never.trigger = Default::default();
@@ -1499,12 +1513,16 @@ fn a_machine_not_shown_is_recounted_when_an_alerts_read_moves_its_alerts(
 /// agent's row is shown at once at the revision held or a newer one, the
 /// revision is left to the list, nothing can be changed until the list is
 /// read whole again, and a list read under way as one arrives is not shown.
+/// An answer to a save the stream overtook is not shown over it, and
+/// accounts changing all the while don't keep the list from being shown.
 #[gpui::test]
 fn a_strategy_event_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppContext) {
     use super::super::test_core::BoundViewHarness;
     use crate::desktop::tests::FakeReply;
     use agent_interface_model::{View, ViewKind};
-    use agent_interface_roster::profiles::runtime_accounts::{AgentStrategy, HandoffState, Saved};
+    use agent_interface_roster::profiles::runtime_accounts::{
+        AgentStrategy, HandoffState, Saved, Strategies, Strategy,
+    };
     use serde_json::Value;
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
@@ -1574,13 +1592,58 @@ fn a_strategy_event_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppC
             pane.read_strategies(cx);
             pane.take_strategy(done.clone(), cx);
             assert_eq!(pane.strategy(BUILDER), Some(&read));
-            assert!(pane.strategies.again && pane.strategies.settling);
+            assert!(pane.strategies.stale && pane.strategies.settling);
         })
     });
     harness.wait_until(|_, cx| {
         let pane = accounts.read(cx);
         !pane.strategies.settling && !pane.strategies.reading
     });
+
+    // The list is held at 7. The stream shows the builder at 9 before the
+    // answer to a save at 8, or to one at 9 its move has since gone on from.
+    let mut streamed = done.clone();
+    streamed.revision = 9;
+    let list = |revision: u64| {
+        let mut list: Strategies = serde_json::from_value(strategies.clone()).unwrap();
+        list.revision = revision;
+        Ok(list)
+    };
+    harness.core.route("GET", ROUTE, {
+        let mut last = strategies.clone();
+        last["revision"] = serde_json::json!(10);
+        FakeReply::ok(&last)
+    });
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            let before = pane.strategy(BUILDER).cloned().unwrap();
+            assert_ne!(before, streamed.entry);
+            pane.read_strategies(cx);
+            pane.take_strategy(streamed.clone(), cx);
+            for revision in [8, 9] {
+                let late = Saved {
+                    revision,
+                    entry: before.clone(),
+                };
+                pane.planned(BUILDER, "builder", &Strategy::StopAndWait, Ok(late), cx);
+                assert_eq!(pane.strategy(BUILDER), Some(&streamed.entry));
+                assert_eq!(pane.strategies.revision, 7);
+            }
+            // The read sent before all that is not shown, and is made again.
+            pane.take_strategies(list(7), cx);
+            assert_eq!(pane.strategy(BUILDER), Some(&streamed.entry));
+            assert!(pane.strategies.settling && pane.strategies.reading);
+            // Accounts changing during each read after it ask for another,
+            // and it is shown all the same.
+            for revision in [9, 10] {
+                pane.read_strategies(cx);
+                pane.take_strategies(list(revision), cx);
+                assert_eq!(pane.strategies.revision, revision);
+                assert!(pane.plannable(BUILDER) && pane.strategies.reading);
+            }
+        })
+    });
+    harness.wait_until(|_, cx| !accounts.read(cx).strategies.reading);
     harness.finish();
 }
 

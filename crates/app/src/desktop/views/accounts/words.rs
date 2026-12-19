@@ -1160,8 +1160,9 @@ pub(super) const MODEL_WAITS: &str =
     "The strategies are updating. Save the model again in a moment.";
 
 /// What an agent does when its account gives out, on its row: what, where
-/// to and when, then why it can't move there now and how a move under way
-/// or last made stands.
+/// to and when, then why it can't move there now and how a move, or a
+/// stop, under way or last made stands. One done says nothing: it stays
+/// the last made after the agent is started again.
 pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
     let target = || {
         entry.target.as_ref().map_or_else(
@@ -1203,12 +1204,17 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
             Unavailable::Unknown => " \u{b7} can\u{2019}t move there now",
         });
     }
-    match entry.handoff.as_ref().map(|handoff| handoff.state) {
-        Some(HandoffState::Saving) => text.push_str(" \u{b7} saving its work to move now"),
-        Some(HandoffState::Starting) => text.push_str(" \u{b7} starting there now"),
-        Some(HandoffState::Failed) => text.push_str(" \u{b7} its last move failed"),
-        Some(HandoffState::Done | HandoffState::Unknown) | None => {}
-    }
+    // Core gives a stop the states of a move, `starting` as it stops.
+    let stops = entry.strategy == Strategy::StopAndWait;
+    text.push_str(match entry.handoff.as_ref().map(|handoff| handoff.state) {
+        Some(HandoffState::Saving) if stops => " \u{b7} saving its work to stop now",
+        Some(HandoffState::Saving) => " \u{b7} saving its work to move now",
+        Some(HandoffState::Starting) if stops => " \u{b7} stopping now",
+        Some(HandoffState::Starting) => " \u{b7} starting there now",
+        Some(HandoffState::Failed) if stops => " \u{b7} its last stop failed",
+        Some(HandoffState::Failed) => " \u{b7} its last move failed",
+        Some(HandoffState::Done | HandoffState::Unknown) | None => "",
+    });
     text
 }
 
