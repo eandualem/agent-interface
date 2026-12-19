@@ -338,7 +338,7 @@ fn private_directory(socket: &Path) -> Option<&Path> {
 /// Why the guard may not stop the server on `socket`, if it may not: it
 /// stops only an absolute socket of this user that is no default server,
 /// in a private directory of the run: inside `root`, or the one recorded
-/// for it (`recorded`) when the test fixtures made that one in `/tmp`.
+/// for it (`recorded`) when the test fixtures made that one.
 fn refuse(socket: &Path, root: &Path) -> Option<&'static str> {
     if !socket.is_absolute() {
         return Some("not an absolute path");
@@ -362,7 +362,11 @@ fn refuse(socket: &Path, root: &Path) -> Option<&'static str> {
         && private
             .file_name()
             .is_some_and(|name| name.to_string_lossy().starts_with("ai-tmux-"))
-        && private.parent() == Path::new("/tmp").canonicalize().ok().as_deref();
+        && private.parent()
+            == agent_interface_test_support::short_temp_dir()
+                .canonicalize()
+                .ok()
+                .as_deref();
     if !in_root && !fixtures {
         return Some("outside the run's private directories");
     }

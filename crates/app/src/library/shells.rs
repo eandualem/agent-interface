@@ -319,6 +319,7 @@ pub fn remember_shell_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_interface_test_support::short_temp_dir;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
@@ -459,7 +460,9 @@ mod tests {
     fn moved_library_reuses_its_running_shell_and_copy_gets_a_separate_server() {
         use agent_interface_tmux::discovery::read_attachment_policy;
         use std::fs;
-        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let base = tempfile::Builder::new()
+            .tempdir_in(short_temp_dir())
+            .unwrap();
         let original = base.path().join("original");
         let root = base.path().join("sockets");
         fs::create_dir(&original).unwrap();
@@ -519,11 +522,11 @@ mod tests {
     #[test]
     fn failed_discovery_does_not_authorize_creation() {
         // A socket in a private folder that accepts connections but never
-        // answers, so its sessions cannot be read. The folder is in /tmp so
+        // answers, so its sessions cannot be read. The folder is a short one so
         // the path stays within macOS's Unix socket limit.
         let root = tempfile::Builder::new()
             .prefix("ai-s-")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp_dir())
             .unwrap();
         let unresponsive = root.path().join("unresponsive.sock");
         let _listener = UnixListener::bind(&unresponsive).unwrap();
@@ -535,7 +538,7 @@ mod tests {
         // Short private fixture paths stay within macOS's Unix socket limit.
         let fixture = tempfile::Builder::new()
             .prefix("ai-s-")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp_dir())
             .unwrap();
         let private = |name: &str| {
             let directory = fixture.path().join(name);
