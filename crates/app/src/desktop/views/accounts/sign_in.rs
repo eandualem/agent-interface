@@ -37,9 +37,6 @@ mod tests;
 /// How often a sign-in under way is read again.
 const EVERY: Duration = Duration::from_secs(1);
 
-/// The longest text taken for a code: room for a whole callback address.
-const CODE_LIMIT: usize = 2048;
-
 /// How the dialog ended.
 pub(super) enum Ended {
     /// Signed in to the account, when Core named it. The dialog stays open
@@ -250,7 +247,7 @@ pub(super) struct Dialog {
     /// A code picked up from the clipboard, waiting for the owner.
     picked: Option<String>,
     typing: Option<(Entity<NameField>, Subscription)>,
-    /// A typed code Core didn't take, to correct in the field.
+    /// A typed or confirmed clipboard code Core didn't take, to correct in the field.
     draft: Option<String>,
     /// The owner closed the code field: it opens again only on their asking.
     declined: bool,
@@ -1349,7 +1346,7 @@ impl Dialog {
         self.picked = text
             .as_deref()
             .map(str::trim)
-            .filter(|code| code.len() <= CODE_LIMIT && CodeFormat::admits(format, code))
+            .filter(|code| CodeFormat::admits(format, code))
             .map(str::to_owned);
         self.clipboard = Some(text);
         cx.notify();
@@ -1361,11 +1358,7 @@ impl Dialog {
         }
         let draft = self.draft.take().unwrap_or_default();
         self.declined = false;
-        let field = cx.new(|cx| {
-            NameField::new(&draft, window, cx)
-                .with_limit(CODE_LIMIT)
-                .without_cancel_on_blur()
-        });
+        let field = cx.new(|cx| NameField::new(&draft, window, cx).without_cancel_on_blur());
         let events = cx.subscribe(&field, |dialog, field, event, cx| match event {
             NameEvent::Save => {
                 let code = field.read(cx).value().trim().to_owned();
@@ -1454,8 +1447,11 @@ impl Dialog {
         self.generation += 1;
         let generation = self.generation;
         self.note = None;
-        self.picked = None;
-        let draft = self.typing.is_some().then(|| code.clone());
+        let confirmed_pick = self.picked.take().as_deref() == Some(code.as_str());
+        if confirmed_pick {
+            self.declined = false;
+        }
+        let draft = (self.typing.is_some() || confirmed_pick).then(|| code.clone());
         self.stop_typing(cx);
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let sent = cx

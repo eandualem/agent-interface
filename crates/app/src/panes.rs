@@ -20,7 +20,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use agent_interface_term::{Screen, Terminal, input::Input};
+use agent_interface_term::{
+    Screen, Terminal,
+    input::{Input, stream_paste},
+};
 use agent_interface_tmux::control::{Decoder, Message, PaneId};
 use agent_interface_tmux::recovery::{Recovery, Reply, Snapshot, Step};
 
@@ -58,23 +61,25 @@ const OUTPUT_DRAIN_BUDGET: usize = 512 * 1024;
 /// Keep send-keys arguments below tmux's parser stack limit.
 const INPUT_CHUNK: usize = 1024;
 
-/// Maximum bytes in one keyboard or clipboard operation.
-pub(crate) const INPUT_LIMIT: usize = QUEUE_LIMIT;
-
 const PASTE_MODE_UNKNOWN: &str = "Multiline paste is unavailable until the terminal reports its paste mode; use a newer tmux server or wait for the shell to enable bracketed paste.";
 
-/// Why `input`, a note with a line ending set at a prompt, is refused: its
-/// program does not take bracketed paste, so a line would run on its own,
-/// or the pane doesn't know yet whether it does.
-pub(crate) fn place_refused(input: &Input, terminal: &Terminal) -> Option<&'static str> {
-    if !matches!(input, Input::Place(text) if text.contains(['\r', '\n'])) {
+/// Why a multiline paste or dropped note is refused: the pane does not yet know
+/// whether bracketed paste is active, or a dropped note targets a program that
+/// does not take bracketed paste so its first line would run on its own.
+pub(crate) fn paste_refused(
+    placed: bool,
+    has_newline: bool,
+    terminal: &Terminal,
+) -> Option<&'static str> {
+    if !has_newline {
         return None;
     }
     match terminal.modes().ok()?.bracketed_paste {
         Some(true) => None,
-        Some(false) => Some(
+        Some(false) if placed => Some(
             "The note was not dropped: this program would run its first line at once. Drop it at a prompt that takes pasted text, such as an agent's.",
         ),
+        Some(false) => None,
         None => Some(PASTE_MODE_UNKNOWN),
     }
 }
@@ -182,10 +187,29 @@ impl Event {
     }
 }
 
+enum InputOp {
+    Encode(Input),
+    PreparePaste { placed: bool, has_newline: bool },
+}
+
+impl InputOp {
+    fn size(&self) -> usize {
+        match self {
+            Self::Encode(input) => input.size(),
+            Self::PreparePaste { .. } => 0,
+        }
+    }
+}
+
+enum EncodedInput {
+    Bytes(Vec<u8>),
+    Paste { bracketed: bool },
+}
+
 struct InputRequest {
     pane: PaneId,
-    input: Input,
-    reply: mpsc::Sender<Result<Vec<u8>, String>>,
+    op: InputOp,
+    reply: mpsc::Sender<Result<EncodedInput, String>>,
     // An encoding timeout does not remove this request from the worker queue.
     // Keep its input charged until both the caller and worker release it.
     _reservation: Option<Arc<crate::view::InputReservation>>,
@@ -216,7 +240,7 @@ impl State {
                 _ => None,
             })
             .unwrap_or(0);
-        self.queued += request.input.size() + std::mem::size_of::<InputRequest>();
+        self.queued += request.op.size() + std::mem::size_of::<InputRequest>();
         self.urgent_inputs.push_back(UrgentInput {
             barrier_seq,
             request,
@@ -248,7 +272,7 @@ impl State {
                 (!blocked_by_same_pane && urgent.barrier_seq <= self.queue_head_seq).then_some(i)
             })?;
         let urgent = self.urgent_inputs.remove(index)?;
-        let size = urgent.request.input.size() + std::mem::size_of::<InputRequest>();
+        let size = urgent.request.op.size() + std::mem::size_of::<InputRequest>();
         self.queued = self.queued.saturating_sub(size);
         Some(urgent.request)
     }
@@ -406,24 +430,31 @@ impl WindowState {
                 if terminal.needs_capture {
                     return true;
                 }
-                if matches!(&request.input, Input::Paste(text) if text.contains(['\r', '\n']))
-                    && terminal
-                        .terminal
-                        .modes()
-                        .is_ok_and(|modes| modes.bracketed_paste.is_none())
+                if let InputOp::PreparePaste {
+                    placed,
+                    has_newline,
+                } = &request.op
+                    && let Some(why) = paste_refused(*placed, *has_newline, &terminal.terminal)
                 {
-                    let _ = request.reply.send(Err(PASTE_MODE_UNKNOWN.into()));
-                    return false;
-                }
-                if let Some(why) = place_refused(&request.input, &terminal.terminal) {
                     let _ = request.reply.send(Err(why.into()));
                     return false;
                 }
                 let before = terminal.terminal.scrolled_row();
-                let result = terminal
-                    .terminal
-                    .encode_input(&request.input)
-                    .map_err(|e| e.to_string());
+                let result = match &request.op {
+                    InputOp::Encode(input) => terminal
+                        .terminal
+                        .encode_input(input)
+                        .map(EncodedInput::Bytes)
+                        .map_err(|e| e.to_string()),
+                    InputOp::PreparePaste {
+                        placed,
+                        has_newline,
+                    } => terminal
+                        .terminal
+                        .prepare_paste(*placed, *has_newline)
+                        .map(|bracketed| EncodedInput::Paste { bracketed })
+                        .map_err(|e| e.to_string()),
+                };
                 let after = terminal.terminal.scrolled_row();
                 if before.ok() != after.ok() && !changed.contains(&request.pane) {
                     changed.push(request.pane);
@@ -856,6 +887,10 @@ impl Panes {
         // A whole input call stays ordered with respect to other input,
         // even when recovery commands run between its chunks.
         let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        self.send_input_locked(pane, bytes)
+    }
+
+    fn send_input_locked(&self, pane: PaneId, bytes: &[u8]) -> io::Result<()> {
         for chunk in bytes.chunks(INPUT_CHUNK) {
             {
                 let state = self.shared.lock();
@@ -911,18 +946,31 @@ impl Panes {
         input: Input,
         reservation: Option<Arc<crate::view::InputReservation>>,
     ) -> io::Result<()> {
-        if input.size() > INPUT_LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Input exceeds the 4 MiB queue limit",
-            ));
-        }
+        let (op, paste_text) = match input {
+            Input::Paste(text) => (
+                InputOp::PreparePaste {
+                    placed: false,
+                    has_newline: text.contains(['\r', '\n']),
+                },
+                Some(text),
+            ),
+            Input::Place(text) => (
+                InputOp::PreparePaste {
+                    placed: true,
+                    has_newline: text.contains(['\r', '\n']),
+                },
+                Some(text),
+            ),
+            other => (InputOp::Encode(other), None),
+        };
         let (reply, encoded) = mpsc::channel();
         let request = InputRequest {
             pane,
-            input,
+            op,
             reply,
-            _reservation: reservation,
+            // Hold a copy on the request in case preparing times out while
+            // still queued, and keep `reservation` alive until streaming ends.
+            _reservation: reservation.clone(),
         };
         {
             let mut state = self.shared.lock();
@@ -932,11 +980,20 @@ impl Panes {
             state.push_urgent_input(request);
         }
         self.shared.changed.notify_all();
-        let bytes = encoded
+        let encoded = encoded
             .recv_timeout(crate::seed::TIMEOUT)
             .map_err(|error| io::Error::other(format!("Waiting for input encoding: {error}")))?
             .map_err(io::Error::other)?;
-        self.send_input(pane, &bytes)
+        match (encoded, paste_text) {
+            (EncodedInput::Bytes(bytes), None) => self.send_input(pane, &bytes),
+            (EncodedInput::Paste { bracketed }, Some(text)) => {
+                let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+                stream_paste(&text, bracketed, |chunk| {
+                    self.send_input_locked(pane, chunk)
+                })
+            }
+            _ => unreachable!("worker reply matches queued input operation"),
+        }
     }
 
     /// Reads `rows` of `pane`'s history, numbered as [`Screen::top`] numbers
@@ -3040,11 +3097,11 @@ mod tests {
         let (reply_tx, reply_rx) = mpsc::channel();
         initial_state.push_urgent_input(InputRequest {
             pane,
-            input: Input::Key(KeyPress {
+            op: InputOp::Encode(Input::Key(KeyPress {
                 key: "enter".into(),
                 shift: true,
                 ..Default::default()
-            }),
+            })),
             reply: reply_tx,
             _reservation: None,
         });
@@ -3104,5 +3161,31 @@ mod tests {
         shared.lock().cancelled = true;
         shared.changed.notify_all();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn prepare_paste_respects_barrier_without_charging_payload_to_reader_queue() {
+        let pane = PaneId(1);
+        let mut state = State::default();
+        let output = Event::Output(pane, b"\x1b[?2004h".to_vec());
+        state.queued += output.size();
+        state.queue.push_back(output);
+        let before = state.queued;
+        let (reply_tx, _reply_rx) = mpsc::channel();
+        state.push_urgent_input(InputRequest {
+            pane,
+            op: InputOp::PreparePaste {
+                placed: false,
+                has_newline: true,
+            },
+            reply: reply_tx,
+            _reservation: None,
+        });
+        assert_eq!(state.urgent_inputs[0].barrier_seq, 1);
+        assert_eq!(
+            state.queued - before,
+            std::mem::size_of::<InputRequest>(),
+            "paste payload must never charge against QUEUE_LIMIT"
+        );
     }
 }

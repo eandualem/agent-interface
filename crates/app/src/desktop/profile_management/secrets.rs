@@ -32,9 +32,6 @@ const UNREACHABLE: &str = "The profile can't be reached, so its secrets can't be
 
 /// How wide a new secret's name field is.
 const NAME_WIDTH: f32 = 200.;
-/// The longest name a secret's name field takes. A longer paste empties the field: a name
-/// cut short is another secret's.
-pub(in crate::desktop) const NAME_LIMIT: usize = 1024;
 
 #[derive(Debug, PartialEq)]
 enum List {
@@ -225,7 +222,7 @@ impl Section {
         }
         let naming = name
             .is_none()
-            .then(|| cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT)));
+            .then(|| cx.new(|cx| NameField::bare("", window, cx)));
         let value = cx.new(|cx| Masked::new(window, cx));
         let mut events =
             vec![cx.subscribe_in(

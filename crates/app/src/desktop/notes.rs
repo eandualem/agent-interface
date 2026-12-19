@@ -1113,7 +1113,6 @@ impl NotesPad {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| NameField::bare_filter(window, cx));
-        // Up to 80 characters; a longer paste is cut.
         let title = cx.new(|cx| NameField::bare("", window, cx));
         let body = cx.new(|cx| {
             let mut body = NameField::feedback(window, cx).filling();
@@ -2393,7 +2392,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_title_typed_past_its_length_is_cut_never_emptied(cx: &mut gpui::TestAppContext) {
+    fn a_long_title_keeps_all_typed_characters(cx: &mut gpui::TestAppContext) {
         let (pad, vcx) =
             cx.add_window_view(|window, cx| NotesPad::new(WeakEntity::new_invalid(), window, cx));
         pad.update_in(vcx, |pad, window, cx| {
@@ -2403,6 +2402,6 @@ mod tests {
         vcx.simulate_input(&"x".repeat(200));
         vcx.simulate_input("y");
         vcx.run_until_parked();
-        assert_eq!(all_for_test()[0].title, "x".repeat(80));
+        assert_eq!(all_for_test()[0].title, format!("{}y", "x".repeat(200)));
     }
 }

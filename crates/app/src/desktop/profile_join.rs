@@ -423,7 +423,7 @@ impl Pane {
         if self.code.is_some() || self.join_live() {
             return;
         }
-        let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(CODE_LIMIT));
+        let field = cx.new(|cx| NameField::bare("", window, cx));
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
             NameEvent::Save => pane.start_code(cx),
@@ -735,7 +735,7 @@ impl Render for Pane {
             _ => None,
         };
         if self.root.is_none() {
-            let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
+            let field = cx.new(|cx| NameField::bare("", window, cx));
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save if code_allowed(&pane.stage) => pane.start_code(cx),
                 NameEvent::Save => pane.again(cx),
@@ -1034,11 +1034,6 @@ impl Render for Pane {
         page
     }
 }
-
-/// The most the code field takes, well above the longest code `core
-/// setup` takes, 256 characters, so a longer paste shows and is refused as
-/// not a code rather than cut.
-pub(super) const CODE_LIMIT: usize = 1024;
 
 const NOT_A_ROOT: &str = "That folder can\u{2019}t be a workspace root.";
 
@@ -1740,20 +1735,20 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        // A code longer than Core accepts is rejected locally before running setup.
-        pane.update_in(cx, |view, _, cx| {
-            view.code
-                .as_ref()
-                .unwrap()
-                .0
-                .update(cx, |field, cx| field.set_value(&"X".repeat(300), cx));
-        });
+        // A code longer than Core accepts is rejected locally before running setup,
+        // keeping even a >1024-char pasted draft intact and editable.
+        let long = "X".repeat(1200);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(long.clone()));
+        cx.simulate_keystrokes("secondary-v");
         cx.simulate_keystrokes("enter");
         cx.refresh().unwrap();
         cx.run_until_parked();
-        pane.read_with(cx, |view, _| {
+        pane.read_with(cx, |view, cx| {
             assert!(view.note.is_some());
-            assert!(view.code.is_some());
+            assert_eq!(
+                view.code.as_ref().unwrap().0.read(cx).value(),
+                long.as_str()
+            );
             assert!(!view.join_live());
         });
         assert_eq!(read_captured(&capture).len(), 1);

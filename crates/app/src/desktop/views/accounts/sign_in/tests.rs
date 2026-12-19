@@ -217,26 +217,37 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
         beat(&mut harness);
         assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
     }
+    let long_picked = format!("{}#state", "a".repeat(2500));
     harness
         .visual
-        .write_to_clipboard(ClipboardItem::new_string("abc-123#state".into()));
+        .write_to_clipboard(ClipboardItem::new_string(long_picked.clone()));
     beat(&mut harness);
-    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some("abc-123#state"));
+    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some(long_picked.as_str()));
 
-    // A typed code Core refuses as not whole keeps the step open with
-    // Core's words, to paste again.
+    // A confirmed clipboard code Core refuses keeps the step open with Core's
+    // words and reopens it as an editable draft.
     let since = harness.core.requests().len();
-    harness
-        .update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.send_code("abc-123".into(), cx)));
-    harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| dialog.send_code(long_picked.clone(), cx))
+    });
+    let sent = harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    assert_eq!(sent.json(), json!({"code": long_picked}));
     harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.draw();
     harness.read(|_, cx| {
         let dialog = dialog.read(cx);
         assert_eq!(dialog.note.as_deref(), Some(whole));
         assert!(dialog.wants_code() && !dialog.unanswered);
+        let (field, _) = dialog
+            .typing
+            .as_ref()
+            .expect("refused confirmed clipboard code opens editable draft");
+        assert_eq!(field.read(cx).value(), long_picked.as_str());
     });
 
-    // A whole code the CLI still refuses ends the sign-in with Core's words.
+    // A whole long code pasted into the open field dispatches whole; if the CLI
+    // still refuses it, the sign-in ends with Core's words.
+    let corrected = format!("{}#fixed", "b".repeat(2500));
     let mut failed = sign_in("s3", "failed", "none", None);
     failed["error"] = json!({
         "code": "verification_failed",
@@ -248,11 +259,22 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
     harness
         .core
         .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&failed));
-    harness.update(|_, _, cx| {
+    let since = harness.core.requests().len();
+    harness.update(|_, window, cx| {
         dialog.update(cx, |dialog, cx| {
-            dialog.send_code("abc-123#state".into(), cx)
+            let focus = dialog.typing.as_ref().unwrap().0.read(cx).focus.clone();
+            window.focus(&focus, cx);
         })
     });
+    harness.draw();
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string(corrected.clone()));
+    harness.visual.simulate_keystrokes("secondary-a");
+    harness.visual.simulate_keystrokes("secondary-v");
+    harness.visual.simulate_keystrokes("enter");
+    let sent = harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    assert_eq!(sent.json(), json!({"code": corrected}));
     harness.wait_until(|_, cx| {
         dialog
             .read(cx)

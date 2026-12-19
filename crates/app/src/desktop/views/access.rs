@@ -512,9 +512,7 @@ impl Pane {
         let add_field = cx.new(|cx| NameField::bare("", window, cx));
         let name_field = cx.new(|cx| NameField::bare("", window, cx));
         let opens_field = cx.new(|cx| NameField::bare("", window, cx));
-        // An address can be long: one too long to take empties the field
-        // rather than being cut.
-        let site_field = cx.new(|cx| NameField::bare("", window, cx).with_limit(2048));
+        let site_field = cx.new(|cx| NameField::bare("", window, cx));
         let changed =
             cx.subscribe_in(
                 &query,

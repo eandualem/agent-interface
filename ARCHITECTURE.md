@@ -278,11 +278,26 @@ bytes to that exact pane. Navigation does not redirect queued input to another
 pane. Input waits until a newly selected destination is ready. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
 shell enables that mode in observed output; single-line paste remains available.
-Each view admits at most 64 outstanding input operations and 8 MiB of payload,
-including input retained by an encoding request after its caller times out,
-with a reserved slot and 64 bytes for a
-mouse release. A single paste remains limited to 4 MiB. Excess input is rejected
-visibly without blocking the UI.
+Pastes and dropped notes run a lightweight mode/safety check and scroll-to-bottom
+on the terminal worker without charging payload bytes against the reader queue,
+then stream off the worker thread in bounded chunks (~16 KiB encoder scratch
+buffers, unmeasured scheduling choice; 1024-byte `send-keys` chunks on local
+tmux, up to 32 KiB wire payloads on remote terminals), preserving UTF-8 and
+CRLF pairs with one bracket pair and aborting on close or write failure. On
+remote terminals, a single dedicated writer thread owns the socket writer over
+a single-slot channel, flushing coalesced latest pause/resize state before and
+after each acknowledged input chunk and notifying the grid worker on successful
+pause/resume or write failure, so the grid worker performs zero blocking socket
+writes, keeps draining echoed output without deadlock, and never starts the
+repaint timeout before resume is actually sent.
+Each view admits at most 64 outstanding input operations (plus a reserved slot
+and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
+tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
+without charging the 8 MiB normal byte budget so preceding and following keys
+still fit in FIFO order (all queue/threshold sizes are unmeasured scheduling
+bounds). Input retained by an encoding request after its caller times out stays
+charged until released. Excess input is rejected visibly without blocking the
+UI.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters
@@ -1522,7 +1537,18 @@ without HTML; it offers any newer revision it finds, refreshes mutable
 surfaces missing-document (404) and binding-refusal banners even on periodic
 polls. Agent Interface Core has no change stream for Documents or Sheets, so these poll.
 
-Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
+Read marks (`desktop::views::seen`) keep opened records beside settings with no
+entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
+append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
+deduplicated in memory and appended in batches on a background writer (prefixed
+with a newline so any torn prior final line stays isolated and ignored on load,
+and requeued for the next mark if an append fails) without rewriting legacy
+`seen.json` or the full set per read. On quit, `desktop::views::seen::finish_saves`
+kicks any idle queued marks once and waits up to two seconds (the same
+unmeasured bound `settings::finish_saves` uses) for the background writer to
+finish.
+
+Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
 response's first answer (its number and publish time); they change
 nothing in Agent Interface Core. A pinned document keeps its newest revision's metadata as
@@ -1563,8 +1589,9 @@ keeps it with a note saying so. The list reads a file name from the list only
 when it is a plain picture name, so an edited list cannot point elsewhere.
 
 The agents the person went to last (`desktop::recent_agents`) live in
-`recent-agents.json` beside `seen.json`: at most 64 pairs of profile ID and
-agent name, newest last, written through the same atomic background writer.
+`recent-agents.json` beside `pins.json`: at most 64 pairs of profile ID and
+agent name, newest last, written through the same atomic background writer as
+`pins.json`.
 Choosing an agent or swarm member in a new pane and going to an agent from the
 panel, its menu or Jump each move it to the end. The new pane's first screen
 reads it to pick which three quiet agents it lists; nothing reads it otherwise.

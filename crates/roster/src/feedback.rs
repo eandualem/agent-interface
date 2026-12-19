@@ -39,6 +39,19 @@ struct Author {
 }
 
 #[derive(Deserialize)]
+struct DocumentRevisions<'a> {
+    #[serde(borrow)]
+    items: Vec<&'a serde_json::value::RawValue>,
+}
+
+#[derive(Deserialize)]
+struct DocumentRevisionAuthor {
+    revision_id: String,
+    author_id: String,
+    agent_name: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Delivery {
     ok: bool,
     queued: bool,
@@ -86,23 +99,13 @@ fn fetch(
 }
 
 /// Revalidate the author, then send once. Runs on an I/O worker.
-/// The largest body, and the longest wait, for reading `content`'s record
-/// to verify its author. Documents include their HTML in this endpoint; the
-/// existing document wire limit accounts for JSON escaping. None of that
-/// content is included in feedback. A large one can take as long to arrive
-/// as when it is read.
-fn bounds(content: &ReportContent) -> (usize, std::time::Duration) {
-    if matches!(content, ReportContent::Document(_)) {
-        (
-            6 * crate::views::DOCUMENT_HTML_LIMIT + 8192,
-            crate::views::DOCUMENT_WAIT,
-        )
-    } else {
-        (4 * 1024 * 1024, std::time::Duration::from_secs(15))
-    }
-}
-
+/// The existing 4 MiB and 15 s guards (inherited from the response path,
+/// unmeasured) bound reply buffering and stalled I/O for both responses and
+/// metadata-only document revisions (no HTML is downloaded).
 fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome {
+    const UNAVAILABLE: &str =
+        "This record is no longer available. Your feedback has not been sent.";
+    const UNVERIFIED: &str = "Could not verify the author. Your feedback has not been sent.";
     let refused = |text: &str| Outcome::Refused(text.into());
     if text.trim().is_empty() {
         return refused("Enter feedback before sending.");
@@ -115,23 +118,70 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     }
     let path = match &item.content {
         ReportContent::Response { .. } => format!("/api/responses/{}", item.id),
-        ReportContent::Document(_) => format!("/api/documents/{}", item.id),
-    };
-    let (limit, wait) = bounds(&item.content);
-    let body = match fetch(connection, &path, None, limit, wait) {
-        Ok(body) => body,
-        Err(Error::Refused(404)) => {
-            return refused("This record is no longer available. Your feedback has not been sent.");
+        ReportContent::Document(metadata) => {
+            if !crate::is_uuid(&metadata.document_id) {
+                return refused("This record has an invalid reference.");
+            }
+            if item.id == i64::MAX as u64 {
+                format!("/api/documents/{}/revisions?limit=1", metadata.document_id)
+            } else {
+                format!(
+                    "/api/documents/{}/revisions?before={}&limit=1",
+                    metadata.document_id,
+                    item.id + 1
+                )
+            }
         }
+    };
+    let body = match fetch(
+        connection,
+        &path,
+        None,
+        4 * 1024 * 1024,
+        std::time::Duration::from_secs(15),
+    ) {
+        Ok(body) => body,
+        Err(Error::Refused(404)) => return refused(UNAVAILABLE),
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(
                 "The Agent Interface Core profile binding was refused. Your feedback has not been sent.",
             );
         }
-        _ => return refused("Could not verify the author. Your feedback has not been sent."),
+        _ => return refused(UNVERIFIED),
     };
-    let Ok(author) = serde_json::from_slice::<Author>(&body) else {
-        return refused("Could not verify the author. Your feedback has not been sent.");
+    let author = match &item.content {
+        ReportContent::Response { .. } => {
+            let Ok(author) = serde_json::from_slice::<Author>(&body) else {
+                return refused(UNVERIFIED);
+            };
+            author
+        }
+        ReportContent::Document(_) => {
+            if !crate::views::is_json_object(&body) {
+                return refused(UNVERIFIED);
+            }
+            let Ok(page) = serde_json::from_slice::<DocumentRevisions<'_>>(&body) else {
+                return refused(UNVERIFIED);
+            };
+            let mut items = page.items.into_iter();
+            let Some(raw) = items.next() else {
+                return refused(UNAVAILABLE);
+            };
+            if items.next().is_some() || !crate::views::is_json_object(raw.get().as_bytes()) {
+                return refused(UNVERIFIED);
+            }
+            let Ok(entry) = serde_json::from_str::<DocumentRevisionAuthor>(raw.get()) else {
+                return refused(UNVERIFIED);
+            };
+            if entry.revision_id != item.id.to_string() {
+                return refused(UNAVAILABLE);
+            }
+            Author {
+                id: item.id,
+                author_id: entry.author_id,
+                agent_name: entry.agent_name,
+            }
+        }
     };
     if author.id != item.id || author.author_id != author_id {
         return refused("The record's author changed. Reopen it before sending.");
@@ -224,6 +274,7 @@ mod tests {
 
     const AUTHOR_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5d";
     const OTHER_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5e";
+    const DOCUMENT_UUID: &str = "0190c3a2-c110-7a3b-8c9d-0e1f2a3b4c5f";
 
     fn response_item(id: u64, author_id: Option<&str>) -> ReportItem {
         ReportItem {
@@ -255,7 +306,7 @@ mod tests {
             conversation_id: None,
             content: ReportContent::Document(DocumentMetadata {
                 id,
-                document_id: "doc-1".into(),
+                document_id: DOCUMENT_UUID.into(),
                 author_id: AUTHOR_UUID.into(),
                 author_name: "writer".into(),
                 agent_name: Some("writer".into()),
@@ -360,14 +411,159 @@ mod tests {
 
     #[test]
     fn author_revalidation_404_refuses_document_feedback() {
+        for (id, expected_path) in [
+            (
+                77,
+                format!("GET /api/documents/{DOCUMENT_UUID}/revisions?before=78&limit=1 HTTP/1.1"),
+            ),
+            (
+                i64::MAX as u64,
+                format!("GET /api/documents/{DOCUMENT_UUID}/revisions?limit=1 HTTP/1.1"),
+            ),
+        ] {
+            let (_dir, connection, listener) = served_connection();
+            let server = serve_requests(listener, vec![(404, "{}".into())]);
+            let origin = connection.identity().clone();
+            let client = Client::new(connection, &origin, document_item(id)).unwrap();
+            let outcome = client.send("Clarify section 2");
+            let requests = server.join().unwrap();
+            assert_eq!(requests[0].0, expected_path);
+            assert!(
+                matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available"))
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_document_uuid_is_refused_before_io() {
         let (_dir, connection, listener) = served_connection();
-        let server = serve_requests(listener, vec![(404, "{}".into())]);
+        let origin = connection.identity().clone();
+        let mut item = document_item(77);
+        if let ReportContent::Document(metadata) = &mut item.content {
+            metadata.document_id = "doc-1".into();
+        }
+        let client = Client::new(connection, &origin, item).unwrap();
+        assert_eq!(
+            client.send("Clarify section 2"),
+            Outcome::Refused("This record has an invalid reference.".into())
+        );
+        assert_no_io(&listener);
+    }
+
+    #[test]
+    fn document_feedback_revalidates_historical_revision_without_html() {
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (
+                    200,
+                    serde_json::json!({
+                        "items": [{
+                            "revision_id": "77",
+                            "author_id": AUTHOR_UUID,
+                            "agent_name": "writer-renamed",
+                        }]
+                    })
+                    .to_string(),
+                ),
+                (
+                    200,
+                    serde_json::json!({
+                        "ok": true,
+                        "queued": false,
+                        "outcome": "delivered",
+                        "detail": "Delivered to writer-renamed"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
         let origin = connection.identity().clone();
         let client = Client::new(connection, &origin, document_item(77)).unwrap();
         let outcome = client.send("Clarify section 2");
         let requests = server.join().unwrap();
-        assert_eq!(requests[0].0, "GET /api/documents/77 HTTP/1.1");
-        assert!(matches!(outcome, Outcome::Refused(msg) if msg.contains("no longer available")));
+        assert_eq!(
+            outcome,
+            Outcome::Accepted("Delivered to writer-renamed".into())
+        );
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].0,
+            format!("GET /api/documents/{DOCUMENT_UUID}/revisions?before=78&limit=1 HTTP/1.1")
+        );
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        let posted: serde_json::Value = serde_json::from_slice(&requests[1].2).unwrap();
+        assert_eq!(posted["target_session"], "writer-renamed");
+        assert_eq!(
+            posted["message"],
+            "Feedback on document revision #77 (source=/api/documents/77).\n\nClarify section 2"
+        );
+    }
+
+    #[test]
+    fn document_feedback_refuses_missing_wrong_or_non_string_revision() {
+        let cases = [
+            (serde_json::json!({ "items": [] }), "no longer available"),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "76", "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "no longer available",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"id": 77, "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": 77, "author_id": AUTHOR_UUID, "agent_name": "writer"}]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [["77", AUTHOR_UUID, "writer"]]
+                }),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!([[{
+                    "revision_id": "77",
+                    "author_id": AUTHOR_UUID,
+                    "agent_name": "writer"
+                }]]),
+                "Could not verify the author",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "77", "author_id": OTHER_UUID, "agent_name": "writer"}]
+                }),
+                "author changed",
+            ),
+            (
+                serde_json::json!({
+                    "items": [{"revision_id": "77", "author_id": AUTHOR_UUID, "agent_name": null}]
+                }),
+                "no longer registered",
+            ),
+        ];
+
+        for (body, expected) in cases {
+            let (_dir, connection, listener) = served_connection();
+            let server = serve_requests(listener, vec![(200, body.to_string())]);
+            let origin = connection.identity().clone();
+            let client = Client::new(connection, &origin, document_item(77)).unwrap();
+            let outcome = client.send("Clarify section 2");
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(
+                matches!(outcome, Outcome::Refused(msg) if msg.contains(expected)),
+                "expected refusal containing {expected:?}"
+            );
+        }
     }
 
     #[test]

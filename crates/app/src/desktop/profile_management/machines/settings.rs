@@ -16,10 +16,6 @@ use agent_interface_roster::profiles::{
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
-/// The longest path a field takes; a longer paste empties it rather than
-/// being cut to another folder.
-const PATH_LIMIT: usize = 1024;
-
 /// The machine whose settings are open.
 pub(super) struct Open {
     machine_id: String,
@@ -212,11 +208,7 @@ impl Section {
         if open.editing.is_some() || open.change().is_none() {
             return;
         }
-        let field = cx.new(|cx| {
-            NameField::bare(current, window, cx)
-                .without_cancel_on_blur()
-                .with_limit(PATH_LIMIT)
-        });
+        let field = cx.new(|cx| NameField::bare(current, window, cx).without_cancel_on_blur());
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe_in(&field, window, |section, _, event, _, cx| match event {
             NameEvent::Save => section.submit_setting(cx),
@@ -233,7 +225,7 @@ impl Section {
     }
 
     /// Send the folder the field holds, and nothing else changed. An empty
-    /// field, which an oversized paste also leaves, sends nothing.
+    /// field sends nothing.
     fn submit_setting(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.settings else {
             return;
