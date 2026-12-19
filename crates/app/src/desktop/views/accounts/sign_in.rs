@@ -354,6 +354,8 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
+        // No account is confirmed until Core answers.
+        self.name.clear();
         let connection = self.connection.clone();
         let read = cx
             .background_executor()
@@ -665,7 +667,8 @@ impl Dialog {
             .collect();
         let shown = match &self.stage {
             Stage::Shared(account) => account.account_id.clone(),
-            Stage::Starting => self.renewal_account.clone(),
+            // Only one Core confirmed: none is, while it is being read.
+            Stage::Starting if !self.name.is_empty() => self.renewal_account.clone(),
             _ => return,
         };
         self.name = self.agent_account_name(&runtime, shown.as_deref());
@@ -1703,15 +1706,21 @@ impl Dialog {
                     if self.unsure {
                         "Whether the sign-in started isn't known yet."
                     } else if self.stray == Some(Stray::Cancelled) {
-                        "A sign-in for another account was started and cancelled."
+                        "The sign-in was started and cancelled."
                     } else if self.stray == Some(Stray::Left) {
-                        "A sign-in for another account was started and may still be running."
+                        "The sign-in started and may still be running."
                     } else if self.note.is_some() {
                         "The sign-in didn't start."
                     } else {
                         "Starting the sign-in…"
                     },
                 ))
+                // The account Core confirmed for an agent, once it has; not
+                // beside a sign-in that turned out to be for something else.
+                .children(
+                    (self.agent.is_some() && !self.name.is_empty() && self.stray.is_none())
+                        .then(|| line(self, cx, self.name.clone())),
+                )
                 .children(self.note.clone().map(|text| warning(self, cx, text)))
                 .child(buttons().when(!self.busy, |el| {
                     el.child(

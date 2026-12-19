@@ -3063,7 +3063,8 @@ fn a_pane_sign_in_begun_elsewhere_is_cancelled_where_it_began_or_said_to_be_left
 }
 
 /// Opened before Usage has read the machine's accounts, the dialog still
-/// tells one account from the next, and names it once they are read.
+/// tells one account from the next, and names the one a start was confirmed
+/// for once they are read.
 #[gpui::test]
 fn a_pane_sign_in_names_the_account_once_its_machine_is_read(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
@@ -3098,9 +3099,31 @@ fn a_pane_sign_in_names_the_account_once_its_machine_is_read(cx: &mut gpui::Test
         assert_ne!(dialog.name, first);
     });
 
+    // Going on from it, Core refuses the start: the account confirmed is
+    // still the one shown, and takes its name when the machine is read.
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "pin_unavailable",
+                "message": "This agent is pinned to an account that is not on its machine."
+            }}),
+        ),
+    );
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
+    harness.wait_until(|_, cx| {
+        let dialog = login.read(cx);
+        dialog.stage == super::Stage::Starting && !dialog.busy && dialog.note.is_some()
+    });
+    harness.read(|_, cx| assert!(!login.read(cx).name.is_empty()));
+    assert_eq!(posts(&harness, since), 1);
+
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.to_owned(), cx)));
     harness.wait_until(|_, cx| login.read(cx).name == "Work Max");
-    assert_eq!(posts(&harness, since), 0);
+    harness.read(|_, cx| assert_eq!(login.read(cx).stage, super::Stage::Starting));
     harness.finish();
 }
 
