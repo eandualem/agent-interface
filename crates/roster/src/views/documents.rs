@@ -15,6 +15,8 @@ pub(crate) const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_
 /// How long reading a page of the list waits.
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
+/// The most Core lets a document's HTML be with its named assets embedded.
+const EMBEDDED_LIMIT: usize = 56 * 1024 * 1024;
 const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 /// Error wording shown when a document revision or its history is no longer
 /// available from Agent Interface Core (HTTP 404 or empty revision list).
@@ -104,7 +106,8 @@ fn hex(value: &str, length: usize) -> bool {
 pub struct DocumentRevision {
     /// Server publication metadata, including any known correction.
     pub metadata: DocumentMetadata,
-    /// Exact, size- and digest-checked HTML; never passed credentials.
+    /// Size- and digest-checked HTML, with any named assets then embedded
+    /// as data URLs; never passed credentials.
     /// Empty for one too large to open, whose metadata is still checked.
     pub html: Arc<String>,
 }
@@ -479,9 +482,60 @@ impl<'de> Deserialize<'de> for HtmlSlot {
 /// `"html"` string directly instead of inserting 32 MiB into a `Value` tree.
 /// One difference: an object led by serde_json's private raw value key is
 /// refused rather than unwrapped.
+/// Named assets are kept out of the metadata, whose size is bounded.
 struct DecodedRevision {
     metadata: serde_json::Map<String, serde_json::Value>,
     html: Option<HtmlSlot>,
+    assets: Vec<Asset>,
+}
+
+/// A file the HTML refers to as `{{asset:NAME}}`.
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    data_base64: String,
+}
+
+impl Asset {
+    /// The media type Core gives the name's extension.
+    fn media_type(&self) -> Option<&'static str> {
+        Some(match self.name.rsplit_once('.')?.1 {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "ogg" => "audio/ogg",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            _ => return None,
+        })
+    }
+}
+
+/// `html` with each `{{asset:NAME}}` replaced by its file as a data URL, as
+/// Core defines it: left to right, never looking inside a replacement.
+/// Nothing when a reference names no asset or the result is too large.
+fn embed(html: &str, assets: &[Asset]) -> Option<String> {
+    const OPEN: &str = "{{asset:";
+    let mut embedded = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(OPEN) {
+        let (name, after) = rest[at + OPEN.len()..].split_once("}}")?;
+        let asset = assets.iter().find(|asset| asset.name == name)?;
+        let url = ["data:", asset.media_type()?, ";base64,", &asset.data_base64];
+        let adds = at + url.iter().map(|part| part.len()).sum::<usize>();
+        if embedded.len() + adds + after.len() > EMBEDDED_LIMIT {
+            return None;
+        }
+        embedded.push_str(&rest[..at]);
+        embedded.extend(url);
+        rest = after;
+    }
+    embedded.push_str(rest);
+    (embedded.len() <= EMBEDDED_LIMIT).then_some(embedded)
 }
 
 impl<'de> Deserialize<'de> for DecodedRevision {
@@ -502,6 +556,7 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                 use serde::de::Error;
                 let mut metadata = serde_json::Map::new();
                 let mut html = None;
+                let mut assets = Vec::new();
                 let mut first = true;
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -523,13 +578,19 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                     if key == "html" {
                         html = Some(map.next_value::<HtmlSlot>()?);
                         metadata.insert(key, serde_json::Value::String(String::new()));
+                    } else if key == "assets" {
+                        assets = map.next_value::<Option<Vec<Asset>>>()?.unwrap_or_default();
                     } else {
                         let value: serde_json::Value = map.next_value()?;
                         metadata.insert(key, value);
                     }
                 }
 
-                Ok(DecodedRevision { metadata, html })
+                Ok(DecodedRevision {
+                    metadata,
+                    html,
+                    assets,
+                })
             }
         }
 
@@ -597,12 +658,18 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
     }
     // One too large to open keeps its checked size and revision links, so
     // the reader can say so and step to the others; its HTML is dropped.
-    let html = if metadata.openable() {
-        Arc::new(html)
+    let html = if !metadata.openable() {
+        String::new()
+    } else if decoded.assets.is_empty() {
+        // Without assets the HTML is literal, a reference's text included.
+        html
     } else {
-        Arc::new(String::new())
+        embed(&html, &decoded.assets).ok_or(UNREADABLE)?
     };
-    Ok(DocumentRevision { metadata, html })
+    Ok(DocumentRevision {
+        metadata,
+        html: Arc::new(html),
+    })
 }
 
 #[cfg(test)]
@@ -639,6 +706,45 @@ mod tests {
             );
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn named_assets_are_embedded_after_the_authored_html_is_checked() {
+        let read = |html: &str, assets: serde_json::Value| {
+            let mut record = record(html);
+            record["assets"] = assets;
+            decode(&serde_json::to_vec(&record).unwrap(), 7).map(|r| r.html.to_string())
+        };
+        // Larger than the metadata may be, and holding text like a reference.
+        let data = "QUJD".repeat(METADATA_LIMIT);
+        let assets = serde_json::json!([
+            {"name": "plot.png", "data_base64": data},
+            {"name": "a.mp3", "data_base64": "{{asset:plot.png}}"}
+        ]);
+        assert_eq!(
+            read(
+                "<img src='{{asset:plot.png}}'>é{{asset:a.mp3}}.",
+                assets.clone()
+            )
+            .unwrap(),
+            format!(
+                "<img src='data:image/png;base64,{data}'>é\
+                 data:audio/mpeg;base64,{{{{asset:plot.png}}}}."
+            )
+        );
+        for broken in ["{{asset:other.png}}", "{{asset:plot.png"] {
+            assert_eq!(read(broken, assets.clone()), Err(UNREADABLE));
+        }
+        let literal = "{{asset:plot.png}}";
+        for none in [serde_json::json!([]), serde_json::Value::Null] {
+            assert_eq!(read(literal, none).unwrap(), literal);
+        }
+        // Repeats count towards the limit.
+        let large = serde_json::json!([
+            {"name": "plot.png", "data_base64": "A".repeat(EMBEDDED_LIMIT / 2)}
+        ]);
+        assert!(read(literal, large.clone()).is_ok());
+        assert_eq!(read(&literal.repeat(2), large), Err(UNREADABLE));
     }
 
     #[test]

@@ -1745,7 +1745,9 @@ unresolved, partial-clone or over-limit figures are left as authored.
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 32 MiB, including inline assets. A
+Self-contained HTML is limited to 32 MiB, including inline assets. Images,
+audio and video published as named assets show in place, up to 56 MiB with
+the HTML. A
 document larger than this version opens is still listed, and opening it says
 to update the app. Network
 requests, external resources, new windows, downloads and host-command access
