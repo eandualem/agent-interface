@@ -1773,8 +1773,12 @@ mod tests {
         #[gpui::test]
         fn a_refused_stop_is_still_shown_after_a_workspace_switch(cx: &mut TestAppContext) {
             let reg = "019a7b201f007a528b136c4d2e9f0a17";
-            let (harness, mut vcx) =
-                BrowserHarness::start(Some("lc-moved"), true, coder_snapshot("busy", Some(reg)), cx);
+            let (harness, mut vcx) = BrowserHarness::start(
+                Some("lc-moved"),
+                true,
+                coder_snapshot("busy", Some(reg)),
+                cx,
+            );
             let server = harness.server.as_ref().unwrap();
             server.route(
                 "POST",
