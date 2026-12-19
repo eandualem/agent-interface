@@ -1644,7 +1644,7 @@ mod tests {
     }
 
     mod gpui_tests {
-        use agent_interface_model::Direction;
+        use agent_interface_model::{Direction, View, ViewKind};
         use agent_interface_roster::{AgentDetails, Snapshot, Swarm};
         use gpui::{TestAppContext, point, px};
 
@@ -2160,6 +2160,59 @@ mod tests {
                 .unwrap();
             vcx.refresh().unwrap();
             assert!(chooser.read_with(&vcx, |c, _| c.is_visible()));
+            harness.close(&mut vcx);
+        }
+
+        /// Under New profile's screens, the workspace they hide keeps its
+        /// panes, and its pages are not drawn over them.
+        #[gpui::test]
+        fn new_profile_leaves_the_panes_it_hides_alone(cx: &mut TestAppContext) {
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-flow"), true, Snapshot::default(), cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let pane = browser.layout.as_ref().unwrap().model().pane().unwrap();
+                    let (pane, view) = (pane.id.clone(), View::of(ViewKind::Connections));
+                    assert!(browser.open_view(&pane, view, window, cx));
+                })
+                .unwrap();
+            harness.wait_for_save(&mut vcx);
+            let shown = |browser: &Browser, cx: &gpui::App| {
+                let (view, _) = browser.views.values().next().unwrap();
+                view.read(cx).visibility().get()
+            };
+            harness.wait_until(&mut vcx, |browser| !browser.views.is_empty());
+            vcx.refresh().unwrap();
+            assert!(harness.window.read_with(&vcx, shown).unwrap());
+
+            let client = crate::profiles::Client::for_test(
+                "/usr/bin/false".into(),
+                harness.dir.path().to_owned(),
+                Vec::new(),
+            );
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.profile_client = Some(Ok(client));
+                    browser.open_profile_flow(String::new(), window, cx);
+                    assert!(browser.profile_flow_here(cx));
+                })
+                .unwrap();
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            assert!(!harness.window.read_with(&vcx, shown).unwrap());
+            let before = harness.reload_model();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.close_pane(window, cx);
+                    browser.close_tab(window, cx);
+                    browser.detach_focused(window, cx);
+                    assert!(!browser.saving && !browser.close_pending);
+                    assert_eq!(browser.layout.as_ref().unwrap().model(), &before);
+                })
+                .unwrap();
             harness.close(&mut vcx);
         }
 
