@@ -151,44 +151,36 @@ enum Line<'a> {
 }
 
 impl Line<'_> {
-    /// What the keyboard finds it by and what choosing it does, with `at`
-    /// the direction and work item shown.
-    fn key(&self, at: &Focus) -> Option<(String, Act)> {
-        let detail = |focus: Focus, id: &str| Act::Detail(focus, id.to_owned());
+    /// What the keyboard finds it by and what choosing it does, if anything,
+    /// with `at` the direction and work item shown.
+    fn key(&self, at: &Focus) -> Option<(String, Option<Act>)> {
+        let detail = |id: &str| Some(Act::Detail(at.clone(), id.to_owned()));
+        let read = |node: &Node| has_more(node).then(|| detail(&node.node_id)).flatten();
         let direction = || Focus {
             work: None,
             ..at.clone()
         };
         Some(match self {
-            Self::Direction(node) => (
-                node.node_id.clone(),
-                has_more(node).then(|| detail(at.clone(), &node.node_id))?,
-            ),
-            Self::Work(node, true) => (
-                node.node_id.clone(),
-                has_more(node).then(|| detail(at.clone(), &node.node_id))?,
-            ),
+            Self::Direction(node) | Self::Work(node, true) | Self::Step(node) => {
+                (node.node_id.clone(), read(node))
+            }
             Self::Work(node, false) => (
                 node.node_id.clone(),
-                Act::Open(Focus {
+                Some(Act::Open(Focus {
                     work: Some(node.node_id.clone()),
                     ..direction()
-                }),
-            ),
-            Self::Step(node) => (
-                node.node_id.clone(),
-                has_more(node).then(|| detail(at.clone(), &node.node_id))?,
+                })),
             ),
             Self::Other(node) => (
                 node.node_id.clone(),
-                Act::Open(Focus {
+                Some(Act::Open(Focus {
                     direction: Some(node.node_id.clone()),
                     ..direction()
-                }),
+                })),
             ),
-            Self::Fold(fold, ..) => (format!("\0{fold:?}"), Act::Fold(*fold)),
-            Self::Older => ("\0older".into(), Act::Older),
-            Self::Why => (WHY.into(), detail(at.clone(), WHY)),
+            Self::Fold(fold, ..) => (format!("\0{fold:?}"), Some(Act::Fold(*fold))),
+            Self::Older => ("\0older".into(), Some(Act::Older)),
+            Self::Why => (WHY.into(), detail(WHY)),
             Self::Note(..) => return None,
         })
     }
@@ -344,12 +336,21 @@ fn unplanned(node: &Node, open: &str) -> String {
     }
 }
 
+/// How the agent whose plan this is does; none once it is no longer
+/// registered, also when another agent has its name.
+fn status(plan: &Plan, agents: &LiveAgents) -> Option<std::rc::Rc<Status>> {
+    let name = plan.agent_name.as_deref()?;
+    agents
+        .registration_id(name)
+        .is_none_or(|id| id == plan.author_id)
+        .then(|| agents.get(name))
+}
+
 /// The plans in the groups they are drawn in, each in the fleet's order.
 pub(super) fn groups<'a>(fleet: &'a Fleet, agents: &LiveAgents) -> Vec<(Group, Vec<&'a Plan>)> {
     let mut groups: Vec<(Group, Vec<&Plan>)> = Group::ALL.map(|group| (group, Vec::new())).into();
     for plan in &fleet.plans {
-        let status = plan.agent_name.as_deref().map(|name| agents.get(name));
-        let group = plan_words::group(plan, status.as_deref());
+        let group = plan_words::group(plan, status(plan, agents).as_deref());
         if let Some((_, plans)) = groups.iter_mut().find(|(of, _)| *of == group) {
             plans.push(plan);
         }
@@ -358,14 +359,15 @@ pub(super) fn groups<'a>(fleet: &'a Fleet, agents: &LiveAgents) -> Vec<(Group, V
     groups
 }
 
-/// What the keyboard moves through, as drawn, and what Enter does on each.
+/// What the keyboard moves through, as drawn, and what Enter does on each,
+/// if anything.
 pub(super) fn keyable(
     fleet: &Fleet,
     whole: Option<&Plan>,
     focus: Option<&Focus>,
     unfolded: &Unfolded,
     agents: &LiveAgents,
-) -> Vec<(String, Act)> {
+) -> Vec<(String, Option<Act>)> {
     let mut keys = Vec::new();
     for (group, mut plans) in groups(fleet, agents) {
         let focus = focus.filter(|focus| plans.iter().any(|p| p.author_id == focus.author));
@@ -375,10 +377,10 @@ pub(super) fn keyable(
         }
         for plan in plans {
             let Some(focus) = focus.filter(|focus| focus.author == plan.author_id) else {
-                keys.push((plan.author_id.clone(), opens(plan)));
+                keys.push((plan.author_id.clone(), Some(opens(plan))));
                 continue;
             };
-            keys.push((plan.author_id.clone(), Act::Close));
+            keys.push((plan.author_id.clone(), Some(Act::Close)));
             let plan = whole
                 .filter(|whole| whole.author_id == plan.author_id)
                 .unwrap_or(plan);
@@ -469,8 +471,18 @@ pub(super) fn verdict(tree: &Tree<'_>) -> String {
             .find(|(of, _)| *of == group)
             .map_or(0, |(_, plans)| plans.len())
     };
+    // Any agent may wait in its terminal, whatever its plan says.
+    let unknown = || {
+        let mut plans = tree.fleet.plans.iter();
+        plans.any(|plan| {
+            status(plan, &tree.pane.agents).is_some_and(|status| {
+                status.stale
+                    || matches!(status.state, AgentState::Unavailable | AgentState::Unknown)
+            })
+        })
+    };
     match count(Group::NeedsYou) {
-        0 if tree.fleet.plans.is_empty() || count(Group::Unknown) > 0 => String::new(),
+        0 if tree.fleet.plans.is_empty() || unknown() => String::new(),
         0 => "Nothing needs you".into(),
         1 => "One agent needs you".into(),
         n => format!("{n} agents need you"),
@@ -548,14 +560,22 @@ fn names(tree: &Tree<'_>, plans: &[&Plan], cx: &mut Context<ViewPane>) -> Div {
 /// A block that answers the pointer: its ground lifts under the pointer and
 /// under the keyboard's place, with no outline.
 fn hit(tree: &Tree<'_>, id: impl Into<SharedString>, key: Option<&str>) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    div()
+    let block = div()
         .id(id.into())
-        .rounded(px(t.radius.row))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().hover))
-        .when(key.is_some() && tree.key == key, |el| {
-            el.bg(c.selected).relative().child(tree.sight.mark())
+        .hover(|el| el.bg(colors().hover));
+    match key {
+        Some(key) => here(tree, block, key),
+        None => block.rounded(px(tokens().radius.row)),
+    }
+}
+
+/// `block` lifted and kept in sight while the keyboard is on `key`, its place.
+fn here(tree: &Tree<'_>, block: Stateful<Div>, key: &str) -> Stateful<Div> {
+    block
+        .rounded(px(tokens().radius.row))
+        .when(tree.key == Some(key), |el| {
+            el.bg(colors().selected).relative().child(tree.sight.mark())
         })
 }
 
@@ -578,10 +598,7 @@ fn agent_row(
     cx: &mut Context<ViewPane>,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let status = plan
-        .agent_name
-        .as_deref()
-        .map(|name| tree.pane.agents.get(name));
+    let status = status(plan, &tree.pane.agents);
     let direction = plan_words::current_direction(plan);
     let work = direction.and_then(|direction| plan_words::current(direction.below()));
     let on = match (work.or(direction), opened) {
@@ -665,7 +682,9 @@ fn word(
                 .flatten()
                 .find_map(|node| open(&node.waits_on).next());
             let Some(held) = held else {
-                return Some(said("waits on its own runs".into(), c.muted).into_any_element());
+                let runs = status.is_some_and(|status| status.waiting_on_runs().is_some());
+                let on = if runs { "its own runs" } else { "other work" };
+                return Some(said(format!("waits on {on}"), c.muted).into_any_element());
             };
             let said = said(format!("waits on {}", other(plan, held)), c.info);
             Some(match &held.on {
@@ -861,10 +880,7 @@ fn open_agent(
     cx: &mut Context<ViewPane>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
-    let working = plan
-        .agent_name
-        .as_deref()
-        .is_some_and(|name| plan_words::working(Some(&tree.pane.agents.get(name))));
+    let working = plan_words::working(status(plan, &tree.pane.agents).as_deref());
     let (lines, at) = lines(plan, focus, tree.unfolded);
     let mut body = div()
         .flex()
@@ -898,20 +914,22 @@ fn draw(
     tree: &Tree<'_>,
     plan: &Plan,
     line: Line<'_>,
-    key: Option<(String, Act)>,
+    key: Option<(String, Option<Act>)>,
     working: bool,
     cx: &mut Context<ViewPane>,
 ) -> Div {
     let (t, c) = (tokens(), colors());
     let reading = |id: &str| tree.unfolded.detail.as_deref() == Some(id);
+    let does = key.as_ref().and_then(|(_, does)| does.clone());
     let faint_icon = |name| ui::icon(name, t.size.icon - 2., c.muted);
     // A line of the list: its mark, its words, and what it opens.
     let row = |id: String, chevron: Option<bool>| {
         let base = match &key {
-            Some((key, _)) => hit(tree, id, Some(key)),
+            Some((key, Some(_))) => hit(tree, id, Some(key)),
+            Some((key, None)) => here(tree, div().id(SharedString::from(id)), key),
             None => div().id(SharedString::from(id)),
         };
-        let chevron = chevron.filter(|_| key.is_some()).map(|open| {
+        let chevron = chevron.filter(|_| does.is_some()).map(|open| {
             div()
                 .flex_shrink_0()
                 .pt(px(t.space.s4))
@@ -930,9 +948,7 @@ fn draw(
                     .py(px(t.space.s6)),
                 &t.text.row,
             )
-            .when_some(key.clone(), |el, (_, does)| {
-                el.on_click(cx.listener(act(does)))
-            }),
+            .when_some(does.clone(), |el, does| el.on_click(cx.listener(act(does)))),
             chevron,
         )
     };

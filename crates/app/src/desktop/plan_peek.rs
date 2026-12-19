@@ -4,13 +4,16 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use agent_interface_roster::views::{
-    agent_plans::{Node, Plan, Shown},
-    content::{self, AgentPeek},
+use agent_interface_roster::{
+    profiles::Identity,
+    views::{
+        agent_plans::{Node, Plan, Shown},
+        content::{self, AgentPeek},
+    },
 };
 use gpui::{
-    AnyElement, Bounds, Context, Div, Pixels, Point, Rgba, SharedString, Task, Window, div,
-    prelude::*, px,
+    AnyElement, Bounds, Context, Div, EntityId, Pixels, Point, Rgba, SharedString, Task, Window,
+    div, prelude::*, px,
 };
 
 use super::{
@@ -18,6 +21,7 @@ use super::{
     agent_status::{AgentState, Status},
     components as ui,
     design::{Lifted, colors, tokens, with_lifted},
+    settings,
     views::plan_words,
 };
 
@@ -39,11 +43,29 @@ pub(super) struct PlanPeek {
 
 struct Open {
     agent: String,
+    /// The agent of that name whose plan is read.
+    registration: String,
+    place: Place,
     at: Point<Pixels>,
     /// Whether the pointer has rested long enough.
     shown: bool,
     read: Option<Result<AgentPeek, content::Error>>,
     _read: Task<()>,
+}
+
+/// What the window showed when a card opened. The card closes once any of it
+/// changes: the name it belongs to may be gone, or be another profile's, and
+/// a name that goes from under the pointer does not say the pointer left.
+#[derive(PartialEq)]
+struct Place {
+    profile: Identity,
+    workspace: String,
+    tab: Option<String>,
+    panes: Vec<String>,
+    /// The pane shown alone.
+    alone: Option<String>,
+    quick: Option<EntityId>,
+    collapsed: bool,
 }
 
 impl PlanPeek {
@@ -71,15 +93,16 @@ impl Browser {
             }
             return;
         }
-        if self.web_content_occluded() || self.settings.is_some() || self.note_dragging(cx) {
+        if self.peek_covered(cx) {
             return;
         }
         if self.peek.open.as_ref().is_some_and(|o| o.agent == agent) {
             self.keep_peek();
             return;
         }
-        let (Some(connection), Some(registration)) = (
+        let (Some(connection), Some(place), Some(registration)) = (
             self.quick_connection(),
+            self.peek_place(),
             self.active_agents()
                 .and_then(|agents| agents.registration_id(agent)),
         ) else {
@@ -88,10 +111,10 @@ impl Browser {
         };
         let shown = self.peek.open.as_ref().is_some_and(|open| open.shown);
         // Read while the pointer rests, so the card seldom opens unread.
-        let name = agent.to_owned();
+        let (name, registered) = (agent.to_owned(), registration.clone());
         let read = cx
             .background_executor()
-            .spawn(async move { content::agent_peek(&connection, &name, &registration) });
+            .spawn(async move { content::agent_peek(&connection, &name, &registered) });
         let read = cx.spawn(async move |browser, cx| {
             let read = read.await;
             let _ = browser.update(cx, |browser, cx| {
@@ -103,6 +126,8 @@ impl Browser {
         });
         self.peek.open = Some(Open {
             agent: agent.to_owned(),
+            registration,
+            place,
             at,
             shown,
             read: None,
@@ -121,6 +146,44 @@ impl Browser {
         });
         if shown {
             cx.notify();
+        }
+    }
+
+    /// Whether something lies over the window that no card opens or stays on.
+    fn peek_covered(&self, cx: &Context<Self>) -> bool {
+        self.web_content_occluded() || self.settings.is_some() || self.note_dragging(cx)
+    }
+
+    fn peek_place(&self) -> Option<Place> {
+        let model = self.layout.as_ref()?.model();
+        let tab = model.tab();
+        Some(Place {
+            profile: self.quick_connection()?.identity().clone(),
+            workspace: model.workspace()?.id.clone(),
+            tab: tab.map(|tab| tab.id.clone()),
+            panes: tab.map_or_else(Vec::new, |tab| {
+                let leaves = tab.tree.leaves().into_iter();
+                leaves.map(|leaf| leaf.id.clone()).collect()
+            }),
+            alone: tab.filter(|tab| tab.expanded).map(|tab| tab.focus.clone()),
+            quick: self.quick.shown().map(|quick| quick.entity_id()),
+            collapsed: settings::sidebar_collapsed(),
+        })
+    }
+
+    /// Put the card away when the window no longer shows what it opened on,
+    /// before a frame draws it or cuts web pages for it.
+    pub(super) fn settle_peek(&mut self, cx: &Context<Self>) {
+        let Some(open) = &self.peek.open else {
+            return;
+        };
+        // A roster that cannot be read now does not say the agent changed.
+        let same = self
+            .active_agents()
+            .and_then(|agents| agents.registration_id(&open.agent))
+            .is_none_or(|now| now == open.registration);
+        if !same || self.peek_covered(cx) || self.peek_place().as_ref() != Some(&open.place) {
+            self.peek = PlanPeek::default();
         }
     }
 
@@ -370,7 +433,7 @@ fn layers(body: Div, direction: &Node, status: &Status, peek: &AgentPeek) -> Div
 
 /// One segment for each of `nodes` still planned, coloured by its state;
 /// they narrow to share the line.
-pub(super) fn segments(nodes: &[Node]) -> Option<Div> {
+fn segments(nodes: &[Node]) -> Option<Div> {
     let (t, c) = (tokens(), colors());
     let mut row = div()
         .flex()
@@ -440,11 +503,15 @@ fn follows(plan: &Plan, direction: &Node, status: &Status) -> String {
         return waits;
     }
     if !status.state.working() || status.stale {
-        return if status.online {
-            "Not working now. Nothing in its plan holds it.".into()
-        } else {
-            "Stopped. Nothing in its plan holds it.".into()
+        if status.waiting_on_runs().is_some() {
+            return "Waiting on its own runs.".into();
+        }
+        let now = match status.state {
+            AgentState::Offline if !status.stale => "Stopped.",
+            AgentState::Idle if !status.stale => "Not working now.",
+            _ => "Its state is not known.",
         };
+        return format!("{now} Nothing in its plan holds it.");
     }
     let after = direction
         .below()
@@ -544,6 +611,28 @@ mod tests {
         vcx.executor().advance_clock(LINGER);
         vcx.run_until_parked();
         assert!(harness.window.read_with(&vcx, |b, _| !shown(b)).unwrap());
+
+        // What it opened on going away by the keyboard closes it, though the
+        // pointer never left.
+        hover(&mut vcx, true);
+        vcx.executor().advance_clock(REST);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(harness.window.read_with(&vcx, |b, _| shown(b)).unwrap());
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                browser.open_quick(crate::desktop::quick::Quick::Plans, window, cx);
+            })
+            .unwrap();
+        vcx.refresh().unwrap();
+        harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                assert!(browser.peek.open.is_none());
+                assert_eq!(browser.peek.bounds(), None);
+            })
+            .unwrap();
         harness.close(&mut vcx);
     }
 
@@ -567,6 +656,23 @@ mod tests {
         assert_eq!(
             says(&on, AgentState::Offline),
             "Stopped. Nothing in its plan holds it."
+        );
+        // What is not known is not called stopped.
+        assert_eq!(
+            says(&on, AgentState::Unavailable),
+            "Its state is not known. Nothing in its plan holds it."
+        );
+        let mut stale = Status::new(AgentState::Working);
+        stale.stale = true;
+        assert_eq!(
+            follows(&on, &on.directions[0], &stale),
+            "Its state is not known. Nothing in its plan holds it."
+        );
+        let mut runs = Status::new(AgentState::Idle);
+        runs.sidebar_runs = Some(Default::default());
+        assert_eq!(
+            follows(&on, &on.directions[0], &runs),
+            "Waiting on its own runs."
         );
         assert_eq!(plan_words::done(on.directions[0].below()), Some((1, 3)));
 

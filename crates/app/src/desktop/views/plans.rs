@@ -295,7 +295,13 @@ impl Frame {
         };
         items.extend(page.iter().cloned());
         let mut plan = plan.clone();
-        plan.closed.items.extend(page);
+        // One kept in sight when the pages moved may be on this page too.
+        let shown = std::mem::take(&mut plan.closed.items);
+        let new = page
+            .into_iter()
+            .filter(|node| shown.iter().all(|kept| kept.node_id != node.node_id))
+            .collect::<Vec<_>>();
+        plan.closed.items = shown.into_iter().chain(new).collect();
         plan.closed.older = next.clone();
         if let Some((_, details)) = self.details.as_deref().filter(|(kept, _)| kept == author) {
             fill(&mut plan, details);
@@ -620,6 +626,7 @@ impl Plans {
                 let leaves = chosen.is_some_and(|work| work.shown_as.closed());
                 if leaves && let Some(focus) = &mut self.frame.focus {
                     focus.work = None;
+                    self.frame.unfolded.steps = false;
                 }
                 let finished = &mut self.frame.unfolded.finished;
                 *finished = !*finished && !leaves;
@@ -815,7 +822,7 @@ impl Plans {
         }
     }
 
-    fn keyable(&self) -> Vec<(String, Act)> {
+    fn keyable(&self) -> Vec<(String, Option<Act>)> {
         plan_tree::keyable(
             &self.frame.fleet,
             self.frame.plan.as_deref(),
@@ -850,8 +857,8 @@ impl Plans {
         true
     }
 
-    /// Do what the item the keyboard is on does when clicked; whether there
-    /// was one.
+    /// Do what the item the keyboard is on does when clicked, if anything;
+    /// whether it is on one.
     fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(key) = &self.frame.key else {
             return false;
@@ -859,14 +866,21 @@ impl Plans {
         let Some((_, act)) = self.keyable().into_iter().find(|(id, _)| id == key) else {
             return false;
         };
-        self.act(act, cx);
+        if let Some(act) = act {
+            self.act(act, cx);
+        }
         true
     }
 
     /// Put away what is being read, else close the agent, the keyboard
     /// staying on it. Whether there was either.
     fn out(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.frame.unfolded.detail.take().is_none() {
+        // One folded away, or gone from the plan, is not being read.
+        let reading = self.frame.unfolded.detail.take().is_some_and(|read| {
+            let mut items = self.keyable().into_iter();
+            items.any(|(id, act)| id == read && matches!(act, Some(Act::Detail(..))))
+        });
+        if !reading {
             let Some(focus) = self.frame.focus.clone() else {
                 return false;
             };
@@ -1326,6 +1340,8 @@ mod tests {
     const DIRECTION_RELEASE: &str = "019b0d4e000001017a108b203c40d5e6";
     const WORK_INSTALLER: &str = "019b0d4e000001027a108b203c40d5e6";
     const STEP_BUILD: &str = "019b0d4e000001117a108b203c40d5e6";
+    const STEP_SIGN: &str = "019b0d4e000001137a108b203c40d5e6";
+    const STEP_RUN: &str = "019b0d4e000001147a108b203c40d5e6";
     const DIRECTION_CLOSED_FIRST_RUN: &str = "019b0d4e000001317a108b203c40d5e6";
     const WORK_GUIDED_SETUP: &str = "019b0d4e000001327a108b203c40d5e6";
 
@@ -1489,6 +1505,58 @@ mod tests {
             assert_eq!(plan.closed.items[0].node_id, DIRECTION_CLOSED_FIRST_RUN);
             frame.plan = Some(Arc::new(plan));
         }
+    }
+
+    #[test]
+    fn an_older_page_holding_the_direction_kept_in_sight_does_not_list_it_twice() {
+        let mut plan: Plan = serde_json::from_str(AGENT_PLAN_FIXTURE).unwrap();
+        plan.closed.older = Some("c1".into());
+        let page = plan.closed.items.clone();
+        let mut frame = Frame {
+            plan: Some(Arc::new(plan)),
+            ..Frame::default()
+        };
+        assert!(frame.add_older(BUILDER_ID, "c1".into(), page.clone(), None));
+        assert_eq!(frame.plan.unwrap().closed.items.len(), page.len());
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_step_with_nothing_to_read_puts_the_keyboard_on_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut h = PlansHarness::open(cx, "plans-bare-step", |_| {});
+        h.focus_builder_plan();
+        let update = |h: &mut PlansHarness, run: &dyn Fn(&mut Plans, &mut Context<Plans>)| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    pane.plans
+                        .clone()
+                        .unwrap()
+                        .update(cx, |plans, cx| run(plans, cx));
+                })
+                .unwrap();
+            draw_window(&mut h.visual);
+        };
+        update(&mut h, &|plans, cx| {
+            plans.go_to(BUILDER_ID.into(), STEP_RUN.into(), cx);
+            let node = plans.frame.plan.as_deref().unwrap();
+            assert!(!plan_tree::has_more(
+                plan_words::find(node, STEP_RUN).unwrap().0
+            ));
+            assert_eq!(plans.frame.key.as_deref(), Some(STEP_RUN));
+        });
+        // It goes on from there, not from the top of the agent.
+        update(&mut h, &|plans, cx| {
+            assert!(plans.move_key(-1, cx));
+            assert_eq!(plans.frame.key.as_deref(), Some(STEP_SIGN));
+        });
+        // An explanation no longer listed does not take Escape.
+        update(&mut h, &|plans, cx| {
+            plans.frame.unfolded.detail = Some("gone".into());
+            assert!(plans.out(cx));
+            assert_eq!(plans.frame.focus, None);
+        });
+        h.finish();
     }
 
     #[gpui::test]

@@ -20,6 +20,7 @@ impl Render for Browser {
         self.refresh_profiles(cx);
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
+        self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =

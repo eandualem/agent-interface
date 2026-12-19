@@ -150,7 +150,8 @@ impl Browser {
             .px(px(t.space.s8))
             .max_h(max_h)
             .overflow_y_scroll()
-            .track_scroll(&self.agents_scroll);
+            .track_scroll(&self.agents_scroll)
+            .on_scroll_wheel(cx.listener(|browser, _, _, cx| browser.close_peek(cx)));
         let mut virtual_rows: Option<AnyElement> = None;
         self.agents_list_virtual = false;
         match &entries {
