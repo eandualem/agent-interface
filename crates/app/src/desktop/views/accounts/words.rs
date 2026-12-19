@@ -4,9 +4,9 @@ use agent_interface_roster::profiles::{
     Error,
     runtime_accounts::{
         Account, AgentStrategy, Alert, AlertKind, Binding, BindingKind, CodeFormat, Failure, Group,
-        HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Pool, Quota,
-        QuotaState, SaveSkipped, Share, SignIn, SignInState, Snapshot, Strategy, Trigger,
-        Unavailable, Window,
+        HandoffState, Migration, MigrationAction, MigrationState, NextAction, Origin, Outcome,
+        Pool, Quota, QuotaState, SaveSkipped, Share, SignIn, SignInSession, SignInState, Snapshot,
+        Strategy, Trigger, Unavailable, Window,
     },
 };
 use chrono::{DateTime, Utc};
@@ -789,6 +789,9 @@ pub(super) fn renew_reason(pool: &Pool, name: &str, local: bool) -> Option<Strin
             "{} can’t renew a login in place.",
             runtime_label(&pool.runtime)
         )
+    } else if code == "confinement_unavailable" {
+        let machine = if local { this_machine() } else { name };
+        format!("{machine} can’t isolate this sign-in.")
     } else {
         reason_words(code, pool, &on_machine(name, local))
     })
@@ -1139,36 +1142,23 @@ pub(super) fn unreadable_failure(failure: &Failure) -> bool {
 const HOLDERS_NAMED: usize = 3;
 
 /// What the pane says for a change Core refused, or may not have made;
-/// a refusal names the agents that still hold the account, or those to
-/// stop before signing in to it.
+/// a refusal names the agents that still hold the account.
 pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
     match failure {
         Failure::Refused(refused) => {
-            let running = !refused.running_agents.is_empty();
-            let holders: Vec<&str> = if running {
-                refused.running_agents.iter().map(String::as_str).collect()
-            } else {
-                refused
-                    .registration_ids
-                    .iter()
-                    .map(|id| {
-                        snapshot
-                            .and_then(|s| s.agents.iter().find(|b| b.registration_id == *id))
-                            .map_or(id.as_str(), |binding| binding.agent.as_str())
-                    })
-                    .collect()
-            };
+            let holders: Vec<&str> = refused
+                .registration_ids
+                .iter()
+                .map(|id| {
+                    snapshot
+                        .and_then(|s| s.agents.iter().find(|b| b.registration_id == *id))
+                        .map_or(id.as_str(), |binding| binding.agent.as_str())
+                })
+                .collect();
             if holders.is_empty() {
                 return refused.message;
             }
-            // Every agent to stop is named: one left out would hold the
-            // sign-in back unseen.
-            let (lead, named) = if running {
-                ("Running now", holders.join(", "))
-            } else {
-                ("Still used by", named(&holders))
-            };
-            format!("{} {lead}: {named}.", refused.message)
+            format!("{} Still used by: {}.", refused.message, named(&holders))
         }
         // No answer, an answer this version can't read, or a failure on
         // Core's side: the change may have been made.
@@ -1179,6 +1169,22 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
                 .into()
         }
         Failure::Connection(_) => "Agent Interface Core didn't make that change.".into(),
+    }
+}
+
+/// What a sign-in dialog says for a refusal on `machine`: names the machine
+/// when the CLI can't sign in remotely, else Core's message.
+pub(super) fn sign_in_refusal(failure: Failure, machine: &str, local: bool) -> String {
+    match failure {
+        Failure::Refused(refused)
+            if refused.reason.as_deref() == Some("out_of_band_unsupported") =>
+        {
+            format!(
+                "Sign in on {}. This CLI can\u{2019}t sign in remotely.",
+                on_machine(machine, local)
+            )
+        }
+        other => refusal(other, None),
     }
 }
 
@@ -1503,7 +1509,7 @@ pub(super) const AGENT_SIGN_IN_LEFT: &str = "The agent\u{2019}s account, or who 
 /// Why an agent's sign-in went no further: reading its account (`read`),
 /// which changes nothing, or starting it. An unavailable pin says where to
 /// change it either way.
-pub(super) fn agent_refusal(failure: Failure, read: bool) -> String {
+pub(super) fn agent_refusal(failure: Failure, read: bool, machine: &str, local: bool) -> String {
     match failure {
         Failure::Refused(refused) if refused.reason.as_deref() == Some("pin_unavailable") => {
             format!("{} {PIN_IN_USAGE}", refused.message)
@@ -1513,25 +1519,16 @@ pub(super) fn agent_refusal(failure: Failure, read: bool) -> String {
              was changed; close and try again."
                 .into()
         }
-        failure => refusal(failure, None),
+        failure => sign_in_refusal(failure, machine, local),
     }
 }
 
-/// Who else signing `agent` in from its pane changes the login for, every
+/// Who else shares the login `agent` is signing in from its pane on, every
 /// one of them.
 pub(super) fn shared_login(agent: &str, others: &[String]) -> String {
     format!(
-        "{agent} shares this login with {}. Signing in changes it for them too.",
+        "{agent} shares this login with {}. If you sign in to a different account, only {agent} moves.",
         others.join(", ")
-    )
-}
-
-/// The agents to stop before Core starts a sign-in on their login, every
-/// one of them.
-pub(super) fn stop_first(running: &[String]) -> String {
-    format!(
-        "Stop the agents running on this login first: {}.",
-        running.join(", ")
     )
 }
 
@@ -1607,14 +1604,12 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::Waiting, _) if action.url.is_none() => {
             format!("Starting {runtime}'s sign-in…")
         }
-        (SignInState::Waiting, NextAction::OpenUrl) => format!(
-            "{runtime}'s sign-in page is open in your browser. Approve it there. This closes by \
-             itself as soon as you are signed in."
-        ),
-        (SignInState::Waiting, NextAction::EnterOnSite) => format!(
-            "Enter this code on {runtime}'s sign-in page, open in your browser. This closes by \
-             itself as soon as you are signed in."
-        ),
+        (SignInState::Waiting, NextAction::OpenUrl) => {
+            format!("{runtime}'s sign-in page is open in your browser. Approve it there.")
+        }
+        (SignInState::Waiting, NextAction::EnterOnSite) => {
+            format!("Enter this code on {runtime}'s sign-in page, open in your browser.")
+        }
         (SignInState::Waiting, NextAction::PasteIntoApp) => match action.code_format {
             Some(CodeFormat::CodeWithState) => format!(
                 "{runtime}'s sign-in page is open in your browser. Approve it there, then copy \
@@ -1634,15 +1629,96 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::Waiting, NextAction::None) => format!("Waiting for {runtime}…"),
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
-        (SignInState::Failed, _) => action
-            .error
-            .as_ref()
-            .map(|error| error.message.trim())
-            .filter(|message| !message.is_empty())
-            .map_or_else(|| "The sign-in failed.".to_owned(), str::to_owned),
+        (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
         (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
+    }
+}
+
+/// Said when a renewal or existing-account sign-in fails verification.
+pub(super) const VERIFICATION_FAILED_RENEW: &str = "Couldn\u{2019}t verify this sign-in. Nothing \
+    was replaced. Your previous login is still saved.";
+
+/// Failure message for a sign-in; `replacing` is true when renewing an
+/// existing account, so `verification_failed` reassures that nothing was
+/// replaced.
+pub(super) fn sign_in_failed(action: &SignIn, replacing: bool) -> String {
+    match action.error.as_ref() {
+        Some(error) if error.code == "verification_failed" && replacing => {
+            VERIFICATION_FAILED_RENEW.into()
+        }
+        Some(error) if !error.message.trim().is_empty() => error.message.trim().to_owned(),
+        Some(error) if error.code == "identity_unrecorded" => {
+            "This account can\u{2019}t be signed in to again. Add the login as a new account."
+                .into()
+        }
+        Some(error) if error.code == "verification_failed" => {
+            "Couldn\u{2019}t verify this sign-in.".into()
+        }
+        _ => "The sign-in failed.".into(),
+    }
+}
+
+/// Plain result lines for a finished sign-in that stays in the result view
+/// (renewals, pane first accounts, and identity mismatches).
+pub(super) fn sign_in_result(
+    action: &SignIn,
+    runtime: &str,
+    on: &str,
+    agent: Option<&str>,
+    renewal_account: Option<&str>,
+    account: &str,
+    old: Option<&str>,
+) -> Vec<String> {
+    match action.outcome {
+        Some(Outcome::Renewed) => vec![format!("Login renewed for {account}.")],
+        Some(Outcome::Added) if agent.is_some() && renewal_account.is_none() => vec![format!(
+            "Signed in to {account}. It\u{2019}s the default for {runtime} on {on}."
+        )],
+        Some(Outcome::DifferentIdentity) if renewal_account.is_some() => match agent {
+            None => {
+                let old = old.unwrap_or("another account");
+                vec![format!(
+                    "Signed in to {account}. {old} is unchanged. No agents moved."
+                )]
+            }
+            Some(agent) => {
+                let first = match old {
+                    Some(old) => format!(
+                        "Only {agent} changed from {old} to {account}. The CLI default is unchanged."
+                    ),
+                    None => {
+                        format!("Only {agent} changed to {account}. The CLI default is unchanged.")
+                    }
+                };
+                let second = match action.session {
+                    Some(SignInSession::Restarted) => {
+                        format!("{agent} is running in a fresh session on {account}.")
+                    }
+                    Some(SignInSession::Waiting) => {
+                        "The account is assigned. The session hasn\u{2019}t restarted yet.".into()
+                    }
+                    Some(SignInSession::Failed) => action
+                        .session_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|reason| !reason.is_empty())
+                        .map_or_else(
+                            || {
+                                "The account was saved. The session didn\u{2019}t restart."
+                                    .to_owned()
+                            },
+                            str::to_owned,
+                        ),
+                    None | Some(SignInSession::Unknown) => {
+                        "We couldn't confirm whether the session restarted.".into()
+                    }
+                };
+                vec![first, second]
+            }
+        },
+        _ => vec!["We couldn't confirm the result.".into()],
     }
 }
 
@@ -1682,14 +1758,6 @@ pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
         SignInState::SignedIn => 3,
         _ => 2,
     }
-}
-
-/// What happened when signing in to `old` again used another login of
-/// the provider's: Core kept it as a new account and left `old` alone.
-pub(super) fn other_login(old: &str, runtime: &str) -> String {
-    format!(
-        "That login is a different {runtime} account, so it was added as a new one. {old} is as it was."
-    )
 }
 
 /// What a new account that became its CLI's default means.

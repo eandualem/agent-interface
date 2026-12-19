@@ -6,9 +6,10 @@
       "runtime": "claude",
       "revision": 13,
       "kind": "slot",
-      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c7",
       "origin": "usage",
-      "change": "added"
+      "change": "added",
+      "outcome": "added"
     }
   },
   {
@@ -20,7 +21,8 @@
       "kind": "slot",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c6",
       "origin": "terminal",
-      "change": "added"
+      "change": "added",
+      "outcome": "added"
     }
   },
   {
@@ -31,8 +33,10 @@
       "revision": 15,
       "kind": "slot",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
       "origin": "pane",
-      "change": "renewed"
+      "change": "renewed",
+      "outcome": "renewed"
     }
   },
   {
@@ -41,6 +45,48 @@
       "machine": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "claude",
       "revision": 16,
+      "kind": "slot",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "origin": "usage",
+      "change": "renewed",
+      "outcome": "renewed"
+    }
+  },
+  {
+    "event": "account.changed",
+    "data": {
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "revision": 17,
+      "kind": "slot",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "origin": "pane",
+      "change": "added",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3"
+    }
+  },
+  {
+    "event": "account.changed",
+    "data": {
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "revision": 18,
+      "kind": "slot",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "origin": "usage",
+      "change": "renewed",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3"
+    }
+  },
+  {
+    "event": "account.changed",
+    "data": {
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "revision": 19,
       "kind": "slot",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
       "origin": "migrated",
@@ -52,7 +98,7 @@
     "data": {
       "machine": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "codex",
-      "revision": 17,
+      "revision": 20,
       "kind": "slot",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c6",
       "origin": "terminal",
@@ -64,7 +110,7 @@
     "data": {
       "machine": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "claude",
-      "revision": 18,
+      "revision": 21,
       "kind": "quota",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3"
     }
@@ -74,7 +120,7 @@
     "data": {
       "machine": "0101010101010101010101010101010101010101010101010101010101010101",
       "runtime": "claude",
-      "revision": 19,
+      "revision": 22,
       "kind": "binding",
       "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17"

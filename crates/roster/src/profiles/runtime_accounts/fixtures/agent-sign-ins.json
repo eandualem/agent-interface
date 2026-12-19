@@ -14,7 +14,10 @@
         "reviewer",
         "writer"
       ],
-      "running_agents": []
+      "running_agents": [
+        "guide",
+        "writer"
+      ]
     }
   },
   "shared": {
@@ -43,6 +46,179 @@
         "reviewer",
         "writer"
       ]
+    },
+    "submitted": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a05",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "code_received",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17"
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a05",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "renewed",
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17"
+    }
+  },
+  "different_identity_restarted": {
+    "method": "POST",
+    "path": "/api/agents/guide/sign-in",
+    "status": 201,
+    "request": {},
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a09",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "shared_slot": true,
+      "other_agents": [
+        "reviewer",
+        "writer"
+      ]
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a09",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "session": "restarted"
+    }
+  },
+  "different_identity_waiting": {
+    "method": "POST",
+    "path": "/api/agents/guide/sign-in",
+    "status": 201,
+    "request": {},
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a0a",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "shared_slot": true,
+      "other_agents": [
+        "reviewer",
+        "writer"
+      ]
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a0a",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "session": "waiting"
+    }
+  },
+  "different_identity_failed": {
+    "method": "POST",
+    "path": "/api/agents/guide/sign-in",
+    "status": 201,
+    "request": {},
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a0b",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "shared_slot": true,
+      "other_agents": [
+        "reviewer",
+        "writer"
+      ]
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a0b",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "different_identity",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "session": "failed",
+      "session_reason": "The account was saved, but the session could not restart."
     }
   },
   "first_account": {
@@ -70,22 +246,23 @@
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "shared_slot": false,
       "other_agents": []
-    }
-  },
-  "stop_required": {
-    "detail": {
-      "code": "conflict",
-      "message": "Stop the agents running on this account, then sign in.",
-      "reason": "stop_required",
-      "running_agents": [
-        "guide",
-        "writer"
-      ],
-      "shared_slot": true,
-      "other_agents": [
-        "reviewer",
-        "writer"
-      ]
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a06",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "codex",
+      "surface": "terminal",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c9",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "added",
+      "previous_account_id": null,
+      "error": null,
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a18"
     }
   },
   "pin_unavailable": {
@@ -93,6 +270,13 @@
       "code": "conflict",
       "message": "This agent is pinned to an account that is not on its machine. Pin it to an account there or clear the pin, then sign in.",
       "reason": "pin_unavailable"
+    }
+  },
+  "out_of_band_unsupported": {
+    "detail": {
+      "code": "conflict",
+      "message": "This CLI cannot sign in out of band on another machine. Sign in on that machine instead.",
+      "reason": "out_of_band_unsupported"
     }
   }
 }

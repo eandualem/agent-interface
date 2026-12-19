@@ -3228,17 +3228,23 @@ ID, and halves the page size at the same cursor if a reply exceeds 1 MiB.
 
 Signing in (`desktop::views::accounts::sign_in`) is offered where a CLI's
 `capabilities.sign_in` is set, and signing in to a kept account again
-where `capabilities.renew.supported` is set too; `renew` is an object, with
-the `reason` it can't be done, and any other shape fails the read. Each
-account carries the `origin` it was first signed in to from (`usage`,
-`terminal`, `pane` or `migrated`). An `account.changed` event of kind
-`slot` carries that and the `change` (`added`, `renewed`, `renamed` or
-`removed`) when an account was added, renewed, renamed or removed, and
-neither when a CLI's default account changed; the roster reads both as
-optional. While Usage is visible the app reads a listed machine's
-snapshot again on any event at a newer revision than it holds, whatever
-the event says, and skips an older one; hidden, it reads in full once
-shown. Usage words these from the snapshot alone
+where `capabilities.renew.supported` is set too (never decided by CLI
+name); `renew` is an object, with the `reason` it can't be done (such as
+`renew_unsupported` or `confinement_unavailable`, which explains that the
+machine can't isolate the sign-in), and any other shape fails the read.
+**Refresh** calls `POST /api/runtime-accounts/refresh` to ask Core to check
+the machine's accounts with their providers (reusing recent readings) and
+rereads the snapshot. Each account carries the `origin` it was first signed
+in to from (`usage`, `terminal`, `pane` or `migrated`). An
+`account.changed` event may originate from Usage, a terminal or a pane
+(including a sign-in inside an agent's own CLI), and carries optional
+`origin`, `change`, `outcome`, `registration_id` and `previous_account_id`;
+`kind`, `origin`, `change` and `outcome` all tolerate open text (`String`
+or `#[serde(other)] Unknown`) so unknown values never break the page.
+While Usage is visible the app reads a listed machine's snapshot again on
+any event at a newer revision than it holds, whatever the event says, and
+skips an older one; hidden, it reads in full once shown. An `account.changed` event never closes or completes an open sign-in dialog.
+Usage derives its display copy from the snapshot alone
 (`views::accounts::words`): an account not added in Usage says where it
 came from beside its machine; a signed-out account that can't be signed in
 to again leads with `renew.reason`; and under a CLI's accounts,
@@ -3339,13 +3345,15 @@ listed offline can't be changed.
 
 On another machine, both enrollment
 and renewal also require the target runtime's explicit `remote_sign_in`
-capability; a peer without it renews only on its own machine. Older or
-malformed replies leave it disabled. Each operation uses the bound
-profile connection and selected machine ID. Remote replies must confirm
-that machine, CLI, sign-in ID and deadline. Only Codex and OpenCode device
-codes and Claude's code with state are supported remotely. Clipboard
-access for these flows requires an explicit copy or paste. Core keeps
-the resulting login on the target machine.
+capability (never decided by CLI name); a peer without it signs in or renews
+only on its own machine, and an `out_of_band_unsupported` refusal directs
+the owner to sign in on that named machine. Older or malformed replies leave remote
+sign-in disabled. Each operation uses the bound profile connection and
+selected machine ID. Remote prompts follow Core's `next_action` and
+`code_format` (`code_with_state` or `code_or_callback_url`) without
+assuming which CLIs support remote sign-in. Clipboard access for remote
+flows requires an explicit copy or paste. Core keeps the resulting login on
+the target machine.
 
 The dialog starts Core's sign-in
 (`POST /api/runtime-accounts/sign-ins`, `surface` `usage`), opens its
@@ -3356,39 +3364,59 @@ has its own: `POST /api/runtime-accounts/{id}/renew` with `{}`, read at
 `GET /api/runtime-accounts/{id}/renew/{sign_in_id}` under the account it
 was started for; its code and its cancel go to the sign-in's ordinary
 routes, and a start whose answer was lost is looked for under that account
-among the machine's sign-ins. Core refuses the start with `409
-stop_required` while agents run on the account, and the dialog names its
-`running_agents` after Core's message. One that ends `different_identity`
-used another provider account's login: `previous_account_id` is the account
-asked for, left as it was, and `account_id` is the new account that holds
-the login. The dialog says so and goes on to who uses the new one, as for
-any new account. A remote reply of that outcome is taken only for a sign-in
-to an account again, when `previous_account_id` is the account the dialog
-asked for and `account_id` names a different one; any other is shown as a
-sign-in that could not be confirmed. A hidden dialog stops polling at
-expiry and resumes when Usage is shown. Local prompts come only from the
-sign-in's `next_action`, `state`, `code_format` and `error`, never from the
-CLI's name. For `enter_on_site` an active, visible dialog copies the device
-code once per new code before opening the browser. The owner can copy the
-code again from the dialog. For `paste_into_app` it takes a code typed, or offers a clipboard
-change made since the step showed (never what the clipboard held before),
-reading the clipboard only while its window is active and Usage is shown, so
-a code copied on the provider's page is offered on return. Only one word is
-offered, and where Core hints a `code_format` only text of that shape
-(`code_with_state`: printable ASCII with one `#` and text on both sides;
-`code_or_callback_url`: printable ASCII); an unknown format is no hint, and
-Core still judges the code. It sends a code only on the owner's confirmation; Core's `422
-invalid_request` for a code of the wrong shape shows as a note and keeps the
-step open to paste again. If Core may have accepted the code or no longer
-expects one, the dialog hides the challenge until the next successful read.
-A renewal whose answer was lost, or refused as
-`sign_in_running`, picks up that same account's sign-in from the machine's
-list instead of starting another; a new account's never takes one up,
-since nothing ties a running one to the dialog. Past its `expires_at`, a
-sign-in's page and code are no longer offered. Closing cancels one under
-way; when Core can't confirm the cancel, closing again leaves it to
-expire. A sign-in Core no longer knows (404) ends the dialog. An account a
-sign-in made is selected once a read has it.
+among the machine's sign-ins. Running agents never block sign-in or renewal.
+Replies for both local and remote sign-ins must pass `matches_target`
+(matching machine, CLI, non-empty sign-in ID, exact `registration_id`
+binding—absent on Usage flows and matching the confirmed registration on
+pane flows—expected account and prior account, and non-extending deadlines:
+exact remotely, equal or earlier locally). Terminal results ignore late
+reads. Only an explicit Usage **Add account** (`outcome` `added` or absent)
+proceeds to **Who uses it?**. A renewal ending `renewed` stays in the result
+view confirming the renewal without claiming running agents already use it.
+A Usage renewal ending `different_identity` stays in the result view without
+a picker or implicit move, naming the signed-in account and stating the
+prior account is unchanged and no agents moved (with account labels looked
+up strictly within `(machine, runtime)` and falling back to "another
+account", never raw IDs). Failures show their own plain messages
+(`identity_unrecorded` directs adding as a new account; `verification_failed`
+on a renewal confirms nothing was replaced and the earlier login stays
+saved; `out_of_band_unsupported` names the target machine). An uncertain
+result (`error.code == "outcome_unknown"` or `SignedIn` with an error or
+an unknown or incompatible outcome) uses a single unconfirmed result view
+that refreshes accounts once without selecting an account or showing
+success; nonterminal `outcome_unknown` keeps polling the same sign-in ID
+while holding challenge actions and preserving deduplication guards and
+drafts (leaving Cancel/Close available). On real ends, local deadline
+expiry, and close, the dialog drops its own copies of ephemeral challenge
+fields (`url`, `user_code`, `copied`, `clipboard`, `opened`, `picked`,
+`draft`, and any open code field) and calls `Selection::forget` on its
+selection cache without touching the OS clipboard; GPUI's last frame can
+still retain rendered text until the next redraw. A hidden dialog stops polling at expiry and
+resumes when Usage is shown. Local prompts come only from the sign-in's
+`next_action`, `state`, `code_format` and `error`, never from the CLI's
+name. For `enter_on_site` an active, visible dialog copies the device code
+once per new code before opening the browser. The owner can copy the code
+again from the dialog. For `paste_into_app` it takes a code typed, or offers
+a clipboard change made since the step showed (never what the clipboard held
+before), reading the clipboard only while its window is active and Usage is
+shown, so a code copied on the provider's page is offered on return. Only
+one word is offered, and where Core hints a `code_format` only text of that
+shape (`code_with_state`: printable ASCII with one `#` and text on both
+sides; `code_or_callback_url`: printable ASCII); an unknown format is no
+hint, and Core still judges the code. It sends a code only on the owner's
+confirmation; Core's `422 invalid_request` for a code of the wrong shape
+shows as a note and keeps the step open to paste again. If Core may have
+accepted the code or no longer expects one, the dialog hides the challenge
+until the next successful read without clearing browser/clipboard
+deduplication guards. A renewal whose answer was lost, or refused as
+`sign_in_running`, picks up that same account's non-pane sign-in
+(`registration_id` absent, matching ID, runtime, machine and account) from
+the machine's list instead of starting another; a new account's never takes
+one up, since nothing ties a running one to the dialog. Past its
+`expires_at`, a sign-in's page and code are cleared and no longer offered.
+Closing cancels one under way; when Core can't confirm the cancel, closing
+again leaves it to expire. A sign-in Core no longer knows (404) ends the
+dialog. An account a confirmed sign-in made is selected once a read has it.
 
 A pane's account badge (`views::accounts::pane_account`) offers **Sign in**
 when the agent's account is signed out and its CLI can renew there, or when
@@ -3397,32 +3425,39 @@ but can be signed in to. It is a convenience that never stands in for the
 CLI's own login in the terminal. The button opens Usage's Accounts tab on
 the agent's machine and the same dialog (`Dialog::for_agent`), which first
 reads `GET /api/agents/{name}/account`: `409 pin_unavailable` shows Core's
-message and points to the agent's pin in Usage › Agents; `other_agents` or
-`running_agents` are all named before anything starts, and the owner goes
-on from there. Core chooses the account by the agent's name when
-`POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
-again, or its CLI's first on the machine. Stopping an agent can move it to
-the account it is pinned to next, which other agents may share, so going on
-reads the account again and starts only when the registration, machine,
-CLI, account and `other_agents` are the ones shown and nothing runs;
-otherwise it shows what holds now. The reply is checked the same way, on
-this machine too, before any page or code is shown: one for another account
+message and points to the agent's pin in Usage › Agents; `running_agents` is
+informational only and never blocks or delays starting. When `other_agents`
+is empty, the sign-in starts immediately; otherwise `other_agents` are named
+before starting (noting that a different account moves only this agent), and
+the owner goes on from there. Core chooses the account by the agent's name
+when `POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
+again, or its CLI's first on the machine. Going on reads the account again
+and starts only when the registration, machine, CLI, account and
+`other_agents` match what was shown; otherwise it shows what holds now. The
+reply is checked the same way, including requiring a matching non-empty
+`registration_id`, before any page or code is shown: one for another account
 or other agents is not followed and is cancelled on the machine and under
 the ID its own reply gives, which need not be the machine confirmed. The
 dialog says whether Core confirmed that; when the cancel fails, or the
 reply names no machine, it says the sign-in may run until it expires, and
 either way it starts no other. The account shown is named from the
-machine's accounts each time the pane reads them, and by its ID until it
-has, so two accounts never read alike. A read that fails says so as
-a read, since nothing was written; `pin_unavailable` points to the pin from
-the start as well. The sign-in is read, given its code and cancelled on the ordinary
-`/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine,
-never under the renew route, and a start is never repeated. A first
-account is its CLI's default as Core makes it, so who uses it is not asked;
-`different_identity` goes on as for any renewal. `409 stop_required` shows
-Core's message with its `running_agents`. The view has no token or
-cost table: Usage is accounts and agents only. An agent's card still
-shows that agent's own token usage from `GET /api/usage`.
+machine's accounts (scoped to its CLI) each time the pane reads them, with
+a friendly fallback until read. A read that fails says so as a read, since
+nothing was written; `pin_unavailable` points to the pin from the start as
+well, and `out_of_band_unsupported` names the target machine. The sign-in is
+read, given its code and cancelled on the ordinary
+`/api/runtime-accounts/sign-ins/{id}` routes of the agent's machine, never
+under the renew route, and a start is never repeated. A first account
+(`added`) stays in the result view confirming it is the CLI's default on
+that machine without **Who uses it?**. A pane renewal (`renewed`) confirms
+the renewal. A pane `different_identity` stays in the result view stating
+only that agent changed (omitting the prior account if `previous_account_id`
+is absent and rejecting a conflicting one), that the CLI default is
+unchanged, and reporting the `session` outcome (`restarted`, `waiting`,
+`failed` with `session_reason` or a plain fallback, or unconfirmed when
+missing or unknown). The view has no token or cost table: Usage is accounts
+and agents only. An agent's card still shows that agent's own token usage
+from `GET /api/usage`.
 
 The status row's counts read the same snapshot, for the machine the shown
 workspace's profile is bound to, every 30 seconds while the window shows,
