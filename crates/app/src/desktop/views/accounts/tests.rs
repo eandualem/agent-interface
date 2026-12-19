@@ -956,13 +956,7 @@ fn the_usage_view_opens_on_accounts_and_pins_against_the_shown_revision(
 }
 
 #[test]
-fn a_new_account_is_offered_a_name_none_of_its_cli_has() {
-    let taken = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
-    assert_eq!(words::suggested_label("codex", &[]), "Codex");
-    assert_eq!(
-        words::suggested_label("codex", &taken(&["Codex ", "Codex 2"])),
-        "Codex 3"
-    );
+fn a_cli_takes_the_article_its_name_sounds_like() {
     assert_eq!(
         (words::article("OpenCode"), words::article("Codex")),
         ("an", "a")

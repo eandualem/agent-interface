@@ -1,7 +1,7 @@
 //! Signing in to a CLI's account from the Usage view, over the Accounts
-//! tab: the owner picks the CLI and names the account, then finishes on
-//! the provider's own page in their browser. What the dialog asks for
-//! comes from Core's sign-in alone (its next action, state and error),
+//! tab: the owner picks the CLI, then finishes on the provider's own page
+//! in their browser. Core names a new account, and it is renamed in Usage.
+//! What the dialog asks for comes from Core's sign-in alone (its next action, state and error),
 //! never from which CLI it is, so every CLI Core can sign in to works the
 //! same way.
 //!
@@ -21,7 +21,8 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, CodeFormat, Failure, NextAction, SignIn, SignInState, Snapshot, Start,
+        Account, CodeFormat, Failure, NextAction, Outcome, SignIn, SignInState, Snapshot, Start,
+        Surface,
     },
 };
 use gpui::{
@@ -81,7 +82,7 @@ pub(super) struct Choice {
 
 #[derive(Debug, PartialEq)]
 enum Stage {
-    /// Choosing the machine, the CLI and the name.
+    /// Choosing the machine and the CLI.
     Choose,
     /// The sign-in is being asked for, or could not be.
     Starting,
@@ -180,11 +181,12 @@ pub(super) struct Dialog {
     pub(super) scoped: bool,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
-    label: Entity<NameField>,
-    /// The suggestion the name field was given, replaced while untouched.
-    suggested: String,
-    /// The account's name, once the sign-in starts.
+    /// The account's name: the one signed in to again, or a new one's as
+    /// Core named it, once a read has it.
     name: String,
+    /// The account a sign-in was started for, by name, when its login was
+    /// another provider account's and Core kept that as a new account.
+    moved_from: Option<String>,
     stage: Stage,
     /// A start, code or cancel is under way.
     busy: bool,
@@ -221,7 +223,6 @@ pub(super) struct Dialog {
     typing: Option<(Entity<NameField>, Subscription)>,
     /// The page last opened in the browser.
     opened: Option<String>,
-    _label: Subscription,
     _poll: Option<Task<()>>,
 }
 
@@ -246,24 +247,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let scoped = runtime.is_some();
-        let label = cx.new(|cx| NameField::new("", window, cx).without_cancel_on_blur());
-        let events = cx.subscribe(&label, |dialog, _, event, cx| match event {
-            NameEvent::Save => dialog.continue_in_browser(cx),
-            NameEvent::Cancel => dialog.close(cx),
-            NameEvent::Changed(_) => cx.notify(),
-        });
-        let mut dialog = Self::with(
-            connection,
-            place,
-            visible,
-            Vec::new(),
-            runtime,
-            scoped,
-            label,
-            String::new(),
-            events,
-            window,
-        );
+        let mut dialog = Self::with(connection, place, visible, runtime, scoped, window);
         dialog.machines = machines;
         if let Some((snapshot, writable)) = snapshot {
             dialog.sync(snapshot, writable, true, cx);
@@ -283,19 +267,12 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Never shown: it must not take the keys.
-        let label = cx.new(|cx| NameField::bare(&account.label, window, cx));
-        let events = cx.subscribe(&label, |_, _, _: &NameEvent, _| {});
         let mut dialog = Self::with(
             connection,
             place,
             visible,
-            Vec::new(),
             Some(account.runtime.clone()),
             true,
-            label,
-            String::new(),
-            events,
             window,
         );
         dialog.machines = machines;
@@ -308,23 +285,19 @@ impl Dialog {
             Start::Renew {
                 runtime: account.runtime.clone(),
                 account_id: account.id.clone(),
+                surface: Surface::Usage,
             },
             cx,
         );
         dialog
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn with(
         connection: Connection,
         place: Place,
         visible: Rc<Cell<bool>>,
-        choices: Vec<Choice>,
         runtime: Option<String>,
         scoped: bool,
-        label: Entity<NameField>,
-        suggested: String,
-        events: Subscription,
         window: &Window,
     ) -> Self {
         Self {
@@ -338,13 +311,12 @@ impl Dialog {
             pins: false,
             window: window.window_handle(),
             visible,
-            choices,
+            choices: Vec::new(),
             runtime,
             scoped,
             renewal_account: None,
-            label,
-            suggested,
             name: String::new(),
+            moved_from: None,
             stage: Stage::Choose,
             busy: false,
             reading: false,
@@ -362,7 +334,6 @@ impl Dialog {
             picked: None,
             typing: None,
             opened: None,
-            _label: events,
             _poll: None,
         }
     }
@@ -383,13 +354,6 @@ impl Dialog {
     fn choose(&mut self, runtime: String, cx: &mut Context<Self>) {
         if self.stage != Stage::Choose || self.busy || self.runtime.as_ref() == Some(&runtime) {
             return;
-        }
-        // A name the owner typed stays; the suggestion follows the CLI.
-        if self.label.read(cx).value() == self.suggested {
-            self.suggested = suggestion(&self.choices, &runtime);
-            let suggested = self.suggested.clone();
-            self.label
-                .update(cx, |field, cx| field.set_value(&suggested, cx));
         }
         self.runtime = Some(runtime);
         self.note = None;
@@ -455,7 +419,7 @@ impl Dialog {
 
     /// Take the accounts as the pane now reads them: a CLI that can no
     /// longer be signed in to, or a pane that can't send changes, starts
-    /// nothing new, and an untouched suggestion avoids names taken since.
+    /// nothing new.
     pub(super) fn sync(
         &mut self,
         snapshot: &Snapshot,
@@ -485,17 +449,6 @@ impl Dialog {
                 .map(|choice| choice.runtime.clone());
         }
         self.read = true;
-        if self.stage == Stage::Choose
-            && let Some(runtime) = &self.runtime
-            && self.label.read(cx).value() == self.suggested
-        {
-            let suggested = suggestion(&self.choices, runtime);
-            if suggested != self.suggested {
-                self.suggested = suggested.clone();
-                self.label
-                    .update(cx, |field, cx| field.set_value(&suggested, cx));
-            }
-        }
         cx.notify();
     }
 
@@ -531,6 +484,8 @@ impl Dialog {
                 .find(|pool| pool.runtime == runtime);
             if let Some(pool) = pool.filter(|pool| pool.items.iter().any(|a| a.id == users.account))
             {
+                // Core named it: the dialog calls it that from here on.
+                self.name = words::label(snapshot, &users.account).to_owned();
                 let default = pool.default_account_id.as_deref() == Some(users.account.as_str());
                 users.seen = Some(Seen {
                     default,
@@ -626,22 +581,23 @@ impl Dialog {
         }
     }
 
-    fn can_continue(&self, cx: &Context<Self>) -> bool {
-        !self.busy && self.supported() && !self.label.read(cx).value().trim().is_empty()
+    fn can_continue(&self) -> bool {
+        !self.busy && self.supported()
     }
 
     fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
-        if self.stage != Stage::Choose || !self.can_continue(cx) {
+        if self.stage != Stage::Choose || !self.can_continue() {
             return;
         }
         let Some(runtime) = self.runtime.clone() else {
             return;
         };
-        self.name = self.label.read(cx).value().trim().to_owned();
+        // Core names it; until a read has that name, it is the new one.
+        self.name = format!("The new {} account", words::runtime_label(&runtime));
         self.start(
             Start::New {
                 runtime,
-                label: self.name.clone(),
+                surface: Surface::Usage,
             },
             cx,
         );
@@ -657,10 +613,6 @@ impl Dialog {
         self.busy = true;
         self.note = None;
         self.unsure = false;
-        if self.stage == Stage::Choose {
-            // The name field goes, but would keep the keys out of sight.
-            cx.emit(FieldClosed(self.label.read(cx).focus.clone()));
-        }
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             let result = match connection.start_account_sign_in(&machine, &start) {
@@ -776,6 +728,12 @@ impl Dialog {
         let state = action.state;
         let account = action.account_id.clone();
         let ended = action.state.ended();
+        // Signing in to an account again with another login of the
+        // provider's leaves it alone: the login is a new account's.
+        let moved = self.renewal_account.is_some()
+            && action.outcome == Some(Outcome::MovedToNewAccount)
+            && account.is_some()
+            && account != self.renewal_account;
         if self.unanswered || (ended && self.unconfirmed) {
             self.note = None;
         }
@@ -789,8 +747,12 @@ impl Dialog {
             // A new account goes on to who uses it.
             let users = account
                 .clone()
-                .filter(|_| self.renewal_account.is_none())
+                .filter(|_| self.renewal_account.is_none() || moved)
                 .zip(self.runtime.clone());
+            if let (true, Some((_, runtime))) = (moved, &users) {
+                let new = format!("The new {} account", words::runtime_label(runtime));
+                self.moved_from = Some(std::mem::replace(&mut self.name, new));
+            }
             cx.emit(Ended::SignedIn {
                 account,
                 stays: users.is_some(),
@@ -821,6 +783,9 @@ impl Dialog {
         let account_ok = match self.renewal_account.as_deref() {
             Some(expected) if action.state == SignInState::SignedIn => {
                 action.account_id.as_deref() == Some(expected)
+                    || (action.outcome == Some(Outcome::MovedToNewAccount)
+                        && action.previous_account_id.as_deref() == Some(expected)
+                        && action.account_id.is_some())
             }
             Some(expected) => {
                 action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
@@ -1251,9 +1216,6 @@ impl Dialog {
         let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
             if !(self.busy && self.stage == Stage::Starting) {
-                if self.stage == Stage::Choose {
-                    cx.emit(FieldClosed(self.label.read(cx).focus.clone()));
-                }
                 self.stop_typing(cx);
                 cx.emit(Ended::Closed);
             }
@@ -1342,6 +1304,7 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
     let Start::Renew {
         runtime,
         account_id,
+        ..
     } = start
     else {
         return None;
@@ -1400,15 +1363,6 @@ fn valid_prompt(action: &SignIn) -> bool {
 /// Only a web page is opened in the browser.
 fn web_page(url: &str) -> bool {
     url.starts_with("https://")
-}
-
-/// A name for a new account of `runtime` that none of its accounts has.
-fn suggestion(choices: &[Choice], runtime: &str) -> String {
-    let labels = choices
-        .iter()
-        .find(|choice| choice.runtime == runtime)
-        .map_or(&[][..], |choice| &choice.labels[..]);
-    words::suggested_label(runtime, labels)
 }
 
 impl Render for Dialog {
@@ -1604,23 +1558,8 @@ impl Dialog {
             }
             card = card.child(list);
         }
-        let can = self.can_continue(cx);
-        card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s4))
-                .child(ui::text(div().text_color(c.muted), &t.text.meta).child("NAME"))
-                .child(ui::field_frame(true).child(self.label.clone()))
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(
-                        self,
-                        "Only you see it. Pick what tells your subscriptions apart.",
-                        cx,
-                    )),
-                ),
-        )
-        .children(runtime.map(|runtime| {
+        let can = self.can_continue();
+        card.children(runtime.map(|runtime| {
             line(
                 self,
                 cx,
@@ -1745,6 +1684,8 @@ impl Dialog {
         };
         let name = self.name.clone();
         let mut card = card.child(title(self, cx, "Who uses it?"));
+        let moved = self.moved_from.clone();
+        card = card.children(moved.map(|old| line(self, cx, words::moved_login(&old, &runtime))));
         if !self.here() && (!self.target_available() || self.held) {
             return card.child(line(self, cx, format!("Signed in on {on}. Check its accounts in Usage before changing which agents use it.")))
                 .child(buttons().child(ui::button("sign-in-done", "Close", Button::Quiet)

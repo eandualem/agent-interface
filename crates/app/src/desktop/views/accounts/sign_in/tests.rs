@@ -103,21 +103,20 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
     harness
         .visual
         .write_to_clipboard(ClipboardItem::new_string("old".into()));
-    // The name suggested is one none of Codex's accounts has.
+    // Nothing is named: Core names the account, and the owner renames it.
     add(&mut harness, &accounts, None);
     let dialog = dialog(&harness, &accounts);
     harness.update(|_, window, cx| {
         window.activate_window();
         dialog.update(cx, |dialog, cx| {
             assert_eq!(dialog.runtime.as_deref(), Some("codex"));
-            assert_eq!(dialog.label.read(cx).value(), "Codex");
             dialog.continue_in_browser(cx);
         })
     });
     let started = harness.drive_until_request(0, "POST", &path("/sign-ins"));
     assert_eq!(
         started.json(),
-        json!({"runtime": "codex", "label": "Codex"})
+        json!({"runtime": "codex", "surface": "usage"})
     );
     harness.wait_until(|_, cx| dialog.read(cx).action().is_some());
     assert_eq!(
@@ -1621,10 +1620,8 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
     });
     let dialog = dialog(&harness, &accounts);
     harness.update(|_, _, cx| {
-        dialog.update(cx, |d, cx| {
-            assert!(d.read && d.supported() && d.can_continue(cx));
-            d.label
-                .update(cx, |field, cx| field.set_value("My Linux Claude", cx));
+        dialog.update(cx, |d, _| {
+            assert!(d.read && d.supported() && d.can_continue());
         })
     });
 
@@ -1637,30 +1634,28 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
     harness.drive_until_request(since, "GET", &remote_path(""));
     harness.wait_until(|_, cx| dialog.read(cx).held);
 
-    // Submit is held WITHOUT wiping target, runtime, or typed draft.
+    // Submit is held WITHOUT wiping target or runtime.
     harness.update(|_, _, cx| {
-        dialog.update(cx, |d, cx| {
+        dialog.update(cx, |d, _| {
             assert!(d.held);
-            assert!(!d.can_continue(cx));
+            assert!(!d.can_continue());
             assert!(d.blocked().is_none());
             assert_eq!(d.machine(), PEER);
             assert_eq!(d.runtime.as_deref(), Some("claude"));
-            assert_eq!(d.label.read(cx).value(), "My Linux Claude");
         });
     });
 
-    // Once GET returns revision 2, the behind-retry clears the hold with target & draft intact.
+    // Once GET returns revision 2, the behind-retry clears the hold with the target intact.
     harness
         .core
         .route("GET", &remote_path(""), FakeReply::ok(&remote_v2));
     beat(&mut harness);
     harness.wait_until(|_, cx| !dialog.read(cx).held);
     harness.update(|_, _, cx| {
-        dialog.update(cx, |d, cx| {
-            assert!(d.can_continue(cx));
+        dialog.update(cx, |d, _| {
+            assert!(d.can_continue());
             assert_eq!(d.machine(), PEER);
             assert_eq!(d.runtime.as_deref(), Some("claude"));
-            assert_eq!(d.label.read(cx).value(), "My Linux Claude");
         });
     });
     harness.finish();
@@ -2558,7 +2553,7 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
     let posted = harness.drive_until_request(since, "POST", &remote_path("/sign-ins"));
     assert_eq!(
         posted.json(),
-        json!({"runtime": "claude", "account_id": "acc-1"})
+        json!({"runtime": "claude", "account_id": "acc-1", "surface": "usage"})
     );
     let login = dialog(&harness, &accounts);
     harness.wait_until(|_, cx| login.read(cx).wants_code());

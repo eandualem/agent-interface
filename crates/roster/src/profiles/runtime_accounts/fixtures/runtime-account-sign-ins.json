@@ -1,0 +1,171 @@
+{
+  "usage_added": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/sign-ins?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {
+      "runtime": "claude",
+      "surface": "usage"
+    },
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a01",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "usage",
+      "account_id": null,
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a01",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "usage",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c6",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "added",
+      "previous_account_id": null,
+      "error": null
+    }
+  },
+  "terminal_renewed": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/sign-ins?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {
+      "runtime": "codex",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "surface": "terminal"
+    },
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a02",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "codex",
+      "surface": "terminal",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://auth.openai.com/codex/device",
+      "user_code": "FICT-IONAL",
+      "code_format": null,
+      "next_action": "enter_on_site",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a02",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "codex",
+      "surface": "terminal",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "renewed",
+      "previous_account_id": null,
+      "error": null
+    }
+  },
+  "pane_moved_to_new_account": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/sign-ins?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {
+      "runtime": "claude",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "surface": "pane"
+    },
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a03",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": "https://claude.ai/oauth/authorize?code=true&state=fictional",
+      "user_code": null,
+      "code_format": "code_with_state",
+      "next_action": "paste_into_app",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    },
+    "ended": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a03",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "claude",
+      "surface": "pane",
+      "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c6",
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "signed_in",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": "moved_to_new_account",
+      "previous_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+      "error": null
+    }
+  },
+  "labelled": {
+    "method": "POST",
+    "path": "/api/runtime-accounts/sign-ins?machine=0101010101010101010101010101010101010101010101010101010101010101",
+    "status": 201,
+    "request": {
+      "runtime": "antigravity",
+      "label": "Work"
+    },
+    "reply": {
+      "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a04",
+      "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+      "runtime": "antigravity",
+      "surface": "usage",
+      "account_id": null,
+      "expires_at": "2026-12-19T12:10:00Z",
+      "state": "waiting",
+      "url": null,
+      "user_code": null,
+      "code_format": null,
+      "next_action": "none",
+      "outcome": null,
+      "previous_account_id": null,
+      "error": null
+    }
+  },
+  "identity_unrecorded": {
+    "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a05",
+    "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+    "runtime": "claude",
+    "surface": "usage",
+    "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+    "expires_at": "2026-12-19T12:10:00Z",
+    "state": "failed",
+    "url": null,
+    "user_code": null,
+    "code_format": null,
+    "next_action": "none",
+    "outcome": null,
+    "previous_account_id": null,
+    "error": {
+      "code": "identity_unrecorded",
+      "message": "This account cannot be signed in to again. Add the login as a new account."
+    }
+  }
+}

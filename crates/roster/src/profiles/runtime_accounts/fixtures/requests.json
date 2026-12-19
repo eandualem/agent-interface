@@ -5,7 +5,7 @@
     "status": 201,
     "body": {
       "runtime": "codex",
-      "label": "New"
+      "surface": "usage"
     },
     "response": {
       "id": "s1",
@@ -26,7 +26,8 @@
     "status": 201,
     "body": {
       "runtime": "codex",
-      "account_id": "b"
+      "account_id": "b",
+      "surface": "usage"
     },
     "response": {
       "id": "s1",

@@ -3197,8 +3197,14 @@ access for these flows requires an explicit copy or paste. Core keeps
 the resulting login on the target machine.
 
 The dialog starts Core's sign-in
-(`POST /api/runtime-accounts/sign-ins`), opens its `https` page once, and
-reads it every second until it ends. A hidden dialog stops polling at
+(`POST /api/runtime-accounts/sign-ins`, `surface` `usage`), opens its
+`https` page once, and reads it every second until it ends. It sends no
+label: Core names a new account after its CLI, and the owner renames it in
+Usage. A sign-in to an account again that ends `moved_to_new_account`
+(the login was another provider account's, named by `previous_account_id`)
+leaves that account alone; the dialog says so and goes on to who uses the
+new one, as for any new account. A remote reply of that outcome is taken
+only when `previous_account_id` is the account the dialog asked for. A hidden dialog stops polling at
 expiry and resumes when Usage is shown. Local prompts come only from the
 sign-in's `next_action`, `state`, `code_format` and `error`, never from the
 CLI's name. For `enter_on_site` an active, visible dialog copies the device

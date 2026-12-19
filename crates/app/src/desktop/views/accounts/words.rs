@@ -1001,20 +1001,6 @@ pub(super) fn article(name: &str) -> &'static str {
     }
 }
 
-/// A name for a new account of `runtime` that none of `labels` has: the
-/// CLI's name, then numbered.
-pub(super) fn suggested_label(runtime: &str, labels: &[String]) -> String {
-    let base = runtime_label(runtime);
-    let taken = |name: &str| labels.iter().any(|label| label.trim() == name);
-    if !taken(base) {
-        return base.to_owned();
-    }
-    (2..)
-        .map(|n| format!("{base} {n}"))
-        .find(|name| !taken(name))
-        .unwrap_or_default()
-}
-
 /// A sign-in dialog's title.
 pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
     match action.state {
@@ -1109,6 +1095,14 @@ pub(super) fn sign_in_step(action: &SignIn, opened: bool) -> usize {
         SignInState::SignedIn => 3,
         _ => 2,
     }
+}
+
+/// What happened when signing in to `old` again used another login of
+/// the provider's: Core kept it as a new account and left `old` alone.
+pub(super) fn moved_login(old: &str, runtime: &str) -> String {
+    format!(
+        "That login is a different {runtime} account, so it was added as a new one. {old} is as it was."
+    )
 }
 
 /// What a new account that became its CLI's default means.

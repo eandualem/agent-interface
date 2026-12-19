@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "contract_version": 2,
-  "machine": "machine-1",
+  "machine": "0101010101010101010101010101010101010101010101010101010101010101",
   "machine_name": "laptop",
   "revision": 12,
   "config_revision": 7,

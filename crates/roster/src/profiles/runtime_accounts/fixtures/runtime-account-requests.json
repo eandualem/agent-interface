@@ -1,7 +1,7 @@
 {
   "rename": {
     "method": "PATCH",
-    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3?machine=machine-1",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3?machine=0101010101010101010101010101010101010101010101010101010101010101",
     "status": 200,
     "request": {
       "label": "Work",
@@ -14,7 +14,7 @@
   },
   "make_default": {
     "method": "POST",
-    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3/make-default?machine=machine-1",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3/make-default?machine=0101010101010101010101010101010101010101010101010101010101010101",
     "status": 200,
     "request": {
       "expected_revision": 8
@@ -26,7 +26,7 @@
   },
   "pin": {
     "method": "PUT",
-    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=machine-1",
+    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=0101010101010101010101010101010101010101010101010101010101010101",
     "status": 200,
     "request": {
       "runtime": "claude",
@@ -40,7 +40,7 @@
   },
   "follow_default": {
     "method": "PUT",
-    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=machine-1",
+    "path": "/api/runtime-accounts/bindings/019a7b201f007a528b136c4d2e9f0a17?machine=0101010101010101010101010101010101010101010101010101010101010101",
     "status": 200,
     "request": {
       "runtime": "claude",
@@ -54,12 +54,12 @@
   },
   "remove": {
     "method": "DELETE",
-    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c3?machine=machine-1&expected_revision=11",
+    "path": "/api/runtime-accounts/019b1c2d3e4f7a5b8c6d7e8f90a1b2c4?machine=0101010101010101010101010101010101010101010101010101010101010101&expected_revision=11",
     "status": 204
   },
   "refresh": {
     "method": "POST",
-    "path": "/api/runtime-accounts/refresh?machine=machine-1",
+    "path": "/api/runtime-accounts/refresh?machine=0101010101010101010101010101010101010101010101010101010101010101",
     "status": 202,
     "request": {},
     "reply": {
@@ -89,7 +89,7 @@
     {
       "event": "account.changed",
       "data": {
-        "machine": "machine-1",
+        "machine": "0101010101010101010101010101010101010101010101010101010101010101",
         "runtime": "claude",
         "revision": 13,
         "kind": "slot",
@@ -99,7 +99,7 @@
     {
       "event": "account.changed",
       "data": {
-        "machine": "machine-1",
+        "machine": "0101010101010101010101010101010101010101010101010101010101010101",
         "runtime": "claude",
         "revision": 15,
         "kind": "binding",

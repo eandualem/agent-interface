@@ -475,7 +475,8 @@ The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
 older reading. Select the account to see when Core checked it. **Refresh**
 reads the machine's accounts again; Core checks providers on its own
-schedule. **Rename** changes the account's name. **Not reported** means
+schedule. **Rename** changes the account's name: Agent Interface Core names a new
+account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
 An agent's pane header shows the account it runs on, even on another

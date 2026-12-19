@@ -468,6 +468,48 @@ pub struct SignIn {
     /// Why it failed.
     #[serde(default)]
     pub error: Option<SignInError>,
+    /// Where it was started from.
+    #[serde(default)]
+    pub surface: Option<Surface>,
+    /// What signing in did, once signed in.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+    /// The account it was started for, when the login turned out to be
+    /// another provider account's and went to a new account instead:
+    /// [`Outcome::MovedToNewAccount`].
+    #[serde(default)]
+    pub previous_account_id: Option<String>,
+}
+
+/// Where a sign-in is started from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    /// The Usage view.
+    Usage,
+    /// The command line.
+    Terminal,
+    /// An agent's pane.
+    Pane,
+    /// A surface this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a finished sign-in did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// A new account is kept.
+    Added,
+    /// The account it was started for is signed in again.
+    Renewed,
+    /// The login was another provider account's: the account it was
+    /// started for is untouched, and a new one holds the login.
+    MovedToNewAccount,
+    /// An outcome this version does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A sign-in under way, as the machine's list names it.
@@ -481,16 +523,17 @@ pub struct Active {
     pub state: SignInState,
 }
 
-/// What a sign-in is for.
+/// What a sign-in is for, and where it is started from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Start {
-    /// A new account of `runtime`, named `label`.
+    /// A new account of `runtime`. Core names it, and the owner can
+    /// rename it once it is kept.
     New {
         /// The CLI.
         runtime: String,
-        /// The owner's name for it.
-        label: String,
+        /// Where it is started from.
+        surface: Surface,
     },
     /// The account `account_id` again.
     Renew {
@@ -498,6 +541,8 @@ pub enum Start {
         runtime: String,
         /// The account.
         account_id: String,
+        /// Where it is started from.
+        surface: Surface,
     },
 }
 

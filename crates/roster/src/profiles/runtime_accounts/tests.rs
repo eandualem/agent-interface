@@ -2,11 +2,15 @@ use super::*;
 use crate::profiles::secrets::tests::served;
 use serde_json::json;
 
+/// The machine in Agent Interface Core's own fixtures.
+const CORES_MACHINE: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+
 fn fixture(name: &str) -> Value {
     serde_json::from_str(match name {
         "desktop-accounts" => include_str!("fixtures/desktop-accounts.json"),
         "runtime-accounts" => include_str!("fixtures/runtime-accounts.json"),
         "runtime-account-requests" => include_str!("fixtures/runtime-account-requests.json"),
+        "runtime-account-sign-ins" => include_str!("fixtures/runtime-account-sign-ins.json"),
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
@@ -78,7 +82,7 @@ fn a_machine_snapshot_reads_who_uses_which_account_and_what_is_left() {
 #[test]
 fn cores_snapshot_reads_every_cli_and_agent() {
     let (c, server) = served(vec![(200, fixture("runtime-accounts"))]);
-    let snapshot = c.runtime_accounts("machine-1", None).unwrap();
+    let snapshot = c.runtime_accounts(CORES_MACHINE, None).unwrap();
     server.join().unwrap();
     assert_eq!((snapshot.revision, snapshot.config_revision), (12, 7));
     let pools: Vec<_> = snapshot
@@ -218,6 +222,101 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     }
 }
 
+/// Core's own sign-ins: where each is started from, how it is asked for,
+/// and what it did once signed in.
+#[test]
+fn cores_sign_ins_say_where_they_started_and_what_they_did() {
+    let pack = fixture("runtime-account-sign-ins");
+    let asked = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3";
+    let renew = |runtime: &str, surface| Start::Renew {
+        runtime: runtime.into(),
+        account_id: asked.into(),
+        surface,
+    };
+    let cases = [
+        (
+            "usage_added",
+            Start::New {
+                runtime: "claude".into(),
+                surface: Surface::Usage,
+            },
+            Outcome::Added,
+        ),
+        (
+            "terminal_renewed",
+            renew("codex", Surface::Terminal),
+            Outcome::Renewed,
+        ),
+        (
+            "pane_moved_to_new_account",
+            renew("claude", Surface::Pane),
+            Outcome::MovedToNewAccount,
+        ),
+    ];
+    let replies = cases
+        .iter()
+        .map(|(name, ..)| {
+            let status = pack[*name]["status"].as_u64().unwrap() as u16;
+            (status, pack[*name]["reply"].clone())
+        })
+        .collect();
+    let (c, server) = served(replies);
+    for (name, start, outcome) in &cases {
+        let surface = match start {
+            Start::New { surface, .. } | Start::Renew { surface, .. } => *surface,
+        };
+        let begun = c.start_account_sign_in(CORES_MACHINE, start).unwrap();
+        assert_eq!(
+            (begun.state, begun.surface, begun.outcome),
+            (SignInState::Waiting, Some(surface), None),
+            "{name}"
+        );
+        let ended: SignIn = serde_json::from_value(pack[*name]["ended"].clone()).unwrap();
+        assert_eq!(
+            (ended.state, ended.surface, ended.outcome),
+            (SignInState::SignedIn, Some(surface), Some(*outcome)),
+            "{name}"
+        );
+        // Only a login that turned out to be another account's names the
+        // account it was started for, which a new account then is not.
+        let moved = *outcome == Outcome::MovedToNewAccount;
+        assert_eq!(
+            ended.previous_account_id.as_deref(),
+            moved.then_some(asked),
+            "{name}"
+        );
+        assert_eq!(
+            ended.account_id.as_deref() == Some(asked),
+            *outcome == Outcome::Renewed
+        );
+    }
+    // The connection reads its identity first.
+    let requests = &server.join().unwrap()[1..];
+    for (request, (name, ..)) in requests.iter().zip(&cases) {
+        let case = &pack[*name];
+        let (method, path) = (case["method"].as_str(), case["path"].as_str());
+        let line = format!("{} {} HTTP/1.1\r\n", method.unwrap(), path.unwrap());
+        assert!(request.starts_with(&line), "{name}: {request}");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            case["request"],
+            "{name}"
+        );
+    }
+    // This app never names an account it starts, so Core's labelled start
+    // is only read: with no surface asked for, it is Usage's.
+    let labelled: SignIn = serde_json::from_value(pack["labelled"]["reply"].clone()).unwrap();
+    assert_eq!(labelled.surface, Some(Surface::Usage));
+    // An account with no recorded identity can't be signed in to again.
+    let unrecorded: SignIn = serde_json::from_value(pack["identity_unrecorded"].clone()).unwrap();
+    assert_eq!(unrecorded.state, SignInState::Failed);
+    assert_eq!(
+        unrecorded.error.map(|error| error.code).as_deref(),
+        Some("identity_unrecorded")
+    );
+}
+
 #[test]
 fn sign_ins_and_events_read() {
     let device: SignIn = read("sign-in-enter-on-site");
@@ -273,7 +372,7 @@ fn sign_ins_and_events_read() {
         .collect();
     assert_eq!(
         events,
-        [("machine-1", 13, "slot"), ("machine-1", 15, "binding")]
+        [(CORES_MACHINE, 13, "slot"), (CORES_MACHINE, 15, "binding")]
     );
 }
 
@@ -324,7 +423,7 @@ fn changes_are_sent_as_the_contract_has_them() {
             "m1",
             &Start::New {
                 runtime: "codex".into(),
-                label: "New".into()
+                surface: Surface::Usage,
             }
         )
         .unwrap()
@@ -336,6 +435,7 @@ fn changes_are_sent_as_the_contract_has_them() {
         &Start::Renew {
             runtime: "codex".into(),
             account_id: "b".into(),
+            surface: Surface::Usage,
         },
     )
     .unwrap();
@@ -424,10 +524,12 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         .collect();
     let (c, server) = served(replies);
     let (machine, account, agent) = (
-        "machine-1",
+        CORES_MACHINE,
         "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
         "019a7b201f007a528b136c4d2e9f0a17",
     );
+    // The account Core's fixture removes is one that is not the default.
+    let removed = "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4";
     let written = |revision, config_revision| {
         Ok(Written {
             revision,
@@ -451,7 +553,7 @@ fn changes_carry_cores_bodies_and_read_its_replies() {
         c.pin_account(machine, agent, "claude", None, 10, "rq"),
         written(16, 11)
     );
-    assert_eq!(c.remove_account(machine, account, 11, "rq"), Ok(()));
+    assert_eq!(c.remove_account(machine, removed, 11, "rq"), Ok(()));
     assert_eq!(c.refresh_accounts(machine), Ok(Refreshing { revision: 16 }));
     // A change drawn up against older choices says where they stand now.
     let Err(Failure::Refused(stale)) = c.rename_account(machine, account, "Work", 7, "rq") else {
