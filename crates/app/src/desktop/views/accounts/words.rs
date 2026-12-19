@@ -1034,11 +1034,12 @@ pub(super) fn refusal(failure: Failure, snapshot: Option<&Snapshot>) -> String {
             if holders.is_empty() {
                 return refused.message;
             }
-            let named = named(&holders);
-            let lead = if running {
-                "Running now"
+            // Every agent to stop is named: one left out would hold the
+            // sign-in back unseen.
+            let (lead, named) = if running {
+                ("Running now", holders.join(", "))
             } else {
-                "Still used by"
+                ("Still used by", named(&holders))
             };
             format!("{} {lead}: {named}.", refused.message)
         }
@@ -1085,11 +1086,12 @@ pub(super) fn shared_login(agent: &str, others: &[String]) -> String {
     )
 }
 
-/// The agents to stop before Core starts a sign-in on their login.
+/// The agents to stop before Core starts a sign-in on their login, every
+/// one of them.
 pub(super) fn stop_first(running: &[String]) -> String {
     format!(
         "Stop the agents running on this login first: {}.",
-        named(running)
+        running.join(", ")
     )
 }
 

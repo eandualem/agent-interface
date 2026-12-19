@@ -688,8 +688,19 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
     let stop: agent_interface_roster::profiles::runtime_accounts::Refusal =
         serde_json::from_value(renewals["stop_required"]["detail"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(stop)), None),
+        words::refusal(Failure::Refused(Box::new(stop.clone())), None),
         "Stop the agents running on this account, then sign in. Running now: guide, writer."
+    );
+    // Every one of them is named, however many: one left out would hold
+    // the sign-in back unseen.
+    let mut four = stop;
+    four.running_agents = ["guide", "writer", "editor", "reviewer"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        words::refusal(Failure::Refused(Box::new(four)), None),
+        "Stop the agents running on this account, then sign in. Running now: guide, writer, \
+         editor, reviewer."
     );
 }
 

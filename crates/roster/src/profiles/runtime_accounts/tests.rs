@@ -366,6 +366,214 @@ fn cores_sign_ins_say_where_they_started_and_what_they_did() {
 }
 
 #[test]
+fn sign_ins_and_events_read() {
+    let device: SignIn = read("sign-in-enter-on-site");
+    assert_eq!(
+        (
+            device.state,
+            device.next_action,
+            device.user_code.as_deref()
+        ),
+        (
+            SignInState::Waiting,
+            NextAction::EnterOnSite,
+            Some("EXAMPLE-ONLY")
+        )
+    );
+    let paste: SignIn = read("sign-in-paste-into-app");
+    assert_eq!(
+        (paste.next_action, paste.code_format),
+        (NextAction::PasteIntoApp, Some(CodeFormat::CodeWithState))
+    );
+    // A format this version doesn't know is no hint.
+    let mut later = fixture("sign-in-paste-into-app");
+    later["code_format"] = "magic_link".into();
+    let later: SignIn = serde_json::from_value(later).unwrap();
+    assert_eq!(later.code_format, Some(CodeFormat::Unknown));
+    assert_eq!(device.code_format, None);
+    let done: SignIn = read("sign-in-signed-in");
+    assert!(done.state.ended() && done.account_id.as_deref() == Some("c"));
+    let states: Vec<SignIn> = read("sign-in-states");
+    let states: Vec<_> = states.iter().map(|s| (s.state, s.state.ended())).collect();
+    assert_eq!(
+        states,
+        [
+            (SignInState::Waiting, false),
+            (SignInState::CodeReceived, false),
+            (SignInState::SigningIn, false),
+            (SignInState::SignedIn, true),
+            (SignInState::Failed, true),
+            (SignInState::Expired, true),
+            (SignInState::Cancelled, true),
+        ]
+    );
+
+    let events: Vec<Changed> = fixture("runtime-account-requests")["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::from_value(event["data"].clone()).unwrap())
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| (event.machine.as_str(), event.revision, event.kind.as_str()))
+        .collect();
+    assert_eq!(
+        events,
+        [(CORES_MACHINE, 13, "slot"), (CORES_MACHINE, 15, "binding")]
+    );
+}
+
+/// Core's own account events: one about an account itself says where the
+/// account came from and what became of it; the others say neither.
+#[test]
+fn cores_account_events_say_what_became_of_an_account() {
+    let events: Vec<Changed> = fixture("stream-account-changed")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            assert_eq!(event["event"], "account.changed");
+            serde_json::from_value(event["data"].clone()).unwrap()
+        })
+        .collect();
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert!(event.machine == CORES_MACHINE && event.account_id.is_some());
+            (
+                event.revision,
+                event.kind.as_str(),
+                event.origin,
+                event.change,
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (13, "slot", Some(Origin::Usage), Some(SlotChange::Added)),
+            (14, "slot", Some(Origin::Terminal), Some(SlotChange::Added)),
+            (15, "slot", Some(Origin::Pane), Some(SlotChange::Renewed)),
+            (
+                16,
+                "slot",
+                Some(Origin::Migrated),
+                Some(SlotChange::Renamed)
+            ),
+            (
+                17,
+                "slot",
+                Some(Origin::Terminal),
+                Some(SlotChange::Removed)
+            ),
+            (18, "quota", None, None),
+            (19, "binding", None, None),
+        ]
+    );
+}
+
+/// Core's own capabilities, by case: each says whether its accounts can
+/// be signed in to again, and why not.
+#[test]
+fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
+    let pack = fixture("runtime-account-capabilities");
+    let caps = |name: &str| -> Capabilities { serde_json::from_value(pack[name].clone()).unwrap() };
+    let read = |name: &str| {
+        let capabilities = caps(name);
+        (capabilities.renew.supported, capabilities.renew.reason)
+    };
+    for name in ["confined_mac_claude", "no_account"] {
+        assert_eq!(read(name), (true, None), "{name}");
+    }
+    assert_eq!(
+        read("sandboxless_codex"),
+        (false, Some("confinement_unavailable".into()))
+    );
+    for name in ["opencode_off", "opencode_opted_in", "opencode_unverified"] {
+        assert_eq!(
+            read(name),
+            (false, Some("renew_unsupported".into())),
+            "{name}"
+        );
+    }
+    // Where its agents can't start sandboxed, Core says why, how OpenCode
+    // stands there, and what else the owner should know.
+    let sandboxless: Vec<_> = [
+        "confined_mac_claude",
+        "sandboxless_codex",
+        "opencode_off",
+        "opencode_opted_in",
+        "opencode_unverified",
+    ]
+    .iter()
+    .map(|name| {
+        let caps = caps(name);
+        (
+            caps.confinement_reason,
+            caps.opencode_unconfined
+                .map(|unconfined| (unconfined.state, unconfined.warning)),
+            caps.caveats.join(" "),
+        )
+    })
+    .collect();
+    let unavailable = || Some("confinement_unavailable".to_owned());
+    let listener = || Some("loopback_listener".to_owned());
+    assert_eq!(
+        sandboxless,
+        [
+            (None, None, "keychain_refresh_unsandboxed_macos".to_owned()),
+            (unavailable(), None, String::new()),
+            (
+                unavailable(),
+                Some(("off".to_owned(), None)),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("opted_in".to_owned(), listener())),
+                "quota_provider_unsupported".to_owned()
+            ),
+            (
+                unavailable(),
+                Some(("unverified".to_owned(), listener())),
+                "quota_provider_unsupported listener_unverified".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn only_text_shaped_like_the_hinted_code_is_admitted() {
+    use CodeFormat::*;
+    let url = "http://localhost:51121/oauth-callback?state=s1&code=4/0Ab-x_y&scope=a%20b";
+    let cases = [
+        (Some(CodeWithState), " abc-123#state_9 \n", true),
+        (Some(CodeWithState), "abc-123", false),
+        (Some(CodeWithState), "#state", false),
+        (Some(CodeWithState), "abc#", false),
+        (Some(CodeWithState), "a#b#c", false),
+        (Some(CodeWithState), "abc #state", false),
+        (Some(CodeWithState), "abc#st\u{e9}te", false),
+        (Some(CodeOrCallbackUrl), "4/0Ab-x_y", true),
+        (Some(CodeOrCallbackUrl), url, true),
+        (Some(CodeOrCallbackUrl), "Meeting notes for Monday", false),
+        (Some(Unknown), "ABC-123", true),
+        (None, "ABC-123", true),
+        (None, "two words", false),
+        (None, "  ", false),
+    ];
+    for (format, text, admitted) in cases {
+        assert_eq!(
+            CodeFormat::admits(format, text),
+            admitted,
+            "{format:?} {text:?}"
+        );
+    }
+}
+
+/// Each change is sent as Core's fixture pack has it.
+#[test]
 fn changes_are_sent_as_the_contract_has_them() {
     let cases: Vec<Value> = read("requests");
     let replies = cases
