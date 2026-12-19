@@ -686,12 +686,25 @@ impl Sheets {
             let first = first.await;
             // Only a shelf still shown, and not read meanwhile, reads on.
             let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
-            let Ok(Some((same, client))) =
-                this.update(cx, |s, _| first.ok().filter(|_| current(s)))
-            else {
+            let failed = |s: &mut Self, error: api::Error, cx: &mut Context<Self>| {
+                s.polling = false;
+                // Another message showing stays; a later check says this again.
+                if current(s) && (s.shelf_failed || s.error.is_none()) {
+                    s.shelf_failed = true;
+                    s.fail(error.message(), cx);
+                }
+            };
+            let (same, client) = match first {
+                Ok(read) => read,
+                Err(error) => {
+                    let _ = this.update(cx, |s, cx| failed(s, error, cx));
+                    return;
+                }
+            };
+            if !this.read_with(cx, |s, _| current(s)).unwrap_or(false) {
                 let _ = this.update(cx, |s, _| s.polling = false);
                 return;
-            };
+            }
             let records = if same {
                 None
             } else {
@@ -702,8 +715,8 @@ impl Sheets {
                     .await
                 {
                     Ok(records) => Some(records),
-                    Err(_) => {
-                        let _ = this.update(cx, |s, _| s.polling = false);
+                    Err(error) => {
+                        let _ = this.update(cx, |s, cx| failed(s, error, cx));
                         return;
                     }
                 }
@@ -1961,6 +1974,52 @@ mod tests {
                     && conv.not_sent_message(0) == Some(api::Error::Refused(422).message())
             }));
 
+            harness.finish();
+        }
+
+        /// A shelf that stops updating says so, and stops once it is read again.
+        #[gpui::test]
+        fn a_failed_background_check_marks_the_shelf_until_one_succeeds(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            const LIST: &str = "/api/sheets?limit=50";
+            let list = sheets_api_fixture()["list"].clone();
+            let first = list.clone();
+            let mut harness = open_sheets_shelf(
+                "sheets-poll-failed",
+                move |core| core.route("GET", LIST, FakeReply::ok(first)),
+                cx,
+            );
+            let mut check = |whole: bool, reply, earlier: Option<&str>| {
+                harness.core.route("GET", LIST, reply);
+                harness.update(|pane, _, cx| {
+                    pane.sheets.clone().unwrap().update(cx, |s, cx| {
+                        s.shelf_whole_at = (!whole).then(std::time::Instant::now);
+                        if let Some(earlier) = earlier {
+                            s.error = Some(earlier.into());
+                        }
+                        s.poll(cx);
+                    });
+                });
+                harness.wait_until(|pane, cx| !pane.sheets.as_ref().unwrap().read(cx).polling);
+                harness.read(|pane, cx| {
+                    let s = pane.sheets.as_ref().unwrap().read(cx);
+                    assert!(!s.catalog.is_empty());
+                    (s.shelf_failed, s.error.clone())
+                })
+            };
+            let failed = || FakeReply::raw(500, "");
+            // The check of the first page, then the read of the whole shelf.
+            for whole in [false, true] {
+                let (marked, error) = check(whole, failed(), None);
+                assert!(marked && error.is_some(), "{whole}");
+                assert_eq!(check(whole, FakeReply::ok(&list), None), (false, None));
+            }
+            // Another message is not replaced.
+            assert_eq!(
+                check(false, failed(), Some("Earlier")),
+                (false, Some("Earlier".into()))
+            );
             harness.finish();
         }
 
