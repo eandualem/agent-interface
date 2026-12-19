@@ -266,6 +266,11 @@ impl Section {
         self.edit.is_some()
     }
 
+    /// Whether something sent from here is not answered.
+    pub(super) fn saving(&self) -> bool {
+        self.busy
+    }
+
     /// Close the field, wiping what was typed in it.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.edit = None;
@@ -303,7 +308,7 @@ impl Section {
 
     /// Set `name` to `value`, or remove it when there is no value, then read
     /// the list again.
-    fn send(&mut self, name: String, value: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, name: String, value: Option<String>, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             if let Some(value) = value {
                 wipe(value);

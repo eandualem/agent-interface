@@ -40,6 +40,11 @@ impl Open {
         self.editing.is_some()
     }
 
+    /// Whether a change is sent and not answered.
+    pub(super) fn saving(&self) -> bool {
+        self.busy
+    }
+
     /// The change that leaves what is shown as it is, to alter before it is
     /// sent; none while nothing is shown, a change is under way, or this
     /// caller may not change them. The folders marked stay on it: only
@@ -962,9 +967,13 @@ mod tests {
         server.enqueue("PUT", one, FakeReply::raw(422, REFUSED));
         section.update_in(cx, |section, window, cx| {
             section.edit_setting(What::Writable, "~/.cache/uv", window, cx);
+            assert!(!section.saving(cx));
             section.submit_setting(cx);
+            // The page stays until this is answered.
+            assert!(section.saving(cx));
         });
         cx.run_until_parked();
+        assert!(!section.read_with(cx, |section, cx| section.saving(cx)));
         assert_eq!(puts()[1]["expected_revision"], json!(4));
         assert_eq!(
             puts()[1]["writable_dirs"],

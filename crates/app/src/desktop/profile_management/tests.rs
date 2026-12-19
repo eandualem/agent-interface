@@ -211,6 +211,56 @@ fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn leaving_the_page_waits_for_the_answer_to_a_change(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::tests::{FakeCore, FakeReply};
+    crate::desktop::tests::allow_external_wakes(cx);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let server = FakeCore::start("saving");
+    server.route(
+        "GET",
+        "/api/secrets",
+        FakeReply::ok(serde_json::json!({"secrets": []})),
+    );
+    let client = fake_show_cli(&root, &serving_profile_json(&server, "saving"));
+    let (pane, cx) = cx.add_window_view(|_, cx| {
+        Management::new(
+            Some(client),
+            Some(root.clone()),
+            Some(server.profile_id().to_owned()),
+            cx,
+        )
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    server.wait_for_request(0, "GET", "/api/secrets");
+    cx.run_until_parked();
+
+    let backs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _back = cx.update({
+        let backs = backs.clone();
+        |_, cx| cx.subscribe(&pane, move |_, _: &Back, _| backs.set(backs.get() + 1))
+    });
+    let secrets = pane.read_with(cx, |view, _| view.secrets.clone().unwrap());
+    // Sent, and not answered until the test runs what is waiting.
+    secrets.update(cx, |section, cx| section.send("TOKEN".into(), None, cx));
+    pane.update(cx, |pane, cx| {
+        assert!(pane.under_way(cx));
+        pane.back(cx);
+    });
+    assert_eq!(backs.get(), 0);
+
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        assert!(!pane.under_way(cx));
+        pane.back(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(backs.get(), 1);
+}
+
+#[gpui::test]
 fn history_opens_unreadable_operation_record_and_forgetting_removes_only_that_record(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -352,6 +352,11 @@ impl Section {
         self.rooting.is_some() || self.loosening
     }
 
+    /// Whether something sent from here is not answered.
+    pub(super) fn saving(&self) -> bool {
+        self.busy
+    }
+
     /// Close the open field, unless something sent from it is under way.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if self.busy {

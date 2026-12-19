@@ -348,16 +348,36 @@ impl Management {
     pub(super) fn leave(&mut self) {
         self.ticket.cancel();
     }
-    /// Whether closing the page would drop a form being filled in or a
-    /// setup that hasn't finished.
+    /// Whether a change sent from one of the page's sections has not been
+    /// answered yet: only the open page can say how it ended.
+    fn saving(&self, cx: &gpui::App) -> bool {
+        self.machines
+            .as_ref()
+            .is_some_and(|section| section.read(cx).saving(cx))
+            || self
+                .terminals
+                .as_ref()
+                .is_some_and(|section| section.read(cx).saving())
+            || self
+                .secrets
+                .as_ref()
+                .is_some_and(|section| section.read(cx).saving())
+    }
+    /// Whether closing the page would drop a form being filled in, a setup
+    /// that hasn't finished, or the answer to a change already sent.
     pub(super) fn under_way(&self, cx: &gpui::App) -> bool {
         self.choices.is_some()
+            || self.saving(cx)
             || self
                 .setup
                 .as_ref()
                 .is_some_and(|(setup, _)| !setup.read(cx).finished())
     }
+    /// Leave the page, unless a change it sent is still to be answered.
     fn back(&mut self, cx: &mut Context<Self>) {
+        if self.saving(cx) {
+            return;
+        }
         self.ticket.cancel();
         cx.emit(Back);
     }
@@ -884,10 +904,17 @@ impl Render for Management {
         let meta =
             |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
         let mut body = div().flex().flex_col().gap(px(t.space.s8)).child(
-            div().flex().child(
-                ui::back_button("management-back", "Profiles")
-                    .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
-            ),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(
+                    ui::back_button("management-back", "Profiles")
+                        .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
+                )
+                .when(self.saving(cx), |row| {
+                    row.child(meta("Waiting for the change to finish…".into()))
+                }),
         );
         match &self.page {
             Page::Loading => body = body.child(meta("Opening…".into())),

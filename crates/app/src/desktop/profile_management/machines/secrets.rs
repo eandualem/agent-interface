@@ -88,6 +88,11 @@ impl Card {
         card
     }
 
+    /// Whether a change is sent and not answered.
+    pub(super) fn saving(&self) -> bool {
+        self.busy
+    }
+
     /// Whether a value is being typed, so Escape is its own.
     pub(super) fn editing(&self) -> bool {
         self.edit.is_some()

@@ -195,6 +195,15 @@ impl Section {
         self.typing_folder() || self.typing_secret(cx).is_some()
     }
 
+    /// Whether a machine's settings or secrets are being changed.
+    pub(super) fn saving(&self, cx: &gpui::App) -> bool {
+        self.settings.as_ref().is_some_and(settings::Open::saving)
+            || self
+                .secrets
+                .as_ref()
+                .is_some_and(|(card, _)| card.read(cx).saving())
+    }
+
     /// Close the open folder field, or else the open secret field.
     pub(super) fn close_field(&mut self, cx: &mut Context<Self>) {
         if self.typing_folder() {
