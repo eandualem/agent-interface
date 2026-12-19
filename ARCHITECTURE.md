@@ -1031,7 +1031,10 @@ Shared UI components render its symbol, colour and label. Roster changes
 invalidate retained view painting even when an authored record or plan is held
 open. Offline stays distinct from idle; an unavailable roster suppresses working
 indicators rather than presenting cached observations as current. Requests on
-a profile connection have a fifteen-second deadline. Right after an agent is removed, a profile's agent list refuses
+a profile connection have a fifteen-second deadline, and longer ones where
+Core itself takes longer: three minutes for starting, stopping, restarting or
+removing an agent and for access changes that may stop one, and the fifteen
+minutes Core allows a checkout on top of a first start in a repository. Right after an agent is removed, a profile's agent list refuses
 reads until its next refresh, so the roster read tries again every quarter second
 for up to ten seconds. Team and agent-card metadata still poll every three
 seconds; these reads do not supply live status. Activity's historical spans

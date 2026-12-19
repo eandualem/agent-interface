@@ -908,6 +908,9 @@ impl From<Error> for Failure {
     }
 }
 
+/// How long a change that stops nothing may wait for Core to answer.
+const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 impl Connection {
     /// Read every registered agent's place and access, and the running
     /// swarms. Runs on an I/O worker.
@@ -983,13 +986,14 @@ impl Connection {
         self.change_access("POST", agent_path(name, "grant")?, Some(body))
     }
 
-    /// Take the grant `id` from the agent `name`. Runs on an I/O worker.
+    /// Take the grant `id` from the agent `name`. Core answers once any
+    /// launch that holds it has stopped. Runs on an I/O worker.
     pub fn revoke(&self, name: &str, id: &str) -> Result<Revoked, Failure> {
         if id.is_empty() {
             return Err(Error::Invalid.into());
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
-        self.change_access("DELETE", path, None)
+        self.change_access_within("DELETE", path, None, super::LIFECYCLE_WAIT)
     }
 
     /// Store `secret` on its machine and grant it to the agent `name`. Runs
@@ -1040,7 +1044,8 @@ impl Connection {
     }
 
     /// Make `edit` to each of its agents, which succeeds or fails for each
-    /// on its own. Runs on an I/O worker.
+    /// on its own. Its revokes may stop agents, as [`Self::revoke`] does.
+    /// Runs on an I/O worker.
     pub fn bulk_edit(&self, edit: &BulkEdit) -> Result<Vec<BulkResult>, Failure> {
         #[derive(Deserialize)]
         struct Results {
@@ -1055,8 +1060,12 @@ impl Connection {
             }
         }
         let body = serde_json::to_value(edit).map_err(|_| Error::Invalid)?;
-        let results: Results =
-            self.change_access("POST", "/api/access/bulk".to_owned(), Some(body))?;
+        let results: Results = self.change_access_within(
+            "POST",
+            "/api/access/bulk".to_owned(),
+            Some(body),
+            super::LIFECYCLE_WAIT,
+        )?;
         Ok(results.results)
     }
 
@@ -1098,7 +1107,17 @@ impl Connection {
         path: String,
         body: Option<Value>,
     ) -> Result<T, Failure> {
-        let response = self.send_change(method, &path, body)?;
+        self.change_access_within(method, path, body, CHANGE_WAIT)
+    }
+
+    fn change_access_within<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        wait: std::time::Duration,
+    ) -> Result<T, Failure> {
+        let response = self.send_change_within(method, &path, body, wait)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
@@ -1109,7 +1128,7 @@ impl Connection {
         path: &str,
         body: Option<Value>,
     ) -> Result<local::Response, Failure> {
-        self.send_change_within(method, path, body, std::time::Duration::from_secs(15))
+        self.send_change_within(method, path, body, CHANGE_WAIT)
     }
 
     /// [`Self::send_change`], waiting at most `wait` for the reply.

@@ -338,9 +338,10 @@ pub struct Connection {
     local_machine: served::LocalMachine,
 }
 
-/// How long an existing agent start, stop, or restart may wait for Core to
-/// answer, matching Core's `POST /api/agents/{name}/start` timeout and leaving
-/// headroom above Core's stop/restart waits.
+/// How long an existing agent start, stop, or restart, or an access change
+/// that may stop agents, may wait for Core to answer, matching Core's
+/// `POST /api/agents/{name}/start` timeout and leaving headroom above Core's
+/// stop/restart waits.
 pub(super) const LIFECYCLE_WAIT: Duration = Duration::from_secs(180);
 
 impl Connection {
@@ -569,7 +570,7 @@ impl Connection {
             &format!("/api/agents/{name}/stop?{query}"),
             Some(Vec::new()),
             RESPONSE_LIMIT,
-            Duration::from_secs(45),
+            LIFECYCLE_WAIT,
         )?;
         if response.status == 404 {
             return Ok(());
