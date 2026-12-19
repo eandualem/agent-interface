@@ -1190,9 +1190,9 @@ impl Render for Management {
                     && let Some(section) = pane
                         .machines
                         .clone()
-                        .filter(|section| section.read(cx).editing())
+                        .filter(|section| section.read(cx).editing(cx))
                 {
-                    section.update(cx, |section, cx| section.close(cx));
+                    section.update(cx, |section, cx| section.close_field(cx));
                     window.focus(&pane.focus, cx);
                     return;
                 }

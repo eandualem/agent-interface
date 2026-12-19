@@ -18,6 +18,7 @@ use gpui::{
     ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
 };
 
+mod secrets;
 mod settings;
 
 const NOT_ANSWERING: &str = "Agent Interface Core isn\u{2019}t answering. Try again.";
@@ -62,6 +63,8 @@ pub(super) struct Section {
     pro: Option<(Entity<NameField>, Subscription)>,
     /// The machine whose own settings are open.
     settings: Option<settings::Open>,
+    /// The machine whose secrets are open, and its Close.
+    secrets: Option<(Entity<secrets::Card>, Subscription)>,
     /// How many times a machine's settings were opened.
     settings_opened: u64,
     /// Redraw once the window, and the code, lapse.
@@ -105,6 +108,7 @@ impl Section {
             held: None,
             pro: None,
             settings: None,
+            secrets: None,
             settings_opened: 0,
             _window_expiry: None,
             _code_expiry: None,
@@ -134,6 +138,60 @@ impl Section {
             });
         })
         .detach();
+    }
+
+    /// Whether a folder or secret field is open, so Escape is its own.
+    pub(super) fn editing(&self, cx: &gpui::App) -> bool {
+        self.typing_folder() || self.typing_secret(cx).is_some()
+    }
+
+    /// Close the open folder field, or else the open secret field.
+    pub(super) fn close_field(&mut self, cx: &mut Context<Self>) {
+        if self.typing_folder() {
+            self.close(cx);
+        } else if let Some(card) = self.typing_secret(cx) {
+            card.update(cx, |card, cx| card.close(cx));
+        }
+    }
+
+    fn typing_folder(&self) -> bool {
+        self.settings.as_ref().is_some_and(settings::Open::editing)
+    }
+
+    /// The open secrets, while a value is typed in them.
+    fn typing_secret(&self, cx: &gpui::App) -> Option<Entity<secrets::Card>> {
+        let (card, _) = self.secrets.as_ref()?;
+        card.read(cx).editing().then(|| card.clone())
+    }
+
+    /// Open the secrets of the machine `machine_id`, shown as `name`, read
+    /// anew. A value typed in the ones already open, or a change under way
+    /// there, is not dropped for it.
+    fn open_secrets(&mut self, machine_id: String, name: String, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if let Some((open, _)) = &self.secrets
+            && open.read(cx).held()
+        {
+            open.update(cx, |card, cx| {
+                if card.machine_id != machine_id {
+                    card.note = Some(
+                        "Finish what is open here before opening another machine\u{2019}s secrets."
+                            .into(),
+                    );
+                    cx.notify();
+                }
+            });
+            return;
+        }
+        let card = cx.new(|cx| secrets::Card::new(connection, machine_id, name, cx));
+        let closed = cx.subscribe(&card, |section, _, _: &secrets::Closed, cx| {
+            section.secrets = None;
+            cx.notify();
+        });
+        self.secrets = Some((card, closed));
+        cx.notify();
     }
 
     /// Redraw when `until` passes, so a lapsed share stops showing as usable.
@@ -487,18 +545,36 @@ impl Render for Section {
                                 &machine.id,
                             ),
                         );
-                        ui::text_action(format!("machine-settings-{index}"), "Settings").on_click(
-                            cx.listener(move |section, _, _, cx| {
-                                section.open_settings(id.clone(), name.clone(), cx)
-                            }),
-                        )
+                        let (secrets_id, secrets_name) = (id.clone(), name.clone());
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap(px(t.space.s10))
+                            .child(
+                                ui::text_action(format!("machine-secrets-{index}"), "Secrets")
+                                    .on_click(cx.listener(move |section, _, _, cx| {
+                                        section.open_secrets(
+                                            secrets_id.clone(),
+                                            secrets_name.clone(),
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                ui::text_action(format!("machine-settings-{index}"), "Settings")
+                                    .on_click(cx.listener(move |section, _, _, cx| {
+                                        section.open_settings(id.clone(), name.clone(), cx)
+                                    })),
+                            )
                     }),
             );
         }
         if !machines.is_empty() {
             body = body.child(card);
         }
-        body = body.children(self.settings_card(window, cx));
+        body = body
+            .children(self.settings_card(window, cx))
+            .children(self.secrets.as_ref().map(|(card, _)| card.clone()));
         let button = |id: &'static str, label: &'static str, way: Way| {
             ui::button(id, label, ui::Button::Secondary)
                 .when(self.busy, |el| el.opacity(0.5))

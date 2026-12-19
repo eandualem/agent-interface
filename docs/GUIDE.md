@@ -958,6 +958,16 @@ of sight and nothing can be sent, while what you typed and marked is kept:
 **Read again** shows them once Agent Interface Core answers. Only the profile's owner changes them; anyone else
 sees them shown only.
 
+**Secrets** on a machine's row opens the secrets kept on that machine for the
+programs its agents run, such as `API_KEY`. Only names are listed, each **Set**
+or **Not set**; values are never shown. **Add a secret**, **Set**, **Replace**
+and **Remove** change them on that machine alone, and agents follow when they
+next start. Adding one here doesn't grant it: choose which agents get it under
+**Secrets** in **Access**. The machine must be online, and only the profile's
+owner can see or change its secrets. If a machine doesn't confirm a change, the
+app says it may have been made and reads the list again. The profile's own
+secrets, such as `GITHUB_TOKEN`, stay under **Secrets** on the profile's page.
+
 ## Watch and use an agent's browser
 
 An agent that drives a browser with

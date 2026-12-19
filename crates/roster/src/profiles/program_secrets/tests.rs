@@ -1,0 +1,126 @@
+use super::*;
+use crate::profiles::secrets::tests::served;
+use serde_json::{Value as Json, json};
+
+const REQUEST: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+
+/// Core's own fixtures, copied byte for byte.
+macro_rules! fixture {
+    ($name:literal) => {
+        serde_json::from_str::<Json>(include_str!(concat!("fixtures/", $name, ".json"))).unwrap()
+    };
+}
+
+#[test]
+fn a_machines_secrets_are_read_and_changed_on_that_machine() {
+    let (connection, server) = served(vec![
+        (200, fixture!("program-secrets")),
+        (200, fixture!("program-secret-changed")),
+        (200, fixture!("program-secret-removed")),
+    ]);
+    let secret = |name: &str, set| Secret {
+        name: name.into(),
+        set,
+    };
+    assert_eq!(
+        connection.program_secrets("machine-2"),
+        Ok(vec![secret("API_KEY", true), secret("DEPLOY_KEY", false)])
+    );
+    let change = |set| Change {
+        name: "API_KEY".into(),
+        set,
+        was_set: !set,
+    };
+    assert_eq!(
+        connection.set_program_secret("machine-2", "API_KEY", " value ", REQUEST),
+        Ok(change(true))
+    );
+    assert_eq!(
+        connection.remove_program_secret("machine-2", "API_KEY", REQUEST),
+        Ok(change(false))
+    );
+    let requests = server.join().unwrap();
+    for (request, line) in requests[1..].iter().zip([
+        "GET /api/program-secrets?machine=machine-2 HTTP/1.1\r\n",
+        "PUT /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
+        "DELETE /api/program-secrets/API_KEY?machine=machine-2 HTTP/1.1\r\n",
+    ]) {
+        assert!(request.starts_with(line), "{request}");
+    }
+    assert!(requests[2].ends_with(r#"{"value":"value"}"#));
+}
+
+#[test]
+fn an_answer_for_another_machine_or_for_none_is_not_taken() {
+    // A Core that doesn't read `machine` answers for itself.
+    let mut unnamed = fixture!("program-secrets");
+    unnamed.as_object_mut().unwrap().remove("machine_id");
+    let (connection, server) = served(vec![
+        (200, fixture!("program-secrets")),
+        (200, unnamed),
+        (200, fixture!("program-secret-changed")),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(
+            connection.program_secrets("machine-3"),
+            Err(Failure::OtherMachine)
+        );
+    }
+    assert_eq!(
+        connection.set_program_secret("machine-3", "API_KEY", "value", REQUEST),
+        Err(Failure::OtherMachine)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn each_refusal_is_told_apart_by_its_code_and_reason() {
+    let invalid = fixture!("error-program-secrets-invalid-request");
+    let words = invalid["detail"]["message"].as_str().unwrap().to_owned();
+    let cases = [
+        (
+            403,
+            fixture!("error-program-secrets-forbidden"),
+            Failure::Forbidden,
+        ),
+        (
+            404,
+            fixture!("error-program-secrets-machine-not-found"),
+            Failure::NotMember,
+        ),
+        (
+            503,
+            fixture!("error-program-secrets-machine-offline"),
+            Failure::Offline,
+        ),
+        (
+            503,
+            fixture!("error-program-secrets-peer-too-old"),
+            Failure::PeerTooOld,
+        ),
+        (
+            504,
+            fixture!("error-program-secrets-outcome-unknown"),
+            Failure::Unconfirmed,
+        ),
+        (422, invalid, Failure::Refused(words)),
+        // An older home answers for a third machine as for any unknown path.
+        (
+            404,
+            json!({"detail": {"code": "not_found", "message": "Not found."}}),
+            Failure::Unsupported,
+        ),
+    ];
+    let replies = cases.iter().map(|(s, b, _)| (*s, b.clone())).collect();
+    let (connection, server) = served(replies);
+    for (_, body, failure) in &cases {
+        assert_eq!(
+            connection
+                .remove_program_secret("machine-2", "API_KEY", REQUEST)
+                .as_ref(),
+            Err(failure),
+            "{body}"
+        );
+    }
+    server.join().unwrap();
+}

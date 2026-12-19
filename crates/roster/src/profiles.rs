@@ -22,6 +22,7 @@ pub mod join_requests;
 pub mod machine_settings;
 pub mod peers;
 pub mod presence;
+pub mod program_secrets;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;

@@ -3615,6 +3615,27 @@ change, with what was typed and marked kept for when they are read again. Any ot
 and leaves the field open. A state this version does not know, or none, is said as not known, and a
 reason it does not know is left out. The module adds no dependency.
 
+### A machine's secrets
+
+Each machine row also opens the secrets that machine keeps for its agents'
+programs (`profile_management/machines/secrets.rs`, over the roster crate's
+`profiles::program_secrets`). They are apart from the profile's own secrets
+(`/api/secrets`), which the home keeps. `GET /api/program-secrets?machine=ID`
+lists every name the machine has kept, with whether it is set, and `PUT` and
+`DELETE /api/program-secrets/{name}?machine=ID` change one under a new request
+ID. There is no revision (the last write wins) and no stream event, so the
+list is read on opening and after each change. A Core from before `machine`
+was read ignores it and answers for itself, so an answer is taken only when
+its `machine_id` is the machine asked for, and nothing can be changed until
+the list has been read that way. Refusals are told apart by `code` and
+`reason`: not the owner, not a member, offline, or a Core too old on the
+machine, on the home (a `404` without `machine_not_found`) or here; an
+`invalid_request`, such as a name Core keeps for itself, shows Core's words.
+`outcome_unknown`, a lost reply and a 5xx without one of those reasons say the
+change may have been made. A value is typed into the same masked field as the
+profile's secrets and overwritten the same way. Adding a name that is already
+set is refused in the app, so only Replace overwrites.
+
 ### Adding a machine
 
 A served profile's page in Settings › Profiles has a Machines section

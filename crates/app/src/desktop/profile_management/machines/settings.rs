@@ -35,6 +35,11 @@ pub(super) struct Open {
 }
 
 impl Open {
+    /// Whether a folder field is open.
+    pub(super) fn editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     /// The change that leaves what is shown as it is, to alter before it is
     /// sent; none while nothing is shown, a change is under way, or this
     /// caller may not change them. The folders marked stay on it: only
@@ -167,15 +172,8 @@ impl Section {
         .detach();
     }
 
-    /// Whether a folder field is open, so Escape is its own.
-    pub(in crate::desktop::profile_management) fn editing(&self) -> bool {
-        self.settings
-            .as_ref()
-            .is_some_and(|open| open.editing.is_some())
-    }
-
     /// Close the open folder field, unless what it sent is under way.
-    pub(in crate::desktop::profile_management) fn close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.settings
             && !open.busy
         {
