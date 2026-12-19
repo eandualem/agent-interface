@@ -830,6 +830,23 @@ impl Browser {
         }
     }
 
+    /// Show in Usage the account an agent's pane names, where the pane can't
+    /// offer its sign-in.
+    pub(super) fn show_account(
+        &mut self,
+        machine: String,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_usage_tab(views::UsageTab::Accounts, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| pane.show_account(machine, id, cx));
+        }
+    }
+
     /// Show Usage for `profile`, as Settings › Profiles asks: over the
     /// workspace shown when it is that profile's, else its first one, else
     /// in a workspace made for it.

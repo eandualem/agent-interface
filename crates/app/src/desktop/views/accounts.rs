@@ -2300,6 +2300,9 @@ pub(in crate::desktop) struct PaneAccount {
     /// The machine to sign the agent in on, by ID, when its pane offers
     /// that: its account is signed out, or its CLI has none there yet.
     pub sign_in: Option<String>,
+    /// The account's machine and ID, to show in Usage: it is signed out and
+    /// its pane can't offer the sign-in.
+    pub show: Option<(String, String)>,
 }
 
 /// The account the agent registered as `registration_id` runs `runtime` on,
@@ -2333,6 +2336,7 @@ pub(in crate::desktop) fn pane_account(
             ),
             low: true,
             sign_in: Some(snapshot.machine.clone()),
+            show: None,
         });
     };
     if binding.binding != BindingKind::Managed {
@@ -2353,13 +2357,14 @@ pub(in crate::desktop) fn pane_account(
     for line in words::scoped(&account.quota, chrono::Utc::now()) {
         tip.push_str(&format!(" · {line}"));
     }
+    let signed_out = account.quota.state == QuotaState::SignedOut;
+    let renewable = snapshot.renewable(runtime, local);
     Some(PaneAccount {
         label: account.label.clone(),
         tip,
         low: words::needs_attention(&account.quota),
-        sign_in: (account.quota.state == QuotaState::SignedOut
-            && snapshot.renewable(runtime, local))
-        .then(|| snapshot.machine.clone()),
+        sign_in: (signed_out && renewable).then(|| snapshot.machine.clone()),
+        show: (signed_out && !renewable).then(|| (snapshot.machine.clone(), account.id.clone())),
     })
 }
 

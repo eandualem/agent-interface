@@ -64,6 +64,7 @@ fn a_pane_names_the_account_its_agent_runs_on_now_never_the_one_it_moves_to() {
             tip: "Runs on Personal · 9% left this week".into(),
             low: true,
             sign_in: None,
+            show: None,
         })
     );
     // Pinned to Personal from its next start, it still runs on Work Max.
@@ -132,10 +133,18 @@ fn a_pane_offers_sign_in_for_a_signed_out_account_or_a_first_one_where_core_can(
     // Signed out: on its machine, where Core can renew it from the app.
     snapshot.runtimes[0].items[0].quota.state = QuotaState::SignedOut;
     assert_eq!(offer(&snapshot, true), Some(snapshot.machine.clone()));
+    // Where it can't, the pane leads to the account in Usage instead.
+    let show = |snapshot: &Snapshot, local| {
+        super::pane_account(snapshot, "r1", "codex", local).and_then(|account| account.show)
+    };
+    let account = Some((snapshot.machine.clone(), "a".to_owned()));
+    assert_eq!(show(&snapshot, true), None);
     snapshot.runtimes[0].capabilities.remote_sign_in = None;
     assert_eq!(offer(&snapshot, false), None);
+    assert_eq!(show(&snapshot, false), account);
     capabilities(&mut snapshot, true, false);
     assert_eq!(offer(&snapshot, true), None);
+    assert_eq!(show(&snapshot, true), account);
 
     // No account yet: only the CLI's first on the machine is offered.
     snapshot.agents[0].effective_account_id = None;
@@ -4071,4 +4080,51 @@ fn an_alert_shows_its_account_on_its_machine(cx: &mut gpui::TestAppContext) {
         );
     });
     harness.finish();
+}
+
+/// From an agent's pane, Usage opens on the account, on its own machine,
+/// even before that machine has been read.
+#[gpui::test]
+fn a_pane_shows_its_account_in_usage(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::{
+        scenarios::{TwoProfileBrowser, wait_until},
+        tests::{FakeCore, FakeReply},
+    };
+    let devbox = "devbox-shown";
+    let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
+    ))
+    .unwrap();
+    snapshot["machine"] = devbox.into();
+    let setup = |core: &FakeCore| {
+        core.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(serde_json::json!({"machines": [
+                {"id": devbox, "name": "devbox", "state": "online"}
+            ]})),
+        );
+        core.route(
+            "GET",
+            &format!("/api/runtime-accounts?machine={devbox}"),
+            FakeReply::ok(&snapshot),
+        );
+    };
+    let mut app = TwoProfileBrowser::start_without_tmux("show-a", "show-b", setup, setup, cx);
+    let window = app.window;
+    let workspace = app.workspace_a.clone();
+    app.select_workspace(&workspace);
+    let accounts = window
+        .update(&mut app.vcx, |browser, window, cx| {
+            browser.show_account(devbox.into(), "b".into(), window, cx);
+            let pane = browser.quick.shown().unwrap().read(cx);
+            pane.accounts.clone().unwrap()
+        })
+        .unwrap();
+    wait_until(&mut app.vcx, window, |_, cx| {
+        let pane = accounts.read(cx);
+        pane.chosen == devbox && pane.selected_id() == Some("b")
+    });
+    drop(accounts);
+    app.close();
 }

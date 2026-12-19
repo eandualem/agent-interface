@@ -832,6 +832,22 @@ impl Browser {
                             }))
                     }),
             )
+            // Signed out with no sign-in to offer: Usage says what to do.
+            .children(account.show.map(|(machine, id)| {
+                let origin = cards.origin.clone();
+                div()
+                    .id(SharedString::from(format!("pane-show-account-{}", leaf.id)))
+                    .debug_selector(|| "pane-show-account".into())
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|el| el.text_color(c.text))
+                    .child("Usage")
+                    .on_click(cx.listener(move |browser, _, window, cx| {
+                        if browser.selected_origin_is_current(origin.as_ref()) {
+                            browser.show_account(machine.clone(), id.clone(), window, cx);
+                        }
+                    }))
+            }))
             .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
         });
         row.children(account)

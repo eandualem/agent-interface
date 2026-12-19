@@ -495,9 +495,10 @@ which CLIs need a sign-in, Usage says so with **Retry** and asks for none.
 An agent's pane header shows the account it runs on, even on another
 machine. When that account is signed out, or the agent's CLI has no account
 on its machine yet, the header also offers **Sign in** where the app can
-sign in there. It is a shortcut: it opens Usage on the agent's machine and
-runs the same sign-in dialog, and the CLI's own login in the terminal works
-as before. If other agents share the login, the dialog names them before it
+sign in there. Where it can't, the header of a signed-out account offers
+**Usage**, which opens on that account and says what to do. **Sign in** is a
+shortcut: it opens Usage on the agent's machine and runs the same sign-in
+dialog, and the CLI's own login in the terminal works as before. If other agents share the login, the dialog names them before it
 starts, since signing in changes it for them too; agents still running on
 it must be stopped first. If stopping an agent moves it to another account,
 the dialog shows that account and who shares it, and waits for you again.

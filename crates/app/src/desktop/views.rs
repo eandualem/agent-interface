@@ -1657,6 +1657,13 @@ impl ViewPane {
         }
     }
 
+    /// Show the account `id` of `machine` in the Usage view.
+    pub(super) fn show_account(&mut self, machine: String, id: String, cx: &mut Context<Self>) {
+        if let Some(accounts) = &self.accounts {
+            accounts.update(cx, |accounts, cx| accounts.show_account(machine, id, cx));
+        }
+    }
+
     /// Read the view source only while the pane can be seen and draws it.
     fn pace(&self) {
         if let Some(source) = &self.source {
