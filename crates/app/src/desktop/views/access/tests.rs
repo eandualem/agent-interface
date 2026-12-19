@@ -4792,7 +4792,7 @@ fn restart_choices_apply_next_ask_and_registration_changed_and_unknown_ask(
     harness.core.enqueue(
         "POST",
         "/api/messages",
-        FakeReply::ok(&json!({
+        FakeReply::ok(json!({
             "ok": false,
             "queued": true,
             "outcome": "agent_working",
@@ -5104,7 +5104,7 @@ fn restart_now_validates_reason_handles_stale_409_lost_answer_and_drops_on_selec
     harness.core.enqueue(
         "POST",
         "/api/agents/worker/restart",
-        FakeReply::ok(&json!({"session": "worker", "status": "pending"})),
+        FakeReply::ok(json!({"session": "worker", "status": "pending"})),
     );
     let cursor = harness.core.request_cursor();
     harness
@@ -5171,7 +5171,7 @@ fn restart_now_retains_accepted_job_across_selection_switch_and_settles_failed_w
     harness.core.enqueue(
         "GET",
         "/api/agents/worker/restarts?limit=10&cursor=start",
-        FakeReply::ok(&json!({
+        FakeReply::ok(json!({
             "items": [{
                 "id": 12,
                 "status": "failed",

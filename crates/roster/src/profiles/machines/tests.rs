@@ -24,13 +24,12 @@ fn parse_json(text: &str) -> Json {
     serde_json::from_str(text).unwrap()
 }
 
+/// Each request the test service received: its headers and its body.
+type Requests = Vec<(String, Vec<u8>)>;
+
 fn serve_service(
     replies: Vec<(u16, Json)>,
-) -> (
-    tempfile::TempDir,
-    Machine,
-    thread::JoinHandle<Vec<(String, Vec<u8>)>>,
-) {
+) -> (tempfile::TempDir, Machine, thread::JoinHandle<Requests>) {
     let dir = tempfile::tempdir().unwrap();
     let (_path, listener) = unix_http::bind_private(dir.path(), "service.sock").unwrap();
     let machine = Machine::at(dir.path());

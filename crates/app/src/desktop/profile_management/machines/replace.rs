@@ -706,7 +706,7 @@ impl Section {
                         ),
                     )
                     .child(meta(format!("Destination folder: {}", pending.execute.dir)))
-                    .children(blocked_note.map(&meta))
+                    .children(blocked_note.map(meta))
                     .children(self.replace.note.as_ref().map(|n| meta(n.clone())))
                     .child(
                         ui::button(

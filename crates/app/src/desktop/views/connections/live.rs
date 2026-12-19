@@ -1549,12 +1549,9 @@ impl Pane {
                             .collect();
                         drafts::settle_accepted_on_worker(profile_id, draft_key, &key, &clear_gens);
                     }
-                    Err(AddError::Connection(error))
-                        if matches!(
-                            error,
-                            Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
-                        ) =>
-                    {
+                    Err(AddError::Connection(
+                        Error::Invalid | Error::Unavailable | Error::Refused(500..=599),
+                    )) => {
                         drafts::settle_uncertain_on_worker(profile_id, draft_key, &key);
                     }
                     Err(_) if was_uncertain => {

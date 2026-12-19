@@ -35,7 +35,9 @@ pub fn can_replace_from(local: &ProfileMachine, home_reachable: bool) -> bool {
 /// `membership_generation`, joined by full machine ID from the same response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineEntry {
+    /// The machine as the profile lists it.
     pub machine: ProfileMachine,
+    /// Core's token for this membership; `None` when missing or malformed.
     pub membership_generation: Option<String>,
 }
 
@@ -90,6 +92,7 @@ pub fn decode_machines_with_membership(bytes: &[u8]) -> Option<Vec<MachineEntry>
 /// (`POST /api/profiles/{id}/offline`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GenerationRequest {
+    /// The membership generation the person saw; Core refuses the request if it changed.
     pub expected_membership_generation: String,
 }
 
@@ -116,9 +119,13 @@ pub enum ActionError {
     Forbidden(String),
     /// Another definite HTTP refusal (4xx), retaining status, code, reason, and message.
     Refused {
+        /// HTTP status.
         status: u16,
+        /// Core's `detail.code`, when sent.
         code: Option<String>,
+        /// Core's `detail.reason`, when sent.
         reason: Option<String>,
+        /// Text to show.
         message: String,
     },
     /// Profile binding changed or was refused.
@@ -135,32 +142,49 @@ pub enum ActionError {
 /// One workspace affected when Home disconnects a member machine.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DisconnectWorkspace {
+    /// Workspace ID.
     pub id: String,
+    /// Names of its agents on that machine.
     pub agents: Vec<String>,
 }
 
 /// Result of `POST /api/profile/machines/{id}/remove` (Disconnect from Home).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct MachineRemoved {
+    /// Full ID of the disconnected machine.
     pub id: String,
+    /// Its display name.
     pub name: String,
+    /// The membership generation that ended.
     pub membership_generation: String,
+    /// Whether the machine was told.
     pub told: bool,
+    /// Whether its trust was revoked.
     pub trust_revoked: bool,
+    /// Whether its grants were revoked.
     pub grants_revoked: bool,
+    /// Whether its agents were confirmed stopped; `false` means not confirmed.
     pub remote_stop_confirmed: bool,
+    /// Workspaces with agents there.
     pub workspaces: Vec<DisconnectWorkspace>,
+    /// Launch requests on Home that were cancelled; not a count of stopped agents.
     pub launches_ended: u64,
 }
 
 /// Preflight response from `GET /api/profiles/{id}/leave` on `service.sock`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LeavePreflight {
+    /// Profile this machine would leave.
     pub profile_id: String,
+    /// This machine's full ID.
     pub machine_id: String,
+    /// Generation to send back with the Leave request.
     pub membership_generation: String,
+    /// Names of the agents on this machine.
     pub agents: Vec<String>,
+    /// Whether Home can be reached now.
     pub home_reachable: bool,
+    /// How many changes have not reached Home.
     pub unsynced_count: u64,
 }
 
@@ -168,10 +192,15 @@ pub struct LeavePreflight {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeaveOutcome {
+    /// Left, and Home confirmed it.
     LeftHomeAcknowledged,
+    /// Left here; Home has not confirmed yet.
     LeftHomePending,
+    /// Some agents did not stop, so the machine has not left.
     PartialStop,
+    /// Core does not know the outcome.
     Unknown,
+    /// A value this version does not know.
     #[serde(untagged)]
     Other(String),
 }
@@ -180,10 +209,15 @@ pub enum LeaveOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeaveSync {
+    /// Everything reached Home.
     Synced,
+    /// Some changes have not reached Home yet.
     Pending,
+    /// Home could not be reached to sync.
     Unavailable,
+    /// Core does not know the sync state.
     Unknown,
+    /// A value this version does not know.
     #[serde(untagged)]
     Other(String),
 }
@@ -191,34 +225,48 @@ pub enum LeaveSync {
 /// Response from `POST /api/profiles/{id}/leave`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LeaveResult {
+    /// ID of the Leave operation, the same as its request ID.
     pub operation_id: String,
+    /// Profile the machine is leaving.
     pub profile_id: String,
+    /// This machine's full ID.
     pub machine_id: String,
+    /// Membership generation the operation ran against.
     pub membership_generation: String,
+    /// How the Leave ended.
     pub outcome: LeaveOutcome,
+    /// Whether local changes reached Home.
     pub sync: LeaveSync,
+    /// Names of agents still running here.
     pub remaining_agents: Vec<String>,
 }
 
 /// One entry in `GET /api/machine/leaves`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LeaveHistoryEntry {
+    /// ID to look the operation up by.
     pub operation_id: String,
+    /// Profile it concerned.
     pub profile_id: String,
+    /// That profile's display name.
     pub profile_name: String,
+    /// Membership generation it ran against.
     pub membership_generation: String,
+    /// How the Leave ended.
     pub state: LeaveOutcome,
 }
 
 /// Response from `GET /api/machine/leaves`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LeaveHistory {
+    /// Pending operations and those Core still keeps.
     pub leaves: Vec<LeaveHistoryEntry>,
 }
 
 /// Result of `GET /api/machine/leaves/{operation_id}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaveLookup {
+    /// Core still has the operation.
     Found(LeaveResult),
     /// HTTP 404: the operation is expired or no longer known by Core.
     NotKnown,
@@ -228,9 +276,13 @@ pub enum LeaveLookup {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OfflineState {
+    /// Connected to Home.
     Connected,
+    /// Home cannot be reached.
     Disconnected,
+    /// Agents keep working here without Home.
     ContinuingOffline,
+    /// A value this version does not know.
     #[serde(untagged)]
     Other(String),
 }
@@ -238,7 +290,9 @@ pub enum OfflineState {
 /// Local workspace path preserved for a superseded agent.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OfflineKeptWork {
+    /// Workspace the work belongs to.
     pub workspace: String,
+    /// Folder on this machine where it was kept.
     pub path: String,
 }
 
@@ -247,32 +301,54 @@ pub struct OfflineKeptWork {
 /// `superseded == None` means unknown.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OfflineAgent {
+    /// Agent name, for display only.
     pub name: String,
+    /// The agent's registration ID, when known.
     pub registration_id: Option<String>,
+    /// Its session, when it has one.
     pub session: Option<String>,
+    /// Its state as Core words it.
     pub state: String,
+    /// Whether another machine took over this agent.
     pub superseded: Option<bool>,
+    /// Full ID of the machine that took over.
     pub replacement_machine_id: Option<String>,
+    /// Display name of that machine.
     pub replacement_machine_name: Option<String>,
+    /// Work kept on this machine after it was superseded.
     pub kept_work: Vec<OfflineKeptWork>,
 }
 
 /// Response from `GET` and `POST /api/profiles/{id}/offline` on `service.sock`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OfflineStatus {
+    /// Profile this status is about.
     pub profile_id: String,
+    /// This machine's full ID.
     pub machine_id: String,
+    /// Whether this machine is Home; `None` means unknown.
     pub home: Option<bool>,
+    /// Home's display name.
     pub home_name: Option<String>,
+    /// Home's full machine ID.
     pub home_machine_id: Option<String>,
+    /// Generation to send back with Continue offline.
     pub membership_generation: Option<String>,
+    /// This machine's connection to Home.
     pub state: OfflineState,
+    /// When that state began.
     pub since: Option<String>,
+    /// Length of the grace period, in seconds.
     pub grace_seconds: Option<u64>,
+    /// What is left of it, in seconds.
     pub remaining_seconds: Option<u64>,
+    /// Whether Core allows Continue offline now.
     pub allowed: bool,
+    /// Code for why it is not allowed.
     pub reason: Option<String>,
+    /// The same reason as text to show.
     pub reason_message: Option<String>,
+    /// Agents on this machine.
     pub agents: Vec<OfflineAgent>,
 }
 
@@ -287,13 +363,17 @@ impl OfflineStatus {
 /// `dir` is omitted on the first check and supplied only when explicitly entered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplaceCheckRequest {
+    /// Full ID of the destination machine.
     pub to_machine: String,
+    /// Folder on the destination, when one was entered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// Always `true`.
     pub check: bool,
 }
 
 impl ReplaceCheckRequest {
+    /// A check for `to_machine`; a blank `dir` is left out.
     pub fn new(to_machine: String, dir: Option<String>) -> Self {
         Self {
             to_machine,
@@ -308,57 +388,84 @@ impl ReplaceCheckRequest {
 /// `expected_destination_membership_generation` (explicit `null` for Home).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplaceExecuteRequest {
+    /// Full ID of the destination machine.
     pub to_machine: String,
+    /// Folder on the destination, as checked.
     pub dir: String,
+    /// Always `false`.
     pub check: bool,
+    /// Registration ID from the check.
     pub expected_registration_id: String,
+    /// Placement from the check.
     pub expected_placement: u64,
+    /// Affected-agents revision from the check.
     pub expected_affected_revision: String,
+    /// The destination's membership generation from the check; `None` for Home.
     pub expected_destination_membership_generation: Option<String>,
+    /// Memory revision from the check.
     pub expected_memory_revision: u64,
+    /// Whether the person accepted that the old machine may still be running the agent.
     pub acknowledge_possible_overlap: bool,
 }
 
 /// One agent in the workspace moved by Replace.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReplaceAffectedAgent {
+    /// Agent name.
     pub name: String,
+    /// Its registration ID.
     pub registration_id: String,
+    /// Its last known state, as Core words it.
     pub last_known_state: String,
+    /// Whether it starts on the destination; the others move but stay stopped.
     pub will_start: bool,
 }
 
 /// Source or destination machine and folder for Replace.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReplaceLocation {
+    /// Machine display name.
     pub machine: String,
+    /// Full machine ID.
     pub machine_id: String,
+    /// Workspace folder on that machine.
     pub dir: String,
 }
 
 /// Workspace memory revision pinned by Replace.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReplaceMemory {
+    /// Revision that will be moved.
     pub revision: u64,
+    /// When it was last updated.
     pub updated_at: Option<String>,
+    /// Whether the source has not sealed this revision.
     pub unsealed: bool,
 }
 
 /// Overlap evidence when the old machine was not confirmed stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PossibleOverlap {
+    /// Whether both machines may run the agent at once.
     pub may_overlap: bool,
+    /// Code for why.
     pub reason: Option<String>,
+    /// The same reason as text to show.
     pub message: Option<String>,
+    /// Whether the old machine confirmed it stopped; `None` means unknown.
     pub old_stop_confirmed: Option<bool>,
+    /// What happens when the old machine reconnects.
     pub on_reconnect: Option<String>,
 }
 
 /// Grants and browsers revoked during Replace.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReplaceRevoked {
+    /// How many browsers were released.
     pub browsers_released: u64,
+    /// Whether those revocations were confirmed.
     pub browser_revocations_confirmed: bool,
+    /// Whether terminal grants were revoked.
     pub terminal_grants_revoked: bool,
 }
 
@@ -378,26 +485,42 @@ where
 /// and destination directory decode strictly so missing or mistyped values fail closed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ReplaceReply {
+    /// Request ID of the execute; `None` on a check.
     #[serde(deserialize_with = "required_nullable")]
     pub id: Option<String>,
+    /// Agent that was asked for.
     pub agent: String,
+    /// Its registration ID.
     pub registration_id: String,
+    /// Workspace that moves.
     pub workspace: String,
+    /// Every agent that moves with it.
     pub affected_agents: Vec<ReplaceAffectedAgent>,
+    /// Revision of that list, pinned by the execute.
     pub affected_revision: String,
+    /// Source machine and folder.
     pub from: ReplaceLocation,
+    /// Destination machine and folder.
     pub to: ReplaceLocation,
+    /// The agent's placement, pinned by the execute.
     pub placement: u64,
+    /// The destination's membership generation; `None` for Home.
     #[serde(deserialize_with = "required_nullable")]
     pub destination_membership_generation: Option<String>,
+    /// Workspace memory that moves.
     pub memory: ReplaceMemory,
+    /// Whether the old machine may still be running the agent.
     pub possible_overlap: PossibleOverlap,
+    /// `checked` or `completed`.
     pub status: String,
+    /// Step Core reports, when it sends one.
     pub step: Option<String>,
+    /// Whether the agent started on the destination.
     pub started: bool,
     /// Optional start-unconfirmed message returned by Core on completed replies
     /// when `started` is `false`.
     pub start_error: Option<String>,
+    /// What was revoked, when Core reports it.
     pub revoked: Option<ReplaceRevoked>,
 }
 
@@ -430,13 +553,21 @@ impl ReplaceReply {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpgradePhase {
+    /// Waiting, also while the machine is offline.
     Pending,
+    /// Holding work before the swap.
     Holding,
+    /// Installing the new version.
     Swapping,
+    /// Checking the new version.
     Verifying,
+    /// Upgraded.
     Done,
+    /// Back on the old version.
     RolledBack,
+    /// The upgrade failed.
     Failed,
+    /// A value this version does not know.
     #[serde(untagged)]
     Other(String),
 }
@@ -459,12 +590,19 @@ impl UpgradePhase {
 /// Upgrade attempt state for one machine inside `GET /api/profile/upgrade`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct UpgradeState {
+    /// Upgrade ID.
     pub id: String,
+    /// Version it started from.
     pub from_version: String,
+    /// Version it moves to.
     pub to_version: String,
+    /// Where the upgrade is.
     pub phase: UpgradePhase,
+    /// Why it ended as it did, when Core says.
     pub reason: Option<String>,
+    /// When it started.
     pub started_at: Option<String>,
+    /// When it ended.
     pub ended_at: Option<String>,
 }
 
@@ -474,17 +612,23 @@ pub struct UpgradeState {
 /// `version` is the machine's last reported version, kept apart from `state`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProfileUpgradeMachine {
+    /// Full machine ID.
     pub machine: String,
+    /// Display name.
     pub name: String,
+    /// Its upgrade, or `None` when this plan has none for it.
     #[serde(deserialize_with = "required_nullable")]
     pub state: Option<UpgradeState>,
+    /// Version it last reported.
     pub version: Option<String>,
+    /// Version the plan wants it on.
     pub target: Option<String>,
 }
 
 /// Read-only response from `GET /api/profile/upgrade`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProfileUpgradePlan {
+    /// One row per machine.
     pub machines: Vec<ProfileUpgradeMachine>,
 }
 
