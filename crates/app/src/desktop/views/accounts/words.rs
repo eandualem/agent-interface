@@ -1137,6 +1137,28 @@ pub(super) fn grace(seconds: u32) -> String {
     }
 }
 
+/// The strategy menu's choice of a model Core does not list for a move to
+/// another CLI's account: the one in force, when the strategy names one.
+pub(super) fn other_model(runtime: &str, label: &str, model: Option<&str>) -> String {
+    let place = format!("Move to {} \u{b7} {label}", runtime_label(runtime));
+    match model {
+        Some(model) => format!("{place} (other model: {model})"),
+        None => format!("{place} (other model\u{2026})"),
+    }
+}
+
+/// The line over the field naming that model.
+pub(super) fn model_prompt(runtime: &str, label: &str) -> String {
+    format!(
+        "Model to run on {} \u{b7} {label}, as its CLI names it",
+        runtime_label(runtime)
+    )
+}
+
+/// What the pane says while a model typed can't be saved yet.
+pub(super) const MODEL_WAITS: &str =
+    "The strategies are updating. Save the model again in a moment.";
+
 /// What an agent does when its account gives out, on its row: what, where
 /// to and when, then why it can't move there now and how a move under way
 /// or last made stands.

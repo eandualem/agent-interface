@@ -12,7 +12,7 @@ use agent_interface_roster::{
         runtime_accounts::{
             Account, AccountEvent, AgentStrategy, Alert, AlertState, Binding, BindingKind, Choice,
             Failure, Migration, QuotaState, Refusal, RestartStatus, Restarted, Selection, Snapshot,
-            Strategy, Trigger, Written,
+            Strategy, Trigger, ValidTarget, Written,
         },
     },
 };
@@ -102,6 +102,20 @@ struct Renaming {
     /// refused rather than undone.
     from: String,
     at: u64,
+}
+
+/// The field naming a model for an agent's move to another CLI, open in
+/// place of its strategy line: Core takes any model the CLI's launch
+/// accepts, and the ones it lists are only suggestions.
+struct Modelling {
+    registration_id: String,
+    /// Where the agent would move: the CLI and the account there.
+    runtime: String,
+    account: String,
+    /// The account's name, for the line over the field.
+    label: String,
+    field: gpui::Entity<NameField>,
+    _events: gpui::Subscription,
 }
 
 /// Changes to an account just added, sent one after another.
@@ -286,6 +300,8 @@ pub(in crate::desktop) struct Pane {
     /// The agent whose strategy menu is open, by registration.
     planning: Option<String>,
     planning_dismissed: Option<(String, std::time::Instant)>,
+    /// The model being named for an agent's move to another CLI.
+    modelling: Option<Modelling>,
     /// Each machine's accounts, by machine ID.
     held: HashMap<String, Held>,
     /// The machine the Accounts tab shows, by ID.
@@ -376,6 +392,7 @@ impl Pane {
             strategies: Strategies::default(),
             planning: None,
             planning_dismissed: None,
+            modelling: None,
             held: HashMap::new(),
             chosen,
             tab: Tab::Accounts,
@@ -566,6 +583,7 @@ impl Pane {
             self.tab = tab;
             self.menu = None;
             self.planning = None;
+            self.modelling = None;
             self.removing = None;
             // Every machine's agents show there, each with its strategy.
             if tab == Tab::Agents {
@@ -818,6 +836,12 @@ impl Pane {
                     if unread {
                         pane.planning = None;
                     }
+                    // A model can't be named for an agent no longer read.
+                    if let Some(modelling) = &pane.modelling
+                        && pane.strategy(&modelling.registration_id).is_none()
+                    {
+                        pane.modelling = None;
+                    }
                     cx.notify();
                 }
             });
@@ -943,6 +967,77 @@ impl Pane {
         .detach();
     }
 
+    /// Give the agent's strategy line a field naming the model it runs on
+    /// `target`, another CLI's account, starting from `model`.
+    fn name_model(
+        &mut self,
+        registration_id: &str,
+        target: &ValidTarget,
+        model: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.planning = None;
+        cx.notify();
+        if !self.plannable(registration_id) {
+            return;
+        }
+        let field = cx.new(|cx| NameField::new(model, window, cx));
+        let events = cx.subscribe(&field, |pane, field, event, cx| match event {
+            NameEvent::Save => {
+                let model = field.read(cx).value().trim().to_owned();
+                pane.finish_model(model, cx);
+            }
+            NameEvent::Cancel => {
+                pane.modelling = None;
+                cx.emit(super::KeysBack);
+                cx.notify();
+            }
+            NameEvent::Changed(_) => cx.notify(),
+        });
+        self.modelling = Some(Modelling {
+            registration_id: registration_id.to_owned(),
+            runtime: target.runtime.clone(),
+            account: target.account_id.clone(),
+            label: target.label.clone(),
+            field,
+            _events: events,
+        });
+    }
+
+    /// Save the move with the model typed; an empty one changes nothing.
+    /// While a strategy can't be saved, the field stays open with the
+    /// model typed.
+    fn finish_model(&mut self, model: String, cx: &mut Context<Self>) {
+        let Some(modelling) = &self.modelling else {
+            return;
+        };
+        if !model.is_empty() && !self.plannable(&modelling.registration_id) {
+            self.notice = Some(words::MODEL_WAITS.into());
+            cx.notify();
+            return;
+        }
+        let Some(Modelling {
+            registration_id,
+            runtime,
+            account,
+            ..
+        }) = self.modelling.take()
+        else {
+            return;
+        };
+        cx.emit(super::KeysBack);
+        cx.notify();
+        if !model.is_empty() {
+            let strategy = Strategy::SwitchCli {
+                runtime,
+                model,
+                target_account_id: account,
+            };
+            self.plan(&registration_id, Plan::Kind(strategy), cx);
+        }
+    }
+
     /// What `runtime` still needs on the machine shown before Core keeps
     /// an account for all its agents, in words; nothing once settled.
     fn migration_note(&self, runtime: &str) -> Option<String> {
@@ -1047,6 +1142,7 @@ impl Pane {
         }
         if self.menu.take().is_some()
             || self.planning.take().is_some()
+            || self.modelling.take().is_some()
             || self.removing.take().is_some()
             || self.renaming.take().is_some()
         {

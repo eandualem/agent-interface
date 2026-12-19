@@ -2206,6 +2206,41 @@ impl Pane {
         let plannable = self.plannable(&key);
         let open = plannable && self.planning.as_ref() == Some(&key);
         let saving = self.strategies.saving.as_ref() == Some(&key);
+        if let Some(modelling) = self
+            .modelling
+            .as_ref()
+            .filter(|modelling| modelling.registration_id == key)
+        {
+            let field = modelling.field.clone();
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s4))
+                .child(
+                    ui::text(div().min_w_0().text_color(c.muted), &t.text.meta)
+                        .child(words::model_prompt(&modelling.runtime, &modelling.label)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui::field_frame(true).child(field.clone())),
+                        )
+                        .child(
+                            ui::button("strategy-model-save", "Save", Button::Primary).on_click(
+                                cx.listener(move |pane, _, _, cx| {
+                                    let model = field.read(cx).value().trim().to_owned();
+                                    pane.finish_model(model, cx)
+                                }),
+                            ),
+                        ),
+                );
+        }
         let selector = format!("agent-strategy-{}", entry.registration_id);
         let line = ui::text(
             div()
@@ -2305,6 +2340,35 @@ impl Pane {
                     },
                 ));
             }
+            // Any other model the CLI's launch accepts, typed: the models
+            // listed are suggestions, and some CLIs list none.
+            let typed = match &entry.strategy {
+                Strategy::SwitchCli {
+                    runtime,
+                    model,
+                    target_account_id,
+                } if *runtime == target.runtime
+                    && *target_account_id == target.account_id
+                    && !target.models.contains(model) =>
+                {
+                    Some(model.clone())
+                }
+                _ => None,
+            };
+            items.push(
+                menu_choice(
+                    format!("strategy-model-{}", target.account_id),
+                    typed.is_some(),
+                    words::other_model(&target.runtime, &target.label, typed.as_deref()),
+                )
+                .on_click(cx.listener({
+                    let (key, target) = (key.clone(), target.clone());
+                    move |pane, _, window, cx| {
+                        let model = typed.as_deref().unwrap_or_default();
+                        pane.name_model(&key, &target, model, window, cx)
+                    }
+                })),
+            );
         }
         let mut menu = ui::menu()
             .id("accounts-strategy-menu")

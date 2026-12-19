@@ -513,6 +513,10 @@ Under each agent's account, the Agents tab says what the agent does when
 its account gives out. Click the line to change it: **Only tell me**,
 **Stop and wait**, or **Move to** another account of its CLI or to another
 CLI and model, from the accounts Agent Interface Core says it can move to.
+Core suggests models for some CLIs. To run any other, choose the account's
+**other model…** entry, type the model as that CLI names it, and press
+Enter or **Save**; Escape leaves the strategy as it was. Core refuses a
+model the CLI can't start with.
 For a strategy that acts, the same menu sets when (at a percentage used,
 when nothing is left, when its login has ended) and how long the agent gets
 to save its work first. Each choice is saved as you make it. If Core

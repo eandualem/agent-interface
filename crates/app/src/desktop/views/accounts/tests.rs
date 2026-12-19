@@ -969,6 +969,79 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
     harness.finish();
 }
 
+/// A model Core does not list is typed for a move to another CLI and saved
+/// as the strategy's model, with the rest as it stands; an empty one closes
+/// the field and saves nothing.
+#[gpui::test]
+fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use crate::desktop::tests::FakeReply;
+    use agent_interface_model::{View, ViewKind};
+    use agent_interface_roster::profiles::runtime_accounts::ValidTarget;
+    use serde_json::{Value, json};
+    const ROUTE: &str = "/api/runtime-accounts/strategies";
+    const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
+    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let mut harness = BoundViewHarness::open(
+        "work",
+        View::of(ViewKind::Usage),
+        |core| core.route("GET", ROUTE, FakeReply::ok(&strategies)),
+        cx,
+    );
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.update(|pane, _, cx| pane.show_usage_tab(super::Tab::Agents, cx));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.list.len() == 4);
+    harness.draw();
+
+    let codex: ValidTarget =
+        serde_json::from_value(strategies["strategies"][0]["valid_targets"][1].clone()).unwrap();
+    assert_eq!(
+        words::other_model(&codex.runtime, &codex.label, None),
+        "Move to Codex · Default (other model…)"
+    );
+    assert_eq!(
+        words::other_model(&codex.runtime, &codex.label, Some("mine")),
+        "Move to Codex · Default (other model: mine)"
+    );
+    let saved = &requests["save_defaults"];
+    let put = saved["path"].as_str().unwrap();
+    harness
+        .core
+        .route("PUT", put, FakeReply::ok(&saved["reply"]));
+    let since = harness.core.requests().len();
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.name_model(GUIDE, &codex, "", window, cx);
+            assert!(pane.modelling.is_some());
+            pane.finish_model(String::new(), cx);
+            assert!(pane.modelling.is_none());
+            pane.name_model(GUIDE, &codex, "", window, cx);
+            pane.finish_model("mine".into(), cx);
+        })
+    });
+    let request = harness.drive_until_request(since, "PUT", put);
+    assert_eq!(
+        request.json(),
+        json!({
+            "strategy": {
+                "kind": "switch_cli",
+                "runtime": "codex",
+                "model": "mine",
+                "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5"
+            },
+            "trigger": {"exhausted": true, "expired_login": true},
+            "grace_seconds": 300,
+            "expected_revision": 4
+        })
+    );
+    harness.wait_until(|_, cx| {
+        let pane = accounts.read(cx);
+        pane.strategies.saving.is_none() && !pane.strategies.reading
+    });
+    harness.finish();
+}
+
 /// Core's own capability cases, as a CLI's notes under its accounts.
 #[test]
 fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
