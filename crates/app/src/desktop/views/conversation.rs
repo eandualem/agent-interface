@@ -2012,6 +2012,9 @@ fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> 
     } else if uncertain {
         Delivery::Unconfirmed(why)
     } else {
+        // Core would answer the same request with the same refusal, even
+        // once its cause, such as too many requests, has passed.
+        message.request_id = uuid::Uuid::now_v7().simple().to_string();
         Delivery::NotSent(why)
     }
 }

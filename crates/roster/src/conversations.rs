@@ -646,6 +646,8 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
     }
 }
 
+const REFUSED: &str = "Agent Interface Core refused the message.";
+
 fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcome {
     #[derive(Deserialize)]
     struct Reply {
@@ -677,6 +679,20 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
     {
         return Outcome::Conflict;
     }
+    // Refused before the conversation took it, such as a text with a control
+    // character or too many requests: nothing was stored.
+    if matches!(response.status, 400 | 401 | 403 | 404 | 413 | 422 | 429)
+        && let Ok(refusal) = serde_json::from_slice::<serde_json::Value>(&response.body)
+        && let Some(code) = refusal["detail"]["code"].as_str()
+    {
+        return Outcome::Refused {
+            error: code.to_owned(),
+            message: refusal["detail"]["message"]
+                .as_str()
+                .unwrap_or(REFUSED)
+                .to_owned(),
+        };
+    }
     let Ok(reply) = parse::<Reply>(&response.body) else {
         return Outcome::Unknown;
     };
@@ -688,9 +704,7 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
         ("refused", _) if (400..500).contains(&response.status) || response.status == 200 => {
             Outcome::Refused {
                 error: reply.error.unwrap_or_default(),
-                message: reply
-                    .message
-                    .unwrap_or_else(|| "Agent Interface Core refused the message.".to_owned()),
+                message: reply.message.unwrap_or_else(|| REFUSED.to_owned()),
             }
         }
         _ => Outcome::Unknown,
@@ -731,6 +745,23 @@ mod tests {
             ),
             Outcome::AlreadyPending
         );
+        assert_eq!(
+            reply(
+                422,
+                r#"{"detail": {"code": "invalid_request", "message": "No control characters."}}"#
+            ),
+            Outcome::Refused {
+                error: "invalid_request".into(),
+                message: "No control characters.".into()
+            }
+        );
+        // Lost on the way, or without Core's reason, it may have been stored.
+        for (status, body) in [
+            (504, r#"{"detail": {"code": "outcome_unknown"}}"#),
+            (422, ""),
+        ] {
+            assert_eq!(reply(status, body), Outcome::Unknown);
+        }
     }
 
     fn assert_no_io(listener: &std::os::unix::net::UnixListener) {
