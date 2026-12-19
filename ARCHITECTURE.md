@@ -2336,7 +2336,10 @@ unpacks `agent-interface` into a new folder in `~/.local/bin` that only this
 account can open (mode 0700), with mode 0600 until it is made 0755, runs it
 there with `--version` and refuses it unless it reports the release's version,
 then renames that same file over `~/.local/bin/agent-interface`, so nothing
-partial, and no program that cannot run, is ever in place. Before anything is
+partial, and no program that cannot run, is ever in place. If
+`agent-interface service status` then says the login service is running, it
+runs `agent-interface service restart`, so the service runs the new program; a
+stopped service stays stopped. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
 other accounts; the same rule holds for `~/.local/bin`, `~/Applications`, and
 `<Core folder>/bin` on macOS. Group write is refused on macOS and accepted on
