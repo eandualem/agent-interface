@@ -1181,7 +1181,7 @@ pub(super) fn strategy_line(entry: &AgentStrategy) -> String {
         )
     };
     let mut text = match &entry.strategy {
-        Strategy::NotifyOnly => return "If its account gives out: only tells you".into(),
+        Strategy::NotifyOnly => "If its account gives out: only tells you".into(),
         Strategy::StopAndWait => format!("Stops and waits {}", strategy_when(&entry.trigger)),
         Strategy::SwitchAccount { .. } | Strategy::SwitchCli { .. } => {
             format!("Moves to {} {}", target(), strategy_when(&entry.trigger))

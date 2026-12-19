@@ -864,6 +864,19 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
             format!("Stops and waits at 95% used or when its login has ended{said}")
         );
     }
+    // Nor does putting it back to only telling the owner end one starting.
+    let mut tells = page.strategies[0].clone();
+    for (state, said) in [
+        ("starting", " · taking action now"),
+        ("done", ""),
+        ("failed", " · its last automatic action failed"),
+    ] {
+        tells.handoff = serde_json::from_value(serde_json::json!({"state": state})).unwrap();
+        assert_eq!(
+            words::strategy_line(&tells),
+            format!("If its account gives out: only tells you{said}")
+        );
+    }
     // One that acts with no condition set never does, and says so.
     let mut never = page.strategies[3].clone();
     never.trigger = Default::default();
