@@ -85,6 +85,11 @@ impl Selection {
         self.pressed_link = None;
     }
 
+    /// Drop cached rendered blocks and selection state.
+    pub(super) fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     fn register(&mut self, text: &str, links: &[Link]) -> usize {
         let index = self.next;
         self.next += 1;
@@ -406,6 +411,9 @@ fn block<V: Selectable>(
             gpui::MouseButton::Left,
             cx.listener(move |view: &mut V, event: &gpui::MouseDownEvent, _, cx| {
                 let mut selection = view.selection().borrow_mut();
+                if index >= selection.parts.len() {
+                    return;
+                }
                 let at = selection.hit(index, event.position);
                 selection.pressed_link = (event.click_count == 1 && !event.modifiers.shift)
                     .then(|| selection.link_at(at))

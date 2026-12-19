@@ -40,11 +40,8 @@ const EVERY: Duration = Duration::from_secs(1);
 /// How the dialog ended.
 pub(super) enum Ended {
     /// Signed in to the account, when Core named it. The dialog stays open
-    /// when it goes on to ask who uses a new account.
-    SignedIn {
-        account: Option<String>,
-        stays: bool,
-    },
+    /// to show the result or, for a new Usage account, ask who uses it.
+    SignedIn { account: Option<String> },
     /// Closed or cancelled, with nothing kept.
     Closed,
     /// Closed after a new account's sign-in: make it the default, or pin
@@ -83,8 +80,8 @@ enum Stage {
     Choose,
     /// The sign-in is being asked for, or could not be.
     Starting,
-    /// An agent's sign-in changes a login other agents share, or waits on
-    /// agents that run: the owner goes on knowing who.
+    /// An agent's sign-in is on a login other agents share: the owner
+    /// goes on knowing who.
     Shared(AgentAccount),
     /// A sign-in Core holds, as last read.
     Running(SignIn),
@@ -195,15 +192,14 @@ pub(super) struct Dialog {
     /// The agent signed in from its pane, by name: Core picks its account,
     /// and its sign-in is followed as a new one's is.
     agent: Option<String>,
-    /// The names of the agent's CLI's accounts on its machine, by ID, as
-    /// the pane last read them: none until it has.
+    /// The agent's confirmed registration, for pane sign-ins.
+    registration_id: Option<String>,
+    /// The names of the chosen CLI's accounts on the target machine, by ID,
+    /// as the pane last read them: none until it has.
     labels: Vec<(String, String)>,
     /// The account's name: the one signed in to again, or a new one's as
     /// Core named it, once a read has it.
     name: String,
-    /// The account a sign-in was started for, by name, when its login was
-    /// another provider account's and Core kept that as a new account.
-    asked_for: Option<String>,
     stage: Stage,
     /// A start, code or cancel is under way.
     busy: bool,
@@ -223,9 +219,6 @@ pub(super) struct Dialog {
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
     unsure: bool,
-    /// Core started nothing since agents run on the account: the owner can
-    /// stop them and try again.
-    stop_first: bool,
     /// Core began an agent's sign-in for another account or other agents:
     /// it is not followed, and no other is started from this dialog.
     stray: Option<Stray>,
@@ -314,6 +307,11 @@ impl Dialog {
             dialog.sync(snapshot, writable, true, cx);
         }
         dialog.name = account.label.clone();
+        if dialog.labels.is_empty() {
+            dialog
+                .labels
+                .push((account.id.clone(), account.label.clone()));
+        }
         dialog.renewal_account = Some(account.id.clone());
         dialog.start(
             Start::Renew {
@@ -366,7 +364,6 @@ impl Dialog {
         self.adopted = false;
         self.note = None;
         self.unsure = false;
-        self.stop_first = false;
         // No account is confirmed until Core answers.
         self.name.clear();
         let connection = self.connection.clone();
@@ -379,7 +376,14 @@ impl Dialog {
                 dialog.busy = false;
                 match read {
                     Ok(account) => dialog.confirm_agent(account, shown, cx),
-                    Err(failure) => dialog.note = Some(words::agent_refusal(failure, true)),
+                    Err(failure) => {
+                        dialog.note = Some(words::agent_refusal(
+                            failure,
+                            true,
+                            &dialog.place.name,
+                            dialog.place.local,
+                        ));
+                    }
                 }
                 cx.notify();
             });
@@ -390,25 +394,34 @@ impl Dialog {
 
     /// Take what Core says of the agent's account. It starts only when the
     /// owner already went on from this very answer, or when nobody shares
-    /// the login and nothing runs on it; anything else is shown first.
+    /// the login; anything else is shown first.
     fn confirm_agent(
         &mut self,
         account: AgentAccount,
         shown: Option<AgentAccount>,
         cx: &mut Context<Self>,
     ) {
-        let Some(runtime) = self.runtime.clone() else {
+        let (Some(agent), Some(runtime)) = (self.agent.as_deref(), self.runtime.clone()) else {
             return;
         };
-        if account.machine != self.place.machine || account.runtime != runtime {
+        if account.agent != agent
+            || account.machine != self.place.machine
+            || account.runtime != runtime
+            || account.registration_id.trim().is_empty()
+            || self
+                .registration_id
+                .as_deref()
+                .is_some_and(|expected| expected != account.registration_id)
+        {
             self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
             return;
         }
+        self.registration_id = Some(account.registration_id.clone());
         self.name = self.agent_account_name(&runtime, account.account_id.as_deref());
         self.renewal_account = account.account_id.clone();
         let agreed = match &shown {
-            Some(shown) => same_target(shown, &account) && account.running_agents.is_empty(),
-            None => account.other_agents.is_empty() && account.running_agents.is_empty(),
+            Some(shown) => same_target(shown, &account),
+            None => account.other_agents.is_empty(),
         };
         if agreed {
             self.start_agent(account, cx);
@@ -421,8 +434,7 @@ impl Dialog {
     }
 
     /// What the account an agent signs in to is called before the sign-in
-    /// runs: its name once the pane has read it, and until then its ID, so
-    /// that one account is never taken for another.
+    /// runs: its name once the pane has read it, or a friendly fallback.
     fn agent_account_name(&self, runtime: &str, account: Option<&str>) -> String {
         let cli = words::runtime_label(runtime);
         match account {
@@ -430,11 +442,9 @@ impl Dialog {
             // new one.
             None => format!("The new {cli} account"),
             Some(id) => self
-                .labels
-                .iter()
-                .find(|(known, _)| known == id)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_else(|| format!("The agent's {cli} account (ID {id})")),
+                .label_for(id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("This agent\u{2019}s {cli} account")),
         }
     }
 
@@ -452,7 +462,6 @@ impl Dialog {
         self.adopted = false;
         self.note = None;
         self.unsure = false;
-        self.stop_first = false;
         self.stage = Stage::Starting;
         let (asked, confirmed_on) = (connection.clone(), confirmed.machine.clone());
         let started = cx.background_executor().spawn(async move {
@@ -502,8 +511,12 @@ impl Dialog {
                     }
                     Err(failure) => {
                         dialog.unsure = lost(&failure);
-                        dialog.stop_first = agents_run(&failure);
-                        dialog.note = Some(words::agent_refusal(failure, false));
+                        dialog.note = Some(words::agent_refusal(
+                            failure,
+                            false,
+                            &dialog.place.name,
+                            dialog.place.local,
+                        ));
                     }
                 }
                 cx.notify();
@@ -538,9 +551,9 @@ impl Dialog {
             scoped,
             renewal_account: None,
             agent: None,
+            registration_id: None,
             labels: Vec::new(),
             name: String::new(),
-            asked_for: None,
             stage: Stage::Choose,
             busy: false,
             reading: false,
@@ -552,7 +565,6 @@ impl Dialog {
             finished: false,
             unanswered: false,
             unsure: false,
-            stop_first: false,
             stray: None,
             held: false,
             unreachable: false,
@@ -669,7 +681,7 @@ impl Dialog {
             self.note = None;
         }
         self.users(snapshot);
-        self.name_agent_account(snapshot);
+        self.sync_labels(snapshot);
         self.choices = choices(snapshot, &self.place.name, self.here());
         // A scoped request stays on that CLI even if the new target lacks it.
         if !self.read && !self.scoped {
@@ -678,15 +690,25 @@ impl Dialog {
                 .iter()
                 .find(|choice| choice.unavailable.is_none())
                 .map(|choice| choice.runtime.clone());
+            self.sync_labels(snapshot);
         }
         self.read = true;
         cx.notify();
     }
 
-    /// Take the names of the agent's CLI's accounts as the pane now reads
-    /// them, and call the account shown before a sign-in runs by its own.
-    fn name_agent_account(&mut self, snapshot: &Snapshot) {
-        let (Some(_), Some(runtime)) = (&self.agent, self.runtime.clone()) else {
+    /// Look up an account's label strictly within the dialog's `(machine, runtime)`.
+    fn label_for(&self, id: &str) -> Option<&str> {
+        self.labels
+            .iter()
+            .find(|(known, _)| known == id)
+            .map(|(_, label)| label.as_str())
+    }
+
+    /// Take the names of the chosen CLI's accounts on this machine as the
+    /// pane now reads them, and refresh any pre-start or result label.
+    fn sync_labels(&mut self, snapshot: &Snapshot) {
+        let Some(runtime) = self.runtime.clone() else {
+            self.labels.clear();
             return;
         };
         self.labels = snapshot
@@ -696,13 +718,35 @@ impl Dialog {
             .flat_map(|pool| &pool.items)
             .map(|account| (account.id.clone(), account.label.clone()))
             .collect();
-        let shown = match &self.stage {
-            Stage::Shared(account) => account.account_id.clone(),
-            // Only one Core confirmed: none is, while it is being read.
-            Stage::Starting if !self.name.is_empty() => self.renewal_account.clone(),
-            _ => return,
-        };
-        self.name = self.agent_account_name(&runtime, shown.as_deref());
+        if let Some(agent) = self.agent.as_deref() {
+            if self.registration_id.is_none()
+                && let Some(binding) = snapshot
+                    .agents
+                    .iter()
+                    .find(|binding| binding.agent == agent && binding.runtime == runtime)
+                && !binding.registration_id.trim().is_empty()
+            {
+                self.registration_id = Some(binding.registration_id.clone());
+            }
+            match &self.stage {
+                Stage::Shared(account) => {
+                    self.name = self.agent_account_name(&runtime, account.account_id.as_deref());
+                }
+                // Only one Core confirmed: none is, while it is being read.
+                Stage::Starting if !self.name.is_empty() => {
+                    self.name = self.agent_account_name(&runtime, self.renewal_account.as_deref());
+                }
+                _ => {}
+            }
+        }
+        if let Stage::Running(action) = &self.stage
+            && action.state == SignInState::SignedIn
+            && !self.unconfirmed_result(action)
+        {
+            self.name = self
+                .result_account_label(action.account_id.as_deref())
+                .to_owned();
+        }
     }
 
     /// The agents Who uses it offers: the picked machine's, of the CLI
@@ -737,8 +781,14 @@ impl Dialog {
                 .find(|pool| pool.runtime == runtime);
             if let Some(pool) = pool.filter(|pool| pool.items.iter().any(|a| a.id == users.account))
             {
+                let label_in = |id: &str| {
+                    pool.items
+                        .iter()
+                        .find(|account| account.id == id)
+                        .map_or("another account", |account| account.label.as_str())
+                };
                 // Core named it: the dialog calls it that from here on.
-                self.name = words::label(snapshot, &users.account).to_owned();
+                self.name = label_in(&users.account).to_owned();
                 let default = pool.default_account_id.as_deref() == Some(users.account.as_str());
                 users.seen = Some(Seen {
                     default,
@@ -746,7 +796,7 @@ impl Dialog {
                         .default_account_id
                         .as_deref()
                         .filter(|_| !default)
-                        .map(|id| words::label(snapshot, id).to_owned()),
+                        .map(|id| label_in(id).to_owned()),
                 });
                 // Being the default already, nothing else can be chosen.
                 if default {
@@ -868,13 +918,13 @@ impl Dialog {
         self.adopted = false;
         self.note = None;
         self.unsure = false;
-        self.stop_first = false;
         self.stage = Stage::Starting;
         let started = cx.background_executor().spawn(async move {
             let (result, recovered) = match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if maybe_started(&failure, &start) => {
-                    (recover(&connection, &machine, &start).ok_or(failure), true)
-                }
+                Err(failure) if maybe_started(&failure, &start) => (
+                    recover(&connection, &machine, !remote, &start).ok_or(failure),
+                    true,
+                ),
                 started => (started, false),
             };
             let abandonable = result
@@ -931,7 +981,6 @@ impl Dialog {
                         // has none, and says why it could not start, or
                         // that whether it did isn't known.
                         dialog.unsure = lost(&failure);
-                        dialog.stop_first = !new && agents_run(&failure);
                         if new && (dialog.here() || !dialog.unsure) {
                             dialog.stage = Stage::Choose;
                         }
@@ -953,107 +1002,202 @@ impl Dialog {
         .detach();
     }
 
-    /// Ask for the sign-in again, once the owner stopped the agents Core
-    /// named. An agent's account is read again first, as stopping it can
-    /// move it to another.
-    fn try_again(&mut self, cx: &mut Context<Self>) {
-        if !self.stop_first || self.busy {
-            return;
-        }
-        if self.agent.is_some() {
-            self.read_agent(cx);
-        } else if let Some((runtime, account_id)) =
-            self.runtime.clone().zip(self.renewal_account.clone())
-        {
-            self.start(
-                Start::Renew {
-                    runtime,
-                    account_id,
-                },
-                cx,
-            );
-            cx.notify();
-        }
-    }
-
     /// Surface Core's refusal message uniformly for local and remote machines.
     fn refusal(&self, failure: Failure) -> String {
-        words::refusal(failure, None)
+        words::sign_in_refusal(failure, &self.place.name, self.place.local)
+    }
+
+    /// Drop ephemeral challenge copies, close any open code field, and forget
+    /// cached selection blocks once the sign-in has ended, expired, or the
+    /// dialog is closing. Never touches the OS clipboard. Returns whether any
+    /// source field was cleared.
+    fn clear_challenge(&mut self, cx: &mut Context<Self>, forget_selection: bool) -> bool {
+        let had_typing = self.typing.is_some();
+        self.stop_typing(cx);
+        let had_fields = self.copied.take().is_some()
+            | self.clipboard.take().is_some()
+            | self.opened.take().is_some()
+            | self.picked.take().is_some()
+            | self.draft.take().is_some()
+            | self.note.take().is_some();
+        let had_action = match &mut self.stage {
+            Stage::Running(action) => {
+                action.url.take().is_some() | action.user_code.take().is_some()
+            }
+            _ => false,
+        };
+        let cleared = had_typing || had_fields || had_action;
+        if forget_selection || cleared {
+            self.selection.borrow_mut().forget();
+        }
+        cleared
+    }
+
+    /// Whether Core reported nonterminal `outcome_unknown`: keep polling the
+    /// same ID while holding page, device code, paste, and send.
+    fn nonterminal_outcome_unknown(&self) -> bool {
+        self.action()
+            .is_some_and(|action| !action.state.ended() && is_outcome_unknown(action))
+    }
+
+    /// Whether a `SignedIn` reply carries a known outcome compatible with
+    /// this dialog's flow and no error.
+    fn confirmed_signed_in(&self, action: &SignIn) -> bool {
+        action.state == SignInState::SignedIn
+            && action.error.is_none()
+            && match (self.renewal_account.is_some(), self.agent.is_some()) {
+                (false, false) => matches!(action.outcome, None | Some(Outcome::Added)),
+                (false, true) => action.outcome == Some(Outcome::Added),
+                (true, _) => matches!(
+                    action.outcome,
+                    Some(Outcome::Renewed | Outcome::DifferentIdentity)
+                ),
+            }
+    }
+
+    /// Whether Core reported an uncertain result (either `error.code ==
+    /// outcome_unknown` or `SignedIn` with an error or unknown/incompatible outcome).
+    fn unconfirmed_result(&self, action: &SignIn) -> bool {
+        is_outcome_unknown(action)
+            || (action.state == SignInState::SignedIn && !self.confirmed_signed_in(action))
+    }
+
+    /// Account label for a finished sign-in, scoped to `(machine, runtime)`
+    /// and never exposing a raw ID.
+    fn result_account_label(&self, id: Option<&str>) -> &str {
+        id.and_then(|id| self.label_for(id))
+            .unwrap_or("another account")
+    }
+
+    /// Result copy for a non-mutating `SignedIn` or unconfirmed state.
+    fn signed_in_lines(&self, action: &SignIn, runtime: &str) -> Vec<String> {
+        if self.unconfirmed_result(action) {
+            let msg = action
+                .error
+                .as_ref()
+                .map(|error| error.message.trim())
+                .filter(|message| !message.is_empty())
+                .unwrap_or("We couldn't confirm the result.");
+            return vec![msg.to_owned()];
+        }
+        let on = words::on_machine(&self.place.name, self.place.local);
+        let account_label = self.result_account_label(action.account_id.as_deref());
+        let old_label = if self.agent.is_some() {
+            action
+                .previous_account_id
+                .as_deref()
+                .map(|id| self.result_account_label(Some(id)))
+        } else {
+            Some(
+                self.result_account_label(
+                    action
+                        .previous_account_id
+                        .as_deref()
+                        .or(self.renewal_account.as_deref()),
+                ),
+            )
+        };
+        words::sign_in_result(
+            action,
+            runtime,
+            &on,
+            self.agent.as_deref(),
+            self.renewal_account.as_deref(),
+            account_label,
+            old_label,
+        )
     }
 
     /// Show the sign-in as Core holds it now.
     fn take(&mut self, mut action: SignIn, cx: &mut Context<Self>) {
-        // Signed in and asking who uses it: a late read says nothing new.
-        if matches!(self.stage, Stage::Users(_)) {
+        // Terminal stages never reopen on a late read.
+        if matches!(self.stage, Stage::Users(_))
+            || self.gone
+            || self.action().is_some_and(|held| held.state.ended())
+        {
             return;
         }
-        if !self.here() {
-            if !self.matches_target(&action) {
-                self.unsure = true;
-                self.unreachable = true;
-                self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
-                self.draft = None;
-                self.stop_typing(cx);
-                if self.stage == Stage::Starting {
-                    cx.emit(Picked(self.machine().to_owned()));
-                }
-                cx.notify();
-                return;
-            }
-            if self.unsure {
-                self.unsure = false;
-                self.note = None;
-            }
-            if !valid_prompt(&action) {
-                action.url = None;
-                action.user_code = None;
-                action.next_action = NextAction::None;
-                self.copied = None;
-                self.opened = None;
-            }
-            if action
-                .error
-                .as_ref()
-                .is_some_and(|error| error.code == "outcome_unknown")
-            {
+        if !self.matches_target(&action) {
+            self.unsure = true;
+            self.unreachable = true;
+            self.note = Some("Couldn't confirm this sign-in on the selected machine.".into());
+            self.draft = None;
+            self.stop_typing(cx);
+            if self.stage == Stage::Starting {
                 cx.emit(Picked(self.machine().to_owned()));
             }
-            self.unreachable = false;
+            cx.notify();
+            return;
         }
+        if self.unsure {
+            self.unsure = false;
+            self.note = None;
+        }
+        if !self.here() && !valid_prompt(&action) {
+            action.url = None;
+            action.user_code = None;
+            action.next_action = NextAction::None;
+        }
+        self.unreachable = false;
         let state = action.state;
         let account = action.account_id.clone();
+        let outcome = action.outcome;
+        let was_outcome_unknown = self.nonterminal_outcome_unknown();
+        let outcome_unknown = is_outcome_unknown(&action);
+        let unconfirmed = self.unconfirmed_result(&action);
         let ended = action.state.ended();
-        // Signing in to an account again with another login of the
-        // provider's leaves it alone: the login is a new account's.
-        let moved = self.renewal_account.is_some()
-            && action.outcome == Some(Outcome::DifferentIdentity)
-            && account.is_some()
-            && account != self.renewal_account;
-        if self.unanswered || (ended && self.unconfirmed) {
+        if self.unanswered || ended {
             self.note = None;
         }
         self.unanswered = false;
         self.stage = Stage::Running(action);
         if !self.wants_code() {
             self.picked = None;
-            self.draft = None;
+            if outcome_unknown && !ended {
+                if let Some((field, _)) = &self.typing {
+                    let value = field.read(cx).value().to_owned();
+                    if !value.is_empty() {
+                        self.draft = Some(value);
+                    }
+                }
+            } else {
+                self.draft = None;
+            }
             self.stop_typing(cx);
         }
-        if state == SignInState::SignedIn {
-            // A new account goes on to who uses it; an agent's first is
-            // its CLI's default there already.
+        if outcome_unknown && !ended {
+            // Nonterminal outcome_unknown: keep polling the same ID while
+            // holding challenge actions and preserving dedupe/draft; refresh
+            // accounts only once on transition to avoid a refresh storm.
+            if !was_outcome_unknown {
+                cx.emit(Picked(self.machine().to_owned()));
+            }
+            if !self.finished && self.lapsed() {
+                self.clear_challenge(cx, true);
+            }
+            self.follow(cx);
+        } else if unconfirmed {
+            // Terminal unconfirmed result: refresh accounts once, stop polling,
+            // and drop all challenge copies and selection cache.
+            if !was_outcome_unknown {
+                cx.emit(Picked(self.machine().to_owned()));
+            }
+            self.clear_challenge(cx, true);
+            self._poll = None;
+        } else if state == SignInState::SignedIn {
+            // Only an explicit Usage Add goes on to Who uses it; renewals,
+            // pane sign-ins and identity mismatches stay in the result view.
+            let explicit_usage_add = self.renewal_account.is_none()
+                && self.agent.is_none()
+                && matches!(outcome, None | Some(Outcome::Added));
             let users = account
                 .clone()
-                .filter(|_| (self.renewal_account.is_none() && self.agent.is_none()) || moved)
+                .filter(|_| explicit_usage_add)
                 .zip(self.runtime.clone());
-            if let (true, Some((_, runtime))) = (moved, &users) {
-                let new = format!("The new {} account", words::runtime_label(runtime));
-                self.asked_for = Some(std::mem::replace(&mut self.name, new));
+            if users.is_none() {
+                self.name = self.result_account_label(account.as_deref()).to_owned();
             }
-            cx.emit(Ended::SignedIn {
-                account,
-                stays: users.is_some(),
-            });
+            cx.emit(Ended::SignedIn { account });
             if let Some((account, runtime)) = users {
                 self.stage = Stage::Users(Users {
                     runtime,
@@ -1063,11 +1207,19 @@ impl Dialog {
                     seen: None,
                 });
             }
-        } else if state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
-            cx.emit(Ended::Closed);
-        }
-        if ended {
             self._poll = None;
+            self.clear_challenge(cx, true);
+        } else if ended {
+            self._poll = None;
+            self.clear_challenge(cx, true);
+            if state == SignInState::Cancelled && (self.cancelling || self.unconfirmed) {
+                cx.emit(Ended::Closed);
+            }
+        } else if !self.finished && self.lapsed() {
+            // Late nonterminal reply after deadline passed (e.g. while hidden):
+            // drop challenge fields immediately so nothing is restored without a tick.
+            self.clear_challenge(cx, true);
+            self.follow(cx);
         } else {
             self.open_page(false, cx);
             self.follow(cx);
@@ -1075,14 +1227,38 @@ impl Dialog {
         cx.notify();
     }
 
-    /// Never adopt another machine's response or extend a challenge by polling.
+    /// Never adopt another machine's, CLI's, agent's or account's response,
+    /// or extend a challenge by polling.
     fn matches_target(&self, action: &SignIn) -> bool {
+        let machine_ok = if self.here() {
+            action
+                .machine
+                .as_deref()
+                .is_none_or(|machine| machine == self.machine())
+        } else {
+            action.machine.as_deref() == Some(self.machine())
+        };
+        let registration_ok = if self.agent.is_some() {
+            self.registration_id.as_deref().is_some_and(|expected| {
+                !expected.trim().is_empty() && action.registration_id.as_deref() == Some(expected)
+            })
+        } else {
+            action.registration_id.is_none()
+        };
         let account_ok = if action.outcome == Some(Outcome::DifferentIdentity) {
-            // Only a sign-in to an account again can move, and only to
+            // Only a sign-in to an existing account can move, and only to
             // another account, named, leaving the one asked for behind.
             action.state == SignInState::SignedIn
                 && self.renewal_account.as_deref().is_some_and(|expected| {
-                    action.previous_account_id.as_deref() == Some(expected)
+                    let previous_ok = if self.agent.is_some() {
+                        action
+                            .previous_account_id
+                            .as_deref()
+                            .is_none_or(|previous| previous == expected)
+                    } else {
+                        action.previous_account_id.as_deref() == Some(expected)
+                    };
+                    previous_ok
                         && action
                             .account_id
                             .as_deref()
@@ -1092,11 +1268,19 @@ impl Dialog {
             match self.renewal_account.as_deref() {
                 Some(expected) if action.state == SignInState::SignedIn => {
                     action.account_id.as_deref() == Some(expected)
+                        && action.previous_account_id.is_none()
                 }
                 Some(expected) => {
                     action.account_id.is_none() || action.account_id.as_deref() == Some(expected)
                 }
-                None => (action.state == SignInState::SignedIn) == action.account_id.is_some(),
+                None if action.state == SignInState::SignedIn => {
+                    action
+                        .account_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty())
+                        && action.previous_account_id.is_none()
+                }
+                None => action.account_id.is_none(),
             }
         };
         let parsed = action
@@ -1105,7 +1289,7 @@ impl Dialog {
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
         let expiry_ok = if action.state.ended() {
             self.action().is_none_or(|start| start.id == action.id)
-        } else {
+        } else if !self.here() {
             parsed.is_some()
                 && self.action().is_none_or(|start| {
                     start.id == action.id
@@ -1115,16 +1299,32 @@ impl Dialog {
                             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                             == parsed
                 })
+        } else {
+            self.action().is_none_or(|start| {
+                let start_parsed = start
+                    .expires_at
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+                start.id == action.id
+                    && match (start_parsed, parsed) {
+                        (Some(start_at), Some(next_at)) => next_at <= start_at,
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    }
+            })
         };
-        action.machine.as_deref() == Some(self.machine())
+        machine_ok
             && Some(&action.runtime) == self.runtime.as_ref()
             && !action.id.trim().is_empty()
+            && registration_ok
             && account_ok
             && expiry_ok
     }
 
     fn challenge_blocked(&self) -> bool {
-        !self.here() && (self.busy || self.unreachable || !self.runtime_supported())
+        self.unsure
+            || self.nonterminal_outcome_unknown()
+            || (!self.here() && (self.busy || self.unreachable || !self.runtime_supported()))
     }
 
     fn device_code(&self) -> Option<&str> {
@@ -1266,7 +1466,9 @@ impl Dialog {
                     // Otherwise the sign-in stays as last read, said to be
                     // unconfirmed; the next beat reads again.
                     Err(_) => {
+                        let lapsed = !dialog.finished && dialog.lapsed();
                         if !dialog.here()
+                            && !lapsed
                             && let Some((field, _)) = &dialog.typing
                         {
                             let value = field.read(cx).value().to_owned();
@@ -1275,6 +1477,9 @@ impl Dialog {
                             }
                         }
                         dialog.unreachable = true;
+                        if lapsed {
+                            dialog.clear_challenge(cx, true);
+                        }
                         cx.notify();
                     }
                 }
@@ -1289,9 +1494,7 @@ impl Dialog {
     fn lose(&mut self, cx: &mut Context<Self>) {
         self.gone = true;
         self._poll = None;
-        self.picked = None;
-        self.draft = None;
-        self.stop_typing(cx);
+        self.clear_challenge(cx, true);
         self.note = Some("This sign-in is no longer under way.".into());
         cx.notify();
     }
@@ -1404,10 +1607,18 @@ impl Dialog {
     }
 
     fn clear_inactive_field(&mut self, cx: &mut Context<Self>) {
+        if !self.finished && self.lapsed() {
+            if self.clear_challenge(cx, false) {
+                cx.notify();
+            }
+            return;
+        }
         if !self.unanswered
+            && !self.nonterminal_outcome_unknown()
             && (self.under_way().is_none() || (!self.here() && !self.runtime_supported()))
         {
             self.draft = None;
+            self.picked = None;
         }
         if self.typing.is_some() && !self.wants_code() {
             self.stop_typing(cx);
@@ -1466,7 +1677,12 @@ impl Dialog {
                 }
                 dialog.busy = false;
                 match sent {
-                    Ok(action) => dialog.take(action, cx),
+                    Ok(action) => {
+                        if !action.state.ended() && is_outcome_unknown(&action) {
+                            dialog.draft = draft;
+                        }
+                        dialog.take(action, cx);
+                    }
                     Err(failure) if missing(&failure) => dialog.lose(cx),
                     Err(failure) if completed(&failure) => {
                         dialog.finished = true;
@@ -1494,8 +1710,12 @@ impl Dialog {
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
                                 if refusal.reason.as_deref() == Some("code_not_expected"));
-                        dialog.draft = draft;
-                        dialog.note = Some(dialog.refusal(failure));
+                        if !dialog.finished && dialog.lapsed() {
+                            dialog.clear_challenge(cx, true);
+                        } else {
+                            dialog.draft = draft;
+                            dialog.note = Some(dialog.refusal(failure));
+                        }
                     }
                 }
                 cx.notify();
@@ -1567,15 +1787,18 @@ impl Dialog {
         let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
             if !(self.busy && self.stage == Stage::Starting) {
-                self.stop_typing(cx);
+                self.clear_challenge(cx, true);
                 cx.emit(Ended::Closed);
+                cx.notify();
             }
             return;
         };
         // Core can't be reached to cancel it: it ends by itself when it
         // expires, and the owner isn't held here meanwhile.
         if self.unconfirmed && !self.busy {
+            self.clear_challenge(cx, true);
             cx.emit(Ended::Closed);
+            cx.notify();
             return;
         }
         if self.cancelling && self.busy {
@@ -1599,8 +1822,14 @@ impl Dialog {
                 dialog.busy = false;
                 match cancelled {
                     // Core no longer knowing it is as good as cancelled.
-                    Ok(()) => cx.emit(Ended::Closed),
-                    Err(failure) if missing(&failure) => cx.emit(Ended::Closed),
+                    Ok(()) => {
+                        dialog.clear_challenge(cx, true);
+                        cx.emit(Ended::Closed);
+                    }
+                    Err(failure) if missing(&failure) => {
+                        dialog.clear_challenge(cx, true);
+                        cx.emit(Ended::Closed);
+                    }
                     // It finished first, or the answer was lost: the next
                     // beat reads what holds.
                     Err(failure) => {
@@ -1625,7 +1854,13 @@ impl Dialog {
     /// The sign-in ID to cancel if the dialog drops without being closed:
     /// only a waiting sign-in this dialog started directly.
     fn abandon_id(&self) -> Option<&str> {
-        if self.adopted || self.busy || self.unanswered || self.cancelling || self.unconfirmed {
+        if self.adopted
+            || self.busy
+            || self.unanswered
+            || self.nonterminal_outcome_unknown()
+            || self.cancelling
+            || self.unconfirmed
+        {
             return None;
         }
         self.under_way()
@@ -1644,6 +1879,14 @@ impl Drop for Dialog {
             abandon(&self.connection, self.machine(), id);
         }
     }
+}
+
+/// Core reported that whether the sign-in took effect is not known.
+fn is_outcome_unknown(action: &SignIn) -> bool {
+    action
+        .error
+        .as_ref()
+        .is_some_and(|error| error.code == "outcome_unknown")
 }
 
 /// Whether a start reply arriving after the dialog dropped may be cancelled:
@@ -1679,7 +1922,7 @@ fn can_abandon_start(
         }
         None => action.account_id.is_none(),
     };
-    action.runtime == runtime && machine_ok && account_ok
+    action.runtime == runtime && action.registration_id.is_none() && machine_ok && account_ok
 }
 
 /// Cancel a sign-in no dialog shows. Unconfirmed, it ends as it expires.
@@ -1695,12 +1938,14 @@ fn abandon(connection: &Connection, machine: &str, id: &str) {
 fn same_target(shown: &AgentAccount, now: &AgentAccount) -> bool {
     (
         &shown.registration_id,
+        &shown.agent,
         &shown.machine,
         &shown.runtime,
         &shown.account_id,
         &shown.other_agents,
     ) == (
         &now.registration_id,
+        &now.agent,
         &now.machine,
         &now.runtime,
         &now.account_id,
@@ -1712,7 +1957,8 @@ fn same_target(shown: &AgentAccount, now: &AgentAccount) -> bool {
 /// same agent, machine, CLI and account, with the same agents on its login.
 fn answers(started: &AgentSignIn, confirmed: &AgentAccount) -> bool {
     let action = &started.sign_in;
-    started.registration_id == confirmed.registration_id
+    !confirmed.registration_id.trim().is_empty()
+        && action.registration_id.as_deref() == Some(confirmed.registration_id.as_str())
         && action.machine.as_deref() == Some(confirmed.machine.as_str())
         && action.runtime == confirmed.runtime
         && action.account_id == confirmed.account_id
@@ -1746,15 +1992,9 @@ fn lost(failure: &Failure) -> bool {
     }
 }
 
-/// Whether Core refused since agents run on the account.
-fn agents_run(failure: &Failure) -> bool {
-    matches!(failure, Failure::Refused(refusal)
-        if refusal.reason.as_deref() == Some("stop_required"))
-}
-
 /// The sign-in under way for the account `start` signs in to again. A new
 /// account's is never taken up: nothing ties one running to this dialog.
-fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<SignIn> {
+fn recover(connection: &Connection, machine: &str, local: bool, start: &Start) -> Option<SignIn> {
     let Start::Renew {
         runtime,
         account_id,
@@ -1769,11 +2009,25 @@ fn recover(connection: &Connection, machine: &str, start: &Start) -> Option<Sign
         .filter(|active| active.runtime == *runtime && !active.state.ended())
         // Another account's renewal isn't found under this one.
         .filter_map(|active| {
-            connection
+            let action = connection
                 .account_sign_in(machine, &active.id, Some(account_id))
-                .ok()
+                .ok()?;
+            Some((active.id, action))
         })
-        .find(|action| !action.state.ended() && action.account_id.as_ref() == Some(account_id))
+        .find_map(|(expected_id, action)| {
+            let machine_ok = if local {
+                action.machine.as_deref().is_none_or(|m| m == machine)
+            } else {
+                action.machine.as_deref() == Some(machine)
+            };
+            (!action.state.ended()
+                && action.id == expected_id
+                && action.runtime == *runtime
+                && machine_ok
+                && action.registration_id.is_none()
+                && action.account_id.as_deref() == Some(account_id.as_str()))
+            .then_some(action)
+        })
 }
 
 /// Core finished before the code or cancellation arrived. Read the outcome.
@@ -1912,13 +2166,6 @@ impl Dialog {
                         ui::button("sign-in-close", "Close", Button::Quiet)
                             .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                     )
-                    .when(self.stop_first, |el| {
-                        el.child(
-                            ui::button("sign-in-try-again", "Try again", Button::Primary)
-                                .debug_selector(|| "sign-in-try-again".into())
-                                .on_click(cx.listener(|dialog, _, _, cx| dialog.try_again(cx))),
-                        )
-                    })
                 })),
             Stage::Shared(account) => {
                 let agent = self.agent.as_deref().unwrap_or_default();
@@ -1935,10 +2182,6 @@ impl Dialog {
                 .children(
                     (!account.other_agents.is_empty())
                         .then(|| line(self, cx, words::shared_login(agent, &account.other_agents))),
-                )
-                .children(
-                    (!account.running_agents.is_empty())
-                        .then(|| warning(self, cx, words::stop_first(&account.running_agents))),
                 )
                 .child(
                     buttons()
@@ -2196,8 +2439,6 @@ impl Dialog {
         };
         let name = self.name.clone();
         let mut card = card.child(title(self, cx, "Who uses it?"));
-        let asked = self.asked_for.clone();
-        card = card.children(asked.map(|old| line(self, cx, words::other_login(&old, &runtime))));
         if !self.here() && (!self.target_available() || self.held) {
             return card.child(line(self, cx, format!("Signed in on {on}. Check its accounts in Usage before changing which agents use it.")))
                 .child(buttons().child(ui::button("sign-in-done", "Close", Button::Quiet)
@@ -2381,12 +2622,31 @@ impl Dialog {
             action
         };
         let ended = action.state.ended() || self.gone || self.finished;
-        let status_color = match action.state {
-            SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
-            SignInState::Failed | SignInState::Expired => c.attention_text,
-            _ => c.muted,
+        let unconfirmed = !self.gone && !cancelling && self.unconfirmed_result(action);
+        let status_color = if unconfirmed {
+            c.attention_text
+        } else {
+            match action.state {
+                SignInState::CodeReceived | SignInState::SigningIn | SignInState::SignedIn => c.ok,
+                SignInState::Failed | SignInState::Expired => c.attention_text,
+                _ => c.muted,
+            }
         };
         let page = self.page();
+        let body_lines: Vec<String> = if self.gone {
+            vec!["It is no longer under way.".into()]
+        } else if cancelling {
+            vec!["Waiting for Agent Interface Core to confirm.".into()]
+        } else if unconfirmed || action.state == SignInState::SignedIn {
+            self.signed_in_lines(action, runtime)
+        } else if action.state == SignInState::Failed {
+            vec![words::sign_in_failed(
+                action,
+                self.renewal_account.is_some() || action.account_id.is_some(),
+            )]
+        } else {
+            vec![words::sign_in_body(action, runtime)]
+        };
         let mut card = card
             .child(title(
                 self,
@@ -2395,24 +2655,17 @@ impl Dialog {
                     "The sign-in ended"
                 } else if cancelling {
                     "Cancelling the sign-in"
+                } else if unconfirmed {
+                    "Result not confirmed"
                 } else {
                     words::sign_in_title(action)
                 },
             ))
-            .child(line(
-                self,
-                cx,
-                if self.gone {
-                    "It is no longer under way.".to_owned()
-                } else if cancelling {
-                    "Waiting for Agent Interface Core to confirm.".to_owned()
-                } else {
-                    words::sign_in_body(action, runtime)
-                },
-            ))
+            .children(body_lines.into_iter().map(|text| line(self, cx, text)))
             .children(
                 (!self.gone
                     && !cancelling
+                    && !unconfirmed
                     && (!action.state.ended() || action.state == SignInState::SignedIn))
                     .then(|| self.steps(action, runtime)),
             )
@@ -2463,6 +2716,8 @@ impl Dialog {
                                 self,
                                 &if self.gone {
                                     format!("{runtime} · ended")
+                                } else if unconfirmed {
+                                    format!("{runtime} · unconfirmed")
                                 } else {
                                     words::sign_in_status(action, runtime)
                                 },

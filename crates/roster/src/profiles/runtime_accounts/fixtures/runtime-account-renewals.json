@@ -96,15 +96,30 @@
       "message": "This account cannot be signed in to again. Add the login as a new account."
     }
   },
-  "stop_required": {
+  "verification_failed": {
+    "id": "019c0a1b2c3d7e4f8a5b6c7d8e9f0a0c",
+    "machine": "0101010101010101010101010101010101010101010101010101010101010101",
+    "runtime": "claude",
+    "surface": "usage",
+    "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+    "expires_at": "2026-12-19T12:10:00Z",
+    "state": "failed",
+    "url": null,
+    "user_code": null,
+    "code_format": null,
+    "next_action": "none",
+    "outcome": null,
+    "previous_account_id": null,
+    "error": {
+      "code": "verification_failed",
+      "message": "Could not verify this sign-in."
+    }
+  },
+  "out_of_band_unsupported": {
     "detail": {
       "code": "conflict",
-      "message": "Stop the agents running on this account, then sign in.",
-      "reason": "stop_required",
-      "running_agents": [
-        "guide",
-        "writer"
-      ]
+      "message": "This CLI cannot sign in out of band on another machine. Sign in on that machine instead.",
+      "reason": "out_of_band_unsupported"
     }
   }
 }

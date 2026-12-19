@@ -1924,8 +1924,26 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
     assert!(words::pool_notes(&kept, "srv1", false).is_empty());
 
     // Why a signed-out account can't be signed in to again leads what to do.
-    let opencode = pool("opencode_opted_in", "opencode");
-    let why = words::renew_reason(&opencode, "srv1", false);
+    assert_eq!(
+        words::renew_reason(&pool("opencode_opted_in", "opencode"), "srv1", true),
+        None
+    );
+    assert_eq!(
+        words::renew_reason(&pool("opencode_off", "opencode"), "srv1", false).as_deref(),
+        Some("srv1 can’t isolate this sign-in.")
+    );
+    assert_eq!(
+        words::renew_reason(&pool("sandboxless_codex", "codex"), "srv1", false).as_deref(),
+        Some("srv1 can’t isolate this sign-in.")
+    );
+    assert_eq!(
+        words::renew_reason(&pool("sandboxless_codex", "codex"), "mac", true).as_deref(),
+        Some(format!("{} can’t isolate this sign-in.", words::this_machine()).as_str())
+    );
+    let mut no_renew = pool("opencode_opted_in", "opencode");
+    no_renew.capabilities.renew.supported = false;
+    no_renew.capabilities.renew.reason = Some("renew_unsupported".into());
+    let why = words::renew_reason(&no_renew, "srv1", false);
     assert_eq!(
         why.as_deref(),
         Some("OpenCode can’t renew a login in place.")
@@ -1939,10 +1957,6 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
         "OpenCode can’t renew a login in place. Add a replacement OpenCode account on srv1, then switch default or assigned agents to it."
     );
     assert_eq!(said(false), "OpenCode can’t renew a login in place.");
-    assert_eq!(
-        words::renew_reason(&pool("sandboxless_codex", "codex"), "srv1", false).as_deref(),
-        Some("Codex accounts can’t be added on srv1 because sandboxing isn’t available there.")
-    );
     assert_eq!(
         words::renew_reason(&pool("confined_mac_claude", "claude"), "srv1", true),
         None
@@ -2021,33 +2035,35 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         words::refusal(Failure::Refused(Box::new(refusal)), None),
         "Move pinned agents before removal. Still used by: x1, x2, x3 and 2 more."
     );
-    // A sign-in Core holds back names the agents to stop first, as Core's
-    // own refusal has them.
+    // Shared login disclosure names every sharing agent neutrally.
+    let others = ["writer", "editor", "reviewer"].map(String::from);
+    assert_eq!(
+        words::shared_login("guide", &others),
+        "guide shares this login with writer, editor, reviewer. If you sign in to a different \
+         account, only guide moves."
+    );
+    // Renewal failure messages from Core's fixtures.
     let renewals: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-renewals.json"
     ))
     .unwrap();
-    let stop: agent_interface_roster::profiles::runtime_accounts::Refusal =
-        serde_json::from_value(renewals["stop_required"]["detail"].clone()).unwrap();
+    let oob: agent_interface_roster::profiles::runtime_accounts::Refusal =
+        serde_json::from_value(renewals["out_of_band_unsupported"]["detail"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(stop.clone())), None),
-        "Stop the agents running on this account, then sign in. Running now: guide, writer."
+        words::sign_in_refusal(Failure::Refused(Box::new(oob)), "srv1", false),
+        "Sign in on srv1. This CLI can’t sign in remotely."
     );
-    // Every one of them is named, however many: one left out would hold
-    // the sign-in back unseen.
-    let mut four = stop;
-    four.running_agents = ["guide", "writer", "editor", "reviewer"]
-        .map(String::from)
-        .to_vec();
+    let unrecorded: agent_interface_roster::profiles::runtime_accounts::SignIn =
+        serde_json::from_value(renewals["identity_unrecorded"].clone()).unwrap();
     assert_eq!(
-        words::shared_login("guide", &four.running_agents),
-        "guide shares this login with guide, writer, editor, reviewer. Signing in changes it \
-         for them too."
+        words::sign_in_body(&unrecorded, "Claude Code"),
+        "This account cannot be signed in to again. Add the login as a new account."
     );
+    let unverified: agent_interface_roster::profiles::runtime_accounts::SignIn =
+        serde_json::from_value(renewals["verification_failed"].clone()).unwrap();
     assert_eq!(
-        words::refusal(Failure::Refused(Box::new(four)), None),
-        "Stop the agents running on this account, then sign in. Running now: guide, writer, \
-         editor, reviewer."
+        words::sign_in_body(&unverified, "Claude Code"),
+        words::VERIFICATION_FAILED_RENEW
     );
 }
 

@@ -513,6 +513,22 @@ pub struct SignInError {
     pub message: String,
 }
 
+/// What became of an agent's running session after a pane sign-in ended
+/// with [`Outcome::DifferentIdentity`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInSession {
+    /// The agent is running in a fresh session on the new account.
+    Restarted,
+    /// The account is assigned; the session has not restarted yet.
+    Waiting,
+    /// The account was saved, but the session did not restart.
+    Failed,
+    /// A session state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A sign-in to an account, new or again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SignIn {
@@ -558,6 +574,17 @@ pub struct SignIn {
     /// [`Outcome::DifferentIdentity`].
     #[serde(default)]
     pub previous_account_id: Option<String>,
+    /// The agent's registration, for a sign-in started from an agent's pane.
+    #[serde(default)]
+    pub registration_id: Option<String>,
+    /// What became of the agent's session, when a pane sign-in ended with
+    /// [`Outcome::DifferentIdentity`].
+    #[serde(default)]
+    pub session: Option<SignInSession>,
+    /// Why the agent's session did not restart, when `session` is
+    /// [`SignInSession::Failed`].
+    #[serde(default)]
+    pub session_reason: Option<String>,
 }
 
 /// The account one agent runs on, read before signing in from its pane.
@@ -565,6 +592,8 @@ pub struct SignIn {
 pub struct AgentAccount {
     /// The agent's registration.
     pub registration_id: String,
+    /// The agent's name.
+    pub agent: String,
     /// Its machine, by ID.
     pub machine: String,
     /// Its CLI.
@@ -577,7 +606,7 @@ pub struct AgentAccount {
     #[serde(default)]
     pub other_agents: Vec<String>,
     /// Those on the login that run now, by name, the agent among them;
-    /// Core starts no sign-in until they stop.
+    /// information only, never blocks a sign-in.
     #[serde(default)]
     pub running_agents: Vec<String>,
 }
@@ -585,11 +614,10 @@ pub struct AgentAccount {
 /// A sign-in started for one agent.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AgentSignIn {
-    /// The sign-in, followed as any other on its machine.
+    /// The sign-in, followed as any other on its machine. Its
+    /// `registration_id` names the agent's registration.
     #[serde(flatten)]
     pub sign_in: SignIn,
-    /// The agent's registration.
-    pub registration_id: String,
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
@@ -739,9 +767,6 @@ pub struct Refusal {
     /// The owner's choices' revision now.
     #[serde(default)]
     pub current_revision: Option<u64>,
-    /// The agents to stop first, by name, for `stop_required`.
-    #[serde(default)]
-    pub running_agents: Vec<String>,
     /// The other agents on the same login, by name.
     #[serde(default)]
     pub other_agents: Vec<String>,
@@ -852,12 +877,22 @@ pub struct Changed {
     /// The account it is about.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// The agent's registration, for a pane sign-in or binding change.
+    #[serde(default)]
+    pub registration_id: Option<String>,
     /// Where that account was first signed in to, for a `slot` change.
     #[serde(default)]
     pub origin: Option<Origin>,
     /// What became of that account, for a `slot` change.
     #[serde(default)]
     pub change: Option<SlotChange>,
+    /// What signing in did, for a `slot` change from a sign-in.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+    /// The account a sign-in was started for, when `outcome` is
+    /// [`Outcome::DifferentIdentity`].
+    #[serde(default)]
+    pub previous_account_id: Option<String>,
     /// The sign-in, for a sign-in's change.
     #[serde(default)]
     pub sign_in_id: Option<String>,
@@ -978,7 +1013,6 @@ impl Connection {
                 "/sign-ins".to_owned(),
                 serde_json::json!({ "runtime": runtime, "surface": surface }),
             ),
-            // Core refuses with `stop_required` while agents run on it.
             Start::Renew { account_id, .. } => (
                 format!("/{}/renew", segment(account_id)?),
                 serde_json::json!({}),
@@ -1066,8 +1100,7 @@ impl Connection {
     }
 
     /// Begin signing `agent` in from its pane: to its account again, or to
-    /// its first. Core refuses with `stop_required` while agents run on
-    /// the login. Never retried, like any sign-in. Runs on an I/O worker.
+    /// its first. Never retried, like any sign-in. Runs on an I/O worker.
     pub fn start_agent_sign_in(&self, agent: &str) -> Result<AgentSignIn, Failure> {
         let path = agent_path(agent, "sign-in")?;
         self.account_write("POST", &path, Some(serde_json::json!({})), None)

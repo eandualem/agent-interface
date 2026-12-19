@@ -343,8 +343,10 @@ pub(in crate::desktop) struct Pane {
     pub(in crate::desktop) tab: Tab,
     /// The account shown on the right of the Accounts tab.
     selected: Option<String>,
-    /// An account just made, shown once a read has it.
-    showing: Option<String>,
+    /// An account just made or asked to show, shown once a read has it;
+    /// a sign-in binds it to its CLI so a matching ID on another CLI is not
+    /// selected on a stale refresh.
+    showing: Option<(Option<String>, String)>,
     /// The agent whose account menu is open: its machine, registration and
     /// CLI.
     menu: Option<(String, String, String)>,
@@ -1900,12 +1902,10 @@ impl Pane {
             // Its own machine, whichever is shown now.
             let machine = dialog.read(cx).machine().to_owned();
             match ended {
-                sign_in::Ended::SignedIn { account, stays } => {
-                    if !stays {
-                        pane.sign_in = None;
-                    }
+                sign_in::Ended::SignedIn { account } => {
                     if machine == pane.chosen {
-                        pane.showing = account.clone();
+                        let runtime = dialog.read(cx).runtime.clone();
+                        pane.showing = account.clone().map(|id| (runtime, id));
                     }
                     pane.read(machine.clone(), cx);
                     // What is left on it was last read with the login before.
@@ -1985,7 +1985,20 @@ impl Pane {
         else {
             return;
         };
-        if let Some(id) = self.showing.take_if(|id| snapshot.account(id).is_some()) {
+        if let Some((_, id)) =
+            self.showing.take_if(|(runtime, id)| match runtime {
+                Some(runtime) => {
+                    let in_target = snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime == *runtime && pool.items.iter().any(|a| a.id == *id)
+                    });
+                    let in_other = snapshot.runtimes.iter().any(|pool| {
+                        pool.runtime != *runtime && pool.items.iter().any(|a| a.id == *id)
+                    });
+                    in_target && !in_other
+                }
+                None => snapshot.account(id).is_some(),
+            })
+        {
             self.selected = Some(id);
             // Kept through a profile switch until it is seen.
             self.unseen |= !self.visible.get();
@@ -2051,7 +2064,7 @@ impl Pane {
             self.select(id, cx);
         } else {
             self.opened = true;
-            self.showing = Some(id);
+            self.showing = Some((None, id));
         }
         cx.emit(ShowTab(Tab::Accounts));
         cx.notify();

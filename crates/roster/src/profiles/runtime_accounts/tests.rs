@@ -146,7 +146,7 @@ fn cores_snapshot_reads_every_cli_and_agent() {
             (false, Some("not_installed")),
             (true, None),
             (true, None),
-            (false, Some("renew_unsupported")),
+            (true, None),
         ]
     );
     let origins: Vec<_> = snapshot
@@ -386,6 +386,14 @@ fn cores_sign_ins_say_where_they_started_and_what_they_did() {
         unrecorded.error.map(|error| error.code).as_deref(),
         Some("identity_unrecorded")
     );
+    // A renewal Core couldn't verify fails without replacing the earlier login.
+    let unverified: SignIn =
+        serde_json::from_value(renewals["verification_failed"].clone()).unwrap();
+    assert_eq!(unverified.state, SignInState::Failed);
+    assert_eq!(
+        unverified.error.map(|error| error.code).as_deref(),
+        Some("verification_failed")
+    );
 }
 
 #[test]
@@ -447,10 +455,12 @@ fn sign_ins_and_events_read() {
     );
 }
 
-/// Core's own account events: one about an account itself says where the
-/// account came from and what became of it; the others say neither.
+/// Core's own account events: each parses with its pane/Usage metadata, and
+/// unknown open-text values never break the read.
 #[test]
 fn cores_account_events_say_what_became_of_an_account() {
+    let reg = Some("019a7b201f007a528b136c4d2e9f0a17");
+    let prev = Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c3");
     let events: Vec<Changed> = fixture("stream-account-changed")
         .as_array()
         .unwrap()
@@ -460,39 +470,87 @@ fn cores_account_events_say_what_became_of_an_account() {
             serde_json::from_value(event["data"].clone()).unwrap()
         })
         .collect();
-    let events: Vec<_> = events
-        .iter()
-        .map(|event| {
-            assert!(event.machine == CORES_MACHINE && event.account_id.is_some());
-            (
-                event.revision,
-                event.kind.as_str(),
-                event.origin,
-                event.change,
-            )
-        })
-        .collect();
     assert_eq!(
-        events,
-        [
-            (13, "slot", Some(Origin::Usage), Some(SlotChange::Added)),
-            (14, "slot", Some(Origin::Terminal), Some(SlotChange::Added)),
-            (15, "slot", Some(Origin::Pane), Some(SlotChange::Renewed)),
-            (
-                16,
-                "slot",
-                Some(Origin::Migrated),
-                Some(SlotChange::Renamed)
-            ),
-            (
-                17,
-                "slot",
-                Some(Origin::Terminal),
-                Some(SlotChange::Removed)
-            ),
-            (18, "quota", None, None),
-            (19, "binding", None, None),
-        ]
+        events.iter().map(|e| e.revision).collect::<Vec<_>>(),
+        (13..=22).collect::<Vec<_>>()
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e.machine == CORES_MACHINE && e.account_id.is_some())
+    );
+    let at = |rev: u64| events.iter().find(|e| e.revision == rev).unwrap();
+    assert_eq!(
+        (
+            at(15).origin,
+            at(15).change,
+            at(15).outcome,
+            at(15).registration_id.as_deref(),
+        ),
+        (
+            Some(Origin::Pane),
+            Some(SlotChange::Renewed),
+            Some(Outcome::Renewed),
+            reg,
+        )
+    );
+    // Pane vs Usage different_identity events differ by registration_id.
+    assert_eq!(
+        (
+            at(17).origin,
+            at(17).outcome,
+            at(17).registration_id.as_deref(),
+            at(17).previous_account_id.as_deref(),
+        ),
+        (
+            Some(Origin::Pane),
+            Some(Outcome::DifferentIdentity),
+            reg,
+            prev,
+        )
+    );
+    assert_eq!(
+        (
+            at(18).origin,
+            at(18).outcome,
+            at(18).registration_id.as_deref(),
+            at(18).previous_account_id.as_deref(),
+        ),
+        (
+            Some(Origin::Usage),
+            Some(Outcome::DifferentIdentity),
+            None,
+            prev,
+        )
+    );
+    assert_eq!((at(21).kind.as_str(), at(21).origin), ("quota", None));
+    assert_eq!(
+        (at(22).kind.as_str(), at(22).registration_id.as_deref()),
+        ("binding", reg)
+    );
+    let future: Changed = serde_json::from_value(json!({
+        "machine": CORES_MACHINE,
+        "runtime": "claude",
+        "revision": 99,
+        "kind": "future_kind",
+        "origin": "future_origin",
+        "change": "future_change",
+        "outcome": "future_outcome"
+    }))
+    .unwrap();
+    assert_eq!(
+        (
+            future.kind.as_str(),
+            future.origin,
+            future.change,
+            future.outcome,
+        ),
+        (
+            "future_kind",
+            Some(Origin::Unknown),
+            Some(SlotChange::Unknown),
+            Some(Outcome::Unknown),
+        )
     );
 }
 
@@ -506,17 +564,18 @@ fn cores_capabilities_say_why_an_account_cant_be_signed_in_to_again() {
         let capabilities = caps(name);
         (capabilities.renew.supported, capabilities.renew.reason)
     };
-    for name in ["confined_mac_claude", "no_account"] {
+    for name in [
+        "confined_mac_claude",
+        "no_account",
+        "opencode_opted_in",
+        "opencode_unverified",
+    ] {
         assert_eq!(read(name), (true, None), "{name}");
     }
-    assert_eq!(
-        read("sandboxless_codex"),
-        (false, Some("confinement_unavailable".into()))
-    );
-    for name in ["opencode_off", "opencode_opted_in", "opencode_unverified"] {
+    for name in ["sandboxless_codex", "opencode_off"] {
         assert_eq!(
             read(name),
-            (false, Some("renew_unsupported".into())),
+            (false, Some("confinement_unavailable".into())),
             "{name}"
         );
     }
@@ -846,7 +905,7 @@ fn each_cli_says_whether_it_still_needs_one_sign_in() {
 }
 
 #[test]
-fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
+fn an_agents_sign_in_reads_shared_login_outcomes_and_refusals() {
     let pack = fixture("agent-sign-ins");
     let reply = |name: &str| {
         let status = pack[name]["status"].as_u64().unwrap() as u16;
@@ -855,8 +914,8 @@ fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
     let (c, server) = served(vec![
         reply("account"),
         reply("shared"),
-        (409, pack["stop_required"].clone()),
         (409, pack["pin_unavailable"].clone()),
+        (409, pack["out_of_band_unsupported"].clone()),
     ]);
     let others = ["reviewer", "writer"];
     let account = c.agent_account("guide").unwrap();
@@ -867,22 +926,35 @@ fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
         Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c3")
     );
     assert_eq!(account.other_agents, others);
-    assert!(account.running_agents.is_empty());
+    assert_eq!(account.running_agents, ["guide", "writer"]);
 
     let started = c.start_agent_sign_in("guide").unwrap();
-    assert_eq!(started.registration_id, account.registration_id);
+    assert_eq!(
+        started.sign_in.registration_id.as_deref(),
+        Some(account.registration_id.as_str())
+    );
     assert_eq!(started.other_agents, others);
     assert_eq!(started.sign_in.surface, Some(Surface::Pane));
     assert_eq!(started.sign_in.account_id, account.account_id);
     assert_eq!(started.sign_in.machine.as_deref(), Some(CORES_MACHINE));
     assert_eq!(started.sign_in.next_action, NextAction::PasteIntoApp);
 
-    let Err(Failure::Refused(stop)) = c.start_agent_sign_in("guide") else {
-        panic!("a sign-in under running agents is refused")
-    };
-    assert_eq!(stop.reason.as_deref(), Some("stop_required"));
-    assert_eq!(stop.running_agents, ["guide", "writer"]);
-    assert_eq!(stop.other_agents, others);
+    let submitted: SignIn = serde_json::from_value(pack["shared"]["submitted"].clone()).unwrap();
+    assert_eq!(submitted.state, SignInState::CodeReceived);
+    assert_eq!(
+        submitted.registration_id.as_deref(),
+        Some(account.registration_id.as_str())
+    );
+    let ended: SignIn = serde_json::from_value(pack["shared"]["ended"].clone()).unwrap();
+    assert_eq!(
+        (ended.state, ended.outcome),
+        (SignInState::SignedIn, Some(Outcome::Renewed))
+    );
+    assert_eq!(
+        ended.registration_id.as_deref(),
+        Some(account.registration_id.as_str())
+    );
+
     let Err(Failure::Refused(pin)) = c.agent_account("guide") else {
         panic!("a pin to an account elsewhere is refused")
     };
@@ -890,6 +962,48 @@ fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
     assert_eq!(
         Some(pin.message.as_str()),
         pack["pin_unavailable"]["detail"]["message"].as_str()
+    );
+    let Err(Failure::Refused(oob)) = c.start_agent_sign_in("guide") else {
+        panic!("out_of_band_unsupported is refused")
+    };
+    assert_eq!(oob.reason.as_deref(), Some("out_of_band_unsupported"));
+
+    // Different-identity pane sign-ins carry the session outcome (and unknown values read as Unknown).
+    for (case, session, has_reason) in [
+        (
+            "different_identity_restarted",
+            SignInSession::Restarted,
+            false,
+        ),
+        ("different_identity_waiting", SignInSession::Waiting, false),
+        ("different_identity_failed", SignInSession::Failed, true),
+    ] {
+        let ended: SignIn = serde_json::from_value(pack[case]["ended"].clone()).unwrap();
+        assert_eq!(
+            (
+                ended.outcome,
+                ended.previous_account_id.as_deref(),
+                ended.registration_id.as_deref(),
+                ended.session,
+                ended.session_reason.is_some(),
+            ),
+            (
+                Some(Outcome::DifferentIdentity),
+                account.account_id.as_deref(),
+                Some(account.registration_id.as_str()),
+                Some(session),
+                has_reason,
+            ),
+            "{case}"
+        );
+    }
+    let mut future_session = pack["different_identity_waiting"]["ended"].clone();
+    future_session["session"] = "deferred".into();
+    assert_eq!(
+        serde_json::from_value::<SignIn>(future_session)
+            .unwrap()
+            .session,
+        Some(SignInSession::Unknown)
     );
 
     // The connection reads its identity first.
@@ -909,7 +1023,27 @@ fn an_agents_sign_in_says_who_shares_its_login_and_who_must_stop() {
     let first: AgentSignIn =
         serde_json::from_value(pack["first_account"]["reply"].clone()).unwrap();
     assert_eq!(first.sign_in.account_id, None);
+    assert_eq!(
+        first.sign_in.registration_id.as_deref(),
+        Some("019a7b201f007a528b136c4d2e9f0a18")
+    );
     assert!(first.other_agents.is_empty());
+    let first_ended: SignIn =
+        serde_json::from_value(pack["first_account"]["ended"].clone()).unwrap();
+    assert_eq!(
+        (
+            first_ended.state,
+            first_ended.outcome,
+            first_ended.account_id.as_deref(),
+            first_ended.registration_id.as_deref(),
+        ),
+        (
+            SignInState::SignedIn,
+            Some(Outcome::Added),
+            Some("019b1c2d3e4f7a5b8c6d7e8f90a1b2c9"),
+            Some("019a7b201f007a528b136c4d2e9f0a18"),
+        )
+    );
     // A name that could leave the agent's path is never sent.
     assert_eq!(
         c.agent_account("a/b"),

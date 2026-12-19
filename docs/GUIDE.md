@@ -504,15 +504,23 @@ on its machine yet, the header also offers **Sign in** where the app can
 sign in there. Where it can't, the header of a signed-out account offers
 **Usage**, which opens on that account and says what to do. **Sign in** is a
 shortcut: it opens Usage on the agent's machine and runs the same sign-in
-dialog, and the CLI's own login in the terminal works as before. If other agents share the login, the dialog names them before it
-starts, since signing in changes it for them too; agents still running on
-it must be stopped first. If stopping an agent moves it to another account,
-the dialog shows that account and who shares it, and waits for you again.
-The account is shown by its name, or by its ID until Usage has read that
-machine's accounts. If Core then starts a sign-in for yet another account,
-the dialog shows nothing of it and says whether Core confirmed cancelling
-it; one it couldn't confirm may run until it expires. If the agent is pinned to an account its machine
-doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on the profile's machines
+dialog, and the CLI's own login in the terminal works as before. You do not
+need to stop running agents before signing in. If other agents share the
+login, the dialog names them first and notes that signing in to a different
+account moves only this agent. If the agent's account or who shares it
+changes before you continue, the dialog shows the updated details and waits
+for you again. Once Usage has read that machine's accounts, the dialog shows
+the account by name. If Core then starts a sign-in for a different account,
+the dialog hides it and says whether Core confirmed cancelling it; one it
+couldn't confirm may run until it expires. Renewing the same login confirms
+the renewal. Signing in to the CLI's first account on that machine makes it
+the CLI default there without asking **Who uses it?**. Signing in with a
+different provider account moves only this agent, leaving other agents and
+the CLI default unchanged. The dialog then reports whether the agent's
+session restarted on the new account, is still waiting to restart, failed to
+restart with the account saved, or could not be confirmed. If the agent is
+pinned to an account its machine doesn't have, change the pin on the Agents
+tab. The Usage dot counts what needs attention on the profile's machines
 that are connected; a machine that is away is left out, even while one of
 its agents' panes is still shown.
 Every agent runs on a managed account, sandboxed or not. On the Agents tab,
@@ -570,25 +578,28 @@ terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that
 machine, such as running without a sandbox or not reporting usage limits. Check the profile and machine
 shown in the dialog. The login stays on that machine. You can add an
-account remotely when both machines support it for that CLI; where they don't,
-the dialog says to sign in on the machine itself.
-For remote Codex or OpenCode, enter the device code on the provider’s page.
-For remote Claude Code, paste the complete code with the `#` in the middle
-into the code field and choose **Send code**. If it isn't accepted, the code
-stays in the field to correct. Remote sign-in never reads
-the clipboard automatically. To renew an existing account, open Usage and
-select its machine. If the CLI supports renewing an existing login, choose
-**Renew login** or, if signed out, **Sign in again**. You can do this
-remotely when both machines support remote sign-in. Otherwise, use the
-account's own machine. If renewal is unavailable, follow the instructions
-on the account card. Agents running on the account must be stopped first:
-the dialog names any that still run, and **Try again** goes on once you have
-stopped them. If you sign in with a different
-provider account, that login is kept as a new account and the original is
-left as it was.
+account remotely when the target machine reports remote sign-in support for
+that CLI; where it doesn't, the dialog says to sign in on that machine
+itself. The dialog follows whatever step Core asks for on that machine:
+either entering a device code on the provider's page, or pasting the code or
+callback address the provider's page gives back and choosing **Send code**
+(if it isn't accepted, the code stays in the field to correct). Remote
+sign-in never reads the clipboard automatically. To renew an existing
+account, open Usage and select its machine. If the CLI reports renewal
+support there, choose **Renew login** or, if signed out, **Sign in again**;
+you do not need to stop running agents first. You can renew remotely when
+that machine supports remote sign-in for the CLI; otherwise sign in on that
+machine itself. If renewal is unavailable (for example, when the machine
+can't isolate the sign-in), follow the instructions on the account card.
+Renewing the same provider login confirms the renewal. If you sign in with a
+different provider account from Usage, that login is kept, the original
+account is unchanged, and no agents move. If a renewal can't be verified,
+nothing is replaced and the earlier login stays saved; if an account's
+identity isn't recorded, add the login as a new account instead.
 
-For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
-default, or gives it only to the agents you choose. For local sign-in,
+For additional accounts added with **Add account**, **Who uses it?** keeps
+the default as it is, makes the new account the default, or gives it only to
+the agents you choose. For local sign-in,
 if **Finish in your browser** shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
 When the page gives you a code
