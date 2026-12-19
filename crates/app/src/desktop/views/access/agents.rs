@@ -9,7 +9,10 @@ use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
     name::{NameEvent, NameField},
-    profile_management::secrets::field::{self as masked, Masked},
+    profile_management::secrets::{
+        NAME_LIMIT,
+        field::{self as masked, Masked},
+    },
     views::connections::hinted,
 };
 use agent_interface_roster::{
@@ -2014,7 +2017,7 @@ impl Pane {
         if !self.in_field(window, cx) {
             self.return_focus = window.focused(cx);
         }
-        let name = cx.new(|cx| NameField::bare("", window, cx));
+        let name = cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT));
         let value = cx.new(|cx| Masked::new(window, cx));
         let named =
             cx.subscribe_in(

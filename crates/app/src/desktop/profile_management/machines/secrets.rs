@@ -5,7 +5,7 @@
 //! change its own instead.
 
 use super::super::secrets::{
-    CHANGED,
+    CHANGED, NAME_LIMIT,
     field::{Event, Masked, wipe},
 };
 use super::ui;
@@ -24,9 +24,6 @@ use gpui::{
 
 /// How wide a new secret's name field is.
 const NAME_WIDTH: f32 = 200.;
-/// The longest name its field takes. A longer paste empties the field: a name
-/// cut short is another secret's.
-const NAME_LIMIT: usize = 1024;
 
 /// Close was chosen.
 pub(super) struct Closed;
