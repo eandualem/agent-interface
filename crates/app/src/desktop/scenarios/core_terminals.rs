@@ -132,7 +132,7 @@ fn a_connected_terminal_takes_the_keys_once_selected(cx: &mut TestAppContext) {
     core.route("GET", "/api/agents", FakeReply::ok(agents));
     let (_, session) = retained_run(&core);
     core.enable_remote_terminal(&session, "watch", 100, 24, b"FIRST_SCREEN".to_vec());
-    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, _| {
         browser
             .agent_target("worker")
@@ -236,6 +236,28 @@ fn a_connected_terminal_takes_the_keys_once_selected(cx: &mut TestAppContext) {
             .unwrap(),
         "Jump keeps focus across Connected"
     );
+
+    // New profile hiding the pane keeps focus_selected and give_keys_back off
+    // the underlying terminal.
+    let client = crate::profiles::Client::for_test(
+        "/usr/bin/false".into(),
+        dir.path().to_owned(),
+        Vec::new(),
+    );
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.profile_client = Some(Ok(client));
+            browser.open_profile_flow(String::new(), window, cx);
+            assert!(browser.profile_flow_here(cx));
+            assert!(!browser.focus_selected(window, cx));
+            assert!(!browser.terminals[&pane].read(cx).has_focus(window, cx));
+            let flow_focus = cx.focus_handle();
+            browser.terminal_to_focus = Some(pane.clone());
+            browser.focus_before_overlay = Some((flow_focus.downgrade(), Some(pane.clone())));
+            browser.give_keys_back(window, cx);
+            assert!(!browser.terminals[&pane].read(cx).has_focus(window, cx));
+        })
+        .unwrap();
     close_browser(window, &mut vcx);
 }
 

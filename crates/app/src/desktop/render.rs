@@ -1705,6 +1705,9 @@ impl Browser {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
+        if self.profile_flow_here(cx) {
+            return false;
+        }
         let Some(leaf) = self.keyboard_pane() else {
             return false;
         };
@@ -1737,6 +1740,7 @@ impl Browser {
             .flatten();
         let waiting = closed
             .as_ref()
+            .filter(|_| !self.profile_flow_here(cx))
             .and(self.terminal_to_focus.as_ref())
             .filter(|id| selected.as_ref() == Some(*id))
             .and_then(|id| self.terminals.get(id))
