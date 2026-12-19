@@ -586,6 +586,7 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
+Closing the window cancels one still waiting for you too.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account

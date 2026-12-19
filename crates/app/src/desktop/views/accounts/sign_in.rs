@@ -452,6 +452,7 @@ impl Dialog {
         self.unsure = false;
         self.stop_first = false;
         self.stage = Stage::Starting;
+        let (asked, confirmed_on) = (connection.clone(), confirmed.machine.clone());
         let started = cx.background_executor().spawn(async move {
             let started = connection.start_agent_sign_in(&agent)?;
             if answers(&started, &confirmed) {
@@ -475,6 +476,12 @@ impl Dialog {
         });
         cx.spawn(async move |this, cx| {
             let started: Result<_, Failure> = started.await;
+            if this.upgrade().is_none() {
+                if let Ok(Ok(action)) = started {
+                    abandon(&asked, &confirmed_on, &action.id);
+                }
+                return;
+            }
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
@@ -849,6 +856,7 @@ impl Dialog {
     /// instead of starting another.
     fn start(&mut self, start: Start, cx: &mut Context<Self>) {
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
+        let (asked, on) = (connection.clone(), machine.clone());
         let new = matches!(start, Start::New { .. });
         let remote = !self.here();
         self.busy = true;
@@ -888,6 +896,12 @@ impl Dialog {
         });
         cx.spawn(async move |this, cx| {
             let (started, unsupported, pending) = started.await;
+            if this.upgrade().is_none() {
+                if let Ok(action) = started {
+                    abandon(&asked, &on, &action.id);
+                }
+                return;
+            }
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
                 match started {
@@ -1578,6 +1592,30 @@ impl Dialog {
         })
         .detach();
     }
+}
+
+impl Drop for Dialog {
+    /// Dropped without being closed, as with its window: a sign-in still
+    /// waiting for the owner is cancelled, since nothing shows it any more.
+    /// One whose code was given, or whose cancel was asked for, is left.
+    fn drop(&mut self) {
+        if self.busy || self.unanswered || self.cancelling || self.unconfirmed {
+            return;
+        }
+        if let Some(action) = self.under_way()
+            && action.state == SignInState::Waiting
+        {
+            abandon(&self.connection, self.machine(), &action.id);
+        }
+    }
+}
+
+/// Cancel a sign-in no dialog shows. Unconfirmed, it ends as it expires.
+fn abandon(connection: &Connection, machine: &str, id: &str) {
+    let (connection, machine, id) = (connection.clone(), machine.to_owned(), id.to_owned());
+    std::thread::spawn(move || {
+        let _ = connection.cancel_account_sign_in(&machine, &id);
+    });
 }
 
 /// Whether Core's two answers name the same sign-in: the agent, where it

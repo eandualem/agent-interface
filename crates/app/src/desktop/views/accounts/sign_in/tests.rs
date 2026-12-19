@@ -3306,3 +3306,46 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
     assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none() && dialog.read(cx).wants_code()));
     harness.finish();
 }
+
+/// A dialog dropped with its window, not closed, leaves no sign-in running
+/// unseen, even one Core was still starting; a code already given is left
+/// to finish.
+#[gpui::test]
+fn a_dropped_dialog_cancels_a_sign_in_still_waiting(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in("left", "waiting", "open_url", None);
+    let cancel = path("/sign-ins/left");
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(&waiting));
+    harness.core.route("GET", &cancel, FakeReply::ok(&waiting));
+    harness
+        .core
+        .route("DELETE", &cancel, FakeReply::raw(204, ""));
+    for state in [Some("signing_in"), Some("waiting"), None] {
+        add(&mut harness, &accounts, Some("codex"));
+        let since = harness.core.request_cursor();
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                let (dialog, _) = pane.sign_in.take().unwrap();
+                dialog.update(cx, |dialog, cx| match state {
+                    Some(state) => {
+                        let action = sign_in("left", state, "none", None);
+                        dialog.take(serde_json::from_value(action).unwrap(), cx);
+                    }
+                    // Dropped before Core answers.
+                    None => dialog.continue_in_browser(cx),
+                });
+            })
+        });
+        if state == Some("signing_in") {
+            harness.visual.run_until_parked();
+        } else {
+            harness.drive_until_request(since, "DELETE", &cancel);
+        }
+    }
+    let cancels = harness.core.requests();
+    let cancels = cancels.iter().filter(|r| r.method == "DELETE").count();
+    assert_eq!(cancels, 2, "a code already given is left to finish");
+    harness.finish();
+}
