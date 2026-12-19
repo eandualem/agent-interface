@@ -3942,7 +3942,17 @@ itself; `credential_exists` turns into a replace confirmation naming the existin
 or token, `attempt_conflict` and `preview_changed` adopt the attempt Agent Interface Core sent back,
 and `home_only` hides every action and names the home machine. The same read carries
 `git_author` `{name, email}` (the Git author agents' commits carry), `pat` `{present,
-set_at}`, `editable_here` and `home` `{name}`; `PUT` and `DELETE
+set_at}`, `editable_here`, `home` `{name}`, and (when reported by Core)
+`sign_in_available` (nullable, where missing means unknown rather than false),
+`supported_token_kinds` (`classic`, `fine_grained`, or unknown kind names kept
+verbatim), `required_scopes`, and `fine_grained_permissions` (`repository` and
+`account` maps). When `sign_in_available` is `Some(false)`, the GitHub tab
+hides and guards device-flow sign-in upfront while keeping the legacy fallback
+when absent. Token permission guidance is rendered strictly from Core's fields
+separated by token kind (never hard-coded or mixed across classic and
+fine-grained tokens, showing unknown kinds by name alone, and labelling
+fine-grained permissions as guidance for GitHub intake only without implying
+verification or write access). `PUT` and `DELETE
 /api/github/identity/author` `{name, email}` and `/api/github/identity/pat` `{value}`
 change the author and the owner's token on the home alone, and the tab reads the
 identity again rather than trusting a reply. A pasted token is typed into the masked

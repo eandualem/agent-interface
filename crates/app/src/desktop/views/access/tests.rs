@@ -5486,3 +5486,147 @@ fn detail_registration_mismatch_invalidates_obsolete_record_without_hot_loop(
     );
     harness.finish();
 }
+
+#[test]
+fn github_sign_in_availability_and_token_guidance_follow_core_fixtures() {
+    use agent_interface_roster::profiles::github_identity::Identity;
+
+    let available: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
+    ))
+    .unwrap();
+    let unavailable: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    ))
+    .unwrap();
+    let legacy: Identity = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity.json"
+    ))
+    .unwrap();
+
+    assert!(github::offers_sign_in(Some(&available), None));
+    assert!(!github::offers_sign_in(Some(&unavailable), None));
+    // Missing sign_in_available means unknown, not false: keep legacy fallback.
+    assert!(github::offers_sign_in(Some(&legacy), None));
+    assert!(!github::offers_sign_in(Some(&legacy), Some("disabled")));
+
+    // Legacy identity without token guidance does not invent hard-coded lists.
+    assert!(github::token_guidance_rows(&legacy).is_empty());
+
+    // Classic scopes and fine-grained permissions stay strictly separated by token kind.
+    let rows = github::token_guidance_rows(&available);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].heading, "Classic personal access token");
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("Required scopes: repo, read:org, workflow, read:project")
+    );
+    assert_eq!(rows[0].note, None);
+
+    assert_eq!(rows[1].heading, "Fine-grained personal access token");
+    assert_eq!(
+        rows[1].detail.as_deref(),
+        Some("Repository: issues (write), metadata (read), pull_requests (read), statuses (read)")
+    );
+    let note = rows[1].note.as_deref().expect("intake-only label rule");
+    assert!(note.contains("intake only"));
+    assert!(note.contains("does not verify"));
+    assert!(note.contains("push code"));
+    assert!(note.contains("write pull requests"));
+    assert!(note.contains("edit workflows"));
+
+    // Unknown token kind renders by name alone without inventing permissions.
+    let mut custom: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    ))
+    .unwrap();
+    custom["supported_token_kinds"] = json!(["fine_grained", "enterprise_pat"]);
+    let custom: Identity = serde_json::from_value(custom).unwrap();
+    let custom_rows = github::token_guidance_rows(&custom);
+    assert_eq!(custom_rows.len(), 2);
+    assert_eq!(custom_rows[0].heading, "Fine-grained personal access token");
+    assert_eq!(
+        custom_rows[1],
+        github::TokenGuidance {
+            heading: "enterprise_pat".into(),
+            detail: None,
+            note: None,
+        }
+    );
+}
+
+#[gpui::test]
+fn github_sign_in_false_hides_and_guards_device_flow_while_preserving_paste_flow(
+    cx: &mut gpui::TestAppContext,
+) {
+    let unavailable = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-unavailable.json"
+    );
+    let available = include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-signin-available.json"
+    );
+    let mut h = AccessHarness::open_github(cx, "github-signin-guard", FakeReply::raw(404, ""));
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(200, unavailable),
+    );
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github
+            .read
+            .as_ref()
+            .and_then(|r| r.identity.as_ref())
+            .is_some_and(|i| i.sign_in_available == Some(false))
+    });
+
+    // Sign-in is hidden AND guarded against POST /api/github/sign-in.
+    let cursor = h.core.request_cursor();
+    h.github(|github, cx| {
+        let identity = github.read.as_ref().and_then(|r| r.identity.as_ref());
+        assert!(!github::offers_sign_in(
+            identity,
+            github.sign_in_off.as_deref()
+        ));
+        github.replacing_token = Some("existing".into());
+        github.sign_in_off = Some("missing client id".into());
+        github.sign_in(false, cx);
+        assert!(!github.sending);
+    });
+    // Read with sign_in_available=false clears replacing_token so Paste is unblocked.
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| github.replacing_token.is_none());
+    assert!(
+        !h.core.requests()[cursor..]
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/api/github/sign-in")
+    );
+
+    // Token paste flow stays available and functional on the editable home machine.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.github.update(cx, |github, cx| {
+                github.open_token(window, cx);
+                assert!(github.token_form.is_some());
+                github.close_forms(window, cx);
+            });
+        })
+        .unwrap();
+
+    // Explicit sign_in_available=true clears stale sign_in_off so sign-in re-enables.
+    h.core.route(
+        "GET",
+        "/api/github/identity",
+        FakeReply::raw(200, available),
+    );
+    h.github(|github, cx| github.read(cx));
+    h.wait_github(|github| {
+        github.sign_in_off.is_none()
+            && github
+                .read
+                .as_ref()
+                .and_then(|r| r.identity.as_ref())
+                .is_some_and(|i| i.sign_in_available == Some(true))
+    });
+    h.finish();
+}

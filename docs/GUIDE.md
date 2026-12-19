@@ -1448,21 +1448,29 @@ use until the new one is confirmed, and the same two switches say what the new
 one may write. The App's private key never passes
 through Agent Interface.
 
-**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
-with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
-GitHub**) and which agents act as you once you do. Device sign-in requires the
-profile owner to set `github.oauth_client_id`. The tab follows it until you are
-signed in, then shows your account and its scopes, or why the sign-in didn't
-finish, until you leave the tab. When the profile already has a GitHub
-credential, signing in asks first and says what Agent Interface Core changes.
-**Paste a token** opens the form to store a personal access token. Agents using
-a personal token act as you with that token's permissions. The GitHub App above
-acts as a separate bot with per-repository tokens. You can open GitHub from the
-form to create a token. When the form opens or you return to the active window,
-it checks the clipboard once for a `ghp_` or `github_pat_` token. Only an empty,
-focused field can be filled. Paste manually to replace it. **Save** sends the
-token to Core, replaces any stored token and never shows it again. **Remove** asks first:
-agents acting as you are refused on GitHub until another token is stored.
+**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Paste a
+token** is the primary option and opens the form to store a personal access
+token. Agents using a personal token act as you with that token's permissions.
+The GitHub App above acts as a separate bot with per-repository tokens. When
+Agent Interface Core reports supported token kinds, the token form lists
+classic token scopes and fine-grained permissions separately as Core sends
+them, and shows any unfamiliar token kind by name alone. Fine-grained
+permissions are for GitHub intake only. That list does not verify your token or
+show whether it can push code, write pull requests, or edit workflows. You can
+open GitHub from the form to create a token. When the form opens or you return
+to the active window, it checks the clipboard once for a `ghp_` or
+`github_pat_` token. Only an empty, focused field can be filled. Paste manually
+to replace it. **Save** sends the token to Core, replaces any stored token, and
+never shows it again. **Remove** asks first, and agents acting as you are
+refused on GitHub until another token is stored. When Agent Interface Core
+reports device sign-in is available (or on an older Core that does not report
+availability), **Sign in with GitHub** shows a code to enter on GitHub's page
+(**Copy code**, **Open GitHub**) and which agents act as you once you do. When
+Core reports sign-in is unavailable, the sign-in button is hidden. The tab
+follows an active sign-in until you are signed in, then shows your account and
+its scopes, or why the sign-in didn't finish, until you leave the tab. When the
+profile already has a GitHub credential, signing in asks first and says what
+Agent Interface Core changes.
 
 **GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
 author** or **Change** takes both; **Remove** clears it.

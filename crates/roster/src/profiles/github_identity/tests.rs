@@ -23,6 +23,12 @@ fn fixture(name: &str) -> &'static str {
         "stream-github-identity-changed-profile" => {
             include_str!("fixtures/stream-github-identity-changed-profile.json")
         }
+        "github-identity-signin-available" => {
+            include_str!("fixtures/github-identity-signin-available.json")
+        }
+        "github-identity-signin-unavailable" => {
+            include_str!("fixtures/github-identity-signin-unavailable.json")
+        }
         _ => unreachable!("no fixture {name}"),
     }
 }
@@ -53,6 +59,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             pat: None,
             editable_here: None,
             home: None,
+            sign_in_available: None,
+            supported_token_kinds: Vec::new(),
+            required_scopes: Vec::new(),
+            fine_grained_permissions: None,
         })
     );
     // Personal chosen with no token: the choice stands without its
@@ -72,6 +82,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             pat: None,
             editable_here: None,
             home: None,
+            sign_in_available: None,
+            supported_token_kinds: Vec::new(),
+            required_scopes: Vec::new(),
+            fine_grained_permissions: None,
         })
     );
     // Neither credential, as an agent sees it: no mode, and no change.
@@ -90,6 +104,10 @@ fn the_default_reads_as_each_fixture_has_it() {
             pat: None,
             editable_here: None,
             home: None,
+            sign_in_available: None,
+            supported_token_kinds: Vec::new(),
+            required_scopes: Vec::new(),
+            fine_grained_permissions: None,
         })
     );
     let requests = server.join().unwrap();
@@ -220,4 +238,57 @@ fn the_author_and_token_are_read_and_changed_on_the_identity_routes() {
     assert!(sent[2].starts_with("PUT /api/github/identity/pat HTTP/1.1\r\n"));
     assert_eq!(body(&sent[2]), json("github-identity-set-pat"));
     assert!(sent[3].starts_with("DELETE /api/github/identity/pat HTTP/1.1\r\n"));
+}
+
+#[test]
+fn sign_in_availability_and_token_guidance_decode_from_core_fixtures() {
+    let available: Identity =
+        serde_json::from_str(fixture("github-identity-signin-available")).unwrap();
+    assert_eq!(available.sign_in_available, Some(true));
+    assert_eq!(
+        available.supported_token_kinds,
+        vec![TokenKind::Classic, TokenKind::FineGrained]
+    );
+    assert_eq!(
+        available.required_scopes,
+        vec!["repo", "read:org", "workflow", "read:project"]
+    );
+    let fg = available
+        .fine_grained_permissions
+        .as_ref()
+        .expect("fine_grained_permissions");
+    assert_eq!(
+        fg.repository,
+        BTreeMap::from([
+            ("issues".into(), "write".into()),
+            ("metadata".into(), "read".into()),
+            ("pull_requests".into(), "read".into()),
+            ("statuses".into(), "read".into()),
+        ])
+    );
+    assert!(fg.account.is_empty());
+
+    let unavailable: Identity =
+        serde_json::from_str(fixture("github-identity-signin-unavailable")).unwrap();
+    assert_eq!(unavailable.sign_in_available, Some(false));
+    assert_eq!(
+        unavailable.supported_token_kinds,
+        available.supported_token_kinds
+    );
+    assert_eq!(unavailable.required_scopes, available.required_scopes);
+    assert_eq!(
+        unavailable.fine_grained_permissions,
+        available.fine_grained_permissions
+    );
+
+    // Missing sign_in_available means unknown (None), never false; unknown token kinds keep their name.
+    let mut custom = json("github-identity-signin-unavailable");
+    custom.as_object_mut().unwrap().remove("sign_in_available");
+    custom["supported_token_kinds"] = serde_json::json!(["classic", "org_scoped"]);
+    let decoded: Identity = serde_json::from_value(custom).unwrap();
+    assert_eq!(decoded.sign_in_available, None);
+    assert_eq!(
+        decoded.supported_token_kinds,
+        vec![TokenKind::Classic, TokenKind::Unknown("org_scoped".into())]
+    );
 }

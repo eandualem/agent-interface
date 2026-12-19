@@ -1,0 +1,38 @@
+{
+  "default_mode": null,
+  "default_choice": "auto",
+  "personal_token_stored": false,
+  "app_ready": false,
+  "app_state": "none",
+  "pat": {
+    "present": false,
+    "set_at": null
+  },
+  "editable_here": true,
+  "home": {
+    "name": "laptop",
+    "online": true
+  },
+  "sign_in_available": false,
+  "supported_token_kinds": [
+    "classic",
+    "fine_grained"
+  ],
+  "required_scopes": [
+    "repo",
+    "read:org",
+    "workflow",
+    "read:project"
+  ],
+  "fine_grained_permissions": {
+    "repository": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "read",
+      "statuses": "read"
+    },
+    "account": {}
+  },
+  "can_change_default": true,
+  "set_default": "PUT /api/github/identity"
+}
