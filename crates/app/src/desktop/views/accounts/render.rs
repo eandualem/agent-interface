@@ -174,6 +174,7 @@ impl Pane {
             .children(strip.map(|text| {
                 div()
                     .id("accounts-notice")
+                    .debug_selector(|| "accounts-notice".into())
                     .flex_shrink_0()
                     .max_h(relative(0.34))
                     .overflow_y_scroll()

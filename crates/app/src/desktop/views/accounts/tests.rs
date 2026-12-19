@@ -3977,3 +3977,26 @@ fn cores_readings_on_demand_read_as_they_should() {
          This account is signed out of Codex, so what is left can’t be read."
     );
 }
+
+/// What a change came to is said with no accounts read, where the body
+/// tells only why there are none.
+#[gpui::test]
+fn a_changes_outcome_shows_with_no_accounts_read(cx: &mut gpui::TestAppContext) {
+    use super::super::test_core::BoundViewHarness;
+    use agent_interface_model::{View, ViewKind};
+    let mut harness = BoundViewHarness::open("work", View::of(ViewKind::Usage), |_| {}, cx);
+    let accounts = harness.read(|pane, _| pane.accounts.clone().unwrap());
+    harness.wait_until(|_, cx| accounts.read(cx).shown().error.is_some());
+    harness.draw();
+    assert!(harness.visual.debug_bounds("accounts-notice").is_none());
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.failures.push("coder couldn't be restarted.".into());
+            cx.notify();
+        })
+    });
+    harness.draw();
+    assert!(harness.read(|_, cx| accounts.read(cx).snapshot().is_none()));
+    assert!(harness.visual.debug_bounds("accounts-notice").is_some());
+    harness.finish();
+}
