@@ -621,6 +621,7 @@ impl Conversation {
     pub(super) fn failed_read(&self) -> Option<(stored::Error, bool)> {
         self.read_error
             .filter(|error| *error != stored::Error::UnknownArtifact)
+            .or_else(|| self.older_refresh_error())
             .map(|error| (error, false))
             .or_else(|| self.earlier_error.map(|error| (error, true)))
             .filter(|_| self.has_thread())
@@ -989,7 +990,7 @@ impl Conversation {
                         if earlier {
                             conversation.load_earlier(cx);
                         } else {
-                            conversation.refresh(cx);
+                            conversation.retry_refresh(cx);
                         }
                     })),
             )

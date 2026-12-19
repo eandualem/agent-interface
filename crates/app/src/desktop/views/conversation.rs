@@ -15,7 +15,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -463,6 +463,10 @@ struct Stored {
     redelivery: HashMap<u64, Redelivery>,
     /// Where the next batch of older entries to re-read starts.
     turn: usize,
+    /// Older unsettled entry IDs whose last by-ID refresh failed, with why.
+    failed_older: BTreeMap<u64, stored::Error>,
+    /// An explicit Try again asked the next refresh to prioritize failed IDs.
+    prioritize_failed: bool,
 }
 
 impl Stored {
@@ -483,6 +487,8 @@ impl Stored {
             mark_at: None,
             redelivery: HashMap::new(),
             turn: 0,
+            failed_older: BTreeMap::new(),
+            prioritize_failed: false,
         }
     }
 
@@ -1207,11 +1213,30 @@ impl Conversation {
         Some(self.stored.as_ref()?.bound.clone())
     }
 
+    /// The error from any older unsettled entries whose by-ID refresh has not
+    /// yet recovered.
+    pub(super) fn older_refresh_error(&self) -> Option<stored::Error> {
+        self.stored
+            .as_ref()
+            .filter(|stored| stored.live())
+            .and_then(|stored| stored.failed_older.values().next().copied())
+    }
+
+    /// Re-read the conversation on an explicit retry, prioritizing any older
+    /// entries whose by-ID refresh previously failed.
+    pub(super) fn retry_refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(stored) = self.stored.as_mut() {
+            stored.prioritize_failed = true;
+        }
+        self.refresh(cx);
+    }
+
     /// Read the newest page on an I/O worker.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.target() else {
             return;
         };
+        let before_older = self.older_refresh_error();
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
@@ -1224,14 +1249,14 @@ impl Conversation {
         let worker = cx.background_executor().spawn(async move {
             let mut newest = target.show(&stored::Page::Newest);
             let older = (!unsettled.is_empty() && newest.is_ok())
-                .then(|| target.show(&stored::Page::Entries(unsettled)));
+                .then(|| target.show(&stored::Page::Entries(unsettled.clone())));
             if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
                 newest = Err(*error);
             }
-            (newest, older)
+            (newest, older, unsettled)
         });
         cx.spawn(async move |this, cx| {
-            let (result, older) = worker.await;
+            let (result, older, unsettled) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 let shown = conversation.shown();
                 let seen = conversation.open && shown;
@@ -1248,6 +1273,20 @@ impl Conversation {
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
+                if let Some(lookup) = &older {
+                    match lookup {
+                        Ok(_) => {
+                            for id in &unsettled {
+                                stored.failed_older.remove(id);
+                            }
+                        }
+                        Err(error) => {
+                            for id in &unsettled {
+                                stored.failed_older.insert(*id, *error);
+                            }
+                        }
+                    }
+                }
                 match result {
                     Ok(page) => {
                         stored.supported = Some(true);
@@ -1270,11 +1309,17 @@ impl Conversation {
                         changed |= older_changed;
                         text_changed.extend(older_text_changed);
                         changed |= stored.settle(started, &returned);
+                        if reset_earlier {
+                            stored.failed_older.clear();
+                            stored.prioritize_failed = false;
+                        }
                     }
                     // A record Core has no conversation for keeps the
                     // one-way messages.
                     Err(stored::Error::UnknownArtifact) => {
                         stored.supported = Some(false);
+                        stored.failed_older.clear();
+                        stored.prioritize_failed = false;
                     }
                     // Keep the last page while Core is briefly unavailable.
                     Err(error) => failure = Some(error),
@@ -1290,7 +1335,8 @@ impl Conversation {
                     conversation.invalidate_stored_bodies(&text_changed);
                 }
                 changed |= conversation.route_waiting(failure, cx);
-                changed |= conversation.read_error != before_error
+                changed |= (conversation.read_error, conversation.older_refresh_error())
+                    != (before_error, before_older)
                     || after_supported != before_supported
                     || after_divider != before_divider;
                 // A poll that brings nothing new does not redraw, nor one

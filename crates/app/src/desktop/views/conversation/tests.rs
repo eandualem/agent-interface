@@ -947,6 +947,115 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn older_by_id_refresh_failure_keeps_newest_warns_and_retries_failed_slice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let ids = |range: std::ops::RangeInclusive<u64>| {
+            range.map(|id| id.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let first_path = format!("{base}?limit=50&entries={}", ids(1..=50));
+        let second_path = format!("{base}?limit=50&entries={}", ids(51..=100));
+        let initial = conversation_page(
+            vec![entry_json(200, false, "Newest", None)],
+            Some(200),
+            None,
+        );
+        let updated = conversation_page(
+            vec![
+                entry_json(200, false, "Newest", None),
+                entry_json(201, false, "Fresh reply", None),
+            ],
+            Some(201),
+            None,
+        );
+        let delivered = |id| {
+            conversation_page(
+                vec![entry_json(id, true, "Pending", Some("delivered"))],
+                Some(201),
+                None,
+            )
+        };
+        let mut harness = ConvHarness::open(
+            "conv-older-by-id-fail",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+        let earlier_entries: Vec<stored::Entry> = (1..=100u64)
+            .map(|id| {
+                serde_json::from_value(entry_json(id, true, "Pending", Some("pending"))).unwrap()
+            })
+            .collect();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_mut().unwrap().earlier = earlier_entries;
+            })
+            .unwrap();
+        let newest_path = format!("{base}?limit=50");
+        harness
+            .core
+            .route("GET", &newest_path, FakeReply::ok(updated));
+        harness
+            .core
+            .enqueue("GET", &first_path, FakeReply::raw(500, "{}"));
+        harness
+            .core
+            .enqueue("GET", &first_path, FakeReply::raw(200, "not-json"));
+        harness
+            .core
+            .route("GET", &first_path, FakeReply::ok(delivered(1)));
+        harness
+            .core
+            .route("GET", &second_path, FakeReply::ok(delivered(51)));
+
+        let is_delivered = |c: &Conversation, index: usize| {
+            matches!(
+                c.stored.as_ref().unwrap().earlier[index].body,
+                stored::Body::Message {
+                    delivery: Some(stored::Delivery::Delivered),
+                    ..
+                }
+            )
+        };
+        for (manual, expected, first_done, second_done) in [
+            (false, Some(stored::Error::Unavailable), false, false),
+            (true, Some(stored::Error::Unreadable), false, false),
+            (false, Some(stored::Error::Unreadable), false, true),
+            (true, None, true, true),
+        ] {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    if manual {
+                        c.retry_refresh(cx);
+                    } else {
+                        c.refresh(cx);
+                    }
+                })
+                .unwrap();
+            wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+                c.stored.as_ref().is_some_and(|s| !s.reading)
+            });
+            draw_window(&mut harness.visual);
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| {
+                    assert_eq!(c.failed_read(), expected.map(|e| (e, false)));
+                    assert!(c.earlier_error.is_none());
+                    assert_eq!(c.stored.as_ref().unwrap().last(), Some(201));
+                    assert_eq!(is_delivered(c, 0), first_done);
+                    assert_eq!(is_delivered(c, 50), second_done);
+                })
+                .unwrap();
+        }
+        harness.finish();
+    }
+
+    #[gpui::test]
     fn redelivering_failed_stored_entry_posts_to_redeliver_route(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
         let path = format!("{base}?limit=50");
