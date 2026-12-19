@@ -101,6 +101,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
@@ -326,6 +327,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
@@ -1334,8 +1336,9 @@ impl Browser {
                         browser.save_feeds(cx);
                     }
                     Err(error) => {
-                        // A drop made during the failed save is not applied,
-                        // and a drag under way can no longer land.
+                        // Retain a drop made during the failed save until
+                        // Retry succeeds or Discard drops it; a drag under way
+                        // can no longer land.
                         browser.finish_queued_reorder(None);
                         // Retry saving sends the same feeds-only save.
                         browser.feeds_saving = feeds;
@@ -1407,6 +1410,7 @@ impl Browser {
         self.binding_report = None;
         let bind = self.bind_after_save.take();
         self.pending_save = None;
+        self.queued_reorder = None;
         if let Some(pane) = self.section_saving.take() {
             self.openings.remove(&pane);
         }

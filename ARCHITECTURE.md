@@ -671,9 +671,37 @@ reply cannot publish it twice. While one pane is adding a document, adding
 the same one from another pane is refused, since its ID is kept only once
 the first reply is in. When Agent Interface Core answers `409 request_conflict`,
 the ID was already used for a different request and nothing changed: a
-conversation message shows as not sent and takes a new ID for its next send,
+conversation message shows as not sent and takes a new ID for its next send
+(unless a prior attempt was already uncertain, in which case automatic ID
+rotation is suppressed so the person reviews first),
 and a document addition starts a new request. A failed entry keeps the service's
 `reason`, a sentence for a person that the workspace shows as given.
+
+Desktop-only draft recovery (`desktop::drafts`) uses a typed opt-in allow-list
+(`DraftKey`) covering the shared discussion composer keyed by stable artifact
+ID, decision notes with non-empty text plus pending decision batch replays
+(including option-only siblings), and live connection `Form::Revise` notes. All
+other fields—including setup briefs, secrets, tokens, codes, identities,
+`Form::Connect`, one-line inputs, terminals, and browser views—do not opt in
+and never reach disk. Drafts live beside desktop settings in one owner-only
+(`0600`) atomic file per `profile_id` inside a `0700` directory
+(`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
+storing only current text and minimal recovery metadata (monotonic per-profile
+`edit_gen`, original revision and anchor metadata, and basename-only
+dropped-image labels, with no edit history, decision question text, or image
+bytes or paths). Typing debounces at 400ms with flushes on pane, tab, and
+window close and `on_app_quit` (waiting for the serialized write lock). Before
+dispatching any allow-listed send, the worker durably flushes the exact
+outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
+HTTP POST if persistence fails. Send outcomes settle directly against the
+shared store on the worker independent of weak UI entity updates so closed
+panes still clear confirmed sends while preserving newer `edit_gen` drafts and
+uncertain sends. Live `RetainedConversations` caches remain revision-specific so
+recovery displays the original revision without silent retargeting. Replay of
+uncertain sends requires matching installation and lifecycle origin,
+generation, request ID, target, and body within the UUIDv7 seven-day window,
+and expired or mismatched entries disable blind retry and direct the person to
+review the conversation, individual decision history, or connection history.
 
 Connecting first reads the service's `GET /health`, which names no profile,
 and compares its `version` with `MINIMUM_CORE` in `roster::profiles`, the

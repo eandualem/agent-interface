@@ -115,8 +115,10 @@ impl Stored {
     /// Older owner messages whose delivery may still change, at most 50:
     /// the newest page does not hold them, so they are read by ID.
     /// Those with an unanswered redelivery count too. With more than 50, each
-    /// poll takes the next 50 in turn.
+    /// poll takes the next 50 in turn; an explicit retry prioritizes IDs whose
+    /// previous by-ID refresh failed.
     pub(super) fn unsettled(&mut self) -> Vec<u64> {
+        let prioritize = std::mem::take(&mut self.prioritize_failed);
         let all: Vec<u64> = self
             .earlier
             .iter()
@@ -132,8 +134,13 @@ impl Stored {
             })
             .map(|entry| entry.id)
             .collect();
+        self.failed_older
+            .retain(|id, _| all.binary_search(id).is_ok());
         if all.len() <= 50 {
             return all;
+        }
+        if prioritize && !self.failed_older.is_empty() {
+            return self.failed_older.keys().copied().take(50).collect();
         }
         let start = self.turn % all.len();
         self.turn = start + 50;

@@ -177,7 +177,10 @@ impl Pane {
                         this.focus_after_connect(window, cx);
                     }
                 }
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(value) => {
+                    this.persist_revise_draft(value, cx);
+                    cx.notify();
+                }
             },
         );
         let name_input = cx.new(|cx| {

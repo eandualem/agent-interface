@@ -799,14 +799,43 @@ mod view_tests {
                 .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
         });
 
+        // Simulate restart: close window, reload profile drafts from disk, reopen on same core.
+        let profile_id = harness.core.profile_id().to_owned();
+        let _ = harness.window.update(&mut harness.visual, |c, _, cx| {
+            c.visible.set(false);
+            c.set_active(false, cx);
+        });
+        close_window(&mut harness.visual, harness.window);
+        crate::desktop::drafts::reload_profile_for_test(&profile_id);
+        let connection = harness.core.connection();
+        let (reopened, mut visual2) = open_window(cx, move |window, cx| {
+            let mut conv = Conversation::about_reference(
+                ReferenceTarget {
+                    connection,
+                    kind: Kind::Document,
+                    id: DOC_ID.into(),
+                },
+                Rc::new(Cell::new(true)),
+                window,
+                cx,
+            );
+            conv.set_active(true, cx);
+            conv
+        });
+        wait_until(&mut visual2, reopened, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(|s| s.live())
+                && c.messages
+                    .first()
+                    .is_some_and(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
+        });
+
         let since2 = harness.core.requests().len();
-        harness
-            .window
-            .update(&mut harness.visual, |c, _, cx| c.retry(0, cx))
+        reopened
+            .update(&mut visual2, |c, _, cx| c.retry(0, cx))
             .unwrap();
         let req2 = drive_until_request(
             &harness.core,
-            &mut harness.visual,
+            &mut visual2,
             since2,
             "POST",
             &expected_msg_path,
@@ -819,12 +848,365 @@ mod view_tests {
             .header("x-agent-interface-request-id")
             .expect("retry X-Agent-Interface-Request-ID");
         assert_eq!(id1, id2);
-        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+        assert_eq!(req1.json(), req2.json());
+        wait_until(&mut visual2, reopened, TEST_TIMEOUT, |c, _| {
             c.messages
                 .first()
                 .is_some_and(|m| m.delivery == Delivery::Stored)
         });
-        harness.finish();
+        close_doc_conv(reopened, &mut visual2);
+        drop(harness.core);
+    }
+
+    fn open_doc_conv(
+        core: &FakeCore,
+        id: &str,
+        rev: Option<(&str, &str)>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (WindowHandle<Conversation>, VisualTestContext) {
+        let connection = core.connection();
+        let id = id.to_owned();
+        let rev = rev.map(|(r, l)| (r.to_owned(), l.to_owned()));
+        let (win, mut vis) = open_window(cx, move |window, cx| {
+            let target = ReferenceTarget {
+                connection,
+                kind: Kind::Document,
+                id,
+            };
+            let mut conv = match rev {
+                Some((r, l)) => Conversation::about_reference_with_revision(
+                    target,
+                    Some(r),
+                    Some(l),
+                    Rc::new(Cell::new(true)),
+                    window,
+                    cx,
+                ),
+                None => Conversation::about_reference(target, Rc::new(Cell::new(true)), window, cx),
+            };
+            conv.set_active(true, cx);
+            conv
+        });
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(|s| s.live())
+        });
+        (win, vis)
+    }
+
+    fn close_doc_conv(win: WindowHandle<Conversation>, vis: &mut VisualTestContext) {
+        let _ = win.update(vis, |c, _, cx| {
+            c.visible.set(false);
+            c.set_active(false, cx);
+        });
+        close_window(vis, win);
+    }
+
+    #[gpui::test]
+    fn restored_draft_shows_original_revision_and_dropped_image_labels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let core = FakeCore::start("conv-draft-rev");
+        let profile_id = core.profile_id().to_owned();
+        let key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        cx.update(|cx| {
+            drafts::save_draft(
+                &profile_id,
+                &key,
+                Some(DraftData::Discussion {
+                    text: "Check figure 2".into(),
+                    revision_id: Some("1".into()),
+                    revision_label: Some("rev #1".into()),
+                    recipient: None,
+                    dropped_images: vec!["chart.png".into()],
+                }),
+                cx,
+            );
+        });
+        drafts::reload_profile_for_test(&profile_id);
+        core.route(
+            "GET",
+            &path,
+            FakeReply::ok(conversation_page(Vec::new(), None, None)),
+        );
+        let (window, mut visual) = open_doc_conv(&core, DOC_ID, Some(("2", "rev #2")), cx);
+        draw_window(&mut visual);
+        let (text, mismatch, dropped) = window
+            .read_with(&visual, |c, cx| {
+                (
+                    c.draft(cx).to_owned(),
+                    c.draft_revision_mismatch(),
+                    c.dropped_images_notice.clone(),
+                )
+            })
+            .unwrap();
+        assert_eq!(text, "Check figure 2");
+        assert!(mismatch.as_deref().is_some_and(|s| s.contains("rev #1")));
+        assert!(dropped.as_deref().is_some_and(|s| s.contains("chart.png")));
+
+        // Editing text and restarting a second time preserves dropped-image basename labels.
+        window
+            .update(&mut visual, |c, _, cx| {
+                c.set_draft_for_test("Check figure 2 and 3", cx);
+            })
+            .unwrap();
+        draw_window(&mut visual);
+        close_doc_conv(window, &mut visual);
+        drafts::reload_profile_for_test(&profile_id);
+
+        let (window2, mut visual2) = open_doc_conv(&core, DOC_ID, Some(("2", "rev #2")), cx);
+        draw_window(&mut visual2);
+        let (text2, dropped2) = window2
+            .read_with(&visual2, |c, cx| {
+                (c.draft(cx).to_owned(), c.dropped_images_notice.clone())
+            })
+            .unwrap();
+        assert_eq!(text2, "Check figure 2 and 3");
+        assert!(dropped2.as_deref().is_some_and(|s| s.contains("chart.png")));
+
+        // Stale empty pane clicking chooser metadata or ordinary NotSent Edit must not erase B.
+        let (stale_win, mut stale_vis) = open_doc_conv(&core, DOC_ID, Some(("2", "rev #2")), cx);
+        stale_win
+            .update(&mut stale_vis, |conv, window, cx| {
+                conv.draft_edit_gen = 0;
+                conv.restored_dropped_images.clear();
+                conv.field.update(cx, |f, cx| f.clear(cx));
+                conv.recipient = Some("agent-a".into());
+                conv.persist_draft_metadata(cx);
+                conv.messages.push(Message::local(
+                    "old-refused".into(),
+                    Some(Via::Stored),
+                    "Old refused text".into(),
+                    None,
+                    1.0,
+                    Delivery::NotSent("Old failure".into()),
+                ));
+                conv.edit(0, window, cx);
+            })
+            .unwrap();
+        draw_window(&mut stale_vis);
+        let stale_draft = stale_win
+            .read_with(&stale_vis, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        assert!(stale_draft.is_empty());
+        assert!(matches!(
+            drafts::get(&profile_id, &key).and_then(|r| r.draft),
+            Some(DraftData::Discussion { ref text, .. }) if text == "Check figure 2 and 3"
+        ));
+        close_doc_conv(stale_win, &mut stale_vis);
+        close_doc_conv(window2, &mut visual2);
+
+        // Uploaded-then-unknown -> restart -> exact same-ID retry allowed, Edit as new warns dropped.
+        let img_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: "doc-uploaded-img".into(),
+        });
+        let img_path = "/api/conversations/document/doc-uploaded-img?limit=50";
+        core.route(
+            "GET",
+            img_path,
+            FakeReply::ok(conversation_page(Vec::new(), None, None)),
+        );
+        let recent_ms = drafts::now_ms().saturating_sub(5_000);
+        let req_id = format!("{recent_ms:012x}70008000000000000000");
+        drafts::mark_outgoing(
+            &profile_id,
+            &img_key,
+            Outgoing {
+                request_id: req_id,
+                origin: Origin::from_identity(core.connection().identity()),
+                was_uncertain: true,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload: OutgoingPayload::StoredConversation {
+                    artifact_kind: Kind::Document,
+                    artifact_id: "doc-uploaded-img".into(),
+                    text: "See attached".into(),
+                    recipient: None,
+                    anchor: None,
+                    anchor_label: Some("rev #1".into()),
+                    attachments: vec!["att-1".into()],
+                    uploaded_image_labels: vec!["diagram.png".into()],
+                    dropped_images: Vec::new(),
+                },
+            },
+            None,
+        )
+        .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        let (img_win, mut img_vis) = open_doc_conv(&core, "doc-uploaded-img", None, cx);
+        let (replay_blocked, edit_notice) = img_win
+            .update(&mut img_vis, |c, window, cx| {
+                let blocked = c.replay_block(&c.messages[0]);
+                c.edit_uncertain(0, window, cx);
+                (blocked, c.dropped_images_notice.clone())
+            })
+            .unwrap();
+        assert!(
+            replay_blocked.is_none(),
+            "exact same-ID retry with uploaded attachment IDs must be allowed"
+        );
+        assert!(
+            edit_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("diagram.png")),
+            "Edit as new after uploaded-then-unknown restart must warn image dropped: {edit_notice:?}"
+        );
+        close_doc_conv(img_win, &mut img_vis);
+        drop(core);
+    }
+
+    #[gpui::test]
+    fn send_a_type_b_close_a_refused_reopen_keeps_both_with_discard(cx: &mut gpui::TestAppContext) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let msg_path = format!("{base}/messages");
+        let expected_msg_path = msg_path.clone();
+        let initial = conversation_page(vec![entry_json(10, false, "Ready", None)], Some(10), None);
+        let mut harness = ConvHarness::open(
+            "conv-send-a-type-b-refused",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+                core.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::json(
+                        422,
+                        json!({
+                            "result": "refused",
+                            "error": "too_long",
+                            "message": "Message A refused by Core."
+                        }),
+                    ),
+                );
+            },
+            cx,
+        );
+        let profile_id = harness.core.profile_id().to_owned();
+        let key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let since = harness.core.requests().len();
+
+        // Populate A, send directly, then type B and close before A's background POST settles.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("Message A", cx);
+            })
+            .unwrap();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.send(cx);
+            })
+            .unwrap();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("Message B", cx);
+            })
+            .unwrap();
+        assert!(
+            drafts::get(&profile_id, &key)
+                .is_some_and(|r| r.draft.is_some() && r.outgoing.is_some())
+        );
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                c.visible.set(false);
+                c.set_active(false, cx);
+                window.remove_window();
+            })
+            .unwrap();
+
+        // Drive A's background POST to Core's definite refusal after the pane closed.
+        let sent_req = drive_until_request(
+            &harness.core,
+            &mut harness.visual,
+            since,
+            "POST",
+            &expected_msg_path,
+            TEST_TIMEOUT,
+        );
+        assert_eq!(sent_req.json()["text"], "Message A");
+        harness.visual.run_until_parked();
+
+        // Reload from disk: counted once, both A (NotSent, not uncertain) and B survive.
+        drafts::reload_profile_for_test(&profile_id);
+        assert_eq!(drafts::unsent_count(&profile_id), 1);
+        let saved = drafts::get(&profile_id, &key).expect("record kept on disk");
+        assert!(matches!(
+            saved.draft,
+            Some(DraftData::Discussion { ref text, .. }) if text == "Message B"
+        ));
+        let outgoing = saved.outgoing.expect("refused A kept in single slot");
+        assert!(!outgoing.was_uncertain);
+        assert_eq!(
+            outgoing.refused_reason.as_deref(),
+            Some("Message A refused by Core.")
+        );
+
+        // Reopen: both A and B present, A cannot replace B, B blocked until A discarded.
+        let (reopened, mut visual2) = open_doc_conv(&harness.core, DOC_ID, None, cx);
+        draw_window(&mut visual2);
+
+        reopened
+            .update(&mut visual2, |c, window, cx| {
+                assert_eq!(c.draft(cx), "Message B");
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].text, "Message A");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent("Message A refused by Core.".into())
+                );
+                assert!(!c.messages[0].was_uncertain);
+                assert!(!c.can_send(cx));
+
+                // Edit on A cannot replace B.
+                c.edit(0, window, cx);
+                assert_eq!(c.draft(cx), "Message B");
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent("Message A refused by Core.".into())
+                );
+
+                // Direct retry of a restored NotSent across a changed origin is blocked
+                // (stays NotSent, never Unconfirmed, zero POSTs).
+                let orig_origin = c.messages[0].origin.clone();
+                c.messages[0].origin = Some(Origin {
+                    installation_id: "other-install".into(),
+                    lifecycle_id: "other-life".into(),
+                });
+                assert!(c.not_sent_origin_mismatch(&c.messages[0]));
+                let before_retry = harness.core.requests().len();
+                c.retry(0, cx);
+                assert_eq!(harness.core.requests().len(), before_retry);
+                assert!(matches!(c.messages[0].delivery, Delivery::NotSent(_)));
+                assert!(!c.messages[0].was_uncertain);
+                c.messages[0].origin = orig_origin;
+
+                // Discard removes A only, leaving B intact and ready to send.
+                c.discard_not_sent(0, cx);
+                assert_eq!(c.messages[0].delivery, Delivery::Moved);
+                assert_eq!(c.draft(cx), "Message B");
+                assert!(c.can_send(cx));
+            })
+            .unwrap();
+        let after_discard = drafts::get(&profile_id, &key).expect("B still persisted");
+        assert!(after_discard.outgoing.is_none());
+        assert!(matches!(
+            after_discard.draft,
+            Some(DraftData::Discussion { ref text, .. }) if text == "Message B"
+        ));
+
+        close_doc_conv(reopened, &mut visual2);
+        drop(harness.core);
     }
 
     #[gpui::test]
@@ -943,6 +1325,115 @@ mod view_tests {
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.failed_read().is_none() && c.stored.as_ref().is_some_and(|s| s.earlier.len() == 1)
         });
+        harness.finish();
+    }
+
+    #[gpui::test]
+    fn older_by_id_refresh_failure_keeps_newest_warns_and_retries_failed_slice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let ids = |range: std::ops::RangeInclusive<u64>| {
+            range.map(|id| id.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let first_path = format!("{base}?limit=50&entries={}", ids(1..=50));
+        let second_path = format!("{base}?limit=50&entries={}", ids(51..=100));
+        let initial = conversation_page(
+            vec![entry_json(200, false, "Newest", None)],
+            Some(200),
+            None,
+        );
+        let updated = conversation_page(
+            vec![
+                entry_json(200, false, "Newest", None),
+                entry_json(201, false, "Fresh reply", None),
+            ],
+            Some(201),
+            None,
+        );
+        let delivered = |id| {
+            conversation_page(
+                vec![entry_json(id, true, "Pending", Some("delivered"))],
+                Some(201),
+                None,
+            )
+        };
+        let mut harness = ConvHarness::open(
+            "conv-older-by-id-fail",
+            move |core| {
+                core.route("GET", &path, FakeReply::ok(initial));
+            },
+            cx,
+        );
+        let earlier_entries: Vec<stored::Entry> = (1..=100u64)
+            .map(|id| {
+                serde_json::from_value(entry_json(id, true, "Pending", Some("pending"))).unwrap()
+            })
+            .collect();
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_mut().unwrap().earlier = earlier_entries;
+            })
+            .unwrap();
+        let newest_path = format!("{base}?limit=50");
+        harness
+            .core
+            .route("GET", &newest_path, FakeReply::ok(updated));
+        harness
+            .core
+            .enqueue("GET", &first_path, FakeReply::raw(500, "{}"));
+        harness
+            .core
+            .enqueue("GET", &first_path, FakeReply::raw(200, "not-json"));
+        harness
+            .core
+            .route("GET", &first_path, FakeReply::ok(delivered(1)));
+        harness
+            .core
+            .route("GET", &second_path, FakeReply::ok(delivered(51)));
+
+        let is_delivered = |c: &Conversation, index: usize| {
+            matches!(
+                c.stored.as_ref().unwrap().earlier[index].body,
+                stored::Body::Message {
+                    delivery: Some(stored::Delivery::Delivered),
+                    ..
+                }
+            )
+        };
+        for (manual, expected, first_done, second_done) in [
+            (false, Some(stored::Error::Unavailable), false, false),
+            (true, Some(stored::Error::Unreadable), false, false),
+            (false, Some(stored::Error::Unreadable), false, true),
+            (true, None, true, true),
+        ] {
+            harness
+                .window
+                .update(&mut harness.visual, |c, _, cx| {
+                    if manual {
+                        c.retry_refresh(cx);
+                    } else {
+                        c.refresh(cx);
+                    }
+                })
+                .unwrap();
+            wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+                c.stored.as_ref().is_some_and(|s| !s.reading)
+            });
+            draw_window(&mut harness.visual);
+            harness
+                .window
+                .read_with(&harness.visual, |c, _| {
+                    assert_eq!(c.failed_read(), expected.map(|e| (e, false)));
+                    assert!(c.earlier_error.is_none());
+                    assert_eq!(c.stored.as_ref().unwrap().last(), Some(201));
+                    assert_eq!(is_delivered(c, 0), first_done);
+                    assert_eq!(is_delivered(c, 50), second_done);
+                })
+                .unwrap();
+        }
         harness.finish();
     }
 
@@ -1504,17 +1995,14 @@ fn retained_conversations_lru_evicts_oldest_disposable_and_protects_drafts(
                 c.stored = Some(stored);
             });
             c5.update(cx, |c, _| {
-                c.messages.push(Message {
-                    request_id: "sent-1".into(),
-                    via: Some(Via::Owner),
-                    recipient: None,
-                    text: "sent sheet feedback".into(),
-                    anchor: None,
-                    stored_anchor: None,
-                    images: Vec::new(),
-                    at: 1.0,
-                    delivery: Delivery::Sent,
-                });
+                c.messages.push(Message::local(
+                    "sent-1".into(),
+                    Some(Via::Owner),
+                    "sent sheet feedback".into(),
+                    None,
+                    1.0,
+                    Delivery::Sent,
+                ));
             });
             cache.insert("k5".into(), c5.clone(), None, |e| *e == c5, cx);
             // All three (c1 draft, c4 unconfirmed redelivery, c5 pane-local sent) stay protected.

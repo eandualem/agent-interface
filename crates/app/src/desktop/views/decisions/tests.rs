@@ -82,6 +82,7 @@ fn batch(ids: &[&str]) -> Batch {
             })
             .collect(),
         questions: ids.iter().map(|id| format!("{id}?")).collect(),
+        note_gens: vec![None; ids.len()],
     }
 }
 
@@ -894,5 +895,205 @@ mod view_tests {
         );
 
         h.finish();
+    }
+
+    #[gpui::test]
+    fn decision_note_restart_preserves_stale_unwanted_note_and_zero_question_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let profile_id = "profile-decision-draft-restart";
+        let identity = agent_interface_roster::profiles::Identity {
+            profile_id: profile_id.into(),
+            installation_id: "inst-dec".into(),
+            lifecycle_id: "life-dec".into(),
+        };
+        let key_stale = crate::desktop::drafts::DraftKey::DecisionNote {
+            decision_id: DECISION_BUILDS.into(),
+        };
+        let key_unwanted = crate::desktop::drafts::DraftKey::DecisionNote {
+            decision_id: DECISION_CHANGELOG.into(),
+        };
+        let old_ts_ms = crate::desktop::drafts::now_ms()
+            .saturating_sub(crate::desktop::drafts::IDEMPOTENCY_WINDOW_MS + 60_000);
+        let expired_batch_id = format!("{old_ts_ms:012x}70008000000000000000");
+
+        cx.update(|cx| {
+            crate::desktop::drafts::save_draft(
+                profile_id,
+                &key_stale,
+                Some(crate::desktop::drafts::DraftData::DecisionNote {
+                    note: "Newer local edit after submit".into(),
+                    wording_revision: 1,
+                    option_id: Some(OPTION_RESUME.into()),
+                }),
+                cx,
+            );
+            crate::desktop::drafts::save_draft(
+                profile_id,
+                &key_unwanted,
+                Some(crate::desktop::drafts::DraftData::DecisionNote {
+                    note: "Mention breaking API change".into(),
+                    wording_revision: 1,
+                    option_id: None,
+                }),
+                cx,
+            );
+            // Option-only unsubmitted decision with no note must not be persisted.
+            crate::desktop::drafts::save_draft(
+                profile_id,
+                &crate::desktop::drafts::DraftKey::DecisionNote {
+                    decision_id: DECISION_NIGHTLY.into(),
+                },
+                Some(crate::desktop::drafts::DraftData::DecisionNote {
+                    note: String::new(),
+                    wording_revision: 1,
+                    option_id: Some(OPTION_MOVE_NIGHTLY.into()),
+                }),
+                cx,
+            );
+        });
+        crate::desktop::drafts::mark_outgoing(
+            profile_id,
+            &crate::desktop::drafts::DraftKey::DecisionBatch,
+            crate::desktop::drafts::Outgoing {
+                request_id: expired_batch_id.clone(),
+                origin: crate::desktop::drafts::Origin::from_identity(&identity),
+                was_uncertain: true,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload: crate::desktop::drafts::OutgoingPayload::DecisionBatch {
+                    answers: vec![
+                        crate::desktop::drafts::PersistedAnswerDraft {
+                            decision_id: DECISION_BUILDS.into(),
+                            revision: 1,
+                            option_id: Some(OPTION_RESUME.into()),
+                            note: Some("Hold deploy until QA signs off".into()),
+                            note_edit_gen: Some(1),
+                        },
+                        crate::desktop::drafts::PersistedAnswerDraft {
+                            decision_id: DECISION_NIGHTLY.into(),
+                            revision: 1,
+                            option_id: Some(OPTION_MOVE_NIGHTLY.into()),
+                            note: None,
+                            note_edit_gen: None,
+                        },
+                    ],
+                },
+            },
+            None,
+        )
+        .unwrap();
+        crate::desktop::drafts::reload_profile_for_test(profile_id);
+
+        // Verify disk file has no question text and no standalone option-only note entry.
+        let path = crate::desktop::drafts::profile_file_path_for_test(profile_id).unwrap();
+        let raw = std::fs::read_to_string(&path).expect("decision drafts on disk");
+        assert!(!raw.contains("question"));
+        assert!(!raw.contains(&format!("decision:note:{DECISION_NIGHTLY}")));
+
+        let mut page: super::DecisionPage =
+            serde_json::from_str(DECISIONS_FIXTURE).expect("decisions fixture");
+        // DECISION_BUILDS wording changed (revision bumped) and DECISION_CHANGELOG no longer accepts a note.
+        for item in &mut page.items {
+            if item.decision_id == DECISION_BUILDS {
+                item.revision += 1;
+            }
+            if item.decision_id == DECISION_CHANGELOG {
+                item.note_accepted = false;
+            }
+        }
+        let mut state = super::State::default();
+        state.ensure_restored(Some(&identity), Some(&page));
+
+        // Unconfirmed batch restored with original request_id and both siblings, blocked past 7d.
+        let restored_batch = state
+            .unconfirmed
+            .as_ref()
+            .expect("unconfirmed batch restored");
+        assert_eq!(restored_batch.request_id, expired_batch_id);
+        assert_eq!(restored_batch.answers.len(), 2);
+        assert!(
+            super::unconfirmed_replay_block(&state, Some(&identity))
+                .is_some_and(|msg| msg.contains("More than 7 days"))
+        );
+
+        // Pending review text surfaces the exact submitted options (including option-only
+        // sibling), revision, and submitted note rather than the newer local draft note.
+        let builds_card = page
+            .items
+            .iter()
+            .find(|d| d.decision_id == DECISION_BUILDS)
+            .unwrap();
+        let nightly_card = page
+            .items
+            .iter()
+            .find(|d| d.decision_id == DECISION_NIGHTLY)
+            .unwrap();
+        let builds_opt_label = &builds_card
+            .options
+            .iter()
+            .find(|o| o.option_id == OPTION_RESUME)
+            .unwrap()
+            .label;
+        let nightly_opt_label = &nightly_card
+            .options
+            .iter()
+            .find(|o| o.option_id == OPTION_MOVE_NIGHTLY)
+            .unwrap()
+            .label;
+        let builds_review = super::submitted_summary(
+            state.submitted_answer(DECISION_BUILDS).unwrap(),
+            Some(builds_card),
+        );
+        assert!(builds_review.contains("rev 1"));
+        assert!(builds_review.contains(builds_opt_label.as_str()));
+        assert!(builds_review.contains("Hold deploy until QA signs off"));
+        assert!(!builds_review.contains("Newer local edit after submit"));
+        let nightly_review = super::submitted_summary(
+            state.submitted_answer(DECISION_NIGHTLY).unwrap(),
+            Some(nightly_card),
+        );
+        assert!(nightly_review.contains("rev 1"));
+        assert!(nightly_review.contains(nightly_opt_label.as_str()));
+        let gone_review =
+            super::submitted_summary(state.submitted_answer(DECISION_NIGHTLY).unwrap(), None);
+        assert!(gone_review.contains("no longer in open queue"));
+
+        // Releasing unconfirmed keeps newer local draft + prior_may_have_arrived across restart.
+        cx.update(|cx| {
+            crate::desktop::drafts::clear_outgoing_keeping_warning(
+                profile_id,
+                &crate::desktop::drafts::DraftKey::DecisionBatch,
+                Some(&expired_batch_id),
+                std::slice::from_ref(&key_stale),
+                cx,
+            );
+        });
+        crate::desktop::drafts::reload_profile_for_test(profile_id);
+        let mut reopened = super::State::default();
+        reopened.ensure_restored(Some(&identity), Some(&page));
+        assert!(reopened.unconfirmed.is_none());
+        assert!(reopened.prior_may_have_arrived.contains(DECISION_BUILDS));
+        assert!(reopened.stale.contains(DECISION_BUILDS));
+        cx.update(|cx| {
+            assert_eq!(
+                super::note_text(&reopened, DECISION_BUILDS, cx).as_deref(),
+                Some("Newer local edit after submit")
+            );
+        });
+
+        // Unwanted note after restart is readable via note_text even without a NameField.
+        let changelog = page
+            .items
+            .iter()
+            .find(|d| d.decision_id == DECISION_CHANGELOG)
+            .unwrap();
+        assert!(super::unwanted_note(&reopened, changelog));
+        cx.update(|cx| {
+            assert_eq!(
+                super::note_text(&reopened, DECISION_CHANGELOG, cx).as_deref(),
+                Some("Mention breaking API change")
+            );
+        });
     }
 }

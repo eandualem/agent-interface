@@ -273,6 +273,13 @@ impl Pane {
                             .relative()
                             .child(self.reveal.within(&field, &scroll)),
                     )
+                    .when(self.live.revise_prior_may_have_arrived, |el| {
+                        el.child(
+                            ui::text(div().text_color(c.attention_text), &t.text.meta).child(
+                                "An earlier revision request for this message may have been sent. Check this connection's history before sending again.",
+                            ),
+                        )
+                    })
                     .child(meta(format!(
                         "The message stays here. {local} gets your note and sends a new version for review."
                     )))
@@ -683,6 +690,7 @@ impl Pane {
     ) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let (error, can_retry) = self.lost_decision(id)?;
+        let needs_history = self.lost_revise_needs_history(id);
         let scroll = self.thread_scroll.clone();
         Some(
             card_bar(direction == Direction::Outgoing)
@@ -706,6 +714,19 @@ impl Pane {
                         },
                     );
                     el.child(self.in_view(retry, None, &scroll, window, cx))
+                })
+                .when(needs_history && !self.live.sending, |el| {
+                    let check = self.live_button(
+                        format!("check-history-{id}"),
+                        "Check history",
+                        ui::Button::Secondary,
+                        cx,
+                        |p, w, cx| {
+                            p.keep_focus(&p.thread_focus.clone(), w, cx);
+                            p.check_revise_history(cx)
+                        },
+                    );
+                    el.child(self.in_view(check, None, &scroll, window, cx))
                 })
                 // As in the band, giving up on it frees the pane's actions;
                 // not while the retry is in flight, whose answer it would lose.

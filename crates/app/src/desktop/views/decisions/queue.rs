@@ -7,8 +7,9 @@ use gpui::{AnyElement, Context, Entity, SharedString, Stateful, Window, div, pre
 
 use super::super::{ViewPane, selection::text as selectable};
 use super::{
-    answer, asked, column, lock, note_field, open_link, opens, over_limit, plural,
-    refused_characters, routing, submit, unwanted_note,
+    answer, asked, column, lock, note_field, note_text, open_link, opens, over_limit,
+    persist_note_edit, persist_note_metadata, plural, refused_characters, release_unconfirmed,
+    routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
 };
 use crate::desktop::{
     components as ui,
@@ -29,6 +30,10 @@ pub(super) fn queue(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    let identity = pane.connection.as_ref().map(|c| c.identity().clone());
+    pane.reports
+        .waiting
+        .ensure_restored(identity.as_ref(), page);
     let (t, c) = (tokens(), colors());
     let open: Vec<&Decision> = page
         .iter()
@@ -68,6 +73,17 @@ pub(super) fn queue(
             selectable(pane, failure, cx),
             None,
         ));
+    }
+    if let Some(batch) = &pane.reports.waiting.unconfirmed {
+        for pending in &batch.answers {
+            if !open.iter().any(|d| d.decision_id == pending.decision_id) {
+                list = list.child(ui::notice_with(
+                    "triangle-alert",
+                    selectable(pane, &submitted_summary(pending, None), cx),
+                    None,
+                ));
+            }
+        }
     }
     // Each is read on its own: what one shows never waits for another, and
     // nothing is said to wait only once all three were read.
@@ -349,10 +365,16 @@ fn card(
         div().child(asked(&decision.asked_at))
     });
     let mut options = div().flex().flex_wrap().gap(px(t.space.s8));
-    let chosen = waiting
-        .picks
-        .get(&id)
-        .and_then(|pick| pick.option.as_deref());
+    let submitted = waiting.submitted_answer(&id);
+    let chosen = submitted.map_or_else(
+        || {
+            waiting
+                .picks
+                .get(&id)
+                .and_then(|pick| pick.option.as_deref())
+        },
+        |answer| answer.option_id.as_deref(),
+    );
     for choice in &decision.options {
         options = options.child(option(
             decision,
@@ -464,6 +486,33 @@ fn card(
             ),
         );
     }
+    if let Some(submitted) = submitted {
+        let mut line = submitted_summary(submitted, Some(decision));
+        if waiting.written.contains(&id)
+            && note_text(waiting, &id, cx)
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                != submitted
+                    .note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+        {
+            line.push_str(" Your newer draft note is kept if you choose Change answers.");
+        }
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .child(selectable(pane, &line, cx)),
+        );
+    }
+    if waiting.prior_may_have_arrived.contains(&id) {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(
+                "An earlier submission for this note may have been sent. Check History before submitting again.",
+            ),
+        );
+    }
     if let Some(reason) = waiting.refused.get(&id) {
         card = card.child(
             ui::text(div().text_color(c.attention_text), &t.text.status)
@@ -506,15 +555,16 @@ fn card(
                             pick.option = None;
                         }
                         pane.reports.waiting.settle(&id);
+                        persist_note_metadata(pane, &id, cx);
                         cx.notify();
                     })),
             ),
         );
     }
     if unwanted_note(waiting, decision)
-        && let Some(field) = waiting.notes.get(&id).cloned()
+        && let Some(raw_note) = note_text(waiting, &id, cx)
     {
-        let note = field.read(cx).value().trim().to_owned();
+        let note = raw_note.trim().to_owned();
         let id = id.clone();
         card = card.child(
             ui::text(
@@ -542,8 +592,11 @@ fn card(
                         if let Some(field) = waiting.notes.get(&id) {
                             field.update(cx, |field, cx| field.clear(cx));
                         }
+                        waiting.note_drafts.remove(&id);
+                        waiting.restored_text.remove(&id);
                         waiting.written.remove(&id);
                         waiting.settle(&id);
+                        persist_note_edit(pane, &id, cx);
                         cx.notify();
                     })),
             ),
@@ -659,6 +712,7 @@ fn option(
             Some(option_id.clone())
         };
         pane.reports.waiting.settle(&id);
+        persist_note_metadata(pane, &id, cx);
         cx.notify();
     }))
 }
@@ -956,18 +1010,33 @@ fn submit_bar(
         .filter_map(|(d, a)| Some((*d, a.clone()?)))
         .unzip();
     if let Some(batch) = &waiting.unconfirmed {
-        // Sent before, its outcome never read: the same answers go again.
+        // Sent before, its outcome never read: the same answers go again unless
+        // past the 7-day idempotency window or on a different origin.
         let n = batch.answers.len();
+        let blocked =
+            unconfirmed_replay_block(waiting, pane.connection.as_ref().map(|c| c.identity()));
         row = row
             .child(summary(
-                format!("{} not confirmed", plural(n, "answer", "answers")),
+                format!("{} may have been sent", plural(n, "answer", "answers")),
                 if waiting.sending {
                     "Sending…".to_owned()
+                } else if let Some(reason) = &blocked {
+                    reason.clone()
                 } else {
                     "Agent Interface Core did not confirm them. Submit again; they are taken once."
                         .to_owned()
                 },
             ))
+            .when(blocked.is_some() && !waiting.sending, |row| {
+                row.child(
+                    act("waiting-check-history".into())
+                        .child("Check History")
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.reports.waiting.show_history(true);
+                            pane.refetch(true, cx);
+                        })),
+                )
+            })
             .when(!waiting.sending, |row| {
                 // Answers taken already are refused as answered, so
                 // changing them sends nothing twice.
@@ -975,9 +1044,7 @@ fn submit_bar(
                     act("waiting-release".into())
                         .child("Change answers")
                         .on_click(cx.listener(|pane, _, _, cx| {
-                            let waiting = &mut pane.reports.waiting;
-                            waiting.release();
-                            waiting.failure = None;
+                            release_unconfirmed(pane, cx);
                             // Unlocked, they meet the queue as it is now.
                             if let Some(super::super::Data::Decisions(page)) = &pane.data {
                                 pane.reports.waiting.observe(page);
@@ -987,11 +1054,12 @@ fn submit_bar(
                         })),
                 )
             })
-            .child(keycap)
-            .child(
-                submit_button("Submit again", !waiting.sending)
-                    .on_click(cx.listener(|pane, _, _, cx| submit(pane, cx))),
-            );
+            .when(blocked.is_none(), |row| {
+                row.child(keycap).child(
+                    submit_button("Submit again", !waiting.sending)
+                        .on_click(cx.listener(|pane, _, _, cx| submit(pane, cx))),
+                )
+            });
     } else if ready.is_empty() {
         row = row
             .child(
