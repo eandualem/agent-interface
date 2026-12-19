@@ -12,8 +12,8 @@ use agent_interface_roster::{
     },
 };
 use gpui::{
-    AnyElement, Bounds, Context, Div, EntityId, Pixels, Point, Rgba, SharedString, Task, Window,
-    div, prelude::*, px,
+    AnyElement, Bounds, Context, Div, Pixels, Point, Rgba, SharedString, Task, Window, div,
+    prelude::*, px,
 };
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
     agent_status::{AgentState, Status},
     components as ui,
     design::{Lifted, colors, tokens, with_lifted},
+    quick::Quick,
     settings,
     views::plan_words,
 };
@@ -64,7 +65,7 @@ struct Place {
     panes: Vec<String>,
     /// The pane shown alone.
     alone: Option<String>,
-    quick: Option<EntityId>,
+    quick: Option<Quick>,
     collapsed: bool,
 }
 
@@ -166,7 +167,7 @@ impl Browser {
                 leaves.map(|leaf| leaf.id.clone()).collect()
             }),
             alone: tab.filter(|tab| tab.expanded).map(|tab| tab.focus.clone()),
-            quick: self.quick.shown().map(|quick| quick.entity_id()),
+            quick: self.quick.open(),
             collapsed: settings::sidebar_collapsed(),
         })
     }
@@ -622,7 +623,7 @@ mod tests {
         harness
             .window
             .update(&mut vcx, |browser, window, cx| {
-                browser.open_quick(crate::desktop::quick::Quick::Plans, window, cx);
+                browser.open_quick(Quick::Notes, window, cx);
             })
             .unwrap();
         vcx.refresh().unwrap();
