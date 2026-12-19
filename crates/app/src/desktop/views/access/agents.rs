@@ -1754,6 +1754,7 @@ impl Pane {
                     machine,
                     machine_name,
                     path,
+                    ..
                 } => (path, machine, machine_name),
                 _ => continue,
             };

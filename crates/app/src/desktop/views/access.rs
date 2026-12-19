@@ -2490,8 +2490,8 @@ fn refused_words(refused: Refusal) -> String {
             "Only the profile's owner can change this.".into()
         }
         ("outside_workspace_root", _) => {
-            "That folder is outside the profile's Dedicated Workspace Root, so it can't be \
-             granted."
+            "That file or folder is outside the profile's Dedicated Workspace Root, so it \
+             can't be granted."
                 .into()
         }
         ("invalid_request", _) => format!(

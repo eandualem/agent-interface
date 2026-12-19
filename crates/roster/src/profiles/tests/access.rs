@@ -369,3 +369,16 @@ fn preflight_missing_an_answer_fails_closed() {
     let reply = json!({"compatible": true, "reasons": [], "running": false});
     assert!(serde_json::from_value::<crate::profiles::access::Preflight>(reply).is_err());
 }
+
+/// A secret file outside the workspace root is granted again as Core gave
+/// it; Core leaves the flag out for any other, and so does the app.
+#[test]
+fn a_secret_file_keeps_whether_it_is_outside_the_workspace_root() {
+    for sent in [
+        json!({"kind": "secret_file", "path": "/etc/key.pem", "external_read_only": true}),
+        json!({"kind": "secret_file", "path": "/work/key.pem"}),
+    ] {
+        let grant: Grant = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&grant).unwrap(), sent);
+    }
+}

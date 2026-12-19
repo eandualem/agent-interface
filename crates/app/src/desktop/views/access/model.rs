@@ -1428,6 +1428,7 @@ mod tests {
                     machine: Some("m2".into()),
                     machine_name: Some("Remote".into()),
                     path: "/etc/key.pem".into(),
+                    external_read_only: true,
                 },
                 GrantStatus::ActiveInLaunch,
             ),
@@ -1469,6 +1470,14 @@ mod tests {
             offered.iter().map(secret_label).collect::<Vec<_>>(),
             vec!["/etc/key.pem", "ZETA_TOKEN"]
         );
+        // Offered as the other agent holds it: outside the workspace root.
+        assert!(matches!(
+            &offered[0],
+            Grant::SecretFile {
+                external_read_only: true,
+                ..
+            }
+        ));
 
         // changeable rejects empty IDs, unreadable grants, pending statuses, and unwritable records.
         let ok_entry = grant_entry(

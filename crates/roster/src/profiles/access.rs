@@ -220,6 +220,10 @@ pub enum Grant {
         machine_name: Option<String>,
         /// Its absolute path.
         path: String,
+        /// A file outside the profile's workspace root, which only the
+        /// owner grants; sent back as read, or Core refuses the grant.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        external_read_only: bool,
     },
     /// A secret a program reads as an environment variable.
     SecretVariable {
