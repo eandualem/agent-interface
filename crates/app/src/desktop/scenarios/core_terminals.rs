@@ -211,6 +211,31 @@ fn a_connected_terminal_takes_the_keys_once_selected(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("enter");
     assert_eq!(selected(&vcx).0, tab);
     assert!(has_keys(&mut vcx), "Jump");
+
+    // Jump already focused before Connected keeps the keys.
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_jump(Default::default(), window, cx);
+            browser.terminal_to_focus = Some(pane.clone());
+            browser.terminals[&pane].update(cx, |_, cx| {
+                cx.emit(crate::desktop::terminal::Connected);
+            });
+        })
+        .unwrap();
+    vcx.refresh().unwrap();
+    vcx.run_until_parked();
+    assert!(
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                browser
+                    .jump
+                    .as_ref()
+                    .is_some_and(|jump| jump.field.read(cx).focus.is_focused(window))
+                    && browser.terminal_to_focus.is_none()
+            })
+            .unwrap(),
+        "Jump keeps focus across Connected"
+    );
     close_browser(window, &mut vcx);
 }
 
