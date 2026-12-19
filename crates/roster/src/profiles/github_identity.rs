@@ -92,7 +92,11 @@ pub struct Identity {
     /// Whether the caller may change the default: the owner alone.
     pub can_change_default: bool,
     /// The name and email agents' commits carry; none while unset.
-    #[serde(default, deserialize_with = "crate::lenient_object")]
+    #[serde(
+        default,
+        rename = "git_author",
+        deserialize_with = "crate::lenient_object"
+    )]
     pub author: Option<Author>,
     /// The owner's token, as far as it can be told without serving it; none
     /// from a service before it was reported.
@@ -123,20 +127,18 @@ pub struct Author {
 pub struct Pat {
     /// Whether one is stored.
     pub present: bool,
-    /// When it was stored, as RFC 3339.
+    /// When it was stored, as RFC 3339; none when Core can't tell, as for
+    /// one put in its file by hand.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub set_at: Option<String>,
 }
 
-/// The profile's home machine, as another machine is told of it.
+/// The profile's home machine. Core answers only while it is reachable.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Home {
     /// Its name, as shown.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub name: Option<String>,
-    /// Whether it is reachable now.
-    #[serde(default, deserialize_with = "crate::lenient")]
-    pub online: Option<bool>,
 }
 
 /// What GitHub last said of the profile's App as a whole. Each of its
@@ -234,7 +236,7 @@ impl Connection {
         if !super::secrets::is_value(token) {
             return Err(Error::Invalid.into());
         }
-        self.setup_change("PUT", PAT, Some(json!({ "token": token })))?;
+        self.setup_change("PUT", PAT, Some(json!({ "value": token })))?;
         Ok(())
     }
 

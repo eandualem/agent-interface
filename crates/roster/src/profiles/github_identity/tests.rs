@@ -9,6 +9,11 @@ fn fixture(name: &str) -> &'static str {
         "github-identity" => include_str!("fixtures/github-identity.json"),
         "github-identity-personal" => include_str!("fixtures/github-identity-personal.json"),
         "github-identity-none" => include_str!("fixtures/github-identity-none.json"),
+        "github-identity-home" => include_str!("fixtures/github-identity-home.json"),
+        "github-identity-home-unset" => include_str!("fixtures/github-identity-home-unset.json"),
+        "github-identity-member" => include_str!("fixtures/github-identity-member.json"),
+        "github-identity-set-author" => include_str!("fixtures/github-identity-set-author.json"),
+        "github-identity-set-pat" => include_str!("fixtures/github-identity-set-pat.json"),
         "github-identity-set-default" => include_str!("fixtures/github-identity-set-default.json"),
         "agent-github" => include_str!("fixtures/agent-github.json"),
         "agent-github-set" => include_str!("fixtures/agent-github-set.json"),
@@ -157,64 +162,62 @@ fn body(request: &str) -> Json {
 
 #[test]
 fn the_author_and_token_are_read_and_changed_on_the_identity_routes() {
-    // Core's fixture for the wider read is not vendored yet: the fields
-    // are added to the one there is.
-    let mut wider = json("github-identity");
-    wider["author"] = serde_json::json!({"name": "Example Person", "email": "person@example.com"});
-    wider["pat"] = serde_json::json!({"present": true, "set_at": "2026-12-18T20:00:00Z"});
-    wider["editable_here"] = false.into();
-    wider["home"] = serde_json::json!({"name": "laptop", "online": true});
     let (connection, server) = served(vec![
-        (200, wider),
-        (200, serde_json::json!({})),
-        (200, serde_json::json!({})),
-        (200, serde_json::json!({})),
-        (200, serde_json::json!({})),
+        (200, json("github-identity-home")),
+        (200, json("github-identity-home-unset")),
+        (200, json("github-identity-member")),
+        (200, json("github-identity-home")),
+        (200, json("github-identity-home-unset")),
+        (200, json("github-identity-home")),
+        (200, json("github-identity-home-unset")),
     ]);
-    let identity = connection.github_identity().unwrap();
+    let home = connection.github_identity().unwrap();
     assert_eq!(
-        identity.author,
+        home.author,
         Some(Author {
-            name: "Example Person".into(),
-            email: "person@example.com".into(),
+            name: "Ada Example".into(),
+            email: "ada@example.com".into(),
         })
     );
     assert_eq!(
-        identity.pat,
+        home.pat,
         Some(Pat {
             present: true,
-            set_at: Some("2026-12-18T20:00:00Z".into()),
+            set_at: Some("2026-12-18T09:30:00Z".into()),
         })
     );
-    assert_eq!(identity.editable_here, Some(false));
+    assert_eq!(home.editable_here, Some(true));
+    let unset = connection.github_identity().unwrap();
+    assert_eq!(unset.author, None);
     assert_eq!(
-        identity.home,
-        Some(Home {
-            name: Some("laptop".into()),
-            online: Some(true),
+        unset.pat,
+        Some(Pat {
+            present: false,
+            set_at: None,
         })
     );
+    // Another machine reads the same, and is told where it is changed.
+    let member = connection.github_identity().unwrap();
+    assert_eq!((&member.author, &member.pat), (&home.author, &home.pat));
+    assert_eq!(member.editable_here, Some(false));
+    assert_eq!(member.home.unwrap().name.as_deref(), Some("laptop"));
     // Neither half of an author, nor a token, is sent empty.
-    assert!(connection.set_github_author("Example Person", " ").is_err());
+    assert!(connection.set_github_author("Ada Example", " ").is_err());
     assert!(connection.set_github_pat(" ").is_err());
     connection
-        .set_github_author(" Example Person ", "person@example.com")
+        .set_github_author(" Ada Example ", "ada@example.com")
         .unwrap();
     connection.clear_github_author().unwrap();
-    connection.set_github_pat("example-token\n").unwrap();
+    connection
+        .set_github_pat("ghp_test-fixture-not-real\n")
+        .unwrap();
     connection.clear_github_pat().unwrap();
     let requests = server.join().unwrap();
     let sent = &requests[requests.len() - 4..];
     assert!(sent[0].starts_with("PUT /api/github/identity/author HTTP/1.1\r\n"));
-    assert_eq!(
-        body(&sent[0]),
-        serde_json::json!({"name": "Example Person", "email": "person@example.com"})
-    );
+    assert_eq!(body(&sent[0]), json("github-identity-set-author"));
     assert!(sent[1].starts_with("DELETE /api/github/identity/author HTTP/1.1\r\n"));
     assert!(sent[2].starts_with("PUT /api/github/identity/pat HTTP/1.1\r\n"));
-    assert_eq!(
-        body(&sent[2]),
-        serde_json::json!({"token": "example-token"})
-    );
+    assert_eq!(body(&sent[2]), json("github-identity-set-pat"));
     assert!(sent[3].starts_with("DELETE /api/github/identity/pat HTTP/1.1\r\n"));
 }

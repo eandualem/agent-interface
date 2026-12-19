@@ -975,13 +975,8 @@ fn home_words(identity: Option<&Identity>) -> String {
         .and_then(|home| home.name.as_deref())
         .filter(|name| !name.is_empty())
         .unwrap_or("that machine");
-    let offline = if home.is_some_and(|home| home.online == Some(false)) {
-        " It is offline now."
-    } else {
-        ""
-    };
     format!(
-        "GitHub is changed on the profile's home machine. Open Agent Interface on {name} to change it.{offline}"
+        "GitHub is changed on the profile's home machine. Open Agent Interface on {name} to change it."
     )
 }
 

@@ -2906,7 +2906,7 @@ fn the_git_author_and_token_change_on_the_identity_routes(cx: &mut gpui::TestApp
     let cursor = h.core.request_cursor();
     h.github(|github, cx| github.send_token("example-token".into(), cx));
     let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", pat, TEST_TIMEOUT);
-    assert_eq!(req.json(), json!({"token": "example-token"}));
+    assert_eq!(req.json(), json!({"value": "example-token"}));
     h.wait_github(|github| github.read.is_some());
     // A confirm is for the token it was asked of: without one, or with one
     // asked of a token that is no longer the one stored, nothing is sent.
@@ -3065,7 +3065,7 @@ fn a_form_keeps_what_is_typed_while_its_save_is_on_its_way(cx: &mut gpui::TestAp
     });
     h.visual.simulate_keystrokes("n e w 4 5 6");
     let req = drive_until_request(&h.core, &mut h.visual, cursor, "PUT", pat, TEST_TIMEOUT);
-    assert_eq!(req.json(), json!({"token": "token123"}));
+    assert_eq!(req.json(), json!({"value": "token123"}));
     h.wait_github(|github| !github.reading());
     h.github(|github, cx| {
         let form = github.token_form.as_ref().expect("the token form stays");
@@ -3148,16 +3148,10 @@ fn a_refusal_without_words_says_what_its_reason_and_field_tell() {
 #[gpui::test]
 fn a_member_machine_reads_github_without_changing_it(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_github(cx, "github-member", FakeReply::raw(404, ""));
-    // Core's fixture for the wider read is not vendored yet: the fields
-    // are added to the one there is.
-    let mut identity: Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-connected.json"
+    let identity: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/github_identity/fixtures/github-identity-member.json"
     ))
     .unwrap();
-    identity["editable_here"] = json!(false);
-    identity["home"] = json!({"name": "laptop", "online": false});
-    identity["author"] = json!({"name": "Example Person", "email": "person@example.com"});
-    identity["pat"] = json!({"present": true, "set_at": "2026-12-18T20:00:00Z"});
     h.core
         .route("GET", "/api/github/identity", FakeReply::ok(&identity));
     h.github(|github, cx| github.read(cx));
@@ -3166,6 +3160,8 @@ fn a_member_machine_reads_github_without_changing_it(cx: &mut gpui::TestAppConte
     // changed from a member: no choice, no form, no removal.
     h.github(|github, cx| {
         use agent_interface_roster::profiles::github_identity::Choice;
+        let read = github.read.as_ref().unwrap().identity.as_ref().unwrap();
+        assert!(read.author.is_some() && read.pat.as_ref().unwrap().present);
         assert!(!github.editable());
         assert!(!github::default_choosable(github.read.as_ref().unwrap()));
         github.choose(Choice::Personal, cx);

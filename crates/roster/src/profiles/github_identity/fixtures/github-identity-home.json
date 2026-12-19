@@ -1,0 +1,25 @@
+{
+  "default_mode": "bot",
+  "default_choice": "auto",
+  "personal_token_stored": true,
+  "app_ready": true,
+  "app_state": "connected",
+  "bot_login": "example-helper[bot]",
+  "git_author": {
+    "name": "Ada Example",
+    "email": "ada@example.com",
+    "synced_from": "laptop",
+    "synced_at": "2026-12-19T04:00:00Z"
+  },
+  "pat": {
+    "present": true,
+    "set_at": "2026-12-18T09:30:00Z"
+  },
+  "editable_here": true,
+  "home": {
+    "name": "laptop",
+    "online": true
+  },
+  "can_change_default": true,
+  "set_default": "PUT /api/github/identity"
+}
