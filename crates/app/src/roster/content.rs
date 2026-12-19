@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -55,15 +56,48 @@ pub struct BoundContentSource {
     worker: Option<JoinHandle<()>>,
 }
 
+fn ensure_private_dir(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        match std::fs::symlink_metadata(directory) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "document staging path is not a private directory",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(directory)?;
+            }
+            Err(err) => return Err(err),
+        }
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(directory)
+    }
+}
+
 impl BoundContentSource {
     /// Read immediately, then `every` after each read, except explicit Documents.
     /// Started inactive, it makes no read until [`Self::set_active`].
     /// `wake` belongs to the original owner and runs after publishing an update.
+    /// Streamed Documents stage into an unnamed private file inside
+    /// `staging_dir` (created `0700` beside app settings on first streamed
+    /// Document read); `None` or a failed folder refuses rather than falling
+    /// back to the system temporary directory.
     pub fn start(
         connection: Connection,
         request: Request,
         every: Duration,
         active: bool,
+        staging_dir: Option<PathBuf>,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         let state = Arc::new((
@@ -110,11 +144,26 @@ impl BoundContentSource {
                                 && at.elapsed() < READ_WHOLE
                         })
                         .map(|(.., data)| data);
-                    let read = content::read_knowing(&connection, &request, known, &|| {
-                        lock.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .wants(generation)
-                    });
+                    let prepared_staging = if matches!(request, Request::Document(_))
+                        && connection.document_streams_listed()
+                    {
+                        staging_dir
+                            .as_deref()
+                            .filter(|dir| ensure_private_dir(dir).is_ok())
+                    } else {
+                        None
+                    };
+                    let read = content::read_knowing(
+                        &connection,
+                        &request,
+                        known,
+                        prepared_staging,
+                        &|| {
+                            lock.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .wants(generation)
+                        },
+                    );
                     // Read whole when nothing was known, or when it changed.
                     if request.reusable()
                         && let Ok(data) = &read.result

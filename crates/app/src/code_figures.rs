@@ -129,7 +129,10 @@ enum Entry {
 /// A scanned Document ready for lazy per-figure rendering.
 #[derive(Debug)]
 pub struct Prepared {
-    html: Arc<String>,
+    /// Inert per-page marker attributes to insert at byte offsets immediately
+    /// before the closing `>` of each eligible `<figure>` or `<pre>` start tag,
+    /// in ascending byte-offset order.
+    markers: Vec<(usize, String)>,
     #[cfg(test)]
     marker_attr: String,
     bridge_name: String,
@@ -140,10 +143,10 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// The Document HTML with inert per-page marker attributes injected into
-    /// each eligible `<figure>` and `<pre>` start tag.
-    pub fn html(&self) -> &Arc<String> {
-        &self.html
+    /// Byte offsets and inert marker attribute strings to splice into the
+    /// Document's original HTML, in ascending offset order.
+    pub fn markers(&self) -> &[(usize, String)] {
+        &self.markers
     }
 
     /// Total number of prevalidated figure and JSON entries on the page.
@@ -184,6 +187,16 @@ impl Prepared {
     #[cfg(test)]
     pub(crate) fn marker_attr(&self) -> &str {
         &self.marker_attr
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_to(&self, html: &str) -> String {
+        let splices: Vec<_> = self
+            .markers
+            .iter()
+            .map(|(at, text)| (*at..*at, text.clone()))
+            .collect();
+        pointer::splice(html, &splices)
     }
 }
 
@@ -688,42 +701,115 @@ struct Markers {
     last_end: usize,
 }
 
+const MARKER_PREFIX: &[u8] = b"data-agent-interface-"; // 'f'/'F' is at index 16.
+const MARKER_F_OFFSET: usize = 16;
+const MARKER_KIND_OFFSET: usize = MARKER_PREFIX.len() - MARKER_F_OFFSET; // 5
+const MARKER_TAIL_NEEDED: usize = MARKER_KIND_OFFSET + 4; // 9
+const MARKER_FULL_LEN: usize = MARKER_PREFIX.len() + 4; // 25
+
+fn scan_markers_slice(bytes: &[u8], base_offset: usize, markers: &mut Markers) {
+    for pos in memchr::memchr2_iter(b'f', b'F', bytes) {
+        if pos < MARKER_F_OFFSET || pos + MARKER_TAIL_NEEDED > bytes.len() {
+            continue;
+        }
+        if !bytes[pos - MARKER_F_OFFSET..pos + MARKER_KIND_OFFSET]
+            .eq_ignore_ascii_case(MARKER_PREFIX)
+        {
+            continue;
+        }
+        let kind = &bytes[pos + MARKER_KIND_OFFSET..pos + MARKER_TAIL_NEEDED];
+        if kind.eq_ignore_ascii_case(b"json") {
+            markers.json = true;
+            markers.last_end = markers.last_end.max(base_offset + pos + MARKER_TAIL_NEEDED);
+        } else if kind.eq_ignore_ascii_case(b"code") || kind.eq_ignore_ascii_case(b"diff") {
+            markers.pointer = true;
+            markers.last_end = markers.last_end.max(base_offset + pos + MARKER_TAIL_NEEDED);
+        }
+    }
+}
+
 /// Single-pass `memchr`-accelerated ASCII case-insensitive precheck for
 /// `data-agent-interface-json`, `data-agent-interface-code`, and `data-agent-interface-diff`.
 /// Ordinary `<figure>` elements without a pointer attribute bypass `html5ever`.
 fn scan_markers(html: &str, until: &Until) -> Markers {
     const CHUNK: usize = 256 * 1024;
-    const PREFIX: &[u8] = b"data-agent-interface-"; // 'f'/'F' is at index 16.
-    const F_OFFSET: usize = 16;
-    const KIND_OFFSET: usize = PREFIX.len() - F_OFFSET; // 5
-    const TAIL_NEEDED: usize = KIND_OFFSET + 4; // 9
-
     let bytes = html.as_bytes();
     let mut markers = Markers::default();
-    for (index, chunk) in bytes.chunks(CHUNK).enumerate() {
+    let mut start = 0usize;
+    while start < bytes.len() {
         if until.passed() {
             return Markers::default();
         }
-        let base = index * CHUNK;
-        for offset in memchr::memchr2_iter(b'f', b'F', chunk) {
-            let pos = base + offset;
-            if pos < F_OFFSET || pos + TAIL_NEEDED > bytes.len() {
-                continue;
-            }
-            if !bytes[pos - F_OFFSET..pos + KIND_OFFSET].eq_ignore_ascii_case(PREFIX) {
-                continue;
-            }
-            let kind = &bytes[pos + KIND_OFFSET..pos + TAIL_NEEDED];
-            if kind.eq_ignore_ascii_case(b"json") {
-                markers.json = true;
-                markers.last_end = pos + TAIL_NEEDED;
-            } else if kind.eq_ignore_ascii_case(b"code") || kind.eq_ignore_ascii_case(b"diff") {
-                markers.pointer = true;
-                markers.last_end = pos + TAIL_NEEDED;
-            }
-        }
+        let end = (start + CHUNK).min(bytes.len());
+        let window_start = start.saturating_sub(MARKER_FULL_LEN - 1);
+        scan_markers_slice(&bytes[window_start..end], window_start, &mut markers);
+        start = end;
     }
     markers
+}
+
+/// Streaming precheck over a verified [`StagedDocument`] using `FileExt::read_at`
+/// in bounded chunks so pages without figures never allocate a full HTML copy.
+fn scan_markers_staged(
+    staged: &agent_interface_roster::views::StagedDocument,
+    until: &Until,
+) -> Markers {
+    const CHUNK: usize = 256 * 1024;
+    const OVERLAP: usize = MARKER_FULL_LEN - 1;
+    let total = staged.html_len();
+    let mut markers = Markers::default();
+    let mut buf = vec![0u8; OVERLAP + CHUNK];
+    let mut carry = 0usize;
+    let mut offset = 0u64;
+    while offset < total {
+        if until.passed() {
+            return Markers::default();
+        }
+        let Ok(n) = staged.read_html_range(offset, &mut buf[carry..carry + CHUNK]) else {
+            return Markers::default();
+        };
+        if n == 0 {
+            break;
+        }
+        let filled = carry + n;
+        let Ok(base) = usize::try_from(offset.saturating_sub(carry as u64)) else {
+            return Markers::default();
+        };
+        scan_markers_slice(&buf[..filled], base, &mut markers);
+        offset += n as u64;
+        carry = filled.min(OVERLAP);
+        buf.copy_within(filled - carry..filled, 0);
+    }
+    markers
+}
+
+/// Scan `body` (in memory or staged in a verified temporary file) for eligible
+/// Git pointers (when `allow_git` is true) and tagged JSON blocks, returning
+/// `None` when the page holds none or when `until` passes before scanning
+/// finishes. Call this off the UI thread.
+pub fn prepare_body(
+    body: &agent_interface_roster::views::DocumentBody,
+    allow_git: bool,
+    until: &Until,
+) -> Option<Prepared> {
+    match body {
+        agent_interface_roster::views::DocumentBody::Memory(html) => {
+            prepare(html, allow_git, until)
+        }
+        agent_interface_roster::views::DocumentBody::Staged(staged) => {
+            let markers = scan_markers_staged(staged, until);
+            let want_pointers = allow_git && markers.pointer;
+            let want_json = markers.json;
+            if (!want_pointers && !want_json) || until.passed() {
+                return None;
+            }
+            let html = staged.read_html_string().ok()?;
+            if until.passed() {
+                return None;
+            }
+            prepare_with_markers(&html, markers, allow_git, until)
+        }
+    }
 }
 
 /// Scan `html` for eligible Git pointers (when `allow_git` is true) and tagged
@@ -731,6 +817,15 @@ fn scan_markers(html: &str, until: &Until) -> Markers {
 /// passes before scanning finishes. Call this off the UI thread.
 pub fn prepare(html: &str, allow_git: bool, until: &Until) -> Option<Prepared> {
     let markers = scan_markers(html, until);
+    prepare_with_markers(html, markers, allow_git, until)
+}
+
+fn prepare_with_markers(
+    html: &str,
+    markers: Markers,
+    allow_git: bool,
+    until: &Until,
+) -> Option<Prepared> {
     let want_pointers = allow_git && markers.pointer;
     let want_json = markers.json;
     if !want_pointers && !want_json {
@@ -778,23 +873,22 @@ pub fn prepare(html: &str, allow_git: bool, until: &Until) -> Option<Prepared> {
     let marker_attr = format!("data-ai-f-{}", uuid::Uuid::new_v4().simple());
     let bridge_name = format!("__ai_fig_{}", uuid::Uuid::new_v4().simple());
     let token = uuid::Uuid::new_v4().simple().to_string();
-    let mut splices = Vec::with_capacity(items.len());
+    let mut marker_inserts = Vec::with_capacity(items.len());
     let mut entries = Vec::with_capacity(items.len());
     for (id, (insert_at, entry)) in items.into_iter().enumerate() {
-        splices.push((insert_at..insert_at, format!(r#" {marker_attr}="{id}""#)));
+        marker_inserts.push((insert_at, format!(r#" {marker_attr}="{id}""#)));
         entries.push(entry);
     }
     if until.passed() {
         return None;
     }
-    let marked_html = Arc::new(pointer::splice(html, &splices));
     let init_script = build_init_script(&marker_attr, &bridge_name, &token, entries.len());
     let poll_script = build_poll_script(&bridge_name, &token);
     if until.passed() {
         return None;
     }
     Some(Prepared {
-        html: marked_html,
+        markers: marker_inserts,
         #[cfg(test)]
         marker_attr,
         bridge_name,
@@ -1192,18 +1286,50 @@ mod tests {
 
         let prepared = Arc::new(prepare(&html, true, &later()).unwrap());
         assert_eq!(prepared.count(), 3);
-        // Inert random marker attributes were injected into the three start tags
-        // without altering captions, authored script count, or fallback bodies.
+        // Inert random marker attributes are returned at the three start-tag
+        // offsets without retaining a second copy of the page HTML.
         let attr = prepared.marker_attr();
-        assert!(prepared.html().contains(&format!(r#" {attr}="0">"#)));
-        assert!(prepared.html().contains(&format!(r#" {attr}="1">"#)));
-        assert!(prepared.html().contains(&format!(r#" {attr}="2">"#)));
-        assert!(
-            prepared
-                .html()
-                .contains("<figcaption>The <b>fix</b></figcaption>")
+        let marked = prepared.apply_to(&html);
+        assert!(marked.contains(&format!(r#" {attr}="0">"#)));
+        assert!(marked.contains(&format!(r#" {attr}="1">"#)));
+        assert!(marked.contains(&format!(r#" {attr}="2">"#)));
+        assert!(marked.contains("<figcaption>The <b>fix</b></figcaption>"));
+        assert_eq!(marked.matches("<script").count(), 1);
+
+        // Scanning the same HTML from a verified staged file yields the exact
+        // same marker offsets and resolved figures as in-memory scanning.
+        let mut staged_file = tempfile::tempfile_in(root.path()).unwrap();
+        std::io::Write::write_all(&mut staged_file, html.as_bytes()).unwrap();
+        let staged = agent_interface_roster::views::StagedDocument::from_file(
+            staged_file,
+            html.len() as u64,
+            Vec::new(),
+            Vec::new(),
+            &|| true,
+        )
+        .unwrap();
+        let staged_prepared = Arc::new(
+            prepare_body(
+                &agent_interface_roster::views::DocumentBody::Staged(Arc::new(staged)),
+                true,
+                &later(),
+            )
+            .unwrap(),
         );
-        assert_eq!(prepared.html().matches("<script").count(), 1);
+        assert_eq!(staged_prepared.count(), prepared.count());
+        assert_eq!(
+            staged_prepared
+                .markers()
+                .iter()
+                .map(|(at, _)| *at)
+                .collect::<Vec<_>>(),
+            prepared
+                .markers()
+                .iter()
+                .map(|(at, _)| *at)
+                .collect::<Vec<_>>(),
+        );
+        let mut staged_resolver = Resolver::new(Arc::clone(&staged_prepared), folders.clone());
 
         let mut resolver = Resolver::new(Arc::clone(&prepared), folders.clone());
         let Rendered::Html(diff_view) = resolver.resolve(0, &later()) else {
@@ -1223,6 +1349,18 @@ mod tests {
             panic!("expected json html");
         };
         assert!(json_view.contains("ai-json-number"));
+        assert_eq!(
+            staged_resolver.resolve(0, &later()),
+            Rendered::Html(diff_view.clone())
+        );
+        assert_eq!(
+            staged_resolver.resolve(1, &later()),
+            Rendered::Html(code_view.clone())
+        );
+        assert_eq!(
+            staged_resolver.resolve(2, &later()),
+            Rendered::Html(json_view.clone())
+        );
 
         // Cache hit succeeds when blobs are gone but commits remain in the checkout.
         for blob in [format!("{first}:a.txt"), format!("{second}:a.txt")] {

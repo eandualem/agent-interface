@@ -376,6 +376,7 @@ fn set_active_reopen_reuses_kept_responses_via_head_probe() {
         Request::Reports(ReportQuery::Responses(None), None),
         Duration::from_secs(60),
         true,
+        None,
         move || {
             let _ = tx.send(());
         },
