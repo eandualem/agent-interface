@@ -75,9 +75,39 @@ impl Pane {
             self.name_input.update(cx, |field, cx| field.clear(cx));
         }
         if matches!(&form, Form::Connect | Form::Revise(_)) {
+            let restored = match &form {
+                Form::Revise(message) if self.preview.is_none() => {
+                    let profile_id = &self.live.connection.identity().profile_id;
+                    let key = crate::desktop::drafts::DraftKey::ConnectionRevise {
+                        generation: message.connection.generation.clone(),
+                        message_id: message.message_id.clone(),
+                    };
+                    crate::desktop::drafts::get(profile_id, &key).and_then(|record| {
+                        match record.draft {
+                            Some(crate::desktop::drafts::DraftData::ConnectionRevise {
+                                note,
+                                ..
+                            }) => Some((note, record.edit_gen, record.prior_may_have_arrived)),
+                            _ => None,
+                        }
+                    })
+                }
+                _ => None,
+            };
+            if let Some((note, edit_gen, prior_warn)) = &restored {
+                self.live.restored_revise_text = Some(note.clone());
+                self.live.revise_edit_gen = *edit_gen;
+                self.live.revise_prior_may_have_arrived = *prior_warn;
+            } else {
+                self.live.restored_revise_text = None;
+                self.live.revise_prior_may_have_arrived = false;
+            }
             self.input.update(cx, |field, cx| {
                 field.set_multiline(matches!(&form, Form::Revise(_)), cx);
                 field.clear(cx);
+                if let Some((note, _, _)) = restored {
+                    field.set_value(&note, cx);
+                }
                 window.focus(&field.focus, cx);
             });
         }

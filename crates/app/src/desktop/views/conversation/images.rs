@@ -41,6 +41,8 @@ pub(in crate::desktop) struct Picked {
     /// Its ID once Core keeps it, so sending again names it instead of
     /// uploading it again.
     pub uploaded: Option<String>,
+    /// Basename-only label (never a full path) for dropped-image notices.
+    pub label: String,
 }
 
 /// A stored image read back from Core: a thumbnail, or the full view of
@@ -98,6 +100,10 @@ pub(in crate::desktop) fn sources(item: &ClipboardItem, most: usize) -> Vec<Sour
 /// Read `source` as an image Core takes, or say why it can't be sent.
 /// Reads files, decodes and converts, so it runs on an I/O worker.
 pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
+    let label = match &source {
+        Source::File(path) => crate::desktop::drafts::image_label(Some(path)),
+        Source::Bytes(_) | Source::Refused(_) => crate::desktop::drafts::image_label(None),
+    };
     let bytes = match source {
         Source::Bytes(bytes) => bytes,
         Source::File(path) => read(&path)?,
@@ -110,6 +116,7 @@ pub(in crate::desktop) fn load(source: Source) -> Result<Picked, String> {
         media_type,
         thumbnail,
         uploaded: None,
+        label,
     })
 }
 

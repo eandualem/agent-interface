@@ -11,7 +11,7 @@ use gpui::{
 use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
-    OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design,
+    OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design, drafts,
     earlier_folders, icons, layout_edit, notes, onboarding, pro, profile_join, settings,
     settings_window, shortcuts, terms, workspace_profiles, zoom,
 };
@@ -73,6 +73,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 notes::flush();
+                drafts::flush_all();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
                 drop(quit_logging.borrow_mut().take());
@@ -629,6 +630,7 @@ impl Drop for NotesExitGuard {
 }
 
 fn finish_close_window(window: gpui::AnyWindowHandle, cx: &mut App) {
+    drafts::flush_in_background(cx);
     if let Some(browser) = window.downcast::<Browser>() {
         let _ = browser.update(cx, |browser, window, cx| browser.flush_window(window, cx));
     }
@@ -662,6 +664,7 @@ fn should_close_window(
     if !settings_window::may_close_window(handle, cx) {
         return false;
     }
+    drafts::flush_in_background(cx);
     let _ = closing.update(cx, |browser, cx| browser.flush_window(window, cx));
     true
 }

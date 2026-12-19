@@ -66,7 +66,40 @@ impl Client {
     /// Validate author and submit on the same captured binding. An unknown
     /// delivery must be checked before another send.
     pub fn send(&self, text: &str) -> Outcome {
-        send_using(&self.connection, &self.item, text)
+        send_using(
+            &self.connection,
+            &self.item,
+            text,
+            None,
+            None,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// Validate author and submit with caller-supplied `request_id` (32
+    /// lowercase hex digits) through the same author checks as [`Self::send`].
+    /// When `expected_target` is set (retrying an uncertain send), refuses if
+    /// the verified author's registered agent name changed. `before_post` runs
+    /// after author verification and before `POST /api/messages`; returning
+    /// `Err` aborts dispatch without sending.
+    pub fn send_with_request_id(
+        &self,
+        text: &str,
+        request_id: &str,
+        expected_target: Option<&str>,
+        before_post: impl FnOnce(&str, &str) -> Result<(), String>,
+    ) -> Outcome {
+        if request_id.len() != 32 || !crate::is_uuid(request_id) {
+            return Outcome::Refused("Invalid feedback request ID.".into());
+        }
+        send_using(
+            &self.connection,
+            &self.item,
+            text,
+            Some(request_id),
+            expected_target,
+            before_post,
+        )
     }
 }
 
@@ -102,7 +135,14 @@ fn bounds(content: &ReportContent) -> (usize, std::time::Duration) {
     }
 }
 
-fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome {
+fn send_using(
+    connection: &Connection,
+    item: &ReportItem,
+    text: &str,
+    request_id: Option<&str>,
+    expected_target: Option<&str>,
+    before_post: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Outcome {
     let refused = |text: &str| Outcome::Refused(text.into());
     if text.trim().is_empty() {
         return refused("Enter feedback before sending.");
@@ -139,8 +179,16 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     let Some(target) = author.agent_name.filter(|name| valid_agent(name)) else {
         return refused("This author is no longer registered. Your feedback has not been sent.");
     };
+    if expected_target.is_some_and(|expected| expected != target) {
+        return refused(
+            "The record's author name changed since your earlier attempt. Check with the author before sending again.",
+        );
+    }
     let message = format!("{}\n\n{text}", reference(item));
-    deliver(connection, &target, &message, "feedback")
+    if let Err(reason) = before_post(&target, &message) {
+        return Outcome::Refused(reason);
+    }
+    deliver(connection, &target, &message, "feedback", request_id)
 }
 
 /// Send `text` to `agent` of `connection`'s profile, as this app: a note
@@ -152,11 +200,17 @@ pub fn tell(connection: &Connection, agent: &str, text: &str) -> Outcome {
     if !valid_agent(agent) {
         return Outcome::Refused(format!("{agent} is not an agent's name."));
     }
-    deliver(connection, agent, text, "note")
+    deliver(connection, agent, text, "note", None)
 }
 
 /// Post `message` to `target` once; `what` names it in a refusal.
-fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> Outcome {
+fn deliver(
+    connection: &Connection,
+    target: &str,
+    message: &str,
+    what: &str,
+    request_id: Option<&str>,
+) -> Outcome {
     let refused = |text: String| Outcome::Refused(text);
     let body = serde_json::to_vec(&serde_json::json!({
         "target_session": target,
@@ -170,13 +224,25 @@ fn deliver(connection: &Connection, target: &str, message: &str, what: &str) -> 
             "Delivery could not be confirmed. Your text is kept here; check with {target} before sending it again."
         ))
     };
-    let body = match fetch(
-        connection,
-        "/api/messages",
-        Some(body),
-        65536,
-        std::time::Duration::from_secs(15),
-    ) {
+    let posted = match request_id {
+        Some(id) => connection
+            .post("/api/messages", body, id, 65536)
+            .and_then(|r| {
+                if (200..300).contains(&r.status) {
+                    Ok(r.body)
+                } else {
+                    Err(Error::Refused(r.status))
+                }
+            }),
+        None => fetch(
+            connection,
+            "/api/messages",
+            Some(body),
+            65536,
+            std::time::Duration::from_secs(15),
+        ),
+    };
+    let body = match posted {
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
             return refused(format!(
@@ -704,6 +770,80 @@ mod tests {
         assert_eq!(
             outcome,
             Outcome::Unknown("Delivery could not be confirmed. still routing".into())
+        );
+    }
+
+    #[test]
+    fn send_with_request_id_posts_header_checks_target_and_aborts_on_before_post_err() {
+        let req_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
+        let delivered = serde_json::json!({
+            "ok": true,
+            "queued": false,
+            "outcome": "delivered",
+            "detail": "Delivered"
+        })
+        .to_string();
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, valid_author_body(42, Some("worker"))),
+                (200, delivered.clone()),
+                (200, valid_author_body(42, Some("renamed-worker"))),
+                (200, valid_author_body(42, Some("worker"))),
+                (200, delivered),
+            ],
+        );
+        let origin = connection.identity().clone();
+        let client = Client::new(
+            connection.clone(),
+            &origin,
+            response_item(42, Some(AUTHOR_UUID)),
+        )
+        .unwrap();
+
+        let mut hooked = None;
+        let ok = client.send_with_request_id("Hello", req_id, None, |target, msg| {
+            hooked = Some((target.to_owned(), msg.to_owned()));
+            Ok(())
+        });
+        assert_eq!(ok, Outcome::Accepted("Delivered".into()));
+        assert_eq!(hooked.as_ref().map(|(t, _)| t.as_str()), Some("worker"));
+
+        // Target rename blocks replay before POST /api/messages.
+        let renamed = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| Ok(()));
+        assert!(matches!(renamed, Outcome::Refused(msg) if msg.contains("author name changed")));
+
+        // before_post Err aborts before POST /api/messages.
+        let aborted = client.send_with_request_id("Hello", req_id, Some("worker"), |_, _| {
+            Err("Could not persist request".into())
+        });
+        assert_eq!(
+            aborted,
+            Outcome::Refused("Could not persist request".into())
+        );
+
+        // tell() remains unchanged without X-Agent-Interface-Request-ID.
+        assert_eq!(
+            tell(&connection, "worker", "note"),
+            Outcome::Accepted("Delivered".into())
+        );
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert_eq!(requests[1].0, "POST /api/messages HTTP/1.1");
+        assert!(
+            requests[1]
+                .1
+                .to_ascii_lowercase()
+                .contains(&format!("x-agent-interface-request-id: {req_id}"))
+        );
+        assert_eq!(requests[4].0, "POST /api/messages HTTP/1.1");
+        assert!(
+            !requests[4]
+                .1
+                .to_ascii_lowercase()
+                .contains("x-agent-interface-request-id:")
         );
     }
 }

@@ -77,6 +77,7 @@ impl Conversation {
                         Err(why) => conversation.image_note = Some(why),
                     }
                 }
+                conversation.persist_draft_images(cx);
                 cx.notify();
             });
         }));
@@ -461,6 +462,7 @@ impl Conversation {
                                         let _ = window.drop_image(removed.thumbnail);
                                     }
                                     conversation.image_note = None;
+                                    conversation.persist_draft_images(cx);
                                     cx.stop_propagation();
                                     cx.notify();
                                 })),

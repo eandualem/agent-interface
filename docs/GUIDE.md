@@ -1685,11 +1685,45 @@ that keeps them; an earlier one says so when you send.
 
 When Agent Interface Core has no record of the item, the thread shows only
 the messages sent from this pane, and if delivery is uncertain the message
-says so: check with the author before sending it again. Delivered or queued
-does not mean the author has read it. Threads and drafts remain with their
-record when switching tabs or workspaces; detaching or closing the pane or app
-discards the ones Agent Interface Core does not keep. A message never changes the authored
-record.
+says so. Check with the author before sending it again. Delivered or queued
+does not mean the author has read it. Sent one-way messages that Agent
+Interface Core does not keep still disappear when you close the pane or quit
+the app. A message never changes the authored record.
+
+**Local draft recovery** saves your in-progress text in three places. Those are
+the chat box beside Documents, Responses, Sheets, Skills, Policies, and
+Interactions, Decision notes (preserving wording-changed checks without saving
+question text or unsubmitted option choices that have no note), and live
+Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
+join codes, account and Git identities, connection IDs, one-line fields,
+terminals, and browser pages do not opt in and are never saved as drafts.
+
+Drafts are kept only on this computer, in one private (`0600`) file per profile
+beside the app settings, and are never synced or sent to Agent Interface Core.
+They save shortly after you pause typing (about 400 ms) and when you close a
+pane, tab, or window, or quit the app. Characters typed in the split second
+before a sudden crash or power loss may not have been written yet. Only the
+current text and minimal recovery details are stored, with no edit history. A
+draft clears only when Agent Interface Core confirms your message was stored
+for that edit (newer edits are kept) or when you clear or discard it.
+
+Reopening an item on a newer revision shows which revision your draft was
+written against instead of silently switching it. Attached images are never
+copied into drafts. Only their file names (such as `chart.png` or `pasted
+image`, never full paths or image bytes) are saved locally so a restored draft
+can name which images were dropped and need to be attached again. A plaintext
+password or secret pasted into a chat or note field is treated as ordinary text
+and stays saved in your local draft until you send or clear it.
+
+If a send's outcome was not confirmed, it survives closing the pane or
+restarting the app under its original request ID marked **May have been sent**,
+replaying the exact same message and target when you retry (including
+option-only answers that were part of the same unconfirmed Decision batch).
+Editing an unconfirmed message starts a new request ID and warns that the
+earlier attempt may have arrived. After seven days, or if the profile was
+reinstalled or moved to another machine, direct retry is disabled. Check the
+conversation near the send time, individual decision history, or connection
+history, then decide whether to edit and send again or discard.
 
 A shared skill or policy opened in its reader has the same conversation once
 its snapshot has been read from the profile, so you can work on it with an

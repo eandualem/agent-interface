@@ -14,6 +14,7 @@ mod chooser;
 mod chooser_source;
 mod creation_origin;
 mod draft;
+mod drafts;
 mod layout_edit;
 mod name;
 mod new_pane;

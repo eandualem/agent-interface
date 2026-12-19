@@ -101,6 +101,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
@@ -326,6 +327,7 @@ impl Browser {
                 cx.notify();
                 return false;
             };
+            super::drafts::flush_in_background(cx);
             browser.save_edit(proposal, window, cx);
             true
         });
