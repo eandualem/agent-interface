@@ -39,6 +39,7 @@ mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
 mod peer_panel;
+mod plan_peek;
 mod pro;
 mod profile_join;
 mod profile_management;
@@ -608,6 +609,8 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The card of the agent under the pointer.
+    peek: plan_peek::PlanPeek,
     /// The presence picker: the workspace it was opened in and the
     /// connection of the profile it sets.
     presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,

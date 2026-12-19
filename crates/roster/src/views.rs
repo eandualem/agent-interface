@@ -988,6 +988,8 @@ pub struct Agent {
     /// The service's source for that model.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub model_source: Option<String>,
+    /// What it is for, as its profile describes it; empty when nothing does.
+    pub description: String,
     /// Its working directory.
     pub dir: String,
     /// The repository it owns.
@@ -1285,6 +1287,26 @@ pub struct Subscription {
 }
 
 impl Agent {
+    /// The newest command it started since it entered its state, on one
+    /// line: what started earlier, such as a tool server, says nothing of
+    /// what it does now.
+    pub(crate) fn newest_command(&self) -> Option<String> {
+        let age = self.state_age_seconds?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs_f64();
+        self.processes
+            .iter()
+            .filter_map(|process| {
+                let started = epoch_seconds(process.started_at.as_deref()?)?;
+                (now - started <= age).then_some((started, process))
+            })
+            .max_by(|(one, _), (other, _)| one.total_cmp(other))
+            .map(|(_, process)| crate::profiles::setup::one_line(&process.command))
+            .filter(|command| !command.is_empty())
+    }
+
     pub(crate) fn decode(body: &[u8]) -> Result<Self, &'static str> {
         let document = document(body)?;
         let raw = std::str::from_utf8(body).map_err(|_| UNREADABLE)?;

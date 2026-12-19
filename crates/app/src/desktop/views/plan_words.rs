@@ -172,7 +172,7 @@ fn state_at(level: Level, target: &Node, working: bool) -> Option<String> {
 
 /// The direction an agent is on: the first active one, else the first open
 /// one.
-pub(super) fn current_direction(plan: &Plan) -> Option<&Node> {
+pub(in crate::desktop) fn current_direction(plan: &Plan) -> Option<&Node> {
     plan.directions
         .iter()
         .find(|direction| direction.state == NodeState::Active)
@@ -205,6 +205,54 @@ impl<'a> Ahead<'a> {
             .or(self.waiting.first())
             .copied()
             .or(self.next)
+    }
+}
+
+/// What is on among `nodes`: what waits on you, then what is on now, then
+/// what waits on other work, else the first still open.
+pub(in crate::desktop) fn current(nodes: &[Node]) -> Option<&Node> {
+    [Shown::WaitingOnYou, Shown::Now, Shown::WaitingOnAgent]
+        .into_iter()
+        .find_map(|shown| nodes.iter().find(|node| node.shown_as == shown))
+        .or_else(|| nodes.iter().find(|node| !node.shown_as.closed()))
+}
+
+/// The place of what is on among `nodes`, from 1, and how many there are,
+/// without the dropped ones.
+pub(in crate::desktop) fn place(nodes: &[Node]) -> Option<(usize, usize)> {
+    let on = current(nodes)?;
+    let mut planned = nodes.iter().filter(|n| n.shown_as != Shown::Dropped);
+    let at = planned.clone().position(|n| n.node_id == on.node_id)?;
+    Some((at + 1, planned.by_ref().count()))
+}
+
+/// What `node` waits on, in words; none while nothing holds it.
+pub(in crate::desktop) fn waits_on(node: &Node) -> Option<String> {
+    let held = node
+        .waits_on
+        .iter()
+        .find(|dependency| dependency.state == DependencyState::Open)?;
+    Some(match &held.on {
+        On::Decision { .. } => format!("Waits for your decision: {}", held.title),
+        On::PlanNode { agent_name, .. } => format!(
+            "Waits on {}: {}",
+            agent_name.as_deref().unwrap_or("a former agent"),
+            held.title
+        ),
+        On::Unknown => format!("Waits on: {}", held.title),
+    })
+}
+
+/// How long something has lasted, by its largest units: "2h 10m".
+pub(in crate::desktop) fn lasting(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    match (minutes / 1440, minutes / 60, minutes % 60) {
+        (0, 0, 0) => "just now".into(),
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, 0) => format!("{hours}h"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (1, ..) => "1 day".into(),
+        (days, ..) => format!("{days} days"),
     }
 }
 

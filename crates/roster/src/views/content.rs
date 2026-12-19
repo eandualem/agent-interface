@@ -210,6 +210,45 @@ pub fn agent_plan(
     finish(&api, result)
 }
 
+/// What an agent is on, for a glance beside its name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentPeek {
+    /// What the agent is for; empty when its profile does not say.
+    pub purpose: String,
+    /// The newest command it started since it entered its state.
+    pub running: Option<String>,
+    /// Its plan; none when it has published none.
+    pub plan: Option<super::agent_plans::Plan>,
+}
+
+/// The plan of agent `name`, registered as `registration`, and what it runs
+/// now. An agent whose record cannot be read keeps its plan.
+pub fn agent_peek(
+    connection: &Connection,
+    name: &str,
+    registration: &str,
+) -> Result<AgentPeek, Error> {
+    let api = Api::new(connection, &|| true);
+    let agent = crate::valid_agent(name)
+        .then(|| {
+            api.get(&format!(
+                "/api/agents/{name}/inspect?expected_registration_id={}",
+                super::encode(registration)
+            ))
+            .and_then(|body| super::Agent::decode(&body))
+            .ok()
+        })
+        .flatten()
+        .unwrap_or_default();
+    let result = super::agent_plans::read_plan(&api, registration, None);
+    let plan = finish(&api, result)?;
+    Ok(AgentPeek {
+        running: agent.newest_command(),
+        purpose: agent.description,
+        plan,
+    })
+}
+
 /// One node of an agent's plan with everything below it; none when the
 /// plan or the node does not exist.
 pub fn plan_node(

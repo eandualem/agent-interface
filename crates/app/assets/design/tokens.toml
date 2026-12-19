@@ -386,6 +386,8 @@ anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
 keep_owners = 200.0         # the most the agents a kept sheet can go to take before they scroll
 plan_dot = 14.0             # the mark beside a direction, work item or step
+plan_peek = 372.0           # the card of what an agent is on, beside its name
+plan_segment = 13.0         # one part of a plan's progress line
 plan_title = 180.0          # the least width a plan title keeps beside its state; narrower, the state drops under it
 
 # Interactions: row-aligned timeline and message reader.

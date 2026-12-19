@@ -73,7 +73,7 @@ mod markdown;
 mod pictures;
 mod pins;
 mod plan_tree;
-mod plan_words;
+pub(super) mod plan_words;
 mod plans;
 mod policies;
 mod reader;

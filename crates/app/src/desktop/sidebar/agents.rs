@@ -280,6 +280,7 @@ impl Browser {
                         list_state.set_scroll_handler(move |_event, _window, cx| {
                             let _ = scroll_browser.update(cx, |browser, cx| {
                                 browser.clear_note_agent(cx);
+                                browser.close_peek(cx);
                             });
                         });
                         let drag_tree = Rc::clone(&tree);
@@ -372,7 +373,7 @@ impl Browser {
         )
     }
 
-    fn agents_viewport_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+    pub(in crate::desktop) fn agents_viewport_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
         if self.agents_list_virtual {
             self.agents_list
                 .as_ref()
@@ -422,8 +423,7 @@ impl Browser {
             let (note_over, note_to) = (name.to_owned(), name.to_owned());
             let note_through = browser.quick_connection();
             let here = cx.entity_id();
-            // Why its deliveries are held, as the row's tooltip.
-            let held = status.as_ref().and_then(|status| status.held);
+            let peek_name = name.to_owned();
             let tag = machine.map(|machine| {
                 let offline = machine.presence.attention();
                 // The full "last seen" text is the tag's tooltip.
@@ -540,9 +540,11 @@ impl Browser {
             ui::nav_row(SharedString::from(id.clone()), false)
                 .relative()
                 .group(group)
-                .when_some(held, |row, why| {
-                    row.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
-                })
+                // Its plan, and why its deliveries are held, beside the list.
+                .on_hover(cx.listener(move |browser, over: &bool, window, cx| {
+                    let at = browser.peek_beside_list(window);
+                    browser.peek_agent(&peek_name, *over, at, cx);
+                }))
                 .when(stale || state == AgentState::Offline, |row| {
                     row.opacity(0.75)
                 })

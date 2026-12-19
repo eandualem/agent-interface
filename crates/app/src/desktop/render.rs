@@ -917,7 +917,7 @@ impl Render for Browser {
             .settings
             .as_ref()
             .and_then(|(settings, _)| settings.read(cx).drawn());
-        let lifted = [self.quick_panel_bounds(), settings]
+        let lifted = [self.quick_panel_bounds(), settings, self.peek.bounds()]
             .into_iter()
             .flatten()
             .reduce(|lifted, over| lifted.union(&over));
@@ -1119,6 +1119,7 @@ impl Render for Browser {
         let status = self.status_bar(window, cx);
         let quick = self.quick_layer(window, cx);
         let overlay = self.popover(window, cx);
+        let peek = self.peek_layer(cx);
         let t = design::tokens();
         let body = div()
             .relative()
@@ -1166,6 +1167,7 @@ impl Render for Browser {
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
+                browser.close_peek(cx);
                 browser.peer_click = None;
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
@@ -1532,6 +1534,7 @@ impl Render for Browser {
                             .children(quick),
                     ),
             )
+            .children(peek)
             .children(overlay)
             .children(
                 self.onboarding

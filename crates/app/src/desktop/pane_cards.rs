@@ -650,12 +650,24 @@ impl Browser {
                             // A long name gives way, so the marks at the
                             // right stay in view.
                             div()
+                                .id(SharedString::from(format!("pane-name-{}", leaf.id)))
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .text_color(title_color)
                                 .font_weight(t.text.row_selected.weight())
-                                .child(attachment.session.clone()),
+                                .child(attachment.session.clone())
+                                // An agent of this profile shows its plan.
+                                .when(cards.leaf_agents.contains_key(&leaf.id), |name| {
+                                    let (agent, pane) =
+                                        (attachment.session.clone(), leaf.id.clone());
+                                    name.on_hover(cx.listener(
+                                        move |browser, over: &bool, window, cx| {
+                                            let at = browser.peek_below_header(&pane, window);
+                                            browser.peek_agent(&agent, *over, at, cx);
+                                        },
+                                    ))
+                                }),
                         );
                 }
                 row = match state {
