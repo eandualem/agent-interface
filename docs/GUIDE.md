@@ -61,7 +61,7 @@ does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
 
 Use the workspace heading to choose a workspace, then choose a tab. The saved
-split layout contains actual sessions; click a terminal before typing. Command-1
+split layout contains actual sessions; click a terminal to type in it. Command-1
 through Command-9 select tabs, and Command-Option-1 through Command-Option-9 select
 workspaces. Command-[ and Command-] cycle panes; add Shift to cycle tabs.
 Command-Option-Left/Right cycle workspaces, Command-Shift-Enter expands or
@@ -207,8 +207,8 @@ choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
 whether the row shows your presence. A view taken out of the row closes if
 you opened it from there; a link or decision that needs it still opens it.
-Beside **Decisions** is how many decisions and machine join requests wait on
-you, and beside **Responses** how many responses you have not read; both are
+Beside **Decisions** is how many decisions, machine join requests and agents'
+site sign-in requests wait on you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
 again, the down arrow in its corner or Escape to close it. It stays open while
 you work beside it: click a pane, the sidebar or a note and that takes your
@@ -560,8 +560,9 @@ use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that
 machine, such as running without a sandbox or not reporting usage limits. Check the profile and machine
-shown in the dialog. The login stays on that machine. You can add Claude
-Code, Codex or OpenCode accounts remotely when both machines support it.
+shown in the dialog. The login stays on that machine. You can add an
+account remotely when both machines support it for that CLI; where they don't,
+the dialog says to sign in on the machine itself.
 For remote Codex or OpenCode, enter the device code on the provider’s page.
 For remote Claude Code, paste the complete code with the `#` in the middle
 into the code field and choose **Send code**. If it isn't accepted, the code
@@ -613,7 +614,7 @@ seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type.
+find them as you type. Access is read every three seconds while shown.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
@@ -819,11 +820,11 @@ row, **Open the Documents view** or **Open the Sheets view**, opens the whole
 table. Escape, or Backspace in an empty prompt, goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
-source server. Attempts run at the two-second window-refresh interval and never
-start an agent or create a session on their own. A pane showing an agent on
-another machine retries after a dropped connection, and while its agent
-restarts: at once, then less often after each failure, until it waits 30
-seconds between tries while shown or two minutes while hidden. When the pane shows a stopped
+source server. A pane tries at once, then less often after each failure, until it
+waits 30 seconds between tries while shown or two minutes while hidden; a try
+never starts an agent or creates a session on its own. A pane showing an agent on
+another machine retries in the same way after a dropped connection, and while
+its agent restarts. When the pane shows a stopped
 Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
 and **Start new** starts a new one, both with the agent's saved runtime and model;
 the pane connects once the agent's session appears. While Agent Interface Core restarts an
@@ -1240,9 +1241,9 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   machine it is kept on; if one of that name exists there, **Replace** offers
   to overwrite it. The value is never kept after it is sent: a failed add
   keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files other agents hold with a
-  recorded machine ID that this agent does not already hold, with their
-  machines, and gives the chosen one to this agent without its value being
+  existing secret** lists the variables and files this agent does not already
+  hold, with their machines: those other agents hold with a recorded machine
+  ID, and those saved under **Secrets** on this agent's own machine, and gives the chosen one to this agent without its value being
   typed again.
 
 Each grant shows its status badge: **Active in launch**, **Configured (next
@@ -1544,8 +1545,8 @@ responses** reads further back.
 
 ### Waiting on You
 
-**Waiting on You** holds the decisions your orchestrators put to you, oldest
-first, as one queue, under any machines asking to join the profile (see
+**Waiting on You**, opened with **Decisions** in the status row, holds the
+decisions your orchestrators put to you, oldest first, as one queue, under any machines asking to join the profile (see
 [Approve a machine that asks to join](#approve-a-machine-that-asks-to-join))
 and any agents asking you to sign in to a site in their machine's signed-in
 browser; a request from another machine names it, as its Chrome window

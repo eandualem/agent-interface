@@ -3084,7 +3084,7 @@ input method or the emoji picker, goes as `Input.insertText`. The view keeps
 the composing text only to tell the platform that a composition is under
 way; the page shows nothing until it is committed, and the input method's
 own window shows it meanwhile. The page's pointer shape is reported only
-through methods outside the six, so the frame shows a plain pointer. A held
+through methods outside the seven, so the frame shows a plain pointer. A held
 key repeats in the page, as in a browser, rather than opening macOS's accent
 menu, which needs text the view does not have; accents come from dead keys
 and input methods.
