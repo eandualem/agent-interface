@@ -511,6 +511,14 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
     works.capabilities.confinement_reason = None;
     works.capabilities.managed_modes = vec!["sandboxed".into()];
     assert_eq!(words::pool_notes(&works, "srv1", false), [no_limits]);
+    // Nor where OpenCode isn't installed: that is all that keeps it away.
+    let mut absent = pool("opencode_off", "opencode");
+    absent.capabilities.reason = Some("not_installed".into());
+    absent.capabilities.confinement_reason = Some("not_installed".into());
+    assert_eq!(
+        words::pool_notes(&absent, "srv1", false),
+        ["OpenCode isn’t installed on srv1.", no_limits]
+    );
     let listener = "OpenCode agents run without a sandbox on srv1 and open a listener that other programs on that machine can reach.";
     assert_eq!(
         notes("opencode_opted_in", "opencode"),

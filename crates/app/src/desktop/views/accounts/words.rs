@@ -838,10 +838,13 @@ pub(super) fn pool_notes(pool: &Pool, name: &str, local: bool) -> Vec<String> {
         && caps.managed_modes.iter().any(|mode| mode == "unsandboxed");
     let sandboxed = caps.managed_modes.iter().any(|mode| mode == "sandboxed");
     match &caps.opencode_unconfined {
-        // Core says `off` where OpenCode starts sandboxed too: it is off
-        // only where it can't be sandboxed.
+        // Core says `off` where OpenCode starts sandboxed too, and where
+        // it isn't installed: it is off only where the sandbox is what's
+        // missing.
         Some(unconfined)
-            if unconfined.state == "off" && caps.confinement_reason.is_some() && !sandboxed =>
+            if unconfined.state == "off"
+                && caps.confinement_reason.as_deref() == Some("confinement_unavailable")
+                && !sandboxed =>
         {
             notes.push(format!(
                 "{cli} is off on {on}: it can’t be sandboxed there, and running it without a sandbox hasn’t been turned on."
