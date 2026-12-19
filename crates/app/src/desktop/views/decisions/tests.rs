@@ -711,6 +711,50 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn a_saved_note_goes_once_its_decision_leaves_the_queue(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::drafts;
+        let mut h = WaitingHarness::open(cx, "dec-note-closed");
+        let profile_id = h.core.profile_id().to_owned();
+        let saved = |id: &str| {
+            let key = drafts::DraftKey::DecisionNote {
+                decision_id: id.into(),
+            };
+            drafts::get(&profile_id, &key).is_some_and(|record| record.draft.is_some())
+        };
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                for id in [DECISION_BUILDS, DECISION_CHANGELOG] {
+                    pane.reports.waiting.notes[id]
+                        .update(cx, |f, cx| f.set_value("End users first.", cx));
+                }
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        assert!(saved(DECISION_BUILDS) && saved(DECISION_CHANGELOG));
+
+        // Answered elsewhere: the next read of the queue no longer holds it.
+        let mut left = h.decisions_json.clone();
+        left["items"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|d| d["decision_id"] != DECISION_CHANGELOG);
+        h.core.route("GET", "/api/decisions", FakeReply::ok(left));
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.refetch(false, cx))
+            .unwrap();
+        wait_until(
+            &mut h.visual,
+            h.window,
+            TEST_TIMEOUT,
+            |pane, _| matches!(&pane.data, Some(Data::Decisions(page)) if page.items.len() == 3),
+        );
+        assert!(saved(DECISION_BUILDS));
+        assert!(!saved(DECISION_CHANGELOG));
+
+        h.finish();
+    }
+
+    #[gpui::test]
     fn loading_older_history_page_fetches_with_before_cursor(cx: &mut gpui::TestAppContext) {
         let mut h = WaitingHarness::open(cx, "dec-older");
         let history_json: Value =

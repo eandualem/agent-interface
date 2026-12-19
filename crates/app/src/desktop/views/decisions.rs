@@ -435,7 +435,7 @@ impl State {
         self.picks.remove(id);
         self.notes.remove(id);
         self.note_drafts.remove(id);
-        self.note_gens.remove(id);
+        // Its note's `note_gens` entry stays for `clear_closed_notes`.
         self.restored_text.remove(id);
         self.prior_may_have_arrived.remove(id);
         self._fields.remove(id);
@@ -550,6 +550,28 @@ pub(super) fn persist_note_edit(
         cx,
     );
     waiting.note_gens.insert(decision_id.to_owned(), edit_gen);
+}
+
+/// Clear the saved note of every decision the open queue just read no longer
+/// holds: it can't be sent, and no card is left to discard it on. One being
+/// sent keeps its note until it is judged.
+pub(super) fn clear_closed_notes(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = &pane.connection else {
+        return;
+    };
+    let profile_id = &connection.identity().profile_id;
+    let waiting = &mut pane.reports.waiting;
+    let (revisions, in_flight) = (&waiting.revisions, &waiting.in_flight);
+    waiting.note_gens.retain(|id, edit_gen| {
+        if revisions.contains_key(id) || in_flight.contains(id) {
+            return true;
+        }
+        let key = DraftKey::DecisionNote {
+            decision_id: id.clone(),
+        };
+        drafts::clear_draft_if_gen(profile_id, &key, *edit_gen, cx);
+        false
+    });
 }
 
 /// Update `wording_revision` / `option_id` on an already-persisted note when

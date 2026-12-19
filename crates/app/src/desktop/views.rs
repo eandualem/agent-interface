@@ -1414,6 +1414,8 @@ impl ViewPane {
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
                         let before_open = pane.reports.open.as_ref().map(|item| item.id);
+                        let queue_read = update.is_ok()
+                            && request == Request::Decisions(views::decisions::DecisionQuery::Open);
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -1426,6 +1428,9 @@ impl ViewPane {
                             });
                         if changed {
                             pane.data_rev = pane.data_rev.wrapping_add(1);
+                        }
+                        if queue_read {
+                            decisions::clear_closed_notes(pane, cx);
                         }
                         if pane.visible.get()
                             && let Some(item) = pane.reports.open.clone()

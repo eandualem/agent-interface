@@ -3381,28 +3381,32 @@ impl Conversation {
                 }))
                 .is_ok()
         });
-        if !queued && let Some((profile_id, key, req_id, restore_draft)) = fallback_settle {
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = drafts::settle_refused_on_worker(
-                        &profile_id,
-                        &key,
-                        &req_id,
-                        Some(restore_draft),
-                        Some("Could not start sending. Try again."),
-                    );
-                })
-                .detach();
-        }
+        // Never started: settled here, since no worker will.
+        let unqueued = (!queued).then(|| {
+            cx.background_executor().spawn(async move {
+                match fallback_settle {
+                    Some((profile_id, key, req_id, restore_draft)) => {
+                        drafts::settle_refused_on_worker(
+                            &profile_id,
+                            &key,
+                            &req_id,
+                            Some(restore_draft),
+                            Some("Could not start sending. Try again."),
+                        )
+                    }
+                    None => RefusalSettlement::Cleared,
+                }
+            })
+        });
         cx.spawn(async move |this, cx| {
-            let (outcome, verified, settlement) = match queued {
+            let (outcome, verified, settlement) = match unqueued {
                 // Never started: nothing was sent.
-                false => (
+                Some(settled) => (
                     Outcome::Refused("Could not start sending. Try again.".into()),
                     None,
-                    RefusalSettlement::Cleared,
+                    settled.await,
                 ),
-                true => worker.await.unwrap_or_else(|_| {
+                None => worker.await.unwrap_or_else(|_| {
                     (
                         Outcome::Unknown(
                             "The send did not finish. Check with the author before sending again."
@@ -3433,9 +3437,8 @@ impl Conversation {
 
 /// What Core's refusal of `message` means for it. An image no longer
 /// kept goes up again on a retry, which is then a new request: the refused
-/// one named the old. Core answers a repeated request as it first did,
-/// so that refusal says the message was never stored, even after an
-/// unknown outcome (`uncertain`), which any other refusal leaves unknown.
+/// one named the old. After an unknown outcome (`uncertain`) no refusal says
+/// whether the first attempt was stored, so it stays unknown.
 fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> Delivery {
     if uncertain {
         message.was_uncertain = true;
@@ -3453,8 +3456,13 @@ fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> 
 
 /// After Core refused `message` for naming an image it no longer
 /// keeps: upload its images again, under a new request, since the refused
-/// one named the old IDs.
+/// one named the old IDs. Those restored after a restart have no bytes left
+/// to upload, so they are dropped and named as such.
 fn upload_again(message: &mut Message) {
+    message.restored_attachments.clear();
+    message
+        .dropped_images
+        .append(&mut message.uploaded_image_labels);
     for picked in &mut message.images {
         picked.uploaded = None;
     }

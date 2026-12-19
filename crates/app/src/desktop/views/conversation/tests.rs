@@ -21,6 +21,25 @@ fn page(ids: &[u64], older: Option<&str>) -> stored::Conversation {
 }
 
 #[test]
+fn expired_images_restored_after_a_restart_are_dropped_not_sent_again() {
+    let mut message = Message::local(
+        "refused".into(),
+        Some(Via::Stored),
+        "See the picture".into(),
+        None,
+        0.0,
+        Delivery::Sending,
+    );
+    message.restored_attachments = vec!["att-1".into()];
+    message.uploaded_image_labels = vec!["shot.png".into()];
+    let delivery = refused(&mut message, "unknown_attachment", "Expired.".into(), false);
+    assert_eq!(delivery, Delivery::NotSent("Expired.".into()));
+    assert!(message.restored_attachments.is_empty());
+    assert_eq!(message.dropped_images, ["shot.png"]);
+    assert_ne!(message.request_id, "refused");
+}
+
+#[test]
 fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     use crate::roster::content::tests::{Reply, provider};
     use serde_json::json;

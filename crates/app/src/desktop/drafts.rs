@@ -615,20 +615,30 @@ impl Store {
     }
 
     /// Count unsent drafts and uncertain/in-flight sends for `profile_id`.
-    /// Skips `DecisionBatch` (auxiliary replay metadata; individual decision
-    /// notes keep their own records until confirmed accepted).
+    /// A sent `DecisionBatch` counts only its answers without a note: each
+    /// note keeps its own record until confirmed accepted.
     fn unsent_count(&mut self, profile_id: &str) -> usize {
         if profile_id.is_empty() {
             return 0;
         }
-        let batch_key = DraftKey::DecisionBatch.storage_key();
-        self.ensure_loaded(profile_id)
-            .entries
-            .iter()
-            .filter(|(key, record)| {
-                *key != &batch_key && (record.draft.is_some() || record.outgoing.is_some())
-            })
-            .count()
+        let entries = &self.ensure_loaded(profile_id).entries;
+        entries
+            .values()
+            .map(
+                |record| match record.outgoing.as_ref().map(|o| &o.payload) {
+                    Some(OutgoingPayload::DecisionBatch { answers }) => answers
+                        .iter()
+                        .filter(|answer| {
+                            let note = DraftKey::DecisionNote {
+                                decision_id: answer.decision_id.clone(),
+                            };
+                            !entries.contains_key(&note.storage_key())
+                        })
+                        .count(),
+                    outgoing => usize::from(record.draft.is_some() || outgoing.is_some()),
+                },
+            )
+            .sum()
     }
 
     /// Save or clear editable draft text for `key`. Returns `(edit_gen, needs_timer)`.
@@ -1924,7 +1934,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(store.unsent_count("p1"), 1);
+        assert_eq!(store.unsent_count("p1"), 2);
 
         // UUIDv7 age check and origin mismatch guard.
         let outgoing = store
