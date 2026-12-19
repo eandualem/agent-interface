@@ -337,6 +337,15 @@ impl Section {
         }
     }
 
+    /// Let OpenCode run on the machine without a sandbox, or no longer.
+    /// Nothing else is changed with it.
+    fn set_opencode_unconfined(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(mut change) = self.settings.as_ref().and_then(Open::change) {
+            change.opencode_unconfined = Some(on);
+            self.send_settings(change, None, cx);
+        }
+    }
+
     /// Replace the open machine's settings with `change`, and show what Core
     /// holds after. `typed` is the field's text the change was made from.
     fn send_settings(&mut self, change: Change, typed: Option<String>, cx: &mut Context<Self>) {
@@ -700,6 +709,28 @@ impl Section {
         card = card.child(row().child(meta(
             "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share. Where the folder is missing, or its agents share none in your home folder, new terminals start in your home folder.".into(),
         )));
+        // Shown where Core says how it stands; the machine reports in Usage
+        // whether the listener it opens could be checked.
+        if let Some(on) = settings.opencode_unconfined {
+            card = card
+                .child(
+                    ruled()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_color(c.text)
+                                .child("Run OpenCode without a sandbox"),
+                        )
+                        .child(
+                            ui::switch("machine-opencode-unconfined", on).when(can, |el| {
+                                el.on_click(cx.listener(move |section, _, _, cx| {
+                                    section.set_opencode_unconfined(!on, cx)
+                                }))
+                            }),
+                        ),
+                )
+                .child(row().child(meta(OPENCODE_UNCONFINED.into())));
+        }
         if !open.removing.is_empty() {
             card = card.child(
                 ruled()
@@ -760,6 +791,9 @@ impl Section {
         Some(card)
     }
 }
+
+/// What turning OpenCode on without a sandbox means, under its switch.
+const OPENCODE_UNCONFINED: &str = "Applies only on a Linux machine that can\u{2019}t sandbox agents. OpenCode then runs there unsandboxed and opens a listener that only that machine can reach.";
 
 /// What a machine said of a folder, for its row; nothing for one it takes.
 /// One it said nothing of that this version reads is not taken for that.
@@ -1081,5 +1115,67 @@ mod tests {
             );
         });
         assert_eq!(puts().len(), 9);
+    }
+
+    #[gpui::test]
+    fn opencode_without_a_sandbox_is_the_owners_switch_and_changes_nothing_else(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let server = FakeCore::start("machine-settings-opencode");
+        server.route(
+            "GET",
+            "/api/profile/machines",
+            FakeReply::ok(json!({"machines": [
+                {"id": "machine-1", "name": "laptop", "home": true, "state": "online"}
+            ]})),
+        );
+        let one = "/api/config/machines/machine-1";
+        let mut held: Value = serde_json::from_str(HELD).unwrap();
+        held["opencode_unconfined"] = json!(false);
+        server.route("GET", one, FakeReply::ok(&held));
+        let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+        cx.run_until_parked();
+        section.update(cx, |section, cx| {
+            section.open_settings("machine-1".into(), "laptop".into(), cx)
+        });
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let mut after = held.clone();
+        (after["revision"], after["opencode_unconfined"]) = (json!(4), json!(true));
+        server.enqueue("PUT", one, FakeReply::ok(&after));
+        section.update(cx, |section, cx| {
+            assert_eq!(shown(section).opencode_unconfined, Some(false));
+            section.set_opencode_unconfined(true, cx);
+        });
+        cx.run_until_parked();
+        let sent: Vec<Value> = server
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PUT" && request.path == one)
+            .map(|request| request.json())
+            .collect();
+        // Every other setting goes as read, at the revision read.
+        assert_eq!(
+            sent,
+            [json!({
+                "expected_revision": 3,
+                "toolchains": {
+                    "custom": ["/opt/homebrew/bin", "~/.cargo/bin"],
+                    "disabled": ["/opt/tools/bin"]
+                },
+                "writable_dirs": held["writable_dirs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|folder| folder["path"].clone())
+                    .collect::<Vec<_>>(),
+                "shell_directory": held["shell_directory"],
+                "opencode_unconfined": true,
+            })]
+        );
+        section.read_with(cx, |section, _| {
+            assert_eq!(shown(section).opencode_unconfined, Some(true));
+            assert_eq!(shown(section).revision, 4);
+        });
     }
 }

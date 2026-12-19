@@ -3479,8 +3479,10 @@ Each machine row of the Machines section opens that machine's settings
 whether each is `enabled`; `custom`; `disabled`, the found ones turned off,
 kept when no longer found; and `unverified` with a reason when the machine
 could not be asked, `detected` then being empty), `writable_dirs` (each with the `validation` its machine
-gave: `ok`, `refused` or `unverified`, with a reason) and `shell_directory`
-(null when Core picks), with a `revision` and whether this caller may change
+gave: `ok`, `refused` or `unverified`, with a reason), `shell_directory`
+(null when Core picks) and `opencode_unconfined` (the owner's choice to run
+OpenCode unsandboxed where the machine can't sandbox it; its switch shows
+only when Core sends it), with a `revision` and whether this caller may change
 them (`editable`). They are read only whole, as those of the machine asked
 for, with `scope` `machine` and `contract_version` 1: a change is drawn up
 from them, so a part left out is never filled in. A machine never changed answers with empty settings; a
@@ -3488,7 +3490,12 @@ from them, so a part left out is never filled in. A machine never changed answer
 `404` a Core without machine settings, and each is said as that. A change is one `PUT` of all of them with
 `expected_revision`, its `toolchains` holding only `custom` and `disabled`
 (Core refuses `detected` there; a found folder is turned off or on by its
-path in `disabled`), so adding a folder sends the rest as read. Core refuses
+path in `disabled`), so adding a folder sends the rest as read.
+`opencode_unconfined` is the one part left out unless it is the change:
+omitted, Core keeps what it holds, so no other save turns it off. Whether
+the listener OpenCode then opens could be checked is not a refusal of the
+`PUT`; the machine reports it as `capabilities.opencode_unconfined.state`
+in its accounts, which Usage words. Core refuses
 a whole change for one folder it doesn't take, so removals are marked in the
 card and sent together by their own action, and no other change carries the
 marks: each sends only its own. The one exception is chosen by the person:

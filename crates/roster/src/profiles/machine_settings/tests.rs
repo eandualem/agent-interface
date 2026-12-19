@@ -129,6 +129,24 @@ fn a_change_names_its_revision_and_keeps_why_core_did_not_make_it() {
         serde_json::to_value(&change).unwrap(),
         fixture(include_str!("fixtures/machine-settings-change.json"))
     );
+    // The OpenCode choice is sent only when it is the change: left out,
+    // Core keeps what it holds.
+    let mut opted = held.change();
+    assert_eq!(
+        serde_json::to_value(&opted)
+            .unwrap()
+            .get("opencode_unconfined"),
+        None
+    );
+    opted.opencode_unconfined = Some(true);
+    assert_eq!(
+        serde_json::to_value(&opted).unwrap()["opencode_unconfined"],
+        json!(true)
+    );
+    let mut says = fixture(include_str!("fixtures/machine-settings.json"));
+    says["opencode_unconfined"] = json!(false);
+    let says: Settings = serde_json::from_value(says).unwrap();
+    assert_eq!(says.opencode_unconfined, Some(false));
     assert_eq!(
         connection.set_machine_settings("machine-1", &change),
         Ok(held)

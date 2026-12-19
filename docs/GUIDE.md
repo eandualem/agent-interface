@@ -902,6 +902,11 @@ other machines of the profile don't share:
   Dedicated profile's terminals start in its workspace root. Where the
   folder is missing, or the machine has no agents or they share no folder in
   your home folder, a new terminal starts in your home folder.
+- **Run OpenCode without a sandbox**: off unless you turn it on. It applies
+  only on a Linux machine that can't sandbox agents: OpenCode then runs
+  there unsandboxed and opens a listener that only that machine can reach.
+  Usage says, under OpenCode's accounts on that machine, whether it is on
+  and whether the listener could be checked.
 
 **Add a folder** and **Change** open a field, and **Save** sends what it
 holds; one field is open at a time, and what it holds stays until you save or

@@ -1,7 +1,8 @@
 //! One machine's own settings of a profile: the folders its launches look
 //! for commands in (the ones it found, each on or off, and ones added), the
-//! folders outside their workspaces its agents may write, and where its new
-//! terminals start. `GET` and `PUT /api/config/machines/{machine_id}` read
+//! folders outside their workspaces its agents may write, where its new
+//! terminals start, and whether OpenCode may run there without a sandbox.
+//! `GET` and `PUT /api/config/machines/{machine_id}` read
 //! and replace them. A change names
 //! the revision it was drawn up at, and one made against a revision that has
 //! since moved is refused with the settings Core holds now. Since a change
@@ -34,6 +35,10 @@ pub struct Settings {
     /// Where its new terminals start; none when Core picks.
     #[serde(deserialize_with = "stated")]
     pub shell_directory: Option<String>,
+    /// Whether the owner lets OpenCode run on it without a sandbox, where
+    /// it can't be sandboxed; none from a Core that does not say.
+    #[serde(default)]
+    pub opencode_unconfined: Option<bool>,
 }
 
 /// A value that may be `null` but must be given: one left out is not read
@@ -76,6 +81,7 @@ impl Settings {
                 .map(|folder| folder.path.clone())
                 .collect(),
             shell_directory: self.shell_directory.clone(),
+            opencode_unconfined: None,
         }
     }
 }
@@ -186,6 +192,10 @@ pub struct Change {
     pub writable_dirs: Vec<String>,
     /// Where its new terminals start; none to let Core pick.
     pub shell_directory: Option<String>,
+    /// Whether OpenCode may run there without a sandbox. Left out, Core
+    /// keeps what it holds: only the owner's own choice sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_unconfined: Option<bool>,
 }
 
 /// Core's refusal of a change, with the fields its code carries.
