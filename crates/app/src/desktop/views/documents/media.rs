@@ -107,6 +107,10 @@ fn line(descriptor: &Descriptor, style: &str) -> String {
     format!(r#"<span style="{style}">{}</span>"#, words(descriptor))
 }
 
+/// How every media reference starts. Fed alone, it tells whether the
+/// reference is visible text before any of its name is read as HTML.
+const REFERENCE_OPENER: &str = "{{media:";
+
 fn scan_html(
     html: &str,
     media: &[Descriptor],
@@ -152,7 +156,14 @@ fn scan_html(
                 if start == r_start {
                     tokenizer.sink.scan.borrow_mut().text = false;
                 }
-                if start < r_start { r_start } else { r_end }
+                let opened = r_start + REFERENCE_OPENER.len();
+                if start < r_start {
+                    r_start
+                } else if start < opened {
+                    opened
+                } else {
+                    r_end
+                }
             }
             None => html.len(),
         };
@@ -171,23 +182,30 @@ fn scan_html(
         let _ = tokenizer.feed(&queue);
 
         let mut scan = tokenizer.sink.scan.borrow_mut();
-        if let Some(r) = media_refs.get(ref_idx)
-            && end == r.range.end as usize
-        {
+        let mut next = end;
+        if let Some(r) = media_refs.get(ref_idx) {
+            let (r_start, r_end) = (r.range.start as usize, r.range.end as usize);
             if scan.text
+                && end == r_start + REFERENCE_OPENER.len()
                 && let Some(descriptor) = media.get(r.media_index)
             {
                 scan.patches.push(Patch::Text {
                     range: r.range.clone(),
                     text: line(descriptor, INLINE_STYLE),
                 });
+                // The line replaces the name, so a name written like a tag
+                // is never read as one.
+                scan.markup_end = r_end;
+                next = r_end;
             }
-            ref_idx += 1;
+            if next == r_end {
+                ref_idx += 1;
+            }
         }
         if scan.markup_end >= stop_after && scan.player.is_none() {
             break;
         }
-        start = end;
+        start = next;
     }
 
     if until.passed() {
@@ -611,6 +629,26 @@ mod tests {
         assert!(rendered.contains(r#"<p>Fallback {{media:clip.webm}}</p>"#));
         assert!(rendered.contains(r#"<p>{{media:unknown.webm}}</p>"#));
         assert_eq!(rendered.matches("clip.webm · 1 KB</span>").count(), 2);
+    }
+
+    #[test]
+    fn a_name_written_like_a_tag_is_replaced_whole_and_leaves_later_references() {
+        let names = ["a<video>b.mp4", "a<script>b.mp4", "a<b.mp4", "clip.mp4"];
+        let html = concat!(
+            "<p>{{media:a<video>b.mp4}}</p><p>{{media:a<script>b.mp4}}</p>",
+            "<p>{{media:a<b.mp4}}</p><video src=\"{{media:clip.mp4}}\"></video>",
+            "<p>{{media:clip.mp4}}</p>",
+        );
+        let media = names.map(|name| descriptor(name, 1024, "available"));
+        let rendered = render_with_media(stage(html, media.into(), Vec::new()), &live_until());
+        for name in ["a&lt;video&gt;b.mp4", "a&lt;script&gt;b.mp4", "a&lt;b.mp4"] {
+            assert!(
+                rendered.contains(&format!("{name} · 1 KB</span></p>")),
+                "{name}"
+            );
+        }
+        assert_eq!(rendered.matches("clip.mp4 · 1 KB</span>").count(), 2);
+        assert!(rendered.contains("<video hidden "));
     }
 
     #[test]

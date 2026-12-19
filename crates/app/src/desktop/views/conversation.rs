@@ -2464,7 +2464,7 @@ impl Conversation {
                 if drafts::persist_before_send(profile_id, key, &request.request_id, &final_payload)
                     .is_err()
                 {
-                    let why = "Could not save recovery state before sending. Nothing was sent.";
+                    let why = drafts::not_saved(uncertain);
                     let settlement = drafts::settle_refused_on_worker(
                         profile_id,
                         key,
@@ -3331,8 +3331,7 @@ impl Conversation {
                                     &final_payload,
                                 )
                                 .map_err(|_| {
-                                    "Could not save recovery state before sending. Nothing was sent."
-                                        .to_owned()
+                                    drafts::not_saved(uncertain).to_owned()
                                 })?;
                             }
                             Ok(())

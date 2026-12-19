@@ -1101,7 +1101,7 @@ impl Sheets {
                     &meta.key,
                     &meta.outgoing.request_id,
                     Some(meta.restore_draft.clone()),
-                    Some("Could not save recovery state before sending. Nothing was sent."),
+                    Some(drafts::not_saved(was_uncertain)),
                 );
                 return (Err(SheetSubmitError::PersistFailed), settlement);
             }
@@ -1178,10 +1178,7 @@ impl Sheets {
                         conversation.update(cx, |c, cx| {
                             c.complete(
                                 index,
-                                Outcome::Refused(
-                                    "Could not save recovery state before sending. Nothing was sent."
-                                        .into(),
-                                ),
+                                Outcome::Refused(drafts::not_saved(was_uncertain).into()),
                                 cx,
                             )
                         });

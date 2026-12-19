@@ -1182,7 +1182,7 @@ fn build_page(
     allow_git: bool,
     figure_until: &crate::code_figures::Until,
 ) -> Option<Result<(Page, Option<crate::code_figures::Prepared>), String>> {
-    let prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
+    let mut prepared = crate::code_figures::prepare_body(&body, allow_git, figure_until);
     if figure_until.is_cancelled() {
         return None;
     }
@@ -1216,6 +1216,13 @@ fn build_page(
             ));
         }
     };
+    if let Some(prepared) = &mut prepared {
+        prepared.render_captions(|range| {
+            let range = range.start as u64..range.end as u64;
+            let caption = source.render_range(range, &|| !figure_until.is_cancelled());
+            String::from_utf8(caption.ok()??).ok()
+        });
+    }
     Some(Ok((Page::new(source, bytes), prepared)))
 }
 
@@ -1964,6 +1971,9 @@ mod tests {
             .expect("no overlapping patches");
         let prepared = prepared.expect("code and json figures prepared");
         assert_eq!(prepared.count(), 2);
+        // The view a figure resolves to keeps the caption the page shows.
+        let caption = prepared.caption(0).unwrap();
+        assert!(caption.starts_with("Clip: <span ") && caption.contains("demo.webm · 2.0 MB"));
         let rendered = page.render_for_test();
         assert_eq!(rendered.matches(prepared.marker_attr()).count(), 2);
         assert_eq!(rendered.matches("data:image/png;base64,").count(), 2);

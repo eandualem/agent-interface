@@ -58,18 +58,33 @@ impl PageSource {
     /// Assemble the complete UTF-8 HTML reply bytes, checking `live()` between
     /// chunks with no time limit. Returns `Ok(None)` when `live()` turns false.
     pub fn render_bytes_checked(&self, live: &dyn Fn() -> bool) -> io::Result<Option<Vec<u8>>> {
-        if !live() {
-            return Ok(None);
-        }
         let html_len = match &self.body {
             DocumentBody::Memory(html) => html.len() as u64,
             DocumentBody::Staged(staged) => staged.html_len(),
         };
-        let mut total = html_len;
-        let mut prev_end = 0u64;
-        for patch in &self.patches {
+        self.render_range(0..html_len, live)
+    }
+
+    /// The part of the page written from `within`, with the patches inside it.
+    pub fn render_range(
+        &self,
+        within: Range<u64>,
+        live: &dyn Fn() -> bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        if !live() {
+            return Ok(None);
+        }
+        let patches = || {
+            self.patches.iter().filter(|patch| {
+                let range = patch.range();
+                range.end >= within.start && range.start <= within.end
+            })
+        };
+        let mut total = within.end - within.start;
+        let mut prev_end = within.start;
+        for patch in patches() {
             let range = patch.range();
-            if range.start > range.end || range.start < prev_end || range.end > html_len {
+            if range.start > range.end || range.start < prev_end || range.end > within.end {
                 return Err(io::Error::other("invalid page patch range"));
             }
             prev_end = range.end;
@@ -138,8 +153,8 @@ impl PageSource {
                 }
             };
 
-        let mut cursor = 0u64;
-        for patch in &self.patches {
+        let mut cursor = within.start;
+        for patch in patches() {
             if !live() {
                 return Ok(None);
             }
@@ -167,7 +182,7 @@ impl PageSource {
             }
             cursor = range.end;
         }
-        if !append_original(cursor, html_len, &mut out, &mut buf)? {
+        if !append_original(cursor, within.end, &mut out, &mut buf)? {
             return Ok(None);
         }
         Ok(Some(out))

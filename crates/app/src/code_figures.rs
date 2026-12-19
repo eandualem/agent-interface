@@ -10,6 +10,7 @@
 use std::{
     collections::{HashMap, HashSet},
     mem::size_of,
+    ops::Range,
     path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex,
@@ -123,11 +124,18 @@ pub enum PollReply {
     Invalid,
 }
 
+/// A figure's caption as its view shows it, and where the page holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Caption {
+    range: Range<usize>,
+    html: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Git {
         pointer: Pointer,
-        caption: Option<String>,
+        caption: Option<Caption>,
     },
     Json {
         text: String,
@@ -156,6 +164,29 @@ impl Prepared {
     /// Document's original HTML, in ascending offset order.
     pub fn markers(&self) -> &[(usize, String)] {
         &self.markers
+    }
+
+    /// Replace each caption with what `render` makes of its place in the page,
+    /// so a view shows it as the page does. `None` keeps it as authored.
+    pub fn render_captions(&mut self, mut render: impl FnMut(Range<usize>) -> Option<String>) {
+        for entry in &mut self.entries {
+            if let Entry::Git {
+                caption: Some(caption),
+                ..
+            } = entry
+                && let Some(html) = render(caption.range.clone())
+            {
+                caption.html = html;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caption(&self, id: usize) -> Option<&str> {
+        match self.entries.get(id)? {
+            Entry::Git { caption, .. } => caption.as_ref().map(|c| c.html.as_str()),
+            _ => None,
+        }
     }
 
     /// Total number of prevalidated figure and JSON entries on the page.
@@ -853,7 +884,10 @@ fn prepare_with_markers(
         if html.as_bytes().get(insert_at) != Some(&b'>') {
             continue;
         }
-        let caption = item.caption.map(|range| html[range].to_owned());
+        let caption = item.caption.map(|range| Caption {
+            html: html[range.clone()].to_owned(),
+            range,
+        });
         items.push((
             insert_at,
             Entry::Git {
@@ -981,7 +1015,7 @@ impl Resolver {
                     Ok(read) => read,
                     Err(error) => return refusal_for_git(error),
                 };
-                let caption = caption.as_deref();
+                let caption = caption.as_ref().map(|c| c.html.as_str());
                 let view = match (pointer, &*read) {
                     (Pointer::Diff { .. }, Read::Diff(files)) => {
                         render::diff(files, caption, GIT_VIEW_LIMIT)

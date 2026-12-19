@@ -1537,6 +1537,16 @@ pub(in crate::desktop) fn persist_before_send(
     )
 }
 
+/// Why a send stopped when [`persist_before_send`] failed. After an unknown
+/// outcome (`uncertain`) only this retry is known not to have gone.
+pub(in crate::desktop) fn not_saved(uncertain: bool) -> &'static str {
+    if uncertain {
+        "Could not save recovery state, so it was not sent again. The earlier attempt may have arrived."
+    } else {
+        "Could not save recovery state before sending. Nothing was sent."
+    }
+}
+
 /// Settle a confirmed `Accepted` response directly against the shared store
 /// and flush synchronously on the worker (independent of weak view updates).
 pub(in crate::desktop) fn settle_accepted_on_worker(
