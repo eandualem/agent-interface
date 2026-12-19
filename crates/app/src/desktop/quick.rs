@@ -1287,6 +1287,18 @@ impl Browser {
         }
     }
 
+    /// Whether any of `kinds` may count more than [`Self::quick_count`]
+    /// says: only the newest responses are read.
+    pub(super) fn quick_more(&self, kinds: &[Quick]) -> bool {
+        kinds.contains(&Quick::Responses)
+            && self
+                .quick
+                .counts
+                .as_ref()
+                .and_then(|counts| counts.responses_page.as_ref())
+                .is_some_and(|page| page.next.is_some())
+    }
+
     /// Pause what the quick views read while the window is not visible;
     /// the next frame after it shows again resumes them.
     pub(super) fn pause_quick(&mut self, cx: &gpui::App) {
