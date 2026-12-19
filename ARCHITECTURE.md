@@ -1522,7 +1522,15 @@ without HTML; it offers any newer revision it finds, refreshes mutable
 surfaces missing-document (404) and binding-refusal banners even on periodic
 polls. Agent Interface Core has no change stream for Documents or Sheets, so these poll.
 
-Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
+Read marks (`desktop::views::seen`) keep opened records beside settings with no
+entry cap, combining any legacy `seen.json` entries with owner-only (`0600`)
+append-only newline-delimited JSON deltas in `seen.log`. Newly opened keys are
+deduplicated in memory and appended in batches on a background writer (prefixed
+with a newline so any torn prior final line stays isolated and ignored on load,
+and requeued for the next mark if an append fails) without rewriting legacy
+`seen.json` or the full set per read.
+
+Pins (`desktop::views::pins`) live in `pins.json` beside `seen.log`, keyed by
 profile and by a document's `document_id`, a workbook's sheet ID, or a
 response's first answer (its number and publish time); they change
 nothing in Agent Interface Core. A pinned document keeps its newest revision's metadata as
@@ -1563,8 +1571,9 @@ keeps it with a note saying so. The list reads a file name from the list only
 when it is a plain picture name, so an edited list cannot point elsewhere.
 
 The agents the person went to last (`desktop::recent_agents`) live in
-`recent-agents.json` beside `seen.json`: at most 64 pairs of profile ID and
-agent name, newest last, written through the same atomic background writer.
+`recent-agents.json` beside `pins.json`: at most 64 pairs of profile ID and
+agent name, newest last, written through the same atomic background writer as
+`pins.json`.
 Choosing an agent or swarm member in a new pane and going to an agent from the
 panel, its menu or Jump each move it to the end. The new pane's first screen
 reads it to pick which three quiet agents it lists; nothing reads it otherwise.
