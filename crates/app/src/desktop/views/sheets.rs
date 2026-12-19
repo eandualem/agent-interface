@@ -473,7 +473,17 @@ impl Sheets {
             );
             return false;
         }
-        !self.busy && self.pending.is_none()
+        if self.busy {
+            return false;
+        }
+        if self.pending.is_some() {
+            self.fail(
+                "Retry the feedback whose delivery is unknown before doing anything else here.",
+                cx,
+            );
+            return false;
+        }
+        true
     }
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
@@ -861,14 +871,7 @@ impl Sheets {
         .detach();
     }
     fn latest(&mut self, cx: &mut Context<Self>) {
-        if !self.conversation.read(cx).draft(cx).is_empty() {
-            self.fail(
-                "Send or clear the feedback draft before changing the revision.",
-                cx,
-            );
-            return;
-        }
-        if self.busy || self.pending.is_some() {
+        if !self.clean(cx) {
             return;
         }
         let Some((client, open)) = self.client.clone().zip(self.open.as_ref()) else {
@@ -2078,6 +2081,33 @@ mod tests {
                 harness.read(|pane, cx| pane.sheets.as_ref().unwrap().read(cx).error.clone()),
                 Some("Retry the feedback whose delivery is unknown before leaving Sheets.".into())
             );
+
+            // Every other way out of the revision says why it refuses too.
+            type Step = fn(&mut Sheets, &mut Context<Sheets>);
+            let steps: [(&str, Step); 5] = [
+                ("tab", |s, cx| {
+                    let record = s.open.as_ref().unwrap().record.clone();
+                    s.open_record(record, None, 0, 0, cx)
+                }),
+                ("history", |s, cx| s.load_history(None, cx)),
+                ("back", |s, cx| s.back(cx)),
+                ("export", |s, cx| s.export(Format::Csv, cx)),
+                ("refresh", |s, cx| s.refresh(cx)),
+            ];
+            for (label, step) in steps {
+                let (said, busy) = harness.update(|pane, _, cx| {
+                    pane.sheets.clone().unwrap().update(cx, |s, cx| {
+                        s.error = None;
+                        step(s, cx);
+                        (s.error.clone(), s.busy)
+                    })
+                });
+                assert!(!busy, "{label}");
+                assert!(
+                    said.is_some_and(|said| said.starts_with("Retry the feedback")),
+                    "{label}"
+                );
+            }
 
             harness.finish();
         }

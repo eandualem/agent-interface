@@ -837,7 +837,7 @@ impl Sheets {
         )
     }
 
-    fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
@@ -967,7 +967,7 @@ impl Sheets {
             }),
         }
     }
-    fn export(&mut self, format: Format, cx: &mut Context<Self>) {
+    pub(super) fn export(&mut self, format: Format, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
