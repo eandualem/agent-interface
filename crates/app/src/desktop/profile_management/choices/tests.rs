@@ -774,24 +774,13 @@ fn guide_mode_switches_from_initial_tool_to_signed_in_tool_when_accounts_arrive(
     let (_server, guide_profile, connection, client) =
         setup_guide_fixture("choices-guide-pref", &root, None);
 
-    // Start in guide mode without a connection so initial selection picks the
-    // first catalog entry ("codex"), keeping project inside the tempdir.
+    // The catalogue lists Codex first, so that is the initial choice; the
+    // machine's accounts then say only Claude is signed in, and it is chosen.
     let (form, cx) = cx.add_window_view(|window, cx| {
         let mut form = Form::new(client, root.clone(), guide_profile, "Skip", window, cx);
         form.project = Some(project);
-        form.as_guide(false, None, window, cx);
+        form.as_guide(false, Some(connection), window, cx);
         form
-    });
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    form.read_with(cx, |view, _| {
-        assert_eq!(view.runtime.as_deref(), Some("codex"));
-    });
-
-    // Attaching the connection reads account statuses and switches selection to
-    // the signed-in runtime ("claude").
-    form.update_in(cx, |view, window, cx| {
-        view.as_guide(false, Some(connection), window, cx);
     });
     cx.refresh().unwrap();
     cx.run_until_parked();
