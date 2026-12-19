@@ -95,8 +95,8 @@ mod view_tests {
         views::{
             Data, ViewEvent, ViewPane,
             test_core::{
-                FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
-                open_window, test_folders, wait_until,
+                BoundViewHarness, FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window,
+                drive_until_request, open_window, test_folders, wait_until,
             },
         },
     };
@@ -279,6 +279,75 @@ mod view_tests {
                 .unwrap();
         }
         harness.finish();
+    }
+
+    /// Who asks to join shows while the decisions can't be read, and nothing
+    /// is said to wait only once everything that may was read.
+    #[gpui::test]
+    fn what_waits_shows_whatever_else_cant_be_read(cx: &mut gpui::TestAppContext) {
+        const JOINS: &str = "/api/profile/join-requests";
+        let request = json!({
+            "id": "join-1",
+            "machine_id": "machine-2",
+            "machine_name": "studio",
+            "fingerprint": "AAAA-BBBB",
+            "expires_at": "2099-12-19T10:00:00Z",
+        });
+        let empty: Value = json!({"items": [], "older": null});
+        for (label, decisions, joins, none, unread) in [
+            (
+                "waits-join",
+                FakeReply::raw(500, ""),
+                FakeReply::ok(json!({"requests": [request]})),
+                false,
+                false,
+            ),
+            (
+                "waits-unread",
+                FakeReply::ok(&empty),
+                FakeReply::raw(500, ""),
+                false,
+                true,
+            ),
+            (
+                "waits-none",
+                FakeReply::ok(&empty),
+                FakeReply::ok(json!({"requests": []})),
+                true,
+                false,
+            ),
+        ] {
+            let joined = label == "waits-join";
+            let mut h = BoundViewHarness::open(
+                label,
+                View::of(ViewKind::Reports),
+                |core| {
+                    core.route("GET", "/api/decisions", decisions);
+                    core.route("GET", JOINS, joins);
+                },
+                cx,
+            );
+            h.update(|pane, _, cx| pane.make_quick(cx));
+            h.draw();
+            h.wait_until(|pane, cx| {
+                let waiting = &pane.reports.waiting;
+                (pane.data.is_some() || pane.error.is_some())
+                    && waiting
+                        .joins
+                        .as_ref()
+                        .is_some_and(|(requests, _)| requests.read(cx).current.is_some())
+                    && waiting
+                        .sites
+                        .as_ref()
+                        .is_some_and(|(requests, _)| requests.read(cx).current.is_some())
+            });
+            h.draw();
+            let mut drawn = |selector| h.visual.debug_bounds(selector).is_some();
+            assert_eq!(drawn("waiting-none"), none, "{label}");
+            assert_eq!(drawn("waiting-unread"), unread, "{label}");
+            assert_eq!(drawn("waiting-joins"), joined, "{label}");
+            h.finish();
+        }
     }
 
     #[gpui::test]

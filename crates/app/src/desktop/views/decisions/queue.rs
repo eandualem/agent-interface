@@ -89,7 +89,11 @@ pub(super) fn queue(
         list = list.child(ui::notice("triangle-alert", error, None));
     }
     if read[1..].contains(&Some(false)) {
-        list = list.child(ui::notice("triangle-alert", UNREAD, None));
+        list = list.child(
+            div()
+                .debug_selector(|| "waiting-unread".into())
+                .child(ui::notice("triangle-alert", UNREAD, None)),
+        );
     }
     if read.contains(&None) {
         list = list.child(
@@ -98,6 +102,7 @@ pub(super) fn queue(
     } else if open.is_empty() && joining == 0 && asking == 0 && !read.contains(&Some(false)) {
         list = list.child(
             div()
+                .debug_selector(|| "waiting-none".into())
                 .py(px(t.space.s28 * 2.0))
                 .px(px(t.space.s16))
                 .flex()
@@ -178,6 +183,7 @@ fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
     let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.row).child(text);
     let waiting = requests.waiting.len();
     let group = column()
+        .debug_selector(|| "waiting-joins".into())
         .gap(px(t.space.s8))
         .when(waiting > 0, |el| {
             el.child(
