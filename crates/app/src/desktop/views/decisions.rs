@@ -539,22 +539,22 @@ fn note_field(
     field
 }
 
-/// Waiting on You, open or answered.
+/// Waiting on You, open or answered. With no `page` read, what waits
+/// beside the decisions still shows.
 pub(super) fn body(
     pane: &mut ViewPane,
-    page: &DecisionPage,
+    page: Option<&DecisionPage>,
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let history_shown = pane.reports.waiting.history;
-    let content = if history_shown {
-        history(pane, page, window, cx)
-    } else {
-        queue(pane, page, window, cx)
+    let content = match page {
+        Some(page) if history_shown => history(pane, page, window, cx),
+        _ => queue(pane, page, window, cx),
     };
     let open = page
-        .items
         .iter()
+        .flat_map(|page| &page.items)
         .filter(|d| d.state == DecisionState::Open)
         .count();
     let about =

@@ -60,6 +60,8 @@ pub(super) struct Requests {
     pub closed: Option<String>,
     /// Why the requests can't be read at all.
     pub refused: Option<&'static str>,
+    /// Whether the last read worked; none before the first.
+    pub current: Option<bool>,
     answering: HashMap<String, Answering>,
     /// The machine each request seen came from, to word its closure.
     names: HashMap<String, String>,
@@ -146,6 +148,7 @@ impl Requests {
             notes: HashMap::new(),
             closed: None,
             refused: None,
+            current: None,
             answering: HashMap::new(),
             names: HashMap::new(),
             closures: 0,
@@ -193,6 +196,13 @@ impl Requests {
     }
 
     fn read(&mut self, result: Result<Vec<Request>, Error>, cx: &mut Context<Self>) {
+        let current = matches!(
+            result,
+            Ok(_) | Err(Error::Unsupported | Error::Refused(403))
+        );
+        if self.current.replace(current) != Some(current) {
+            cx.notify();
+        }
         let waiting = match result {
             Ok(waiting) => waiting,
             Err(Error::Unsupported) => Vec::new(),

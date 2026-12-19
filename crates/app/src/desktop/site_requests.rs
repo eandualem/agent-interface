@@ -66,6 +66,8 @@ pub(super) struct SiteRequests {
     pub sign_ins: HashMap<String, SignIn>,
     /// Why the last answer to a request failed, by request ID.
     pub notes: HashMap<String, String>,
+    /// Whether the last read worked; none before the first.
+    pub current: Option<bool>,
     /// The requests with an answer on its way.
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
@@ -161,6 +163,7 @@ impl SiteRequests {
             open: Vec::new(),
             sign_ins: HashMap::new(),
             notes: HashMap::new(),
+            current: None,
             sending: HashSet::new(),
             machines: HashMap::new(),
             answered: 0,
@@ -203,6 +206,13 @@ impl SiteRequests {
     }
 
     fn read(&mut self, result: Read, cx: &mut Context<Self>) {
+        let current = matches!(
+            result,
+            Ok(_) | Err(Error::Unsupported | Error::Refused(403 | 404))
+        );
+        if self.current.replace(current) != Some(current) {
+            cx.notify();
+        }
         let (open, mut sign_ins, whole, machines) = match result {
             Ok(read) => read,
             // A service without requests, or one that doesn't show them to

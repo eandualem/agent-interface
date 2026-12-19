@@ -18,16 +18,19 @@ use crate::desktop::{
     site_requests::{self, SiteRequests},
 };
 
+/// Said while who asks to join or for a site can't be read.
+const UNREAD: &str = "Couldn't read who is asking to join or to sign in to a site. Trying again.";
+
 pub(super) fn queue(
     pane: &mut ViewPane,
-    page: &DecisionPage,
+    page: Option<&DecisionPage>,
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let open: Vec<&Decision> = page
-        .items
         .iter()
+        .flat_map(|page| &page.items)
         .filter(|d| d.state == DecisionState::Open)
         .collect();
     let joins = joins(pane, cx);
@@ -64,7 +67,35 @@ pub(super) fn queue(
             None,
         ));
     }
-    if open.is_empty() && joining == 0 && asking == 0 {
+    // Each is read on its own: what one shows never waits for another, and
+    // nothing is said to wait only once all three were read.
+    let waiting = &pane.reports.waiting;
+    let read = [
+        match pane.error {
+            Some(_) => Some(false),
+            None => page.map(|_| true),
+        },
+        waiting
+            .joins
+            .as_ref()
+            .map_or(Some(true), |(requests, _)| requests.read(cx).current),
+        waiting
+            .sites
+            .as_ref()
+            .map_or(Some(true), |(requests, _)| requests.read(cx).current),
+    ];
+    // Over a page, the pane itself says that a later read failed.
+    if let Some(error) = pane.error.filter(|_| page.is_none()) {
+        list = list.child(ui::notice("triangle-alert", error, None));
+    }
+    if read[1..].contains(&Some(false)) {
+        list = list.child(ui::notice("triangle-alert", UNREAD, None));
+    }
+    if read.contains(&None) {
+        list = list.child(
+            ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
+        );
+    } else if open.is_empty() && joining == 0 && asking == 0 && !read.contains(&Some(false)) {
         list = list.child(
             div()
                 .py(px(t.space.s28 * 2.0))

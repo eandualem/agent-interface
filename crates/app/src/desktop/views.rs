@@ -2912,6 +2912,12 @@ impl ViewPane {
                 documents::reader(self, cx)
             } else {
                 match &data {
+                    None if self.view.kind == ViewKind::Reports
+                        && self.reports.query == views::ReportQuery::Waiting
+                        && !self.reports.waiting.history =>
+                    {
+                        decisions::body(self, None, window, cx)
+                    }
                     None => {
                         let state = match self.error {
                             Some(error) => ui::empty_state(
@@ -2973,7 +2979,7 @@ impl ViewPane {
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
                     Some(Data::Reports(data)) => reports::body(self, data, window, cx),
-                    Some(Data::Decisions(page)) => decisions::body(self, page, window, cx),
+                    Some(Data::Decisions(page)) => decisions::body(self, Some(page), window, cx),
                     Some(Data::Document(_)) => unreachable!("document data has a selected reader"),
                 }
             };
