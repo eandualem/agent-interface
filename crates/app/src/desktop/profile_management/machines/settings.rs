@@ -709,9 +709,10 @@ impl Section {
         card = card.child(row().child(meta(
             "Used while the profile is Flexible. With none set, they start in the folder this machine\u{2019}s agents share. Where the folder is missing, or its agents share none in your home folder, new terminals start in your home folder.".into(),
         )));
-        // Shown where Core says how it stands; the machine reports in Usage
-        // whether the listener it opens could be checked.
-        if let Some(on) = settings.opencode_unconfined {
+        // The machine reports in Usage whether the listener it opens could
+        // be checked.
+        {
+            let on = settings.opencode_unconfined;
             card = card
                 .child(
                     ruled()
@@ -1130,8 +1131,7 @@ mod tests {
             ]})),
         );
         let one = "/api/config/machines/machine-1";
-        let mut held: Value = serde_json::from_str(HELD).unwrap();
-        held["opencode_unconfined"] = json!(false);
+        let held: Value = serde_json::from_str(HELD).unwrap();
         server.route("GET", one, FakeReply::ok(&held));
         let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
         cx.run_until_parked();
@@ -1144,7 +1144,7 @@ mod tests {
         (after["revision"], after["opencode_unconfined"]) = (json!(4), json!(true));
         server.enqueue("PUT", one, FakeReply::ok(&after));
         section.update(cx, |section, cx| {
-            assert_eq!(shown(section).opencode_unconfined, Some(false));
+            assert!(!shown(section).opencode_unconfined);
             section.set_opencode_unconfined(true, cx);
         });
         cx.run_until_parked();
@@ -1174,7 +1174,7 @@ mod tests {
             })]
         );
         section.read_with(cx, |section, _| {
-            assert_eq!(shown(section).opencode_unconfined, Some(true));
+            assert!(shown(section).opencode_unconfined);
             assert_eq!(shown(section).revision, 4);
         });
     }

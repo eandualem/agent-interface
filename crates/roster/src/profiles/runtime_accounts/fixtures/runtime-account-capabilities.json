@@ -89,7 +89,7 @@
     "quota": false,
     "reason": "confinement_unavailable",
     "installed_version": "2.6.3",
-    "minimum_version": "2.6.3",
+    "minimum_version": "2.5.1",
     "remote_sign_in_reason": null
   },
   "opencode_opted_in": {
@@ -115,7 +115,7 @@
     "quota": false,
     "reason": "confinement_unavailable",
     "installed_version": "2.6.3",
-    "minimum_version": "2.6.3",
+    "minimum_version": "2.5.1",
     "remote_sign_in_reason": null
   },
   "opencode_unverified": {
@@ -142,7 +142,7 @@
     "quota": false,
     "reason": "confinement_unavailable",
     "installed_version": "2.6.3",
-    "minimum_version": "2.6.3",
+    "minimum_version": "2.5.1",
     "remote_sign_in_reason": null
   }
 }

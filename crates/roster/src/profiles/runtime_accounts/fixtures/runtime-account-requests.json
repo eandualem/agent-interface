@@ -93,7 +93,9 @@
         "runtime": "claude",
         "revision": 13,
         "kind": "slot",
-        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3"
+        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+        "origin": "usage",
+        "change": "renamed"
       }
     },
     {

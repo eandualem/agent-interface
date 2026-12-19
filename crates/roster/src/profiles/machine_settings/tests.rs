@@ -143,10 +143,14 @@ fn a_change_names_its_revision_and_keeps_why_core_did_not_make_it() {
         serde_json::to_value(&opted).unwrap()["opencode_unconfined"],
         json!(true)
     );
-    let mut says = fixture(include_str!("fixtures/machine-settings.json"));
-    says["opencode_unconfined"] = json!(false);
-    let says: Settings = serde_json::from_value(says).unwrap();
-    assert_eq!(says.opencode_unconfined, Some(false));
+    // Core always says how it stands: settings without it are not read.
+    assert!(!held.opencode_unconfined);
+    let mut silent = fixture(include_str!("fixtures/machine-settings.json"));
+    silent
+        .as_object_mut()
+        .unwrap()
+        .remove("opencode_unconfined");
+    assert!(serde_json::from_value::<Settings>(silent).is_err());
     assert_eq!(
         connection.set_machine_settings("machine-1", &change),
         Ok(held)

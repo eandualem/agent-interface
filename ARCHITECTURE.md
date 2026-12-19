@@ -3495,8 +3495,8 @@ kept when no longer found; and `unverified` with a reason when the machine
 could not be asked, `detected` then being empty), `writable_dirs` (each with the `validation` its machine
 gave: `ok`, `refused` or `unverified`, with a reason), `shell_directory`
 (null when Core picks) and `opencode_unconfined` (the owner's choice to run
-OpenCode unsandboxed where the machine can't sandbox it; its switch shows
-only when Core sends it), with a `revision` and whether this caller may change
+OpenCode unsandboxed where the machine can't sandbox it; always given, and
+settings without it are not read), with a `revision` and whether this caller may change
 them (`editable`). They are read only whole, as those of the machine asked
 for, with `scope` `machine` and `contract_version` 1: a change is drawn up
 from them, so a part left out is never filled in. A machine never changed answers with empty settings; a

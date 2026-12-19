@@ -40,5 +40,6 @@
       }
     }
   ],
-  "shell_directory": null
+  "shell_directory": null,
+  "opencode_unconfined": false
 }

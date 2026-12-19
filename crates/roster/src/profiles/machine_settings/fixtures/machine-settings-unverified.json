@@ -21,5 +21,6 @@
       }
     }
   ],
-  "shell_directory": "~/projects"
+  "shell_directory": "~/projects",
+  "opencode_unconfined": false
 }

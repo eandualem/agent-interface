@@ -36,9 +36,8 @@ pub struct Settings {
     #[serde(deserialize_with = "stated")]
     pub shell_directory: Option<String>,
     /// Whether the owner lets OpenCode run on it without a sandbox, where
-    /// it can't be sandboxed; none from a Core that does not say.
-    #[serde(default)]
-    pub opencode_unconfined: Option<bool>,
+    /// it can't be sandboxed.
+    pub opencode_unconfined: bool,
 }
 
 /// A value that may be `null` but must be given: one left out is not read

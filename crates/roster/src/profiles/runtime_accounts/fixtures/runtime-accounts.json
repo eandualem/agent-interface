@@ -237,8 +237,8 @@
         "pin": true,
         "quota": false,
         "reason": "confinement_unavailable",
-        "installed_version": "1.4.3",
-        "minimum_version": "1.4.3",
+        "installed_version": "2.6.3",
+        "minimum_version": "2.5.1",
         "remote_sign_in_reason": null
       },
       "items": []
