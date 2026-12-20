@@ -2,7 +2,8 @@
 //! on the profile's socket, the request `agent-interface start` sends.
 
 use crate::profiles::{
-    AddError, Connection, Error, added, runtime_catalog::Catalog, successful, valid_id,
+    AddError, Connection, Error, added, no_such_route, runtime_catalog::Catalog, successful,
+    valid_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -265,18 +266,6 @@ impl Connection {
         }
         Ok(started)
     }
-}
-
-/// Whether the service has no such route: one older than the route for
-/// another machine's tools. Agent Interface Core answers every unknown route with
-/// this refusal (`Failure::no_such_route` in its daemon), while that route's
-/// own 404 names the machine it doesn't know.
-fn no_such_route(response: &crate::transport::local::Response) -> bool {
-    response.status == 404
-        && serde_json::from_slice::<serde_json::Value>(&response.body).is_ok_and(|refusal| {
-            refusal["detail"]["code"] == "not_found"
-                && refusal["detail"]["message"] == "the API has no such route"
-        })
 }
 
 /// Core's reason when `machine` is reachable but runs a Core too old

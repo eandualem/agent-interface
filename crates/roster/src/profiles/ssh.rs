@@ -229,7 +229,8 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
         message: String,
     }
     if let Err(error) = super::successful(&response) {
-        if let Ok(Body { detail }) = serde_json::from_slice(&response.body)
+        if !super::no_such_route(&response)
+            && let Ok(Body { detail }) = serde_json::from_slice(&response.body)
             && !detail.message.trim().is_empty()
             && !detail.code.trim().is_empty()
             && !matches!(detail.code.as_str(), "internal" | "outcome_unknown")

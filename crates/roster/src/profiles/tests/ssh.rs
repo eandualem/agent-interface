@@ -177,6 +177,10 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
             .iter()
             .map(|(status, body, _)| (*status, body.clone())),
     );
+    replies.push((
+        404,
+        json!({"detail":{"code":"not_found","message":"the API has no such route"}}),
+    ));
     replies.push((200, fixture!("ssh-destination-check")));
     let uncertain = [
         (500, "failure"),
@@ -207,6 +211,11 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
         assert_eq!(body["detail"]["message"], message);
         assert_eq!(reason, expected);
     }
+    // A Core older than SSH sign-in is told apart from a refusal.
+    assert!(matches!(
+        check(),
+        Err(Failure::Connection(Error::Refused(404)))
+    ));
     assert!(matches!(check(), Err(Failure::Connection(Error::Invalid))));
     let request = Request {
         destination: "deploy@server.example.com".into(),

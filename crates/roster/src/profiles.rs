@@ -935,6 +935,18 @@ fn successful(response: &local::Response) -> Result<(), Error> {
     Err(binding_refusal(response).unwrap_or(Error::Refused(response.status)))
 }
 
+/// Whether the service has no such route: one older than the route. Agent
+/// Interface Core answers every unknown route with this refusal
+/// (`Failure::no_such_route` in its daemon), while a route's own 404 says
+/// what it doesn't know.
+fn no_such_route(response: &local::Response) -> bool {
+    response.status == 404
+        && serde_json::from_slice::<serde_json::Value>(&response.body).is_ok_and(|refusal| {
+            refusal["detail"]["code"] == "not_found"
+                && refusal["detail"]["message"] == "the API has no such route"
+        })
+}
+
 /// A refused addition keeps the provider's reason, written to be shown to the person.
 fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
