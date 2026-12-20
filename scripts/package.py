@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and package the native app for the host (Python is build-time only)."""
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +25,14 @@ def output(*args, **kwargs):
 
 def run(*args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def fetch_license(source):
+    with urllib.request.urlopen(source["url"], timeout=60) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != source["sha256"]:
+        raise SystemExit("License source changed: " + source["name"])
+    return [source["name"] + "\n" + source["url"], data.decode("utf-8")]
 
 
 def notices(destination, target, native, env):
@@ -56,12 +66,9 @@ def notices(destination, target, native, env):
     chunks = ["Native and embedded components\n==============================\n",
               (ROOT / "packaging/extra-notices.txt").read_text()]
     sources = json.loads((ROOT / "packaging/native-licenses.json").read_text())
-    for source in sources:
-        with urllib.request.urlopen(source["url"], timeout=60) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != source["sha256"]:
-            raise SystemExit("License source changed: " + source["name"])
-        chunks += [source["name"] + "\n" + source["url"], data.decode("utf-8")]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for entry in pool.map(fetch_license, sources):
+            chunks += entry
     chunks += ["Ghostty (patched terminal core)\n" +
                "https://github.com/ghostty-org/ghostty/tree/" +
                json.loads((ROOT / "native/ghostty.json").read_text())["commit"],
@@ -75,9 +82,20 @@ def notices(destination, target, native, env):
         raise SystemExit("Cannot find the installed Zig LICENSE.")
     chunks += ["Zig 0.15.2 compiler runtime", zig_license.read_text(),
                "Musl-derived runtime code", (zig_lib / "libc/musl/COPYRIGHT").read_text()]
-    metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target))
-    sqlite = next(p for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
-    amalgamation = Path(sqlite["manifest_path"]).parent / "sqlite3/sqlite3.c"
+    sqlite_manifest = next(
+        (
+            use["crate"]["manifest_path"]
+            for license in graph.get("licenses", ())
+            for use in license.get("used_by", ())
+            if use.get("crate", {}).get("name") == "libsqlite3-sys"
+            and use["crate"].get("manifest_path")
+        ),
+        None,
+    )
+    if sqlite_manifest is None:
+        metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target))
+        sqlite_manifest = next(p["manifest_path"] for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
+    amalgamation = Path(sqlite_manifest).parent / "sqlite3/sqlite3.c"
     chunks += ["SQLite public-domain dedication", re.search(r"/\*\n\*\* 2001 September 15.*?\*/", amalgamation.read_text(), re.DOTALL).group()]
     (destination / "NATIVE-LICENSES.txt").write_text("\n\n".join(chunks) + "\n")
     rust_notice = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
@@ -95,29 +113,12 @@ def main():
     native = Path(output("python3", "scripts/prepare-native.py"))
     env = dict(os.environ, LIBGHOSTTY_VT_SYS_OPTIMIZE="ReleaseFast",
                LIBGHOSTTY_VT_SYS_CPU="baseline", GHOSTTY_SOURCE_DIR=str(native),
-               CARGO_INCREMENTAL="0",
-               # Zig's cache inside this build's OUT_DIR, which a development
-               # sweep cannot remove while the package builds.
-               LIBGHOSTTY_VT_SYS_CACHE_DIR="")
+               CARGO_INCREMENTAL="0")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
         "--remap-path-prefix=" + str(Path.home()) + "=/build",
         "--remap-path-prefix=" + str(ROOT) + "=/src/agent-interface",
         "-Ctarget-cpu=generic",
     ])
-    # Never infer optimization from Cargo's debug-info setting.
-    build = subprocess.Popen(["cargo", "build", "--release", "--locked", "--target", target, "-p", "agent-interface-app",
-                              "--bin", "agent-interface-desktop", "--message-format=json-render-diagnostics"],
-                             cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
-    binary = None
-    for line in build.stdout:
-        message = json.loads(line)
-        if message.get("reason") == "compiler-artifact" and message.get("executable"):
-            binary = Path(message["executable"])
-    if build.wait() != 0 or binary is None:
-        raise SystemExit("Release build failed.")
-    version = output(str(binary), "--version").removeprefix("agent-interface-desktop ")
-    source = output("git", "rev-parse", "HEAD")
-    dirty = bool(output("git", "status", "--porcelain", "--untracked-files=normal"))
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="package-", dir=dist) as temporary:
@@ -128,11 +129,43 @@ def main():
         resources = bundle / "Contents/Resources" if mac else bundle
         bin_dir.mkdir(parents=True)
         resources.mkdir(parents=True, exist_ok=True)
+
+        notices_error = []
+
+        def run_notices():
+            try:
+                notices(resources, target, native, env)
+            except BaseException as exc:
+                notices_error.append(exc)
+
+        notices_thread = threading.Thread(target=run_notices, name="notices")
+        notices_thread.start()
+        try:
+            # Never infer optimization from Cargo's debug-info setting.
+            build = subprocess.Popen(
+                ["cargo", "build", "--release", "--locked", "--target", target, "-p", "agent-interface-app",
+                 "--bin", "agent-interface-desktop", "--message-format=json-render-diagnostics"],
+                cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
+            )
+            binary = None
+            for line in build.stdout:
+                message = json.loads(line)
+                if message.get("reason") == "compiler-artifact" and message.get("executable"):
+                    binary = Path(message["executable"])
+            if build.wait() != 0 or binary is None:
+                raise SystemExit("Release build failed.")
+        finally:
+            notices_thread.join()
+        if notices_error:
+            raise notices_error[0]
+
+        version = output(str(binary), "--version").removeprefix("agent-interface-desktop ")
+        source = output("git", "rev-parse", "HEAD")
+        dirty = bool(output("git", "status", "--porcelain", "--untracked-files=normal"))
         executable = bin_dir / "agent-interface-desktop"
         shutil.copyfile(binary, executable)
         executable.chmod(0o755)
         run("strip", "-x" if mac else "--strip-unneeded", str(executable))
-        notices(resources, target, native, env)
         shutil.copyfile(ROOT / ("packaging/icon/AppIcon.icns" if mac else "packaging/icon/agent-interface.png"),
                         resources / ("AppIcon.icns" if mac else "agent-interface.png"))
         (resources / "INSTALLER").write_text(APP_ID + "\n")
@@ -158,7 +191,7 @@ def main():
             # Keep the actual ABI and library requirements alongside the artifact.
             (resources / "ELF-REQUIREMENTS.txt").write_text(output("readelf", "-d", "--version-info", str(executable)) + "\n")
         archive = dist / f"agent-interface-{target}.tar.gz"
-        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT, compresslevel=6) as tar:
             for path in sorted(bundle.rglob("*")):
                 if path.is_symlink():
                     raise SystemExit("Packages must not contain symlinks.")
@@ -171,7 +204,11 @@ def main():
                         tar.addfile(info, stream)
                 else:
                     tar.addfile(info)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        hasher = hashlib.sha256()
+        with archive.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
         archive.with_suffix(archive.suffix + ".sha256").write_text(digest + "  " + archive.name + "\n")
         print(archive)
         print(digest)
