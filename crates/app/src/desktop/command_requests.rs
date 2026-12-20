@@ -158,7 +158,17 @@ impl CommandRequests {
             .collect();
         let service = self.service.clone();
         let read = cx.background_executor().spawn(async move {
-            let mut open = service.command_requests()?;
+            let mut open = match service.command_requests() {
+                Ok(open) => open,
+                Err(Error::Unsupported | Error::Refused(403 | 404)) => {
+                    let results = checking.into_iter().map(|(id, agent)| {
+                        let name = token(&agent);
+                        (id, Ok(Note::Ended(format!("Couldn't confirm your answer for {name}."))))
+                    }).collect();
+                    return Ok((Vec::new(), results));
+                }
+                Err(error) => return Err(error),
+            };
             open.sort_by_cached_key(|r| {
                 r.as_ref()
                     .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.created_at).ok())
@@ -171,7 +181,7 @@ impl CommandRequests {
                         .flatten()
                         .any(|r| r.id == id && r.state == RequestState::Pending)
                     {
-                        Ok(Note::Retry("Your answer was not recorded.".into()))
+                        Ok(Note::Retry("Core still shows this request as open. You can answer it again.".into()))
                     } else {
                         recover(&service, &id, &agent).map(Note::Ended)
                     };
@@ -255,8 +265,8 @@ impl CommandRequests {
                 requests.answered += 1;
                 let note = match result {
                     Ok(()) => Note::Ended(String::new()),
-                    Err(Failure::Closed(message)) => Note::Ended(visible(&message)),
-                    Err(Failure::Refused(_, message)) => Note::Retry(visible(&message)),
+                    Err(Failure::Closed(message)) => Note::Ended(core_text(&message)),
+                    Err(Failure::Refused(_, message)) => Note::Retry(core_text(&message)),
                     Err(Failure::Unconfirmed) => Note::Checking(agent.clone()),
                 };
                 if matches!(note, Note::Ended(_)) {
@@ -285,7 +295,7 @@ fn recover(service: &Connection, id: &str, agent: &str) -> Result<String, Error>
         .map(|run| {
             format!(
                 "{} · {}",
-                visible(&run.executable_realpath),
+                token(&run.executable_realpath),
                 run_status(run)
             )
         })
@@ -318,15 +328,23 @@ pub(super) fn run_status(run: &Run) -> String {
     }
 }
 
-/// One reversible rendering for every untrusted field. Escape literal delimiters
-/// and backslashes as well as invisible text, so a literal escape stays distinct.
-pub(super) fn visible(value: &str) -> String {
+/// Standalone messages retain Core's punctuation.
+pub(super) fn core_text(value: &str) -> String {
+    escape(value, false)
+}
+
+/// A quoted value must distinguish literal escapes and delimiters too.
+fn visible(value: &str) -> String {
+    escape(value, true)
+}
+
+fn escape(value: &str, quoted: bool) -> String {
     use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
     let mut text = String::new();
     for ch in value.chars() {
         match ch {
-            '"' => text.push_str("\\\""),
-            '\\' => text.push_str("\\\\"),
+            '"' if quoted => text.push_str("\\\""),
+            '\\' if quoted => text.push_str("\\\\"),
             ' ' => text.push(' '),
             '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => {
                 text.extend(ch.escape_unicode())
@@ -710,6 +728,22 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::yield_now();
         }
+    }
+
+    #[gpui::test]
+    fn forbidden_request_list_clears_previous_cards_without_retrying(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let core = FakeCore::start("command-forbidden");
+        core.route("GET", OPEN, FakeReply::raw(200, REQUESTS));
+        let source = cx.update(|cx| CommandRequests::shared(&core.connection(), cx));
+        wait(cx, &source, |s| s.count() == 1);
+        core.route("GET", OPEN, FakeReply::raw(403, ""));
+        source.update(cx, |s, cx| s.refresh(cx));
+        wait(cx, &source, |_| true);
+        source.read_with(cx, |s, _| {
+            assert_eq!(s.current, Some(true));
+            assert!(s.open.is_empty() && s.retry.is_none());
+        });
     }
 
     #[gpui::test]
