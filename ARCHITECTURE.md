@@ -4752,7 +4752,8 @@ unbound.
 
 A profile workspace separates connecting from a failed connection (showing the
 reason as noted above). A stopped agent's
-pane offers Resume and Start new (`POST /api/agents/{session}/start`, which takes the name only).
+pane offers Resume and Start new. Both send `POST /api/agents/{name}/start`
+with `wait: false` and `resume: true` for Resume or `resume: false` for Start new.
 Failed roster reads lose status, not access: the last roster stays shown as current until
 it is 30 seconds old, then status is unavailable, with a status note. tmux keeps the
 sessions and panes stay attached throughout, while the read retries.

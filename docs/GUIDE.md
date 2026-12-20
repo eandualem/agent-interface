@@ -904,6 +904,37 @@ the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
 scales to fit when the shared grid is larger. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
 
+### What a clean session starts with
+
+**Start new** opens a fresh CLI conversation. **Resume** asks the CLI to
+continue the saved one. By default a fresh session gets the agent's current
+Core brief, including the policies that apply to it. A swarm member also gets
+its saved handoff, if any. The agent can still use its skills and read its
+workspace files, including notes left there. Core doesn't add earlier
+conversations to the brief.
+
+Even when two agents use the same login, Core gives each its own CLI home.
+In a sandbox, the agent can read its own session files. Another agent's
+private home is outside that sandbox. An [unsandboxed agent](#access-and-named-browsers)
+has your account's access to files on that machine. For all four CLIs below,
+whether the CLI's own session list shows another agent's sessions is unverified.
+
+Through Core, an agent can use `agent-interface output NAME` to read another
+agent's recorded replies in the profile. The transcript omits tool calls,
+results and thinking.
+Seeing the screen requires permission to watch that agent's terminal.
+
+The CLI's own memory is separate from workspace notes, policies and skills.
+To turn it on, change the settings the agent uses on the machine where it
+runs, then start or resume the agent.
+
+| CLI | Session records and memory |
+|---|---|
+| Codex 0.177.1 | Conversations stay in the agent's Codex home. Memories are off by default. Set `memories = true` under `[features]` in `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`). |
+| Claude Code 2.1.353 | Project conversations are under the agent's `CLAUDE_CONFIG_DIR`. Core turns auto memory off by default. Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` to `"0"` in the agent's `env` (keep its other variables) or in the `env` object in its `settings.json`. |
+| OpenCode 2.5.1 | Each agent has its own database. Home memory defaults to off in release builds and on in local and development builds. Merge `{"experimental":{"home_memory":true}}` into the active `opencode.json`. Memory maintenance can then read recent conversations across projects in the same data home. |
+| Antigravity CLI 1.6.1 | Transcripts are in the agent's own home. Core sets no memory override. No memory switch is documented, and what the CLI recalls across sessions is unverified. |
+
 ## Agents on other machines
 
 A profile can run agents on more than one machine. In the sidebar's **AGENTS**
@@ -917,6 +948,19 @@ or use its **⋯** button, for **Open remote terminal**, **Restart**,
 **Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
 offline. The Team view can group agents by **Machine**, and Jump shows each
 agent's state and machine.
+
+An offline machine can still have a running agent. If the agent's menu
+offers **Stop**, the app shows **Stopping** with the agent's name while it
+waits for Core's reply. If Core can't reach the machine to check the session,
+it can't send the stop. If the connection fails after it sends the stop,
+the agent may already have stopped. The app shows the reason for a refusal
+or asks you to check the agent's status. Wait for the machine to reconnect
+and check before trying again.
+
+To start elsewhere without waiting, see **Settings → Profiles → Machines →
+[Replace agent machine](#leaving-disconnecting-continuing-offline-and-replacing-a-machine)**.
+This moves the whole workspace and tries to start just the main agent,
+without the old machine's CLI history. The old session may still be running.
 
 A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
