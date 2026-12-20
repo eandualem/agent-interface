@@ -193,8 +193,8 @@ pub struct Detail {
     pub summary: Option<String>,
     /// What it found.
     pub findings: Vec<Finding>,
-    /// Whether the service took the result from the reviewer's last message,
-    /// as the reviewer submitted none.
+    /// Whether the service used the reviewer's last message because the
+    /// reviewer submitted no result or the submitted result was invalid.
     pub captured: bool,
 }
 
