@@ -1,0 +1,15 @@
+{
+  "policy": {
+    "name": "working-with-requests",
+    "has_default": true,
+    "built_in": true,
+    "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b71",
+    "status": "active",
+    "latest_revision_id": "8",
+    "scopes": [
+      "persistent"
+    ],
+    "scopes_built_in": true
+  },
+  "text": "# Working with requests\n\nAct on work that fits your role.\n"
+}

@@ -281,6 +281,7 @@ pub(super) struct Open {
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
     /// Deleting the open policy, or restoring its default.
     removal: policies::Removal,
+    policy_mode: Option<policies::Mode>,
 }
 
 /// What a Reports pane reads: its open record, or else its section's feed.
@@ -863,7 +864,8 @@ impl ViewPane {
     /// sends or redeliveries, or pane-local messages) that must survive switching
     /// to another workspace and returning.
     pub(super) fn has_unfinished_work(&self, cx: &gpui::App) -> bool {
-        self.reports.waiting.unsent()
+        self.editing_policy()
+            || self.reports.waiting.unsent()
             || self
                 .conversation
                 .as_ref()
@@ -1997,6 +1999,9 @@ impl ViewPane {
     /// amendment's text in Policies; any other policy shows the text Core
     /// listed with it.
     fn open(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         if let Target::Policy(path) = &target
             && let Some(Data::Policies(library)) = &self.data
             && let Some(source) = library
@@ -2027,6 +2032,9 @@ impl ViewPane {
         candidates: std::sync::Arc<[String]>,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_policy() {
+            return;
+        }
         let Some(connection) = &self.connection else {
             return;
         };
@@ -2046,6 +2054,7 @@ impl ViewPane {
             bound: Some(bound),
             text: initial,
             removal: Default::default(),
+            policy_mode: None,
         });
         self.load_bound_snapshot(cx);
     }
@@ -2101,6 +2110,7 @@ impl ViewPane {
             bound,
             text: None,
             removal: Default::default(),
+            policy_mode: None,
         });
         self.load_bound_snapshot(cx);
     }
@@ -2166,9 +2176,12 @@ impl ViewPane {
         }
         let ticket = bound.ticket();
         let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        let revision = bound
+            .policy()
+            .and_then(|source| source.latest_revision_id.clone());
+        let read = cx.background_executor().spawn(async move {
+            bound_snapshot::read(kind, artifact, revision.as_deref(), &read_ticket)
+        });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |pane, cx| {
@@ -2269,6 +2282,7 @@ impl ViewPane {
     /// asking.
     fn ask_removal(&mut self, asking: bool, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.open
+            && open.policy_mode.is_none()
             && !open.removal.sending
         {
             open.removal = policies::Removal {
@@ -2292,7 +2306,7 @@ impl ViewPane {
         let Some(artifact) = bound.artifact.clone() else {
             return;
         };
-        if open.removal.sending {
+        if open.removal.sending || open.policy_mode.is_some() {
             return;
         }
         open.removal.sending = true;
@@ -2346,14 +2360,17 @@ impl ViewPane {
                     // The reply's text is the default, shown as Core
                     // sent it; the snapshot it recorded anchors the
                     // discussion once read.
-                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(text)) => {
+                    Ok(agent_interface_roster::library_snapshots::Deleted::Restored(
+                        policy,
+                        text,
+                    )) => {
                         if accepted && let Some(open) = &mut pane.open {
                             open.removal = Default::default();
                             open.text = Some(Ok(text.clone().into()));
                             if let Some(bound) = &mut open.bound {
-                                bound.restored();
+                                bound.policy_changed(&policy, &mut pane.data);
                             }
-                            pane.anchor_restored(text, cx);
+                            pane.anchor_restored(policy.latest_revision_id, text, cx);
                         }
                     }
                     Err(failure) => {
@@ -2375,18 +2392,18 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Read the restored policy's latest snapshot, which Core recorded
+    /// Read the restored policy's exact snapshot, which Core recorded
     /// before it answered, for its discussion; take it only when it holds
     /// the default `text` the reader shows.
-    fn anchor_restored(&mut self, text: String, cx: &mut Context<Self>) {
+    fn anchor_restored(&mut self, revision: String, text: String, cx: &mut Context<Self>) {
         let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref()) else {
             return;
         };
         let (kind, artifact, ticket) = (bound.kind(), bound.artifact.clone(), bound.ticket());
         let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
+        let read = cx.background_executor().spawn(async move {
+            bound_snapshot::read(kind, artifact, Some(&revision), &read_ticket)
+        });
         cx.spawn(async move |this, cx| {
             let Ok(snapshot) = read.await else {
                 return;
@@ -2426,6 +2443,9 @@ impl ViewPane {
     /// List only the policies `audience` is given, with the first open
     /// unless the one open is among them.
     fn choose_audience(&mut self, audience: Option<views::Scope>, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         self.audience = audience;
         self.audience_menu = false;
         let open = self.open.as_ref().map(|open| open.target.clone());
@@ -2437,6 +2457,9 @@ impl ViewPane {
 
     /// Back from the reader to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
+        if self.editing_policy() {
+            return;
+        }
         self.leave_warned = false;
         self.open = None;
         cx.notify();
@@ -2482,6 +2505,19 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.policy_mode.is_some())
+            && !key.modifiers.modified()
+        {
+            match key.key.as_str() {
+                "escape" => self.cancel_policy(window, cx),
+                "[" | "]" => {}
+                _ => return false,
+            }
+            return true;
+        }
         if let Some(pane) = self.access.clone() {
             return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
@@ -2941,7 +2977,11 @@ impl ViewPane {
             });
         // Bound skill/policy discussions retain the exact displayed artifact revision.
         if self.conversation.is_none()
-            && let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref())
+            && let Some(bound) = self
+                .open
+                .as_ref()
+                .filter(|open| open.policy_mode.is_none())
+                .and_then(|open| open.bound.as_ref())
             && let Some(snapshot) = &bound.snapshot
         {
             let key = bound_snapshot::key(snapshot);

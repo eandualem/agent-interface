@@ -1,0 +1,12 @@
+{
+  "name": "role-reviewer",
+  "has_default": true,
+  "built_in": true,
+  "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+  "status": "active",
+  "latest_revision_id": "4",
+  "scopes": [
+    "role:reviewer"
+  ],
+  "scopes_built_in": true
+}

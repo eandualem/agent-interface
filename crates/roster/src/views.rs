@@ -1107,6 +1107,9 @@ pub struct Source {
     /// Shared catalog identity attached by a bound library read, never a path lookup at open.
     #[serde(skip)]
     pub artifact_id: Option<String>,
+    /// Revision observed with the policy's catalog row.
+    #[serde(skip)]
+    pub latest_revision_id: Option<String>,
     /// Whether the library says it is Core's own text, not the owner's.
     #[serde(skip)]
     pub built_in: bool,

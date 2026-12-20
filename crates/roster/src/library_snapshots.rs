@@ -46,6 +46,8 @@ pub struct Entry {
     pub path: String,
     /// Captured stable identity, when the provider has observed readable content.
     pub artifact: Option<Artifact>,
+    /// Immutable revision observed with this policy's catalog metadata.
+    pub latest_revision_id: Option<String>,
     /// Whom a policy is given to, each a scope word; none for a skill.
     pub scopes: Vec<String>,
     /// Whether a policy's text is the provider's own default.
@@ -110,7 +112,11 @@ impl Artifact {
             return Err(Error::Invalid);
         }
         let version: Version = object(versions.items[0].get().as_bytes())?;
-        let revision = &version.revision_id;
+        self.snapshot(&version.revision_id, live)
+    }
+
+    /// Read a specific immutable revision on this artifact's original connection.
+    pub fn snapshot(&self, revision: &str, live: &dyn Fn() -> bool) -> Result<Snapshot, Error> {
         if !revision_id(revision) {
             return Err(Error::Invalid);
         }
@@ -122,8 +128,9 @@ impl Artifact {
             sha256: Box<RawValue>,
             content: Box<RawValue>,
         }
-        let body: Body = read(&self.connection, &format!("{route}/{revision}"), live)?;
-        if body.revision_id != *revision {
+        let route = format!("{}/{}/versions/{revision}", self.kind.route(), self.id);
+        let body: Body = read(&self.connection, &route, live)?;
+        if body.revision_id != revision {
             return Err(Error::Invalid);
         }
         let content: Option<String> =
@@ -144,6 +151,143 @@ impl Artifact {
             content,
         })
     }
+
+    /// Read one page of policy revisions, newest first, with Core's exclusive cursor.
+    pub fn policy_versions(
+        &self,
+        before: Option<i64>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Versions, Error> {
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<Box<RawValue>>,
+            has_more: bool,
+            next_before_id: Option<i64>,
+        }
+        if self.kind != Kind::Policy || before.is_some_and(|id| id <= 0) {
+            return Err(Error::Invalid);
+        }
+        const LIMIT: usize = 25;
+        let mut route = format!("{}/{}/versions?limit={LIMIT}", self.kind.route(), self.id);
+        if let Some(id) = before {
+            route.push_str(&format!("&before={id}"));
+        }
+        let page: Page = read(&self.connection, &route, live)?;
+        if page.items.len() > LIMIT {
+            return Err(Error::Invalid);
+        }
+        let mut items = Vec::with_capacity(page.items.len());
+        let mut cursor = before;
+        for raw in page.items {
+            let version: Version = object(raw.get().as_bytes())?;
+            let id = version
+                .revision_id
+                .parse::<i64>()
+                .map_err(|_| Error::Invalid)?;
+            if !revision_id(&version.revision_id) || cursor.is_some_and(|last| id >= last) {
+                return Err(Error::Invalid);
+            }
+            cursor = Some(id);
+            items.push(version);
+        }
+        if page.has_more && (items.is_empty() || page.next_before_id != cursor) {
+            return Err(Error::Invalid);
+        }
+        Ok(Versions {
+            items,
+            before: page.has_more.then_some(cursor).flatten(),
+        })
+    }
+}
+
+/// One bounded history page.
+pub struct Versions {
+    /// Revisions on the requested artifact.
+    pub items: Vec<Version>,
+    /// Exclusive cursor for older versions, if any.
+    pub before: Option<i64>,
+}
+
+/// Provider metadata for one historical policy snapshot.
+#[derive(Deserialize)]
+pub struct Version {
+    /// Stable revision to request.
+    pub revision_id: String,
+    /// Provider display label.
+    pub label: String,
+    /// Provider timestamp.
+    pub created_at: String,
+    /// Who made the change, when recorded.
+    pub changed_by: Option<String>,
+}
+
+/// Metadata returned by Core for a policy after a write.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Policy {
+    artifact_id: String,
+    /// The exact revision to read back.
+    pub latest_revision_id: String,
+    /// Whether the current text is Core's own.
+    pub built_in: bool,
+    /// Whether this policy can be restored.
+    pub has_default: bool,
+}
+
+/// Why a policy edit was not confirmed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// Core rejected the displayed revision.
+    Conflict(Option<String>),
+    /// A definite refusal, including binding failures.
+    Refused(crate::profiles::access::Failure),
+    /// The write may have taken effect.
+    Unknown,
+}
+
+impl Artifact {
+    /// Replace only the policy revision the person edited.
+    pub fn save_policy(&self, text: &str, replaces: &str) -> Result<Policy, SaveError> {
+        use crate::profiles::{Error as ConnectionError, access};
+        if self.kind != Kind::Policy || !revision_id(replaces) {
+            return Err(SaveError::Refused(ConnectionError::Invalid.into()));
+        }
+        let route = format!("{}/{}", self.kind.route(), self.id);
+        let body = serde_json::json!({ "text": text, "replaces": replaces }).to_string();
+        let response = self
+            .connection
+            .write("PUT", &route, Some(body.into_bytes()), None)
+            .map_err(|error| match error {
+                ConnectionError::BindingMismatch | ConnectionError::BindingRequired => {
+                    SaveError::Refused(error.into())
+                }
+                _ => SaveError::Unknown,
+            })?;
+        if !(200..300).contains(&response.status) {
+            #[derive(Deserialize)]
+            struct Body {
+                detail: access::Refusal,
+            }
+            let reason = object::<Body>(&response.body).ok().map(|body| body.detail);
+            return Err(match (response.status, reason) {
+                (_, Some(reason))
+                    if matches!(reason.code.as_str(), "outcome_unknown" | "internal") =>
+                {
+                    SaveError::Unknown
+                }
+                (409, reason) => SaveError::Conflict(reason.map(|r| r.message)),
+                (400..=499, Some(reason)) => SaveError::Refused(access::Failure::Refused(reason)),
+                (400..=499, None) => {
+                    SaveError::Refused(ConnectionError::Refused(response.status).into())
+                }
+                _ => SaveError::Unknown,
+            });
+        }
+        let policy: Policy = object(&response.body).map_err(|_| SaveError::Unknown)?;
+        if policy.artifact_id != self.id || !revision_id(&policy.latest_revision_id) {
+            return Err(SaveError::Unknown);
+        }
+        Ok(policy)
+    }
 }
 
 /// What deleting a policy did.
@@ -154,7 +298,7 @@ pub enum Deleted {
     Retired,
     /// An edited built-in policy has Core's default text again: this
     /// text.
-    Restored(String),
+    Restored(Policy, String),
 }
 
 impl Artifact {
@@ -165,6 +309,7 @@ impl Artifact {
     pub fn delete_policy(&self) -> Result<Deleted, crate::profiles::access::Failure> {
         #[derive(Deserialize)]
         struct Restored {
+            policy: Policy,
             text: String,
         }
         if self.kind != Kind::Policy {
@@ -179,7 +324,16 @@ impl Artifact {
             return Ok(Deleted::Retired);
         }
         object::<Restored>(&response.body)
-            .map(|restored| Deleted::Restored(restored.text))
+            .and_then(|restored| {
+                let policy = restored.policy;
+                if policy.artifact_id != self.id
+                    || !revision_id(&policy.latest_revision_id)
+                    || !policy.built_in
+                {
+                    return Err(Error::Invalid);
+                }
+                Ok(Deleted::Restored(policy, restored.text))
+            })
             .map_err(|_| {
                 crate::profiles::access::Failure::Refused(crate::profiles::access::Refusal {
                     code: "outcome_unknown".into(),
@@ -227,6 +381,7 @@ pub fn list(
         #[serde(default)]
         path: Option<String>,
         artifact_id: Option<String>,
+        latest_revision_id: Option<String>,
         #[serde(default)]
         scopes: Vec<String>,
         #[serde(default)]
@@ -261,6 +416,9 @@ pub fn list(
                 None => None,
             };
             Ok(Entry {
+                latest_revision_id: row
+                    .latest_revision_id
+                    .filter(|id| kind == Kind::Policy && artifact.is_some() && revision_id(id)),
                 path: row.path.unwrap_or_else(|| row.name.clone()),
                 name: row.name,
                 artifact,
