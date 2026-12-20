@@ -275,7 +275,7 @@ impl Pane {
             &field,
             window,
             |pane, field, event: &NameEvent, window, cx| {
-                if pane.ssh_field() != Some(&field) {
+                if pane.ssh_field() != Some(field) {
                     return;
                 }
                 match event {
