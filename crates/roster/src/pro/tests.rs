@@ -45,21 +45,18 @@ fn a_login_start_gives_its_id_and_the_page_to_open() {
 }
 
 #[test]
-fn a_pending_login_has_no_plan_or_error() {
-    let login =
+fn login_status_parses_every_state_and_unknown_variant() {
+    let pending =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-pending.json")).unwrap();
-    assert_eq!(login.state, LoginState::Pending);
-    assert_eq!((login.status, login.error), (None, None));
-}
+    assert_eq!(pending.state, LoginState::Pending);
+    assert_eq!((pending.status, pending.error), (None, None));
 
-#[test]
-fn a_login_state_this_app_does_not_know_reads_as_unknown() {
-    let body = br#"{"login_id": "x", "state": "exchanging", "status": null, "error": null}"#;
-    assert_eq!(LoginStatus::parse(body).unwrap().state, LoginState::Unknown);
-}
+    let unknown = br#"{"login_id": "x", "state": "exchanging", "status": null, "error": null}"#;
+    assert_eq!(
+        LoginStatus::parse(unknown).unwrap().state,
+        LoginState::Unknown
+    );
 
-#[test]
-fn a_completed_login_carries_the_new_plan() {
     let login =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-completed.json")).unwrap();
     assert_eq!(login.state, LoginState::Completed);
@@ -67,35 +64,26 @@ fn a_completed_login_carries_the_new_plan() {
     assert_eq!(status.plan, Plan::ProTrial);
     assert_eq!(status.email.as_deref(), Some("someone@example.com"));
     assert!(status.is_pro());
-}
 
-#[test]
-fn a_failed_login_carries_its_error_as_a_refusal() {
-    let login =
+    let failed =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-failed.json")).unwrap();
-    assert_eq!(login.state, LoginState::Failed);
-    let error = login.error.unwrap();
+    assert_eq!(failed.state, LoginState::Failed);
+    let error = failed.error.unwrap();
     assert_eq!(error.code, Code::InvalidCode);
     assert_eq!(
         error.message.as_deref(),
         Some("the sign-up service refused the code: it is wrong, used or expired")
     );
-}
 
-#[test]
-fn a_cancelled_login_has_no_plan_or_error() {
-    let login =
+    let cancelled =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-cancelled.json")).unwrap();
-    assert_eq!(login.state, LoginState::Cancelled);
-    assert_eq!((login.status, login.error), (None, None));
-}
+    assert_eq!(cancelled.state, LoginState::Cancelled);
+    assert_eq!((cancelled.status, cancelled.error), (None, None));
 
-#[test]
-fn an_expired_login_has_no_plan() {
-    let login =
+    let expired =
         LoginStatus::parse(include_bytes!("fixtures/pro-login-status-expired.json")).unwrap();
-    assert_eq!(login.state, LoginState::Expired);
-    assert_eq!(login.status, None);
+    assert_eq!(expired.state, LoginState::Expired);
+    assert_eq!(expired.status, None);
 }
 
 #[test]

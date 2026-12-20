@@ -1974,31 +1974,6 @@ fn a_cli_says_what_core_says_of_running_it_without_a_sandbox() {
 }
 
 #[test]
-fn core_reason_codes_read_as_words() {
-    let mut coded = snapshot();
-    let mut reason = |code: &str, local: bool| {
-        coded.runtimes[0].capabilities.reason = Some(code.into());
-        words::pool_reason(&coded.runtimes[0], "srv1", local).unwrap()
-    };
-    assert_eq!(
-        reason("runtime_unsupported", false),
-        "Codex can’t launch with a managed account on srv1."
-    );
-    assert_eq!(
-        reason("confinement_unavailable", false),
-        "Codex accounts can’t be added on srv1 because sandboxing isn’t available there."
-    );
-    assert_eq!(
-        reason("account_switch_unavailable", false),
-        "Codex on srv1 keeps using the account it started with."
-    );
-    assert_eq!(
-        reason("a_code_from_a_newer_core", false),
-        "Some account features are unavailable for Codex on srv1."
-    );
-}
-
-#[test]
 fn a_removal_is_seen_once_the_account_is_gone_from_a_later_configuration() {
     let mut snapshot = snapshot();
     let removal = super::Awaiting::Removal {

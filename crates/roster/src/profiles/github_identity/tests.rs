@@ -14,15 +14,6 @@ fn fixture(name: &str) -> &'static str {
         "github-identity-member" => include_str!("fixtures/github-identity-member.json"),
         "github-identity-set-author" => include_str!("fixtures/github-identity-set-author.json"),
         "github-identity-set-pat" => include_str!("fixtures/github-identity-set-pat.json"),
-        "github-identity-set-default" => include_str!("fixtures/github-identity-set-default.json"),
-        "agent-github" => include_str!("fixtures/agent-github.json"),
-        "agent-github-set" => include_str!("fixtures/agent-github-set.json"),
-        "stream-github-identity-changed" => {
-            include_str!("fixtures/stream-github-identity-changed.json")
-        }
-        "stream-github-identity-changed-profile" => {
-            include_str!("fixtures/stream-github-identity-changed-profile.json")
-        }
         "github-identity-signin-available" => {
             include_str!("fixtures/github-identity-signin-available.json")
         }

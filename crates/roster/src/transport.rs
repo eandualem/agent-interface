@@ -78,16 +78,6 @@ pub(super) mod tests {
         reply: String,
         pause: Duration,
     ) -> thread::JoinHandle<String> {
-        serve_until(listener, directory, reply, pause, None)
-    }
-
-    fn serve_until(
-        listener: UnixListener,
-        directory: Option<tempfile::TempDir>,
-        reply: String,
-        pause: Duration,
-        release: Option<std::sync::mpsc::Receiver<()>>,
-    ) -> thread::JoinHandle<String> {
         listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
             let _directory = directory;
@@ -122,11 +112,7 @@ pub(super) mod tests {
             if reply.len() <= RESPONSE_LIMIT {
                 sent.unwrap();
             }
-            if let Some(held) = release {
-                let _ = held.recv_timeout(pause);
-            } else {
-                thread::sleep(pause);
-            }
+            thread::sleep(pause);
             String::from_utf8(request).unwrap()
         })
     }

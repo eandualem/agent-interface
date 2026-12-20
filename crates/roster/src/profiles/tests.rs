@@ -23,18 +23,7 @@ fn handshake(mut entry: Value) -> Value {
 }
 
 fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHandle<Vec<String>> {
-    serve_with_hook(listener, replies, |_| false)
-}
-
-/// As [`serve`], calling `hook` with each reply's index before sending it.
-/// The hook says whether that reply's client may have stopped waiting, as
-/// one it cancels may: its reply may then find the connection closed.
-fn serve_with_hook(
-    listener: UnixListener,
-    replies: Vec<(u16, Value)>,
-    hook: impl FnMut(usize) -> bool + Send + 'static,
-) -> thread::JoinHandle<Vec<String>> {
-    serve_replies(listener, replies, true, hook)
+    serve_replies(listener, replies, true, |_| false)
 }
 
 /// The service's `GET /health` reply for `version`.
