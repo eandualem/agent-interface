@@ -956,11 +956,13 @@ Resuming or using `/clear` alone keeps the current session and leaves
 the previous one unchanged.
 
 For all four CLIs, Core reads the record from the machine that holds it.
-A plain `output` transcript shows replies. With `--previous`, Core also
-includes tool entries and never falls back to the terminal screen. If it
-can't read the record, it explains why.
+A plain `output` transcript shows replies. With `--previous`, Core shows
+prompts, short summaries of tool calls and their outcomes, and replies.
+It omits thinking, raw tool arguments and raw tool output. It never falls
+back to the terminal screen. If it can't read the record, it explains why.
 
-- `previous_session_none` means this agent has no previous session.
+- `previous_session_none` means Core recorded no earlier session for this
+  agent registration.
 - `previous_session_machine_offline` means the machine holding the record
   is offline. Try again when it reconnects.
 - `previous_session_pruned` means the record is missing, was pruned, was
