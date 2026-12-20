@@ -749,7 +749,7 @@ impl Review {
         }
         if replaced {
             card = card.child(line(format!(
-                "Server key changed. {agent} already has a sign-in at this address under another key."
+                "Server key changed. {agent} already has a sign-in at this address under another key. To replace it, turn the old one off first."
             )));
         }
         if self.check.known_host == KnownHost::Known {

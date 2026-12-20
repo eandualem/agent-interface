@@ -1765,10 +1765,11 @@ impl Pane {
             // Below the row, which the path and its level can fill.
             if entry.status_detail.is_some() {
                 card = card.child(
-                    div()
-                        .px(px(t.space.s12))
-                        .pb(px(t.space.s8))
-                        .child(status_detail(self, cx, Some(entry)).whitespace_normal()),
+                    div().px(px(t.space.s12)).pb(px(t.space.s8)).child(
+                        status_detail(self, cx, Some(entry))
+                            .whitespace_normal()
+                            .line_clamp(3),
+                    ),
                 );
             }
             first = false;
