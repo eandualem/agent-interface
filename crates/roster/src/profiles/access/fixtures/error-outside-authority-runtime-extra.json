@@ -1,0 +1,9 @@
+{
+  "detail": {
+    "code": "outside_authority",
+    "message": "enabling runtime extras is reserved to the root owner",
+    "action": "access.runtime_extra",
+    "root_owner_only": true,
+    "reason": "root_owner_only"
+  }
+}

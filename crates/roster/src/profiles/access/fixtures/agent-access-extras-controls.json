@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "name": "builder",
+  "revision": 6,
+  "mode": "sandboxed",
+  "live_mode": "sandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": false,
+  "restart_context": {
+    "registration_id": "019c0000000070008000000000000101",
+    "access_revision": 6,
+    "launch_id": "019c0000000070008000000000000201",
+    "runtime": "codex",
+    "mode": "sandboxed",
+    "next_account_id": "00000000000000000000000000000001",
+    "pending_changes": [
+      {
+        "kind": "runtime_extra",
+        "category": "hosted_connectors"
+      },
+      {
+        "kind": "development_access"
+      }
+    ],
+    "revocation_pending": false,
+    "launch_state": "running"
+  },
+  "execution_access": {
+    "grants": [],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {},
+  "warning": "If 'builder' runs now, it keeps its previous launch settings until it is started again.",
+  "extras": {
+    "hosted_connectors": {
+      "enabled": true,
+      "live": false,
+      "control": "enforced",
+      "note": null
+    },
+    "synced_skills": {
+      "enabled": false,
+      "live": false,
+      "control": "partial",
+      "note": "This CLI bundles account-synced skills with plugin tools, so both stay suppressed unless both are enabled."
+    },
+    "builtin_skills": {
+      "enabled": false,
+      "live": null,
+      "control": "unsupported",
+      "note": "This CLI version has no supported flag to hide its built-in skills without also disabling Core and repository skills."
+    },
+    "plugin_tools": {
+      "enabled": false,
+      "live": null,
+      "control": "unverified",
+      "note": "Enforcement for this CLI version has not been verified on this machine."
+    }
+  },
+  "development_access": {
+    "enabled": true,
+    "live": false,
+    "available": true,
+    "note": null,
+    "read_only": [
+      "/opt/homebrew",
+      "/usr/local/bin",
+      "/home/user/.cargo/bin",
+      "/home/user/.rustup/toolchains"
+    ],
+    "writable": []
+  }
+}

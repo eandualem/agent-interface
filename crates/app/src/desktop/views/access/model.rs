@@ -6,9 +6,9 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role,
-            ScopeKind, Source,
+            Agent, AgentAccess, BulkResult, Capability, Entry, Extra, Grant, GrantEntry,
+            GrantStatus, Mode, Overview, PendingRevocation, Placed, Reach, Refusal,
+            RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -444,6 +444,16 @@ pub(super) fn capability_label(capability: Capability) -> &'static str {
         Capability::UnsandboxSubordinates => "Unsandbox agents",
         Capability::UnsandboxedPrompts => "Unsandboxed prompts",
         Capability::Machines => "Machines",
+    }
+}
+
+/// The name the pane gives something an agent's CLI brings along.
+pub(super) fn extra_label(extra: Extra) -> &'static str {
+    match extra {
+        Extra::HostedConnectors => "Hosted connectors",
+        Extra::SyncedSkills => "Account-synced skills",
+        Extra::BuiltinSkills => "Built-in skills",
+        Extra::PluginTools => "Plugin tools",
     }
 }
 
