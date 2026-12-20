@@ -1432,7 +1432,8 @@ impl Connection {
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
         let response = self.send_change_within("DELETE", &path, None, super::LIFECYCLE_WAIT)?;
-        let mut revoked: Revoked = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        let mut revoked: Revoked =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         if response.status == 202 {
             revoked.revocation.status = RevocationStatus::Pending;
         }

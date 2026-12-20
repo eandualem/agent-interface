@@ -1455,11 +1455,12 @@ impl Pane {
                     .grant(&name, &grant)
                     .map(|access| Applied::Access(access, None)),
                 Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
-                    let note = if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
-                        Some(ssh::pending_message(&name))
-                    } else {
-                        unconfirmed(&revoked.revocation)
-                    };
+                    let note =
+                        if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
+                            Some(ssh::pending_message(&name))
+                        } else {
+                            unconfirmed(&revoked.revocation)
+                        };
                     Applied::Access(revoked.access, note)
                 }),
                 Change::Capability(name, capability, enabled) => connection
@@ -2088,9 +2089,9 @@ impl Pane {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
                 }
                 pane.revocation_notice_agent = revoked_agent.filter(|_| {
-                    pane.notice
-                        .as_ref()
-                        .is_some_and(|n| !n.refused && (ssh_revoke || n.text.starts_with("Revocation ")))
+                    pane.notice.as_ref().is_some_and(|n| {
+                        !n.refused && (ssh_revoke || n.text.starts_with("Revocation "))
+                    })
                 });
                 pane.sync_restart_selected();
                 if let Some(name) = pane.selected.clone()

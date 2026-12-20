@@ -2384,7 +2384,10 @@ pub(super) fn fold_summary(
             let docker = grants
                 .iter()
                 .any(|entry| matches!(entry.grant, Grant::Docker { .. }));
-            let count = grants.iter().filter(|g| matches!(g.grant, Grant::SshDestination(_))).count();
+            let count = grants
+                .iter()
+                .filter(|g| matches!(g.grant, Grant::SshDestination(_)))
+                .count();
             let mut parts = Vec::new();
             if docker {
                 parts.push("Docker".to_owned());

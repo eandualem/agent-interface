@@ -36,7 +36,9 @@ pub(super) struct State {
 fn key_help(machine: &str, platform: Option<&str>) -> Option<String> {
     let machine = token(machine);
     let steps = match platform {
-        Some("macos") => "Run ssh-add --apple-load-keychain in Terminal there, then check again. If its passphrase is not in your Keychain yet, run ssh-add --apple-use-keychain with the path of your key once.",
+        Some("macos") => {
+            "Run ssh-add --apple-load-keychain in Terminal there, then check again. If its passphrase is not in your Keychain yet, run ssh-add --apple-use-keychain with the path of your key once."
+        }
         Some("linux") => "Run ssh-add with the path of your key there, then check again.",
         _ => return None,
     };
@@ -44,16 +46,24 @@ fn key_help(machine: &str, platform: Option<&str>) -> Option<String> {
 }
 
 fn refusal_line(refusal: &LastRefusal) -> String {
-    format!("{} · {}", core_text(&refusal.at), core_text(&refusal.message))
+    format!(
+        "{} · {}",
+        core_text(&refusal.at),
+        core_text(&refusal.message)
+    )
 }
 
 impl Pane {
     /// Only ask about the owner's SSH agent on expansion if a missing key
     /// needs platform-specific instructions. Keep no identities from this read.
     pub(super) fn read_ssh_platforms(&mut self, cx: &mut Context<Self>) {
-        let Some(agent) = self.selected.as_deref()
+        let Some(agent) = self
+            .selected
+            .as_deref()
             .and_then(|name| self.model.as_ref()?.agent(name))
-        else { return };
+        else {
+            return;
+        };
         let mut machines = std::collections::HashSet::new();
         for entry in model::grants(agent) {
             if entry.status == GrantStatus::KeyNotLoaded
@@ -67,7 +77,10 @@ impl Pane {
         for machine in machines {
             let connection = self.connection.clone();
             let read = cx.background_executor().spawn(async move {
-                connection.ssh_identities(&machine, None).ok().and_then(|keys| keys.platform.map(|platform| (machine, platform)))
+                connection
+                    .ssh_identities(&machine, None)
+                    .ok()
+                    .and_then(|keys| keys.platform.map(|platform| (machine, platform)))
             });
             cx.spawn(async move |this, cx| {
                 if let Some((machine, platform)) = read.await {
@@ -76,18 +89,27 @@ impl Pane {
                         cx.notify();
                     });
                 }
-            }).detach();
+            })
+            .detach();
         }
     }
 
     pub(super) fn ssh_section(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
-        let mut section = fold_card().p(px(tokens().space.s8)).gap(px(tokens().space.s8));
+        let mut section = fold_card()
+            .p(px(tokens().space.s8))
+            .gap(px(tokens().space.s8));
         let refusal = agent.access.ssh_last_refusal.as_deref();
         for entry in model::grants(agent) {
-            let Grant::SshDestination(destination) = &entry.grant else { continue };
+            let Grant::SshDestination(destination) = &entry.grant else {
+                continue;
+            };
             let server = &destination.server;
             let identity = &destination.identity;
-            let label = if identity.label.is_empty() { &identity.key.fingerprint } else { &identity.label };
+            let label = if identity.label.is_empty() {
+                &identity.key.fingerprint
+            } else {
+                &identity.label
+            };
             let key = format!("ssh-revoke-{}", entry.id);
             let pending = entry.status == GrantStatus::RevocationPending;
             let switch = ui::switch(SharedString::from(key.clone()), !pending);
@@ -111,9 +133,17 @@ impl Pane {
                 agents::status_tag(entry)
             };
             let mut row = fold_card().gap(px(tokens().space.s4)).child(
-                div().flex().items_center().gap(px(tokens().space.s8))
-                    .child(div().flex_1().min_w_0().child(line(format!("{} · {}", address(server), token(label)))))
-                    .child(status).child(switch)
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens().space.s8))
+                    .child(div().flex_1().min_w_0().child(line(format!(
+                        "{} · {}",
+                        address(server),
+                        token(label)
+                    ))))
+                    .child(status)
+                    .child(switch),
             );
             if let Some(detail) = &entry.status_detail {
                 row = row.child(line(core_text(detail)));
@@ -122,8 +152,10 @@ impl Pane {
                 row = row.child(line(pending_message(&agent.name)));
             }
             if entry.status == GrantStatus::KeyNotLoaded
-                && let Some(help) = key_help(server.machine_name.as_deref().unwrap_or(&server.machine),
-                    self.ssh.platforms.get(&server.machine).map(String::as_str))
+                && let Some(help) = key_help(
+                    server.machine_name.as_deref().unwrap_or(&server.machine),
+                    self.ssh.platforms.get(&server.machine).map(String::as_str),
+                )
             {
                 row = row.child(line(help));
             }
@@ -146,5 +178,8 @@ fn ssh_refusal_keeps_untrusted_user_and_time_on_one_visible_line() {
         at: "09:05\r".into(),
         message: "Sign-in refused for ro\u{202e}ot\nReady\u{200b}".into(),
     };
-    assert_eq!(refusal_line(&refusal), r"09:05\u{d} · Sign-in refused for ro\u{202e}ot\u{a}Ready\u{200b}");
+    assert_eq!(
+        refusal_line(&refusal),
+        r"09:05\u{d} · Sign-in refused for ro\u{202e}ot\u{a}Ready\u{200b}"
+    );
 }
