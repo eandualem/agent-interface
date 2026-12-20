@@ -445,8 +445,8 @@ model, and its row says which; set one with `agent-interface templates amend`.
 Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
 review policy. It goes only to reviewers, including independent reviews and
 persistent agents with the reviewer role. Choose **reviewer** under **given to**
-to see what reviewers receive. Edits apply to reviews and reviewer sessions
-started afterwards.
+to see what reviewers receive. Edits apply to independent reviews requested
+afterwards and to reviewer sessions started afterwards.
 
 Opening a policy or an amendment reads its text. To change a policy, choose
 **Edit**, change its text and choose **Save**. If someone else changed it,
