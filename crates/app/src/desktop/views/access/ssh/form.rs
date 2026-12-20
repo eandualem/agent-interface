@@ -67,14 +67,21 @@ struct Review {
 }
 
 impl Review {
-    fn request(&self, text: &str, machine: &str) -> Option<Request> {
+    /// Whether the person must compare the server's keys first: the owner has
+    /// not met them, or the agent's own sign-in there holds another
+    /// (`replaced`).
+    fn must_compare(&self, replaced: bool) -> bool {
+        replaced || self.check.known_host != KnownHost::Known
+    }
+
+    fn request(&self, text: &str, machine: &str, replaced: bool) -> Option<Request> {
         let keys = self.keys.as_ref()?;
         if self.check.requested != text
             || self.check.server.machine != machine
             || keys.machine != machine
             || !keys.client_supported
             || keys.agent != AgentState::Ready
-            || (self.check.known_host != KnownHost::Known && !self.compared)
+            || (self.must_compare(replaced) && !self.compared)
             || (self.check.profile_machine.is_some() && !self.confirmed)
         {
             return None;
@@ -412,8 +419,13 @@ impl Pane {
         let target = form.target.clone();
         let request = match (&form.step, action) {
             (Step::Reviewed(review), Action::Grant) if !form.field.read(cx).composing() => {
-                let Some(request) = review.request(form.field.read(cx).value(), &target.machine)
-                else {
+                let replaced = self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.agent(&target.agent))
+                    .is_some_and(|agent| key_replaced(agent, &review.check.server).is_some());
+                let text = form.field.read(cx).value();
+                let Some(request) = review.request(text, &target.machine, replaced) else {
                     return;
                 };
                 request
@@ -605,12 +617,8 @@ impl Pane {
         match &form.step {
             Step::Checking => card = card.child(line("Checking the server…".into())),
             Step::Reviewed(review) if review.check.requested == text => {
-                card = card.child(review.render(
-                    seq,
-                    &name,
-                    key_replaced(agent, &review.check.server),
-                    cx,
-                ));
+                let replaced = key_replaced(agent, &review.check.server);
+                card = card.child(review.render(seq, &name, replaced, cx));
                 if agent.access.confinement().now() == Some(Mode::Unsandboxed)
                     || agent.access.mode == Mode::Unsandboxed
                 {
@@ -624,17 +632,21 @@ impl Pane {
                     format!("Let {name} sign in"),
                     ui::Button::Primary,
                 );
-                actions = actions.child(
-                    if enabled && !composing && review.request(&text, &target.machine).is_some() {
-                        submit.on_click(
-                            cx.listener(move |pane, _, _, cx| {
+                actions =
+                    actions.child(
+                        if enabled
+                            && !composing
+                            && review
+                                .request(&text, &target.machine, replaced.is_some())
+                                .is_some()
+                        {
+                            submit.on_click(cx.listener(move |pane, _, _, cx| {
                                 pane.send_ssh(seq, Action::Grant, cx)
-                            }),
-                        )
-                    } else {
-                        submit.opacity(colors().pane_dim).cursor_default()
-                    },
-                );
+                            }))
+                        } else {
+                            submit.opacity(colors().pane_dim).cursor_default()
+                        },
+                    );
             }
             Step::RetryRead(_) => {
                 actions = actions.child(self.busy(
@@ -708,31 +720,37 @@ fn option(
         .on_click(cx.listener(move |pane, _, _, cx| pane.choose_ssh(seq, choice, cx)))
 }
 
-/// Whether the agent already signs in at this address under none of the keys
-/// the server shows now. Core compares them only with the owner's known hosts.
-fn key_replaced(agent: &Agent, server: &Server) -> bool {
-    let mut held = model::grants(agent)
-        .iter()
-        .filter_map(|entry| match &entry.grant {
-            Grant::SshDestination(held) => Some(&held.server),
-            _ => None,
-        })
-        .filter(|held| {
-            held.machine == server.machine
-                && held.host.eq_ignore_ascii_case(&server.host)
-                && held.port == server.port
-        })
-        .peekable();
-    held.peek().is_some()
-        && !held.any(|held| {
-            held.host_keys
-                .iter()
-                .any(|key| server.host_keys.contains(key))
-        })
+/// Set where the agent already has a sign-in at this address under none of the
+/// keys the server shows now: whether one can still be turned off, rather than
+/// being on its way out. Core compares keys only with the owner's known hosts.
+fn key_replaced(agent: &Agent, server: &Server) -> Option<bool> {
+    let mut on = None;
+    for entry in model::grants(agent) {
+        let Grant::SshDestination(held) = &entry.grant else {
+            continue;
+        };
+        let held = &held.server;
+        if !entry.grant.readable()
+            || held.machine != server.machine
+            || !held.host.eq_ignore_ascii_case(&server.host)
+            || held.port != server.port
+        {
+            continue;
+        }
+        if held
+            .host_keys
+            .iter()
+            .any(|key| server.host_keys.contains(key))
+        {
+            return None;
+        }
+        on = Some(on == Some(true) || entry.status != GrantStatus::RevocationPending);
+    }
+    on
 }
 
 impl Review {
-    fn render(&self, seq: u64, agent: &str, replaced: bool, cx: &mut Context<Pane>) -> Div {
+    fn render(&self, seq: u64, agent: &str, replaced: Option<bool>, cx: &mut Context<Pane>) -> Div {
         let server = &self.check.server;
         let host = token(&server.host);
         let mut card = fold_card().gap(px(tokens().space.s8)).child(line(format!(
@@ -747,17 +765,23 @@ impl Review {
                 core_text(&key.fingerprint)
             )));
         }
-        if replaced {
+        if let Some(on) = replaced {
+            let next = if on {
+                "To replace it, turn the old one off first."
+            } else {
+                "The old one is being taken away."
+            };
             card = card.child(line(format!(
-                "Server key changed. {agent} already has a sign-in at this address under another key. To replace it, turn the old one off first."
+                "Server key changed. {agent} already has a sign-in at this address under another key. {next}"
             )));
         }
         if self.check.known_host == KnownHost::Known {
             card = card.child(line("Already in your known hosts.".into()));
-        } else {
+        }
+        if self.must_compare(replaced.is_some()) {
             let compare = "Compare this key with the server's own before you continue.";
             card = card
-                .child(line(if replaced {
+                .child(line(if replaced.is_some() {
                     compare.into()
                 } else {
                     format!("New server. {compare}")
@@ -857,7 +881,7 @@ mod tests {
     #[test]
     fn ssh_review_requires_the_listed_key_and_each_applicable_confirmation() {
         let mut review = review(PROFILE);
-        let request = |r: &Review| r.request("server-2", MACHINE);
+        let request = |r: &Review| r.request("server-2", MACHINE, false);
         review.selected = Some(0);
         for (compared, confirmed) in [(false, true), (true, false)] {
             review.compared = compared;
@@ -869,8 +893,8 @@ mod tests {
         assert!(request(&review).is_none());
         review.selected = Some(0);
         assert!(request(&review).unwrap().confirm_profile_machine);
-        assert!(review.request("server-2 ", MACHINE).is_none());
-        assert!(review.request("server-2", "another").is_none());
+        assert!(review.request("server-2 ", MACHINE, false).is_none());
+        assert!(review.request("server-2", "another", false).is_none());
         let mut keys: Identities = serde_json::from_str(KEYS).unwrap();
         keys.identities[0].key.fingerprint = "SHA256:OTHER".into();
         let mut step = Step::Reviewed(Box::new(review));
@@ -893,12 +917,16 @@ mod tests {
         assert!(request(&review).is_none());
         review.check.known_host = KnownHost::Known;
         assert!(!request(&review).unwrap().confirm_profile_machine);
+        // Known to the owner, but not the key the agent's own sign-in holds.
+        assert!(review.request("server-2", MACHINE, true).is_none());
+        review.compared = true;
+        assert!(review.request("server-2", MACHINE, true).is_some());
     }
 
     #[test]
     fn a_held_address_under_another_key_is_never_called_new() {
         let access: AgentAccess = serde_json::from_str(ACCESS).unwrap();
-        let agent = Agent {
+        let mut agent = Agent {
             name: access.name.clone(),
             access,
             ..Default::default()
@@ -907,12 +935,16 @@ mod tests {
             panic!()
         };
         let mut server = held.server.clone();
-        assert!(!key_replaced(&agent, &server));
+        assert_eq!(key_replaced(&agent, &server), None);
         server.host_keys[0].fingerprint = "SHA256:OTHER".into();
         server.host_keys.truncate(1);
-        assert!(key_replaced(&agent, &server));
+        assert_eq!(key_replaced(&agent, &server), Some(true));
+        for entry in &mut agent.access.execution_access.grants {
+            entry.status = GrantStatus::RevocationPending;
+        }
+        assert_eq!(key_replaced(&agent, &server), Some(false));
         server.port = 2022;
-        assert!(!key_replaced(&agent, &server));
+        assert_eq!(key_replaced(&agent, &server), None);
     }
 
     fn open(

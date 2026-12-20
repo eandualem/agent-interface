@@ -191,6 +191,11 @@ impl Section {
                 }
                 match list {
                     Ok(secrets) => {
+                        // A field whose row is gone is no longer drawn.
+                        section.edit = section
+                            .edit
+                            .take()
+                            .filter(|edit| secrets.iter().any(|s| s.name == edit.name));
                         section.list = List::Shown(secrets);
                         section.refresh = None;
                     }

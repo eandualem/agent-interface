@@ -317,3 +317,25 @@ fn failed_refresh_after_rejected_update_keeps_existing_secret_rows(cx: &mut gpui
         );
     });
 }
+
+#[gpui::test]
+fn a_refresh_closes_the_field_only_when_its_row_is_gone(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("secrets-row-gone");
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.enqueue("GET", "/api/secrets", FakeReply::ok(initial_secrets()));
+    server.route(
+        "GET",
+        "/api/secrets",
+        FakeReply::ok(json!({"secrets": [{"name": "GITHUB_TOKEN", "set": true}]})),
+    );
+    let (section, cx) = cx.add_window_view(|_, cx| Section::new(server.profile(), cx));
+    cx.run_until_parked();
+    section.update_in(cx, |view, window, cx| {
+        view.edit("TELEGRAM_TOKEN".into(), window, cx);
+    });
+    for open in [true, false] {
+        section.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        section.read_with(cx, |view, _| assert_eq!(view.editing(), open));
+    }
+}
