@@ -833,7 +833,7 @@ fn extras_are_read_each_on_its_own_and_never_make_a_record_incomplete() {
             ),
             (
                 Extra::SyncedSkills,
-                false,
+                true,
                 Some(false),
                 ExtraControl::Partial
             ),

@@ -60,10 +60,10 @@
       "note": null
     },
     "synced_skills": {
-      "enabled": false,
+      "enabled": true,
       "live": false,
       "control": "partial",
-      "note": "This CLI bundles account-synced skills with plugin tools, so both stay suppressed unless both are enabled."
+      "note": "Codex delivers these through its plugin tools, so they stay off until Plugin tools is on too."
     },
     "builtin_skills": {
       "enabled": false,
