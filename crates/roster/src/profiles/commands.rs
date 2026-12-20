@@ -15,12 +15,16 @@ pub struct Command {
     /// Arguments excluding the executable.
     pub argv: Vec<String>,
     /// Leading arguments for a standing approval, if available.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "subcommand")]
     pub subcommand: Vec<String>,
     /// Whether this executable can be approved as a family.
     pub tool_family_allowed: bool,
     /// Whether to warn that this command may execute workspace code.
     pub runs_workspace_code_notice: bool,
+}
+
+fn subcommand<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// Only pending requests can be answered.
@@ -48,7 +52,7 @@ pub struct Request {
     /// Machine ID.
     pub machine: String,
     /// Name of that machine.
-    pub machine_name: String,
+    pub machine_name: Option<String>,
     /// Agent's explanation.
     pub task: String,
     /// Sign-in the agent expects to use.
@@ -74,7 +78,6 @@ impl Request {
             &self.agent,
             &self.registration_id,
             &self.machine,
-            &self.machine_name,
             &self.task,
             &self.intended_sign_in,
             &self.stated_target,
@@ -145,7 +148,7 @@ pub struct Run {
     /// Machine ID.
     pub machine: String,
     /// Name of that machine.
-    pub machine_name: String,
+    pub machine_name: Option<String>,
     /// Original request if there was one.
     pub request_id: Option<String>,
     /// Grant used if any.

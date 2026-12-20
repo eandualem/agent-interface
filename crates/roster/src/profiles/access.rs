@@ -491,7 +491,7 @@ pub enum RepositoryAccess {
 }
 
 /// One executable and the leading arguments authorized by a command set.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommandEntry {
     /// Resolved executable path on the agent's machine.
     pub executable_realpath: String,
@@ -499,6 +499,14 @@ pub struct CommandEntry {
     pub label: String,
     /// Arguments which must match, in order.
     pub subcommand: Vec<String>,
+}
+
+impl std::fmt::Debug for CommandEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandEntry")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Something outside its own workspace an agent may reach. A folder or file
@@ -550,9 +558,9 @@ pub enum Grant {
     /// Commands approved together, each with its own argument prefix.
     CommandSet {
         /// Machine ID.
-        machine: String,
+        machine: Option<String>,
         /// Machine name.
-        machine_name: String,
+        machine_name: Option<String>,
         /// Folder in which these commands may run.
         working_directory: String,
         /// Every approved command.
@@ -561,9 +569,9 @@ pub enum Grant {
     /// Any command for one executable.
     ToolFamily {
         /// Machine ID.
-        machine: String,
+        machine: Option<String>,
         /// Machine name.
-        machine_name: String,
+        machine_name: Option<String>,
         /// Folder in which the tool may run.
         working_directory: String,
         /// Resolved executable path.
