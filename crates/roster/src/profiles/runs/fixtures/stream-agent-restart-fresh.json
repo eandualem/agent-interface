@@ -57,6 +57,7 @@
       "message": "Resume from the handoff",
       "status": "pending",
       "phase": "waiting",
+      "stop_sent_at": "2026-11-19T15:03:59Z",
       "stopped_at": "2026-11-19T15:04:00Z",
       "completed_at": null,
       "result": {}
@@ -78,7 +79,9 @@
       "message": "Resume from the handoff",
       "status": "pending",
       "phase": "starting",
+      "stop_sent_at": "2026-11-19T15:03:59Z",
       "stopped_at": "2026-11-19T15:04:00Z",
+      "launch_id": "019a7b1c5d107c3e9a412f6b8c0d1e25",
       "completed_at": null,
       "result": {}
     }
@@ -99,7 +102,9 @@
       "message": "Resume from the handoff",
       "status": "completed",
       "phase": "ready",
+      "stop_sent_at": "2026-11-19T15:03:59Z",
       "stopped_at": "2026-11-19T15:04:00Z",
+      "launch_id": "019a7b1c5d107c3e9a412f6b8c0d1e25",
       "completed_at": "2026-11-19T15:04:09Z",
       "result": {
         "runtime": "claude",

@@ -16,7 +16,8 @@
     {
       "pid": 51877,
       "command": "node mcp-server.js",
-      "started_at": "2026-11-10T09:00:04Z"
+      "started_at": "2026-11-10T09:00:04Z",
+      "detached": false
     }
   ],
   "held_queue": null,

@@ -32,6 +32,19 @@ fn fixture(name: &str) -> Value {
         "runtime-account-strategy-requests" => {
             include_str!("fixtures/runtime-account-strategy-requests.json")
         }
+        "runtime-account-cli-strategy-requests" => {
+            include_str!("fixtures/runtime-account-cli-strategy-requests.json")
+        }
+        "stream-account-cli-strategy" => include_str!("fixtures/stream-account-cli-strategy.json"),
+        "compat-052-runtime-account-strategies" => {
+            include_str!("fixtures/compat-052-runtime-account-strategies.json")
+        }
+        "compat-052-runtime-account-strategy-requests" => {
+            include_str!("fixtures/compat-052-runtime-account-strategy-requests.json")
+        }
+        "compat-052-stream-account-strategy" => {
+            include_str!("fixtures/compat-052-stream-account-strategy.json")
+        }
         "quota-unknown" => include_str!("fixtures/quota-unknown.json"),
         "runtime-unsupported" => include_str!("fixtures/runtime-unsupported.json"),
         "sign-in-enter-on-site" => include_str!("fixtures/sign-in-enter-on-site.json"),
@@ -1340,7 +1353,7 @@ fn alerts_say_which_account_is_in_trouble_and_are_dismissed_by_id() {
 /// move's progress does not.
 #[test]
 fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
-    let frames: Vec<Saved> = fixture("stream-account-strategy")
+    let frames: Vec<Saved> = fixture("compat-052-stream-account-strategy")
         .as_array()
         .unwrap()
         .iter()
@@ -1349,6 +1362,7 @@ fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
             Saved::read(frame["data"].to_string().as_bytes()).unwrap()
         })
         .collect();
+    assert_eq!(frames[0].entry.strategy, Strategy::StopAndWait);
     let frames: Vec<_> = frames
         .iter()
         .map(|saved| {
@@ -1394,10 +1408,10 @@ fn cores_strategy_events_are_read_as_the_answer_to_a_save_is() {
 /// of a kind this version doesn't know is not read.
 #[test]
 fn each_agents_strategy_says_what_it_does_and_where_it_could_move() {
-    let mut later = fixture("runtime-account-strategies");
+    let mut later = fixture("compat-052-runtime-account-strategies");
     later["strategies"][0]["strategy"]["kind"] = "ask_first".into();
     let (c, server) = served(vec![
-        (200, fixture("runtime-account-strategies")),
+        (200, fixture("compat-052-runtime-account-strategies")),
         (200, later),
     ]);
     let strategies = c.account_strategies().unwrap();
@@ -1494,7 +1508,7 @@ fn each_agents_strategy_says_what_it_does_and_where_it_could_move() {
 /// stands, what was out of range, and where the agent can move.
 #[test]
 fn a_strategy_is_saved_as_the_contract_has_it_and_refusals_say_what_to_fix() {
-    let pack = fixture("runtime-account-strategy-requests");
+    let pack = fixture("compat-052-runtime-account-strategy-requests");
     let sent = [
         "save",
         "save_defaults",
@@ -1637,30 +1651,12 @@ fn a_strategy_is_saved_as_the_contract_has_it_and_refusals_say_what_to_fix() {
     }
 }
 
-fn cli_strategy_fixture(name: &str) -> Value {
-    serde_json::from_str(match name {
-        "runtime-account-strategies" => include_str!("fixtures/d2/runtime-account-strategies.json"),
-        "runtime-account-strategy-requests" => {
-            include_str!("fixtures/d2/runtime-account-strategy-requests.json")
-        }
-        "runtime-account-cli-strategy-requests" => {
-            include_str!("fixtures/d2/runtime-account-cli-strategy-requests.json")
-        }
-        "stream-account-strategy" => include_str!("fixtures/d2/stream-account-strategy.json"),
-        "stream-account-cli-strategy" => {
-            include_str!("fixtures/d2/stream-account-cli-strategy.json")
-        }
-        _ => unreachable!("no per-CLI strategy fixture {name}"),
-    })
-    .unwrap()
-}
-
 /// Strategies list with agent origins (`agent`, `cli`, `default`, unknown,
 /// absent), `cli_strategies` (present vs empty vs absent from an older Core),
 /// and top-level `migration_notices`.
 #[test]
 fn strategies_read_origins_cli_rows_notices_and_legacy_absence() {
-    let base = cli_strategy_fixture("runtime-account-strategies");
+    let base = fixture("runtime-account-strategies");
     let mut mutated = base.clone();
     mutated["strategies"][0]["origin"] = "agent".into();
     mutated["cli_strategies"] = json!([]);
@@ -1737,8 +1733,8 @@ fn strategies_read_origins_cli_rows_notices_and_legacy_absence() {
 /// treat 5xx/unreadable replies as unconfirmed connection errors.
 #[test]
 fn agent_and_cli_strategy_requests_and_refusals_match_fixtures() {
-    let agent_pack = cli_strategy_fixture("runtime-account-strategy-requests");
-    let cli_pack = cli_strategy_fixture("runtime-account-cli-strategy-requests");
+    let agent_pack = fixture("runtime-account-strategy-requests");
+    let cli_pack = fixture("runtime-account-cli-strategy-requests");
     let agent_cases = [
         "save_defaults",
         "clear",
@@ -1989,7 +1985,7 @@ fn strategy_stream_frames_decode_agent_and_cli_events() {
         ACCOUNTS_STREAM_PATH,
         "/api/stream?kinds=account.changed,account.alert,account.strategy,account.cli_strategy,resync"
     );
-    let agent_origins: Vec<_> = cli_strategy_fixture("stream-account-strategy")
+    let agent_origins: Vec<_> = fixture("stream-account-strategy")
         .as_array()
         .unwrap()
         .iter()
@@ -2028,7 +2024,7 @@ fn strategy_stream_frames_decode_agent_and_cli_events() {
             (6, "reviewer".into(), Some(StrategyOrigin::Cli), None),
         ]
     );
-    let cli_events: Vec<_> = cli_strategy_fixture("stream-account-cli-strategy")
+    let cli_events: Vec<_> = fixture("stream-account-cli-strategy")
         .as_array()
         .unwrap()
         .iter()
