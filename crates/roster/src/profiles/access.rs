@@ -901,7 +901,7 @@ pub struct AgentAccess {
     pub execution_access: ExecutionAccess,
     /// The latest SSH sign-in refusal, when reported.
     #[serde(deserialize_with = "crate::lenient")]
-    pub ssh_last_refusal: Option<super::ssh::LastRefusal>,
+    pub ssh_last_refusal: Option<Box<super::ssh::LastRefusal>>,
     /// The agents its capabilities act on.
     #[serde(deserialize_with = "or_default")]
     pub target_scope: TargetScope,
