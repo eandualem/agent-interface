@@ -82,20 +82,9 @@ def notices(destination, target, native, env):
         raise SystemExit("Cannot find the installed Zig LICENSE.")
     chunks += ["Zig 0.15.2 compiler runtime", zig_license.read_text(),
                "Musl-derived runtime code", (zig_lib / "libc/musl/COPYRIGHT").read_text()]
-    sqlite_manifest = next(
-        (
-            use["crate"]["manifest_path"]
-            for license in graph.get("licenses", ())
-            for use in license.get("used_by", ())
-            if use.get("crate", {}).get("name") == "libsqlite3-sys"
-            and use["crate"].get("manifest_path")
-        ),
-        None,
-    )
-    if sqlite_manifest is None:
-        metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target))
-        sqlite_manifest = next(p["manifest_path"] for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
-    amalgamation = Path(sqlite_manifest).parent / "sqlite3/sqlite3.c"
+    metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target))
+    sqlite = next(p for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
+    amalgamation = Path(sqlite["manifest_path"]).parent / "sqlite3/sqlite3.c"
     chunks += ["SQLite public-domain dedication", re.search(r"/\*\n\*\* 2001 September 15.*?\*/", amalgamation.read_text(), re.DOTALL).group()]
     (destination / "NATIVE-LICENSES.txt").write_text("\n\n".join(chunks) + "\n")
     rust_notice = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
@@ -207,11 +196,7 @@ def main():
                         tar.addfile(info, stream)
                 else:
                     tar.addfile(info)
-        hasher = hashlib.sha256()
-        with archive.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                hasher.update(chunk)
-        digest = hasher.hexdigest()
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         archive.with_suffix(archive.suffix + ".sha256").write_text(digest + "  " + archive.name + "\n")
         print(archive)
         print(digest)
