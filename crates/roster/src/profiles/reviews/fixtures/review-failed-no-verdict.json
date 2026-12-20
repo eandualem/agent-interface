@@ -1,0 +1,33 @@
+{
+  "review_id": "019b8bd051a07b128c5d6e7f8a9b0c30",
+  "run_id": "019b8bd051a17b128c5d6e7f8a9b0c31",
+  "requester": {
+    "name": "web-app",
+    "agent_id": "0190c3a2b4d87e1fa2b3c4d5e6f70900"
+  },
+  "repository": "example/web-app",
+  "base": null,
+  "head": null,
+  "base_ref": "develop",
+  "head_ref": "refs/heads/missing-branch",
+  "runtime": "codex",
+  "model": null,
+  "effort": null,
+  "policy": {
+    "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+    "version_id": "4"
+  },
+  "verification": "static",
+  "state": "failed",
+  "failure": "Could not resolve head ref 'refs/heads/missing-branch' in example/web-app.",
+  "verdict": null,
+  "finding_count": 0,
+  "requested_at": "2026-12-20T12:40:00Z",
+  "started_at": "2026-12-20T12:40:02Z",
+  "finished_at": "2026-12-20T12:40:03Z",
+  "usage": null,
+  "instructions": "Verify API pagination bounds.",
+  "summary": null,
+  "findings": [],
+  "captured": false
+}

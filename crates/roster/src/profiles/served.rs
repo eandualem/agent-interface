@@ -235,6 +235,8 @@ pub(super) struct LocalMachine {
     /// Whether the connected Core listed `document_streams_v1` in
     /// `GET /api/profile`'s `capabilities`.
     pub document_streams_listed: bool,
+    /// Whether it listed `review_runs_v1` there.
+    pub reviews_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -269,12 +271,12 @@ pub(super) fn verify(
         .name
         .map(|name| crate::profiles::setup::one_line(&name))
         .filter(|name| !name.is_empty());
-    let document_streams_listed = reply
-        .capabilities
-        .is_some_and(|list| list.iter().any(|cap| cap == "document_streams_v1"));
+    let capabilities = reply.capabilities.unwrap_or_default();
+    let listed = |name: &str| capabilities.iter().any(|capability| capability == name);
     Ok(LocalMachine {
         name,
-        document_streams_listed,
+        document_streams_listed: listed("document_streams_v1"),
+        reviews_listed: listed("review_runs_v1"),
     })
 }
 

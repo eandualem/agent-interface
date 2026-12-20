@@ -1,0 +1,63 @@
+{
+  "items": [
+    {
+      "review_id": "019b8c10d2a47f309a1b2c3d4e5f6a02",
+      "run_id": "019b8c10d2a57f309a1b2c3d4e5f6a03",
+      "requester": {
+        "name": "operator",
+        "agent_id": null
+      },
+      "repository": "example/web-app",
+      "base": null,
+      "head": null,
+      "base_ref": "develop",
+      "head_ref": "feat/checkout-totals",
+      "runtime": "codex",
+      "model": "gpt-5.4",
+      "effort": "high",
+      "policy": {
+        "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+        "version_id": "4"
+      },
+      "verification": "development",
+      "state": "queued",
+      "failure": null,
+      "verdict": null,
+      "finding_count": 0,
+      "requested_at": "2026-12-20T14:20:00Z",
+      "started_at": null,
+      "finished_at": null,
+      "usage": null
+    },
+    {
+      "review_id": "019b8c0e4a107e218b2c3d4e5f6a7b01",
+      "run_id": "019b8c0e4a117e218b2c3d4e5f6a7b02",
+      "requester": {
+        "name": "web-app",
+        "agent_id": "0190c3a2b4d87e1fa2b3c4d5e6f70900"
+      },
+      "repository": "example/web-app",
+      "base": "1111111111111111111111111111111111111111",
+      "head": "2222222222222222222222222222222222222222",
+      "base_ref": "develop",
+      "head_ref": "fix/session-timeout",
+      "runtime": "antigravity",
+      "model": "gemini-3-pro",
+      "effort": "high",
+      "policy": {
+        "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+        "version_id": "4"
+      },
+      "verification": "static",
+      "state": "running",
+      "failure": null,
+      "verdict": null,
+      "finding_count": 0,
+      "requested_at": "2026-12-20T14:15:00Z",
+      "started_at": "2026-12-20T14:15:08Z",
+      "finished_at": null,
+      "usage": null
+    }
+  ],
+  "next_before": "019b8c0e4a107e218b2c3d4e5f6a7b01"
+}

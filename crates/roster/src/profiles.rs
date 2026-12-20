@@ -24,6 +24,7 @@ pub mod machine_settings;
 pub mod machines;
 pub mod peers;
 pub mod presence;
+pub mod reviews;
 pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
@@ -390,6 +391,13 @@ impl Connection {
     /// answer until it reconnects, and [`Self::verify`] leaves it unchanged.
     pub fn document_streams_listed(&self) -> bool {
         self.local_machine.document_streams_listed
+    }
+
+    /// Whether the connected Core listed `review_runs_v1`, so that it keeps
+    /// [`reviews`]; without it they are never asked for. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn reviews_listed(&self) -> bool {
+        self.local_machine.reviews_listed
     }
 
     /// The tmux socket the service's entry names for this profile.
