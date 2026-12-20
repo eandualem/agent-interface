@@ -17,12 +17,30 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     let server = crate::views::tests::serve_requests(
         listener,
         vec![
-            (200, include_str!("../ssh/fixtures/ssh-identities-empty.json").into()),
-            (200, include_str!("../ssh/fixtures/ssh-destination-check.json").into()),
-            (200, include_str!("../ssh/fixtures/ssh-identities.json").into()),
-            (200, include_str!("../access/fixtures/agent-access-ssh.json").into()),
-            (200, include_str!("../ssh/fixtures/ssh-destination-check-profile-machine.json").into()),
-            (409, include_str!("../ssh/fixtures/error-ssh-identity-not-loaded.json").into()),
+            (
+                200,
+                include_str!("../ssh/fixtures/ssh-identities-empty.json").into(),
+            ),
+            (
+                200,
+                include_str!("../ssh/fixtures/ssh-destination-check.json").into(),
+            ),
+            (
+                200,
+                include_str!("../ssh/fixtures/ssh-identities.json").into(),
+            ),
+            (
+                200,
+                include_str!("../access/fixtures/agent-access-ssh.json").into(),
+            ),
+            (
+                200,
+                include_str!("../ssh/fixtures/ssh-destination-check-profile-machine.json").into(),
+            ),
+            (
+                409,
+                include_str!("../ssh/fixtures/error-ssh-identity-not-loaded.json").into(),
+            ),
         ],
     );
     let machine = "5f2c9e0d1b7a4e38";
@@ -59,7 +77,11 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
         matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded")
     );
     let sent = server.join().unwrap();
-    assert!(sent[0].0.starts_with(&format!("GET /api/ssh-identities?machine={machine} ")));
+    assert!(
+        sent[0]
+            .0
+            .starts_with(&format!("GET /api/ssh-identities?machine={machine} "))
+    );
     assert!(sent[1].0.starts_with("POST /api/ssh-destinations/check "));
     let body = |i: usize| serde_json::from_slice::<Value>(&sent[i].2).unwrap();
     assert_eq!(body(1), fixture!("ssh-destination-check-request"));
@@ -67,7 +89,11 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
         "GET /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com "
     )));
     for (index, grant) in [(3, fixture!("ssh-grant-request")), (5, expected)] {
-        assert!(sent[index].0.starts_with("POST /api/agents/deployer/grant "));
+        assert!(
+            sent[index]
+                .0
+                .starts_with("POST /api/agents/deployer/grant ")
+        );
         assert_eq!(body(index), grant);
     }
 
@@ -147,8 +173,18 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
             .map(|(status, body, _)| (*status, body.clone())),
     );
     replies.push((200, fixture!("ssh-destination-check")));
-    let uncertain = [(500, "failure"), (409, "outcome_unknown"), (422, "internal"), (409, "")];
-    replies.extend(uncertain.map(|(status, code)| (status, json!({"detail":{"code":code,"message":"Cannot confirm"}}))));
+    let uncertain = [
+        (500, "failure"),
+        (409, "outcome_unknown"),
+        (422, "internal"),
+        (409, ""),
+    ];
+    replies.extend(uncertain.map(|(status, code)| {
+        (
+            status,
+            json!({"detail":{"code":code,"message":"Cannot confirm"}}),
+        )
+    }));
     replies.push((502, fixture!("error-ssh-destination-unreachable")));
     let server = serve(listener, replies);
     let c = profile.connect().unwrap();
@@ -173,8 +209,13 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
         confirm_profile_machine: false,
     };
     for _ in uncertain {
-        assert!(matches!(c.grant_ssh("deployer", &request), Err(Failure::Connection(Error::Unavailable))));
+        assert!(matches!(
+            c.grant_ssh("deployer", &request),
+            Err(Failure::Connection(Error::Unavailable))
+        ));
     }
-    assert!(matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_destination_unreachable"));
+    assert!(
+        matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_destination_unreachable")
+    );
     server.join().unwrap();
 }
