@@ -35,7 +35,7 @@ with that team.
 - **Documents and Sheets.** Open Documents and Sheets in panes beside your
   terminals, and reply to the author from the record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
-  Jump (⌘K) finds tabs, panes, agents and commands.
+  Jump (⌘K, or Ctrl+Shift+K on Linux) finds tabs, panes, agents and commands.
 
 Without Agent Interface Core, Agent Interface is still a native workspace for tmux.
 
@@ -82,7 +82,7 @@ downloads, Windows 11 / WSL setup, updates and removal.
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Interface Core profile (see
    [Connect Agent Interface Core](docs/INSTALL.md#connect-agent-interface-core)), open
-   **Documents**, **Sheets**, an agent or **Connections** from an empty pane,
+   **documents**, **sheets**, an agent or **All connections** from an empty pane,
    or click **Decisions**, **Responses**, **Plans**, **Team** and the other
    quick views in the status row.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
