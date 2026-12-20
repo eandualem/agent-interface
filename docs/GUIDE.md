@@ -871,22 +871,23 @@ swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
 shows a run's read-only output when the service provides a view. A review
 without a view cannot be chosen. Connections and the tmux sessions that
-belong to no agent are answers to a search: type a connection's name, or
-`connections`, for **all connections** and matching connections (up to five
-rows in all), each opening Connections in the pane. The number keys choose
-top-level rows only.
+belong to no agent are answers to a search: type a connection's name to find
+it, or type `connections` for **all connections** and matching connections (up
+to five rows in all), each opening Connections in the pane. The number keys
+choose top-level rows only.
 
 Once their lists are read, **documents** and **sheets** show how many they
 hold. The letters of a row's name that match what you typed are drawn in the
 accent colour. Typing also finds documents and sheets, by title or by their author's name,
 under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for up to five
-matches of that kind (title matches first, then newest first), the heading
-counting them all. Choosing one opens the Workspace view in the pane with that
-document or workbook open. Press Tab on **documents** or **sheets** to search
-inside it: the prompt shows the group as a chip, the list shows its newest 50,
-text filters them by title or author, and the last row, **all documents** or
-**all sheets**, opens the whole table. Escape clears typed text first; with an
-empty prompt, Escape or Backspace goes back to everything.
+matches of that kind (title matches come first, newest first among equally
+ranked matches; if more than five match, the heading shows the total). Choosing
+one opens the Workspace view in the pane with that document or workbook open.
+Press Tab on **documents** or **sheets** to search inside it: the prompt shows
+the group as a chip, the list shows its newest 50, text filters them by title
+or author, and the last row, **all documents** or **all sheets**, opens the
+whole table. Escape clears typed text first; with an empty prompt, Escape or
+Backspace goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it

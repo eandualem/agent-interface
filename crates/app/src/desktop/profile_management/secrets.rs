@@ -51,7 +51,7 @@ pub(super) struct Section {
     busy: bool,
     /// What the last change came to, or the service's reason for refusing it.
     note: Option<String>,
-    /// The last change was made, and waits for the service to start again.
+    /// The last change succeeded; shows the live-apply and manual-edit note.
     applied: bool,
     /// Why the list couldn't be read again after the last change.
     refresh: Option<String>,
