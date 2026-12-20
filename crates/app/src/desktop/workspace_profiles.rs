@@ -749,7 +749,9 @@ impl Browser {
                 .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
         });
         self.command_requests.retain(|id, (key, _, _)| {
-            ready.iter().any(|(workspace, c)| workspace == id && c.connection_key() == *key)
+            ready
+                .iter()
+                .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
         });
         self.site_requests.retain(|id, (key, _, _)| {
             ready

@@ -6,10 +6,14 @@ use super::{
 };
 use agent_interface_roster::profiles::{
     Connection, ConnectionKey, Error,
-    commands::{Approval, Change, Command, Failure, Request, RequestState, Run, RunFilter, RunState},
+    commands::{
+        Approval, Change, Command, Failure, Request, RequestState, Run, RunFilter, RunState,
+    },
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, div, prelude::*, px};
+use gpui::{
+    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, div, prelude::*, px,
+};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const READ_AGAIN: Duration = Duration::from_secs(5);
@@ -89,19 +93,30 @@ impl CommandRequests {
             });
         let events = cx.spawn(async move |this, cx| {
             while let Some(change) = rx.next().await {
-                if this.update(cx, |requests, cx| {
-                    if !matches!(change, Change::Runs(_)) {
-                        requests.refresh(cx);
-                    }
-                    cx.emit(change);
-                }).is_err() {
+                if this
+                    .update(cx, |requests, cx| {
+                        if !matches!(change, Change::Runs(_)) {
+                            requests.refresh(cx);
+                        }
+                        cx.emit(change);
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
         });
         let mut requests = Self {
-            service, alive, open: Vec::new(), notes: HashMap::new(), current: None,
-            answered: 0, reading: false, dirty: false, retry: None, _events: events,
+            service,
+            alive,
+            open: Vec::new(),
+            notes: HashMap::new(),
+            current: None,
+            answered: 0,
+            reading: false,
+            dirty: false,
+            retry: None,
+            _events: events,
         };
         requests.refresh(cx);
         if started.is_err() {
@@ -111,7 +126,11 @@ impl CommandRequests {
     }
 
     pub fn count(&self) -> usize {
-        self.open.iter().flatten().filter(|r| r.state == RequestState::Pending).count()
+        self.open
+            .iter()
+            .flatten()
+            .filter(|r| r.state == RequestState::Pending)
+            .count()
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -129,24 +148,36 @@ impl CommandRequests {
         self.retry = None;
         self.reading = true;
         let answered = self.answered;
-        let checking: Vec<_> = self.notes.iter().filter_map(|(id, note)| match note {
-            Note::Checking(agent) => Some((id.clone(), agent.clone())),
-            _ => None,
-        }).collect();
+        let checking: Vec<_> = self
+            .notes
+            .iter()
+            .filter_map(|(id, note)| match note {
+                Note::Checking(agent) => Some((id.clone(), agent.clone())),
+                _ => None,
+            })
+            .collect();
         let service = self.service.clone();
         let read = cx.background_executor().spawn(async move {
             let mut open = service.command_requests()?;
-            open.sort_by_cached_key(|r| r.as_ref().and_then(|r| {
-                chrono::DateTime::parse_from_rfc3339(&r.created_at).ok()
-            }));
-            let results = checking.into_iter().map(|(id, agent)| {
-                let result = if open.iter().flatten().any(|r| r.id == id && r.state == RequestState::Pending) {
-                    Ok(Note::Retry("Your answer was not recorded.".into()))
-                } else {
-                    recover(&service, &id, &agent).map(Note::Ended)
-                };
-                (id, result)
-            }).collect::<Vec<_>>();
+            open.sort_by_cached_key(|r| {
+                r.as_ref()
+                    .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.created_at).ok())
+            });
+            let results = checking
+                .into_iter()
+                .map(|(id, agent)| {
+                    let result = if open
+                        .iter()
+                        .flatten()
+                        .any(|r| r.id == id && r.state == RequestState::Pending)
+                    {
+                        Ok(Note::Retry("Your answer was not recorded.".into()))
+                    } else {
+                        recover(&service, &id, &agent).map(Note::Ended)
+                    };
+                    (id, result)
+                })
+                .collect::<Vec<_>>();
             Ok::<_, Error>((open, results))
         });
         cx.spawn(async move |this, cx| {
@@ -165,16 +196,22 @@ impl CommandRequests {
                             requests.retry(cx);
                         }
                     }
-                    requests.notes.retain(|id, note| {
-                        match note {
-                            Note::Retry(_) => open.iter().flatten().any(|r| &r.id == id),
-                            Note::Ended(text) if text.is_empty() => open.iter().flatten().any(|r| &r.id == id),
-                            _ => true,
+                    requests.notes.retain(|id, note| match note {
+                        Note::Retry(_) => open.iter().flatten().any(|r| &r.id == id),
+                        Note::Ended(text) if text.is_empty() => {
+                            open.iter().flatten().any(|r| &r.id == id)
                         }
+                        _ => true,
                     });
-                    requests.open = open.into_iter()
-                        .filter(|r| r.as_ref().is_none_or(|r| !matches!(requests.notes.get(&r.id), Some(Note::Ended(_)))))
-                        .map(|r| r.map(Arc::new)).collect();
+                    requests.open = open
+                        .into_iter()
+                        .filter(|r| {
+                            r.as_ref().is_none_or(|r| {
+                                !matches!(requests.notes.get(&r.id), Some(Note::Ended(_)))
+                            })
+                        })
+                        .map(|r| r.map(Arc::new))
+                        .collect();
                     cx.notify();
                 } else {
                     requests.current = Some(false);
@@ -185,11 +222,13 @@ impl CommandRequests {
                     requests.refresh(cx);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn enabled(&self, request: &Request) -> bool {
-        self.current == Some(true) && request.state == RequestState::Pending
+        self.current == Some(true)
+            && request.state == RequestState::Pending
             && matches!(self.notes.get(&request.id), None | Some(Note::Retry(_)))
             && self.open.iter().flatten().any(|r| **r == *request)
     }
@@ -221,28 +260,46 @@ impl CommandRequests {
                     Err(Failure::Unconfirmed) => Note::Checking(agent.clone()),
                 };
                 if matches!(note, Note::Ended(_)) {
-                    requests.open.retain(|r| r.as_ref().is_none_or(|r| r.id != id));
+                    requests
+                        .open
+                        .retain(|r| r.as_ref().is_none_or(|r| r.id != id));
                 }
                 requests.notes.insert(id, note);
                 cx.emit(Change::Runs(agent));
                 cx.notify();
                 requests.refresh(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 }
 
 // A missing request alone proves neither approval nor denial.
 fn recover(service: &Connection, id: &str, agent: &str) -> Result<String, Error> {
     let page = service.command_runs(RunFilter::Request(id), None, 50)?;
-    let runs: Vec<_> = page.items.iter().flatten().filter(|r| r.agent == agent)
-        .map(|run| format!("{} · {}", visible(&run.executable_realpath), run_status(run)))
+    let runs: Vec<_> = page
+        .items
+        .iter()
+        .flatten()
+        .filter(|r| r.agent == agent)
+        .map(|run| {
+            format!(
+                "{} · {}",
+                visible(&run.executable_realpath),
+                run_status(run)
+            )
+        })
         .collect();
     let name = token(agent);
     if runs.is_empty() {
-        Ok(format!("This request is no longer open. Check Approved commands for {name}."))
+        Ok(format!(
+            "This request is no longer open. Check Approved commands for {name}."
+        ))
     } else {
-        Ok(format!("Approved for {name}. Runs when checked:\n{}\nSee Approved commands for {name}.", runs.join("\n")))
+        Ok(format!(
+            "Approved for {name}. Runs when checked:\n{}\nSee Approved commands for {name}.",
+            runs.join("\n")
+        ))
     }
 }
 
@@ -271,8 +328,18 @@ pub(super) fn visible(value: &str) -> String {
             '"' => text.push_str("\\\""),
             '\\' => text.push_str("\\\\"),
             ' ' => text.push(' '),
-            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => text.extend(ch.escape_unicode()),
-            _ if matches!(ch.general_category_group(), GeneralCategoryGroup::Other | GeneralCategoryGroup::Mark | GeneralCategoryGroup::Separator) => text.extend(ch.escape_unicode()),
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => {
+                text.extend(ch.escape_unicode())
+            }
+            _ if matches!(
+                ch.general_category_group(),
+                GeneralCategoryGroup::Other
+                    | GeneralCategoryGroup::Mark
+                    | GeneralCategoryGroup::Separator
+            ) =>
+            {
+                text.extend(ch.escape_unicode())
+            }
             _ => text.push(ch),
         }
     }
@@ -280,13 +347,20 @@ pub(super) fn visible(value: &str) -> String {
 }
 
 pub(super) fn arguments(argv: &[String]) -> String {
-    let quoted: Vec<_> = argv.iter().map(|arg| format!("\"{}\"", visible(arg))).collect();
+    let quoted: Vec<_> = argv
+        .iter()
+        .map(|arg| format!("\"{}\"", visible(arg)))
+        .collect();
     format!("[{}]", quoted.join(", "))
 }
 
 /// Only simple tokens are safe without quotes in a sentence on a button.
 pub(super) fn token(word: &str) -> String {
-    if !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./+".contains(&b)) {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./+".contains(&b))
+    {
         word.to_owned()
     } else {
         format!("\"{}\"", visible(word))
@@ -299,9 +373,15 @@ fn tool(command: &Command, commands: &[Command]) -> String {
     }
     let name = basename(command);
     if Some(name) != command.executable_realpath.rsplit('/').next()
-        || commands.iter().any(|other| other.executable_realpath != command.executable_realpath && basename(other) == name)
+        || commands.iter().any(|other| {
+            other.executable_realpath != command.executable_realpath && basename(other) == name
+        })
     {
-        format!("{} ({})", token(&command.executable), token(&command.executable_realpath))
+        format!(
+            "{} ({})",
+            token(&command.executable),
+            token(&command.executable_realpath)
+        )
     } else {
         token(&command.executable)
     }
@@ -315,7 +395,11 @@ struct Choice {
 
 fn machine(request: &Request) -> String {
     let id = token(&request.machine);
-    match request.machine_name.as_deref().filter(|s| !s.trim().is_empty()) {
+    match request
+        .machine_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(name) => format!("{} ({id})", token(name)),
         None => id,
     }
@@ -326,7 +410,11 @@ fn choices(request: &Request) -> Vec<Choice> {
         return Vec::new();
     }
     let mut choices = vec![
-        Choice { label: "Deny".into(), detail: String::new(), approval: None },
+        Choice {
+            label: "Deny".into(),
+            detail: String::new(),
+            approval: None,
+        },
         Choice {
             label: "Run once".into(),
             detail: "Runs all commands in order and stops at the first failure.".into(),
@@ -334,24 +422,43 @@ fn choices(request: &Request) -> Vec<Choice> {
         },
     ];
     let commands = &request.commands;
-    let scope = format!("Until revoked, only for {} on {} in {}.", token(&request.agent),
-        machine(request), token(&request.working_directory));
-    let boundaries: Vec<_> = commands.iter().map(|cmd| {
-        std::iter::once(tool(cmd, commands)).chain(cmd.subcommand.iter().map(|s| token(s))).collect::<Vec<_>>().join(" ")
-    }).collect();
-    if commands.iter().all(|c| !c.subcommand.is_empty() && c.subcommand.iter().all(|s| !s.trim().is_empty())) {
+    let scope = format!(
+        "Until revoked, only for {} on {} in {}.",
+        token(&request.agent),
+        machine(request),
+        token(&request.working_directory)
+    );
+    let boundaries: Vec<_> = commands
+        .iter()
+        .map(|cmd| {
+            std::iter::once(tool(cmd, commands))
+                .chain(cmd.subcommand.iter().map(|s| token(s)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if commands
+        .iter()
+        .all(|c| !c.subcommand.is_empty() && c.subcommand.iter().all(|s| !s.trim().is_empty()))
+    {
         choices.push(Choice {
             label: "Allow these commands".into(),
-            detail: format!("{scope} Any arguments are allowed after {}.", boundaries.join(", ")),
+            detail: format!(
+                "{scope} Any arguments are allowed after {}.",
+                boundaries.join(", ")
+            ),
             approval: Some(Approval::CommandSet),
         });
     }
     for (i, cmd) in commands.iter().enumerate() {
         let same = |c: &Command| c.executable_realpath == cmd.executable_realpath;
-        if commands[..i].iter().any(same) || commands.iter().any(|c| same(c) && !c.tool_family_allowed) {
+        if commands[..i].iter().any(same)
+            || commands.iter().any(|c| same(c) && !c.tool_family_allowed)
+        {
             continue;
         }
-        let (indices, rest): (Vec<_>, Vec<_>) = (0..commands.len()).partition(|&n| same(&commands[n]));
+        let (indices, rest): (Vec<_>, Vec<_>) =
+            (0..commands.len()).partition(|&n| same(&commands[n]));
         let mut label = format!("Allow any {} command", tool(cmd, commands));
         if !rest.is_empty() {
             let once: Vec<_> = rest.iter().map(|&n| boundaries[n].as_str()).collect();
@@ -359,7 +466,10 @@ fn choices(request: &Request) -> Vec<Choice> {
         }
         choices.push(Choice {
             label,
-            detail: format!("{scope} Any subcommand and arguments are allowed for {}.", token(&cmd.executable_realpath)),
+            detail: format!(
+                "{scope} Any subcommand and arguments are allowed for {}.",
+                token(&cmd.executable_realpath)
+            ),
             approval: Some(Approval::ToolFamily {
                 commands: indices,
                 run_remaining_once: !rest.is_empty(),
@@ -370,23 +480,45 @@ fn choices(request: &Request) -> Vec<Choice> {
 }
 
 pub(super) fn line(text: String) -> Div {
-    ui::text(div().w_full().min_w_0().flex_shrink_0().whitespace_normal().text_color(colors().text), &tokens().text.row).child(text)
+    ui::text(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .whitespace_normal()
+            .text_color(colors().text),
+        &tokens().text.row,
+    )
+    .child(text)
 }
 
 fn description(request: &Request) -> Vec<String> {
     let (name, machine) = (token(&request.agent), machine(request));
     let mut lines = vec![
         format!("{name} asks to run commands on {machine}"),
-        format!("Runs outside {name}'s sandbox with the sign-ins on {machine}. The output goes back to {name}."),
+        format!(
+            "Runs outside {name}'s sandbox with the sign-ins on {machine}. The output goes back to {name}."
+        ),
         format!("Folder  {}", token(&request.working_directory)),
         format!("From {name}, unverified by Core"),
         format!("Task  \"{}\"", visible(&request.task)),
-        format!("Intended sign-in  \"{}\"", visible(&request.intended_sign_in)),
+        format!(
+            "Intended sign-in  \"{}\"",
+            visible(&request.intended_sign_in)
+        ),
         format!("Stated target  \"{}\"", visible(&request.stated_target)),
     ];
     for (i, cmd) in request.commands.iter().enumerate() {
-        lines.push(format!("{}. {}  {}", i + 1, token(&cmd.executable), arguments(&cmd.argv)));
-        lines.push(format!("Resolved path  {}", token(&cmd.executable_realpath)));
+        lines.push(format!(
+            "{}. {}  {}",
+            i + 1,
+            token(&cmd.executable),
+            arguments(&cmd.argv)
+        ));
+        lines.push(format!(
+            "Resolved path  {}",
+            token(&cmd.executable_realpath)
+        ));
         if cmd.runs_workspace_code_notice {
             lines.push("This tool may also run code from the agent's folder.".into());
         }
@@ -413,12 +545,25 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
         if !choice.detail.is_empty() {
             card = card.child(line(choice.detail));
         }
-        let button = ui::button_frame(SharedString::from(format!("command-{}-{index}", request.id)), ui::Button::Secondary)
-            .h_auto().min_h(px(t.size.button)).py(px(t.space.s6))
-            .child(div().flex_1().min_w_0().whitespace_normal().child(choice.label));
+        let button = ui::button_frame(
+            SharedString::from(format!("command-{}-{index}", request.id)),
+            ui::Button::Secondary,
+        )
+        .h_auto()
+        .min_h(px(t.size.button))
+        .py(px(t.space.s6))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(choice.label),
+        );
         card = card.child(if enabled {
             button.on_click(move |_, _, cx| {
-                entity.update(cx, |source, cx| source.answer(&snapshot, choice.approval.clone(), cx));
+                entity.update(cx, |source, cx| {
+                    source.answer(&snapshot, choice.approval.clone(), cx)
+                });
             })
         } else {
             button.opacity(colors().pane_dim).cursor_default()
@@ -429,25 +574,39 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
 
 pub(super) fn cards(entity: &Entity<CommandRequests>, cx: &App) -> Vec<Div> {
     let source = entity.read(cx);
-    let mut cards: Vec<_> = source.open.iter().map(|item| match item {
-        Some(request) => card(entity, request, cx),
-        None => ui::info_card().child(line("This version can’t show all of this request.".into())),
-    }).collect();
+    let mut cards: Vec<_> = source
+        .open
+        .iter()
+        .map(|item| match item {
+            Some(request) => card(entity, request, cx),
+            None => {
+                ui::info_card().child(line("This version can’t show all of this request.".into()))
+            }
+        })
+        .collect();
     for (id, note) in &source.notes {
         match note {
-            Note::Checking(name) => cards.push(ui::info_card().child(line(format!("{} · {CHECKING}", token(name))))),
+            Note::Checking(name) => {
+                cards.push(ui::info_card().child(line(format!("{} · {CHECKING}", token(name)))))
+            }
             Note::Ended(text) if !text.is_empty() => {
                 let entity = entity.clone();
                 let id = id.clone();
-                let dismiss = ui::button(SharedString::from(format!("command-result-{id}")), "Dismiss", ui::Button::Quiet)
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |requests, cx| {
-                            // Keep suppressing a stale open list until it reflects closure.
-                            requests.notes.insert(id.clone(), Note::Ended(String::new()));
-                            cx.notify();
-                            requests.refresh(cx);
-                        });
+                let dismiss = ui::button(
+                    SharedString::from(format!("command-result-{id}")),
+                    "Dismiss",
+                    ui::Button::Quiet,
+                )
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |requests, cx| {
+                        // Keep suppressing a stale open list until it reflects closure.
+                        requests
+                            .notes
+                            .insert(id.clone(), Note::Ended(String::new()));
+                        cx.notify();
+                        requests.refresh(cx);
                     });
+                });
                 cards.push(ui::info_card().child(line(text.clone())).child(dismiss));
             }
             _ => {}
@@ -465,8 +624,10 @@ mod tests {
     use std::time::Instant;
 
     const OPEN: &str = "/api/command-requests?state=open";
-    const REQUESTS: &str = include_str!("../../../roster/src/profiles/commands/fixtures/command-requests.json");
-    const RUNS: &str = include_str!("../../../roster/src/profiles/commands/fixtures/command-runs.json");
+    const REQUESTS: &str =
+        include_str!("../../../roster/src/profiles/commands/fixtures/command-requests.json");
+    const RUNS: &str =
+        include_str!("../../../roster/src/profiles/commands/fixtures/command-runs.json");
 
     fn request() -> Request {
         let list: Value = serde_json::from_str(REQUESTS).unwrap();
@@ -481,18 +642,27 @@ mod tests {
         assert_eq!(offered.len(), 4);
         assert_eq!(offered[2].approval, Some(Approval::CommandSet));
         assert!(offered[2].detail.contains("git push, heroku releases"));
-        assert_eq!(offered[3].label, "Allow any heroku command, and run git push once");
-        assert_eq!(offered[3].approval, Some(Approval::ToolFamily {
-            commands: vec![1, 2], run_remaining_once: true,
-        }));
+        assert_eq!(
+            offered[3].label,
+            "Allow any heroku command, and run git push once"
+        );
+        assert_eq!(
+            offered[3].approval,
+            Some(Approval::ToolFamily {
+                commands: vec![1, 2],
+                run_remaining_once: true,
+            })
+        );
         r.commands[2].tool_family_allowed = false;
         r.commands[0].subcommand.clear();
         assert_eq!(choices(&r).len(), 2);
         r.commands.remove(0);
         r.commands[1].tool_family_allowed = true;
         let offered = choices(&r);
-        assert_eq!(serde_json::to_value(offered[3].approval.as_ref().unwrap()).unwrap(),
-            json!({"scope":"tool_family", "commands":[0,1]}));
+        assert_eq!(
+            serde_json::to_value(offered[3].approval.as_ref().unwrap()).unwrap(),
+            json!({"scope":"tool_family", "commands":[0,1]})
+        );
         r.commands[0].executable_realpath = "/bin/heroku".into();
         let offered = choices(&r);
         assert!(offered[3].label.contains("/bin/heroku"));
@@ -507,7 +677,13 @@ mod tests {
         let hostile = "x\u{202e}\u{200b}\u{fe0f}\n\\\"";
         r.task = hostile.into();
         r.commands[1].executable = hostile.into();
-        r.commands[1].argv = vec!["a b".into(), "a".into(), "b".into(), "".into(), hostile.into()];
+        r.commands[1].argv = vec![
+            "a b".into(),
+            "a".into(),
+            "b".into(),
+            "".into(),
+            hostile.into(),
+        ];
         let lines = description(&r).join("\n");
         let escaped = r#"x\u{202e}\u{200b}\u{fe0f}\u{a}\\\""#;
         assert!(lines.contains(r#"["a b", "a", "b", "", "#));
@@ -520,7 +696,11 @@ mod tests {
         assert!(offered[3].label.contains("/opt/heroku/9.1.0/bin/heroku"));
     }
 
-    fn wait(cx: &mut TestAppContext, source: &Entity<CommandRequests>, ready: impl Fn(&CommandRequests) -> bool) {
+    fn wait(
+        cx: &mut TestAppContext,
+        source: &Entity<CommandRequests>,
+        ready: impl Fn(&CommandRequests) -> bool,
+    ) {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
@@ -551,10 +731,24 @@ mod tests {
         wait(cx, &source, |s| s.current == Some(false));
         assert!(!source.read_with(cx, |s, _| s.enabled(&r)));
         core.route("GET", OPEN, FakeReply::ok(json!({"items": []})));
-        core.route_prefix("GET", &format!("/api/command-runs?request_id={}", r.id), FakeReply::raw(200, RUNS));
+        core.route_prefix(
+            "GET",
+            &format!("/api/command-runs?request_id={}", r.id),
+            FakeReply::raw(200, RUNS),
+        );
         cx.executor().advance_clock(READ_AGAIN);
-        wait(cx, &source, |s| matches!(s.notes.get(&r.id), Some(Note::Ended(text)) if text.contains("/usr/bin/git")));
-        assert_eq!(core.requests().iter().filter(|req| req.method != "GET").count(), 1);
+        wait(
+            cx,
+            &source,
+            |s| matches!(s.notes.get(&r.id), Some(Note::Ended(text)) if text.contains("/usr/bin/git")),
+        );
+        assert_eq!(
+            core.requests()
+                .iter()
+                .filter(|req| req.method != "GET")
+                .count(),
+            1
+        );
 
         let mut next = r.clone();
         next.id.push('2');
@@ -564,9 +758,17 @@ mod tests {
         source.update(cx, |s, cx| s.refresh(cx));
         wait(cx, &source, |s| s.enabled(&next));
         let deny = format!("/api/command-requests/{}", next.id);
-        core.route("DELETE", &deny, FakeReply::refused(409, "command_request_closed", "Already answered."));
+        core.route(
+            "DELETE",
+            &deny,
+            FakeReply::refused(409, "command_request_closed", "Already answered."),
+        );
         source.update(cx, |s, cx| s.answer(&next, None, cx));
-        wait(cx, &source, |s| matches!(s.notes.get(&next.id), Some(Note::Ended(text)) if text == "Already answered."));
+        wait(
+            cx,
+            &source,
+            |s| matches!(s.notes.get(&next.id), Some(Note::Ended(text)) if text == "Already answered."),
+        );
         assert!(!source.read_with(cx, |s, _| s.enabled(&next)));
     }
 }

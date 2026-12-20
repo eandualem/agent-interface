@@ -366,7 +366,9 @@ impl Browser {
                 .join_requests
                 .get(&space.id)
                 .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
-            || self.command_requests.get(&space.id)
+            || self
+                .command_requests
+                .get(&space.id)
                 .is_some_and(|(_, requests, _)| requests.read(cx).count() > 0)
             || self
                 .site_requests

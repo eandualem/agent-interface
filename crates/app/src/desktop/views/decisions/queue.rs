@@ -52,8 +52,13 @@ pub(super) fn queue(
         let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
         pane.reports.waiting.commands = Some((requests, redraw));
     }
-    let commands = pane.reports.waiting.commands.as_ref()
-        .map(|(requests, _)| command_requests::cards(requests, cx)).unwrap_or_default();
+    let commands = pane
+        .reports
+        .waiting
+        .commands
+        .as_ref()
+        .map(|(requests, _)| command_requests::cards(requests, cx))
+        .unwrap_or_default();
     let has_commands = !commands.is_empty();
     let mut list = column()
         .pt(px(t.space.s18))
@@ -114,10 +119,16 @@ pub(super) fn queue(
             .as_ref()
             .map_or(Some(true), |(requests, _)| requests.read(cx).current),
     ];
-    let command_read = waiting.commands.as_ref()
+    let command_read = waiting
+        .commands
+        .as_ref()
         .map_or(Some(true), |(requests, _)| requests.read(cx).current);
     if command_read == Some(false) {
-        list = list.child(ui::notice("triangle-alert", "Couldn't read command requests. Trying again.", None));
+        list = list.child(ui::notice(
+            "triangle-alert",
+            "Couldn't read command requests. Trying again.",
+            None,
+        ));
     }
     // Over a page, the pane itself says that a later read failed.
     if let Some(error) = pane.error.filter(|_| page.is_none()) {
@@ -139,7 +150,13 @@ pub(super) fn queue(
         list = list.child(
             ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
         );
-    } else if open.is_empty() && joining == 0 && asking == 0 && !has_commands && command_read == Some(true) && !read.contains(&Some(false)) {
+    } else if open.is_empty()
+        && joining == 0
+        && asking == 0
+        && !has_commands
+        && command_read == Some(true)
+        && !read.contains(&Some(false))
+    {
         list = list.child(
             div()
                 .debug_selector(|| "waiting-none".into())
