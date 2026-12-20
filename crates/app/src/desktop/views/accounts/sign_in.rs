@@ -1686,6 +1686,7 @@ impl Dialog {
                     Err(failure) if missing(&failure) => dialog.lose(cx),
                     Err(failure) if completed(&failure) => {
                         dialog.finished = true;
+                        dialog.clear_challenge(cx, false);
                         dialog.unreachable = false;
                     }
                     Err(Failure::Refused(refusal))
@@ -1836,6 +1837,7 @@ impl Dialog {
                         dialog.cancelling = false;
                         if completed(&failure) {
                             dialog.finished = true;
+                            dialog.clear_challenge(cx, false);
                             dialog.unreachable = false;
                         } else {
                             dialog.unconfirmed = true;

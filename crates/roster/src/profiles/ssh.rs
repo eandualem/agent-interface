@@ -51,8 +51,8 @@ pub enum AgentState {
 pub struct Identities {
     /// Machine ID.
     pub machine: String,
-    /// Machine display name.
-    pub machine_name: String,
+    /// Machine display name, when known.
+    pub machine_name: Option<String>,
     /// Operating system, when reported.
     pub platform: Option<String>,
     /// Installed OpenSSH version.

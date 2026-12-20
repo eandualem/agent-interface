@@ -481,11 +481,12 @@ impl Pane {
         let mut form = self.ssh.form.as_mut().filter(|form| form.seq == seq);
         let explanation = match outcome {
             Outcome::Record(record) => {
+                // The record itself says whether Core has the sign-in. A list
+                // read that landed first can keep it from being shown, and
+                // carries no sign-ins to look for; the next read shows it.
+                let confirmed = recorded(&record, &request);
                 model.apply_for_seq(agent, Some(*record), started);
-                if model
-                    .agent(agent)
-                    .is_some_and(|a| recorded(&a.access, &request))
-                {
+                if confirmed {
                     if form.is_some() {
                         self.ssh.form = None;
                     }
@@ -804,7 +805,8 @@ impl Review {
                 "Couldn't read the keys for this server. Check again.".into(),
             ));
         };
-        let machine = token(&keys.machine_name);
+        let name = keys.machine_name.as_deref().unwrap_or(&keys.machine);
+        let machine = token(name);
         if !keys.client_supported {
             let version = keys
                 .client_version
@@ -822,7 +824,7 @@ impl Review {
             )),
             AgentState::Ready if !keys.identities.is_empty() => None,
             _ => Some(
-                key_help(&keys.machine_name, keys.platform.as_deref())
+                key_help(name, keys.platform.as_deref())
                     .unwrap_or_else(|| format!("Your key is not loaded on {machine}.")),
             ),
         };

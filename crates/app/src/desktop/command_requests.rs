@@ -6,9 +6,7 @@ use super::{
 };
 use agent_interface_roster::profiles::{
     Connection, ConnectionKey, Error,
-    commands::{
-        Approval, Change, Command, Failure, Request, RequestState, Run, RunFilter, RunState,
-    },
+    commands::{Approval, Change, Command, Failure, Request, RequestState, Run, RunState},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -306,16 +304,13 @@ fn unconfirmed(agent: &str) -> String {
 
 // A missing request alone proves neither approval nor denial.
 fn recover(service: &Connection, id: &str, agent: &str) -> Result<String, Error> {
-    let page = match service.command_runs(RunFilter::Request(id), None, 50) {
-        Ok(page) => page,
+    let runs = match service.request_runs(agent, id) {
+        Ok(runs) => runs,
         Err(error) if inaccessible(&error) => return Ok(unconfirmed(agent)),
         Err(error) => return Err(error),
     };
-    let runs: Vec<_> = page
-        .items
+    let runs: Vec<_> = runs
         .iter()
-        .flatten()
-        .filter(|r| r.agent == agent)
         .map(|run| format!("{} · {}", token(&run.executable_realpath), run_status(run)))
         .collect();
     let name = token(agent);
@@ -807,7 +802,7 @@ mod tests {
             wait(cx, &source, |s| s.count() == 2);
 
             let deny = format!("/api/command-requests/{}", r.id);
-            let runs = format!("/api/command-runs?request_id={}", r.id);
+            let runs = format!("/api/command-runs?agent={}", r.agent);
             core.route("DELETE", &deny, FakeReply::raw(503, ""));
             list["items"][0]["state"] = json!("approved");
             core.route("GET", OPEN, FakeReply::ok(list));
@@ -870,7 +865,7 @@ mod tests {
         core.route("GET", OPEN, FakeReply::ok(json!({"items": []})));
         core.route_prefix(
             "GET",
-            &format!("/api/command-runs?request_id={}", r.id),
+            &format!("/api/command-runs?agent={}", r.agent),
             FakeReply::raw(200, RUNS),
         );
         cx.executor().advance_clock(READ_AGAIN);

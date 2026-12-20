@@ -625,7 +625,9 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
-Closing the window cancels one still waiting for you too.
+Closing the window also cancels one this dialog started that is still waiting
+for you. A renewal that was already under way when you opened the dialog keeps
+waiting: choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
@@ -1391,7 +1393,9 @@ only once that sentence has been read.
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
-one grant or, chosen as such, every grant of a kind, or set a capability.
+one grant or, chosen as such, every grant of a kind, or set a capability. To
+revoke access to a single file, open its agent, or revoke every folder and file
+grant.
 **Apply** shows each agent's result, and lists any chosen agent it was not
 sent to, with why. Agents this version can't change can't be chosen.
 

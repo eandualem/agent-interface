@@ -815,6 +815,13 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
         (None, Some("2026-12-20T16:00:00Z"))
     );
     assert!(words::scoped(&quota, now).is_empty());
+    // Its own figures not read yet, the model's limit still isn't the account's.
+    let mut quota = capped_model();
+    for window in &mut quota.groups.as_mut().unwrap()[0].windows {
+        window.used_pct = None;
+    }
+    assert_eq!(words::state_tag(&quota), None);
+    assert_eq!(words::scoped(&quota, now), [fable]);
 }
 
 const ALERTS: &str = include_str!(
@@ -5142,6 +5149,21 @@ fn shared_revision_races_cli_invalidation_and_unknown_outcomes(cx: &mut gpui::Te
         accounts.update(cx, |pane, cx| {
             pane.name_cli_model(local, "codex", &claude_target, "", window, cx);
             assert!(pane.modelling.is_some());
+        })
+    });
+    // The account signed out meanwhile: the model typed stays, nothing is sent.
+    let mut rev5 = page.clone();
+    rev5["revision"] = json!(5);
+    rev5["cli_strategies"][1]["valid_targets"] = json!([]);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev5));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 5);
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.finish_model("opus".into(), cx);
+            assert!(pane.modelling.is_some() && pane.strategies.saving.is_none());
+            assert_eq!(pane.notice.as_deref(), Some(words::MODEL_TARGET_GONE));
         })
     });
     let mut rev6 = page.clone();

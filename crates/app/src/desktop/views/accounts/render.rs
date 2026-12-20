@@ -577,9 +577,15 @@ impl Pane {
             .into_any_element()
     }
 
-    /// Narrow, whether the shown account takes the list's place.
+    /// Narrow, whether the shown account takes the list's place: not while
+    /// another one asked for waits for its read, nor with its machine away,
+    /// when the page in its place has no way back.
     fn account_opened(&self) -> bool {
-        self.narrow && self.opened && self.selected_account().is_some()
+        self.narrow
+            && self.opened
+            && self.showing.is_none()
+            && !self.offline(&self.chosen)
+            && self.selected_account().is_some()
     }
 
     /// How many accounts `machine` keeps, as last read.
@@ -2557,7 +2563,10 @@ impl Pane {
                     grace_seconds: entry.grace_seconds,
                     valid_targets: &entry.valid_targets,
                     allow_switch: true,
-                    allow_timing: entry.strategy != Strategy::NotifyOnly,
+                    allow_timing: !matches!(
+                        entry.strategy,
+                        Strategy::NotifyOnly | Strategy::StopAndWait
+                    ),
                     clear_label,
                     grace_heading: "TIME TO SAVE ITS WORK FIRST",
                 },

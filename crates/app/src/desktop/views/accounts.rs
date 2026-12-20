@@ -1603,6 +1603,19 @@ impl Pane {
                         cx.notify();
                         return;
                     }
+                    let moved = Strategy::SwitchCli {
+                        runtime: modelling.runtime.clone(),
+                        model: model.clone(),
+                        target_account_id: modelling.account.clone(),
+                    };
+                    if !self
+                        .cli_strategy(machine_id, source_runtime)
+                        .is_some_and(|entry| valid_cli_target(entry, &moved))
+                    {
+                        self.notice = Some(words::MODEL_TARGET_GONE.into());
+                        cx.notify();
+                        return;
+                    }
                 }
             }
         }
@@ -2447,8 +2460,9 @@ impl Pane {
     /// a read lacks it.
     pub(in crate::desktop) fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.opened = true;
+        // A later choice wins over an account still waiting for its read.
+        self.showing = None;
         if self.selected.as_ref() != Some(&id) {
-            self.showing = None;
             self.selected = Some(id);
             self.removing = None;
             self.renaming = None;
@@ -2794,7 +2808,8 @@ fn notify_only_choice() -> Choice {
 }
 
 /// Apply a non-clear, non-notify `Plan` edit to the current strategy state.
-/// Returns `None` if a trigger or grace edit targets `NotifyOnly`.
+/// Returns `None` if a trigger or grace edit targets `NotifyOnly`, which has
+/// neither, or the retired `StopAndWait`, which is never written again.
 fn apply_plan_edit(
     current_strategy: &Strategy,
     current_trigger: Trigger,
@@ -2813,7 +2828,10 @@ fn apply_plan_edit(
         choice.strategy = strategy;
         return Some(choice);
     }
-    if *current_strategy == Strategy::NotifyOnly {
+    if matches!(
+        current_strategy,
+        Strategy::NotifyOnly | Strategy::StopAndWait
+    ) {
         return None;
     }
     match edit {

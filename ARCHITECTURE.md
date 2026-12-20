@@ -868,8 +868,8 @@ lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 likewise calls `AgentAccess::mark_incomplete()`, keeping targeted agents
 read-only at their highest seen revision until a fresh read replaces them (an
 HTTP refusal with an unreadable error body falls back to its HTTP status
-without marking the record incomplete, and a transport timeout reports that the
-change may not have been made without marking the record incomplete). A record that changed underneath
+without marking the record incomplete). A connection lost or timed out before
+the reply marks them incomplete too, since the change may have been made. A record that changed underneath
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
 agent). One function turns Core's refusal codes (`outside_authority` with
@@ -1431,7 +1431,8 @@ invalidates the named agent's runs. Reconnection refreshes both. The source
 checks a click against the displayed request, locks that request across
 windows during submission and discards reads begun before an answer settled.
 An uncertain approval or denial triggers reads only, first of open requests
-and then of runs filtered by request ID if the request is no longer pending.
+and then, if the request is no longer pending, of the agent's newest runs,
+matched by request ID.
 A refusal keeps the request on its card with Core's message, whether it
 carries a known `Reason` (such as `GithubTarget`, where repository access
 applies) or only a code, as `command_executable_changed` does.
@@ -1441,8 +1442,9 @@ excludes them from direct grant and bulk writes while retaining revocation
 by ID. `views/access/commands.rs` binds a history entity to the selected
 registration while **Approved commands** is open. Older pages use Core's
 `next_before` cursor. Invalidation rereads visible pages because even an older
-run can still be running. Stop uses the run ID and displays the returned
-state, including a pending stop when the machine is offline.
+run can still be running. Stop uses the run ID. Core accepts it with an empty
+`202`, so the row says the stop was requested until a read shows the run ended.
+Each unresolved stop keeps its own note by run ID.
 
 Waiting on You reads Agent Interface Core's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
