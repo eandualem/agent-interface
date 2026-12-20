@@ -1444,13 +1444,15 @@ switch off each of them.
 Each switch holds the saved choice. The line under it says what is known of the
 running session, which can differ: a choice reaches the agent when it next
 starts, and the row says **The saved choice applies at the next start** while
-one waits. Switching one changes only that one.
+one waits. Where a badge limits the choice, it says **The next start uses the
+saved choice, but it may not hold** instead. Switching one changes only that
+one.
 
 How far a choice holds depends on the CLI and its version. A badge and a note
 from Agent Interface Core say so:
 
-- No badge: Core holds the CLI to the choice. Only then can the row say that
-  the running session does not have them.
+- No badge: Core reports that the choice is enforced. Only then can the row say
+  that the running session does not have them.
 - **Partly supported**: the choice holds in part, and the note says which part
   doesn't.
 - **Not supported**: this CLI version offers no way to hold it to the choice.
@@ -1462,11 +1464,32 @@ lacks them: the row says **Not confirmed** unless it knows that the running
 session has them. **This CLI has none of them** means that there is nothing to
 limit.
 
-The closed row names what is allowed, or **None allowed**, and adds a short
-warning when a limit applies or a change waits for the next start. When Core
-can't be read or doesn't say, it shows **Not known**, and what is not known has
-no switch. If Core reserves a change for the profile's owner, it refuses it and
-**Access** says so.
+These are the CLI versions checked on 20 December 2026, and how far each offers
+a way to limit what it brings along. **None** means that the CLI has none of
+them:
+
+| CLI | Hosted connectors | Account-synced skills | Built-in skills | Plugin tools |
+|---|---|---|---|---|
+| Codex 0.177.1 | No badge | No badge, with the exception below | No badge | No badge |
+| Claude Code 2.1.353 | No badge | No badge | No badge | Partly supported |
+| Antigravity 1.6.1 | None | None | Not supported | Not supported |
+| OpenCode 2.5.1 | None | None | No badge | No badge |
+
+- **Codex**: its account-synced skills come through its plugins feature, so
+  they stay off while **Plugin tools** is off, and allowing them then shows
+  **Partly supported**; **Plugin tools** can be on without them.
+- **Claude Code**: no single user setting stops the hooks and scripts of local
+  third-party plugins, while their MCP servers are stopped.
+
+Limits change with CLI versions. The badge and note in the app are what holds
+for the agent you are looking at.
+
+The closed row names what is allowed, or **None allowed** when all four are
+known to be off. It adds a short warning when a limit applies, some of them are
+not known or a change waits for the next start. When Core can't be read or
+doesn't say, it shows **Not known**, and what is not known has no switch. If
+Core reserves a change for the profile's owner, it refuses it and **Access**
+says so.
 
 ### Give an agent SSH access
 

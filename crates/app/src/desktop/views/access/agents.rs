@@ -373,7 +373,10 @@ impl Pane {
             self.selected = Some(name.clone());
             self.restart.clear_draft();
             self.forget_extras(&name);
-            self.read_record(name, cx);
+            // Its machine as it is before this read, so that a change after
+            // it has the record read again.
+            self.machine_moved();
+            self.read_record_again(name, cx);
             self.newest_due = true;
             self.read_newest(cx);
             self.menu = None;

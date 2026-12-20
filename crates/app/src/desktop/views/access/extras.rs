@@ -43,7 +43,11 @@ fn session(
     refreshing: bool,
 ) -> Option<String> {
     const UNKNOWN: &str = "Whether the running session has them is not known.";
-    const NEXT: &str = "The saved choice applies at the next start.";
+    let next = if state.control == ExtraControl::Enforced {
+        "The saved choice applies at the next start."
+    } else {
+        "The next start uses the saved choice, but it may not hold."
+    };
     match state.control {
         ExtraControl::NotPresent => return Some("This CLI has none of them.".into()),
         ExtraControl::Unknown => return None,
@@ -55,7 +59,7 @@ fn session(
         .as_deref()
         .map(|context| context.launch_state);
     if launch == Some(LaunchState::Stopped) {
-        return Some(NEXT.into());
+        return Some(next.into());
     }
     let now = match (state.live, state.control, launch) {
         (Some(true), ..) => "The running session has them.",
@@ -68,7 +72,7 @@ fn session(
         _ => UNKNOWN,
     };
     Some(if pending(access, extra) {
-        format!("{now} {NEXT}")
+        format!("{now} {next}")
     } else {
         now.into()
     })
@@ -100,36 +104,49 @@ pub(super) fn summary(access: &AgentAccess, refreshing: bool) -> (String, Summar
         Some("not fully supported")
     } else if has(&[ExtraControl::Unverified]) {
         Some("not verified")
-    } else if known.len() < Extra::ALL.len() {
-        Some("partly not known")
     } else {
         None
     };
+    let partly = known.len() < Extra::ALL.len();
     let waits = (!refreshing && Extra::ALL.into_iter().any(|extra| pending(access, extra)))
         .then_some("a change waits for the next start");
-    let tone = if limited.or(waits).is_some() {
+    let tone = if partly || limited.or(waits).is_some() {
         Summary::Warm
     } else if allowed.is_empty() {
         Summary::Quiet
     } else {
         Summary::Plain
     };
-    let held = if allowed.is_empty() {
-        "None allowed".to_owned()
+    // What is not known may be allowed.
+    let (held, partly) = if !allowed.is_empty() {
+        (allowed.join(", "), partly.then_some("partly not known"))
+    } else if partly {
+        ("Partly not known".to_owned(), None)
     } else {
-        allowed.join(", ")
+        ("None allowed".to_owned(), None)
     };
     let parts: Vec<String> = std::iter::once(held)
-        .chain(limited.into_iter().chain(waits).map(str::to_owned))
+        .chain(
+            [limited, partly, waits]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned),
+        )
         .collect();
     (parts.join(" · "), tone)
 }
 
 impl Pane {
     /// Whether the agent's own record, which says what its CLI brings along,
-    /// is being read and none of it is known yet.
+    /// is being read and none of it is known yet. After a read that failed
+    /// it stays not known until one succeeds, however often it is retried.
     pub(super) fn reading_extras(&self, agent: &Agent) -> bool {
-        agent.access.extras.is_empty() && self.records_reading.contains(&agent.name)
+        agent.access.extras.is_empty()
+            && self.records_reading.contains(&agent.name)
+            && !self
+                .record_retry
+                .as_ref()
+                .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg)
     }
 
     /// The CLI's extras, each with a switch that holds the saved choice. One
@@ -255,10 +272,13 @@ mod tests {
                                 == ("enforced", "running", Some(false), false),
                             "{control} {launch} {live:?} {refreshing}: {said}"
                         );
-                        assert_eq!(
-                            said.contains("next start"),
-                            launch == "stopped" && !refreshing
-                        );
+                        let next = if control == "enforced" {
+                            "The saved choice applies at the next start."
+                        } else {
+                            "The next start uses the saved choice, but it may not hold."
+                        };
+                        assert_eq!(said == next, launch == "stopped" && !refreshing);
+                        assert_eq!(said.contains("next start"), said == next);
                     }
                 }
             }
@@ -297,7 +317,29 @@ mod tests {
         );
         assert_eq!(
             said(&|record| record["extras"]["plugin_tools"] = json!("later")),
-            ("None allowed · partly not known".into(), Summary::Warm)
+            ("Partly not known".into(), Summary::Warm)
+        );
+        let unknown_beside_partial = |record: &mut Value| {
+            record["extras"]["hosted_connectors"]["enabled"] = json!(true);
+            record["extras"]["hosted_connectors"]["control"] = json!("held_elsewhere");
+            record["extras"]["synced_skills"]["control"] = json!("partial");
+        };
+        assert_eq!(
+            said(&unknown_beside_partial),
+            (
+                "Partly not known · not fully supported".into(),
+                Summary::Warm
+            )
+        );
+        assert_eq!(
+            said(&|record| {
+                unknown_beside_partial(record);
+                record["extras"]["plugin_tools"]["enabled"] = json!(true);
+            }),
+            (
+                "Plugin tools · not fully supported · partly not known".into(),
+                Summary::Warm
+            )
         );
         assert_eq!(
             said(&|record| record["extras"] = Value::Null),

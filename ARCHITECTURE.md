@@ -792,8 +792,10 @@ From a Core that lists `runtime_extras_v1` in `GET /api/profile`'s
 `capabilities`, it also carries `extras`: for hosted connectors, account-synced
 skills, built-in skills and plugin tools, the saved choice (`enabled`), what
 runs (`live`) and how far Core can hold the CLI to the choice (`control`, with
-its `note`). Each is read on its own, and one that is missing or unreadable is
-not known: it gets no switch. Only an `enforced` control with `live: false` in
+its `note`). These limits come from Core for each CLI version: the app holds no
+table of its own, and the [guide](docs/GUIDE.md#allow-or-limit-cli-extras) lists
+the versions checked. Each is read on its own, and one that is missing or
+unreadable is not known: it gets no switch. Only an `enforced` control with `live: false` in
 a launch known to run is shown as missing from the session. Without the token
 the pane shows no **CLI extras** row and sends nothing for it.
 `cleanup_notices` reads what Core no longer uses and left on disk

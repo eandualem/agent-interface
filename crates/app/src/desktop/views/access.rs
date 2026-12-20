@@ -161,7 +161,7 @@ enum BrowserChange {
 /// What Core returned for a change.
 enum Applied {
     /// An agent's record now, with what the reply said of the change.
-    Access(AgentAccess, Option<String>),
+    Access(Box<AgentAccess>, Option<String>),
     Placed(Placed),
     /// Who an agent acts as on GitHub now, by its name.
     GitHub(String, AgentGitHub),
@@ -1235,8 +1235,9 @@ impl Pane {
         .detach();
     }
 
-    /// Read the agent `name`'s own record for a change just seen: again after
-    /// a read under way, which may have begun before the change.
+    /// Read the agent `name`'s own record for a change just seen, or as it is
+    /// chosen: again after a read under way, which may have begun before the
+    /// change, or before one that came while another agent was chosen.
     fn read_record_again(&mut self, name: String, cx: &mut Context<Self>) {
         if self.records_reading.contains(&name) {
             self.records_again.insert(name);
@@ -1536,7 +1537,7 @@ impl Pane {
             && let Some(name) = self.selected.clone()
         {
             self.forget_extras(&name);
-            self.read_record(name, cx);
+            self.read_record_again(name, cx);
         }
     }
 
@@ -1631,7 +1632,7 @@ impl Pane {
             match change {
                 Change::Grant(name, grant) => connection
                     .grant(&name, &grant)
-                    .map(|access| Applied::Access(access, None)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
                     let note =
                         if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
@@ -1639,29 +1640,29 @@ impl Pane {
                         } else {
                             unconfirmed(&revoked.revocation)
                         };
-                    Applied::Access(revoked.access, note)
+                    Applied::Access(Box::new(revoked.access), note)
                 }),
                 Change::Capability(name, capability, enabled) => connection
                     .set_capability(&name, capability, enabled)
-                    .map(|access| Applied::Access(access, None)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
                 Change::RuntimeExtra(name, extra, enabled) => connection
                     .set_runtime_extra(&name, extra, enabled)
-                    .map(|access| Applied::Access(access, None)),
-                Change::Mode(name, mode) => connection
-                    .set_mode(&name, mode)
-                    .map(|changed| Applied::Access(changed.access, changed.session_reset_notice)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
+                Change::Mode(name, mode) => connection.set_mode(&name, mode).map(|changed| {
+                    Applied::Access(Box::new(changed.access), changed.session_reset_notice)
+                }),
                 Change::SkipPrompts(name, enabled) => connection
                     .set_skip_prompts(&name, enabled)
-                    .map(|changed| Applied::Access(changed.access, changed.warning)),
+                    .map(|changed| Applied::Access(Box::new(changed.access), changed.warning)),
                 Change::Scope(name, kind) => connection
                     .set_scope_kind(&name, kind)
-                    .map(|access| Applied::Access(access, None)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
                 Change::ScopeAgent(name, agent, true) => connection
                     .add_scope_agent(&name, &agent)
-                    .map(|access| Applied::Access(access, None)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
                 Change::ScopeAgent(name, agent, false) => connection
                     .remove_scope_agent(&name, &agent)
-                    .map(|access| Applied::Access(access, None)),
+                    .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Bulk(edit) => connection.bulk_edit(&edit).map(Applied::Bulk),
                 Change::Place(name, role, superior) => connection
                     .place(&name, role, superior.as_deref())
@@ -2874,7 +2875,7 @@ fn settle(
     let warning = match result {
         Err(failure) => return Some(refused(failure)),
         Ok(Applied::Access(reply, note)) => {
-            model.apply_access_seq(reply, started_seq);
+            model.apply_access_seq(*reply, started_seq);
             note
         }
         Ok(Applied::Placed(reply)) => {

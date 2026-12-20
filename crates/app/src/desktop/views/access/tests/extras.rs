@@ -9,6 +9,7 @@ const LACKS: &str = "The running session does not have them.";
 const HAS: &str = "The running session has them.";
 const UNKNOWN: &str = "Whether the running session has them is not known.";
 const NEXT: &str = "The saved choice applies at the next start.";
+const MAY_NOT_HOLD: &str = "The next start uses the saved choice, but it may not hold.";
 
 macro_rules! extras_fixture {
     ($name:literal) => {
@@ -48,12 +49,43 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
     h
 }
 
+/// Every request but reads since `cursor`: its method, path and body.
+fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, String, Value)> {
+    h.core.requests()[cursor..]
+        .iter()
+        .filter(|request| request.method != "GET")
+        .map(|request| (request.method.clone(), request.path.clone(), request.json()))
+        .collect()
+}
+
 /// Make the list's `row` say what it would beside the agent's own `record`.
 fn list_as(row: &mut Value, record: &Value) {
     row["registration_id"] = record["restart_context"]["registration_id"].clone();
     row["access_revision"] = record["revision"].clone();
     row["live_mode"] = record["live_mode"].clone();
     row["mode_pending_until_restart"] = record["mode_pending_until_restart"].clone();
+}
+
+/// The profile's machines as read, with the worker's in `state`, or that they
+/// were not read.
+fn agents_on(h: &AccessHarness, state: Option<MachineState>) -> LiveAgents {
+    let listed = state.map(|state| ProfileMachine {
+        id: MACHINE.into(),
+        name: "laptop".into(),
+        home: Some(true),
+        state,
+        joined_at: None,
+        last_seen: None,
+        version: None,
+    });
+    LiveAgents::for_identity(
+        h.core.connection().identity().clone(),
+        Snapshot {
+            machines_read: listed.is_some(),
+            machines: listed.into_iter().collect(),
+            ..Default::default()
+        },
+    )
 }
 
 impl AccessHarness {
@@ -189,13 +221,8 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     h.click("access-extra-synced_skills");
     h.settle();
 
-    let sent: Vec<_> = h.core.requests()[cursor..]
-        .iter()
-        .filter(|request| request.method != "GET")
-        .map(|request| (request.method.clone(), request.path.clone(), request.json()))
-        .collect();
     assert_eq!(
-        sent,
+        changes_sent(&h, cursor),
         [("PUT".to_owned(), route.to_owned(), json!({"enabled": true}))]
     );
     assert_eq!(
@@ -205,6 +232,27 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
     assert_eq!(h.lines(LACKS), 3);
     assert_eq!(h.lines(&format!("{LACKS} {NEXT}")), 1);
     assert_eq!(h.lines("• Account-synced skills will turn on"), 1);
+
+    // The same switch turns it off again.
+    let mut off = default_record();
+    off["revision"] = json!(7);
+    off["restart_context"]["access_revision"] = json!(7);
+    h.core.enqueue("PUT", route, FakeReply::ok(&off));
+    h.core.route("GET", RECORD, FakeReply::ok(&off));
+    list_as(&mut agents["items"][0], &off);
+    h.core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let cursor = h.core.request_cursor();
+    h.click("access-extra-synced_skills");
+    h.settle();
+    assert_eq!(
+        changes_sent(&h, cursor),
+        [(
+            "PUT".to_owned(),
+            route.to_owned(),
+            json!({"enabled": false})
+        )]
+    );
+    assert_eq!(h.choices(), Extra::ALL.map(|extra| (extra, false)));
     h.finish();
 }
 
@@ -212,14 +260,19 @@ fn a_switch_changes_its_own_extra_and_says_that_it_waits_for_the_next_start(
 fn each_limit_is_named_and_only_an_enforced_choice_says_the_session_lacks_them(
     cx: &mut gpui::TestAppContext,
 ) {
-    let record = own_record(extras_fixture!("agent-access-extras-controls.json"));
+    let mut record = own_record(extras_fixture!("agent-access-extras-controls.json"));
+    record["restart_context"]["pending_changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "runtime_extra", "category": "builtin_skills"}));
     let mut h = open(cx, "extras-limits", &record);
     assert_eq!(h.lines(&format!("{LACKS} {NEXT}")), 1);
     assert_eq!(
         h.lines("Not confirmed: the running session may still have them."),
         1
     );
-    assert_eq!(h.lines(UNKNOWN), 2);
+    assert_eq!(h.lines(UNKNOWN), 1);
+    assert_eq!(h.lines(&format!("{UNKNOWN} {MAY_NOT_HOLD}")), 1);
     assert_eq!(h.lines(LACKS), 0);
     for extra in ["synced_skills", "builtin_skills", "plugin_tools"] {
         let note = record["extras"][extra]["note"].as_str().unwrap();
@@ -251,6 +304,8 @@ fn a_core_without_the_token_shows_no_row_for_them(cx: &mut gpui::TestAppContext)
     assert!(h.drawn("access-fold-Approved commands"));
     assert!(!h.drawn("access-fold-CLI extras"));
     assert!(!h.drawn("access-extra-hosted_connectors"));
+    let requests = h.core.requests();
+    assert!(!requests.iter().any(|sent| sent.path.contains("/extras/")));
     h.finish();
 }
 
@@ -308,15 +363,60 @@ fn an_event_at_the_revision_shown_reads_what_runs_again(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn an_agent_chosen_again_during_an_old_read_is_read_once_more(cx: &mut gpui::TestAppContext) {
+    let old = default_record();
+    let mut h = open(cx, "extras-back", &old);
+    let mut new = old.clone();
+    new["extras"]["plugin_tools"]["live"] = json!(true);
+    h.core.enqueue("GET", RECORD, FakeReply::ok(&old));
+    h.core.route("GET", RECORD, FakeReply::ok(&new));
+    let cursor = h.core.request_cursor();
+    // No read ends before the last choice is made.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.read_record("worker".into(), cx);
+            pane.select_agent("reviewer".into(), window, cx);
+            pane.select_agent("worker".into(), window, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(h.reads_of_worker(cursor), 2);
+    h.open_fold(agents::Fold::Extras);
+    assert_eq!((h.lines(LACKS), h.lines(HAS)), (3, 1));
+    h.finish();
+}
+
+#[gpui::test]
+fn a_machine_that_goes_offline_before_the_first_list_has_the_record_read_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx, "extras-first-list", &default_record());
+    let (online, offline) = (
+        agents_on(&h, Some(MachineState::Online)),
+        agents_on(&h, Some(MachineState::Offline)),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.agents = online;
+            pane.select_agent("reviewer".into(), window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            pane.agents = offline;
+        })
+        .unwrap();
+    h.settle();
+    h.read_list();
+    // As it was chosen, and at the first list read.
+    assert_eq!(h.reads_of_worker(cursor), 2);
+    h.read_list();
+    assert_eq!(h.reads_of_worker(cursor), 2);
+    h.finish();
+}
+
+#[gpui::test]
 fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestAppContext) {
     let record = default_record();
     let mut h = open(cx, "extras-failed", &record);
-    h.core.route("GET", RECORD, FakeReply::raw(500, "{}"));
-    h.read_worker();
-    assert!(!h.drawn("access-extra-hosted_connectors"));
-    assert!(h.drawn("access-extra-hosted_connectors-Not known"));
-    assert_eq!(h.lines(LACKS), 0);
-
     let reading = |h: &mut AccessHarness, on: bool| {
         h.window
             .update(&mut h.visual, |pane, _, cx| {
@@ -330,9 +430,27 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
             .unwrap();
         draw_window(&mut h.visual);
     };
+    // Not known yet, with no read that failed before this one.
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.model.as_mut().unwrap().forget_extras("worker");
+        })
+        .unwrap();
     reading(&mut h, true);
     assert!(h.drawn("access-extra-hosted_connectors-Reading…"));
     assert!(!h.drawn("access-extra-hosted_connectors"));
+    reading(&mut h, false);
+
+    h.core.route("GET", RECORD, FakeReply::raw(500, "{}"));
+    h.read_worker();
+    assert!(!h.drawn("access-extra-hosted_connectors"));
+    assert!(h.drawn("access-extra-hosted_connectors-Not known"));
+    assert_eq!(h.lines(LACKS), 0);
+
+    // It stays so while the read is tried again.
+    reading(&mut h, true);
+    assert!(h.drawn("access-extra-hosted_connectors-Not known"));
+    assert!(!h.drawn("access-extra-hosted_connectors-Reading…"));
     reading(&mut h, false);
 
     // The next list read asks again.
@@ -363,26 +481,8 @@ fn the_record_is_read_again_when_its_machine_or_pending_mode_changes(
 ) {
     let record = default_record();
     let mut h = open(cx, "extras-machine", &record);
-    let identity = h.core.connection().identity().clone();
-    // What the list of machines says of the worker's, or that it was not read.
     let machine = |h: &mut AccessHarness, state: Option<MachineState>| {
-        let listed = state.map(|state| ProfileMachine {
-            id: MACHINE.into(),
-            name: "laptop".into(),
-            home: Some(true),
-            state,
-            joined_at: None,
-            last_seen: None,
-            version: None,
-        });
-        let agents = LiveAgents::for_identity(
-            identity.clone(),
-            Snapshot {
-                machines_read: listed.is_some(),
-                machines: listed.into_iter().collect(),
-                ..Default::default()
-            },
-        );
+        let agents = agents_on(h, state);
         h.window
             .update(&mut h.visual, |pane, _, _| pane.agents = agents)
             .unwrap();
