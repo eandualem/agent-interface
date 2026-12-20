@@ -166,7 +166,7 @@ impl History {
                     }
                     _ => {
                         history.dirty = true;
-                        Some("Couldn't confirm the stop. Checking again.".into())
+                        Some("Couldn't confirm the stop.".into())
                     }
                 };
                 history.stop_note = note.map(|text| (id, text));
@@ -472,6 +472,16 @@ mod tests {
             h.runs.len() == 2 && h.next.is_none() && h.running(id)
         });
         let path = format!("/api/command-runs/{id}/cancel");
+        let cursor = core.request_cursor();
+        core.enqueue("POST", &path, FakeReply::raw(200, ""));
+        history.update(cx, |h, cx| h.stop(id, cx));
+        wait(cx, &history, |h| h.stop_note.is_some() && h.running(id));
+        assert!(core.requests()[cursor..].iter().any(|r| {
+            r.method == "GET" && r.path.starts_with("/api/command-runs?agent=deployer&before=")
+        }));
+        history.read_with(cx, |h, _| {
+            assert!(!h.stop_note.as_ref().unwrap().1.contains("Checking"));
+        });
         core.enqueue("POST", &path, FakeReply::json(202, running));
         history.update(cx, |h, cx| h.stop(id, cx));
         wait(cx, &history, |h| h.stop_note.is_some() && h.running(id));

@@ -241,7 +241,7 @@ pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
 impl Connection {
     /// Read all open requests. A malformed command invalidates its whole request.
     pub fn command_requests(&self) -> Result<Vec<Option<Request>>, Error> {
-        let page = self.command_page::<Request>("/api/command-requests?state=open")?;
+        let page = self.command_page::<Request>("/api/command-requests?state=open", true)?;
         Ok(page
             .items
             .into_iter()
@@ -283,7 +283,9 @@ impl Connection {
             path.push_str(&format!("&before={}", encode(cursor)));
         }
         path.push_str(&format!("&limit={limit}"));
-        let mut page = self.command_page::<Run>(&path)?;
+        // An absent route means no history on older services, but cannot
+        // establish the outcome of a specific request after a lost reply.
+        let mut page = self.command_page::<Run>(&path, matches!(filter, RunFilter::Agent(_)))?;
         for item in &mut page.items {
             if let Some(run) = item
                 && (run.id.is_empty()
@@ -328,7 +330,11 @@ impl Connection {
         )
     }
 
-    fn command_page<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Page<T>, Error> {
+    fn command_page<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        missing_is_empty: bool,
+    ) -> Result<Page<T>, Error> {
         #[derive(Deserialize)]
         struct List<'a> {
             #[serde(borrow)]
@@ -336,7 +342,7 @@ impl Connection {
             next_before: Option<String>,
         }
         let response = self.response(path, None, RESPONSE_LIMIT)?;
-        if response.status == 404 {
+        if missing_is_empty && response.status == 404 {
             return Ok(Page {
                 items: Vec::new(),
                 next_before: None,

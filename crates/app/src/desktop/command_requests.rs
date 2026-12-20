@@ -160,18 +160,10 @@ impl CommandRequests {
         let read = cx.background_executor().spawn(async move {
             let mut open = match service.command_requests() {
                 Ok(open) => open,
-                Err(Error::Unsupported | Error::Refused(403 | 404)) => {
+                Err(error) if inaccessible(&error) => {
                     let results = checking
                         .into_iter()
-                        .map(|(id, agent)| {
-                            let name = token(&agent);
-                            (
-                                id,
-                                Ok(Note::Ended(format!(
-                                    "Couldn't confirm your answer for {name}."
-                                ))),
-                            )
-                        })
+                        .map(|(id, agent)| (id, Ok(Note::Ended(unconfirmed(&agent)))))
                         .collect();
                     return Ok((Vec::new(), results));
                 }
@@ -247,6 +239,15 @@ impl CommandRequests {
         .detach();
     }
 
+    fn inline_note(&self, id: &str) -> Option<&str> {
+        match self.notes.get(id)? {
+            Note::Retry(text) => Some(text),
+            Note::Sending => Some("Sending your answer…"),
+            Note::Checking(_) => Some(CHECKING),
+            Note::Ended(_) => None,
+        }
+    }
+
     fn enabled(&self, request: &Request) -> bool {
         self.current == Some(true)
             && request.state == RequestState::Pending
@@ -295,9 +296,21 @@ impl CommandRequests {
     }
 }
 
+fn inaccessible(error: &Error) -> bool {
+    matches!(error, Error::Unsupported | Error::Refused(403 | 404))
+}
+
+fn unconfirmed(agent: &str) -> String {
+    format!("Couldn't confirm your answer for {}.", token(agent))
+}
+
 // A missing request alone proves neither approval nor denial.
 fn recover(service: &Connection, id: &str, agent: &str) -> Result<String, Error> {
-    let page = service.command_runs(RunFilter::Request(id), None, 50)?;
+    let page = match service.command_runs(RunFilter::Request(id), None, 50) {
+        Ok(page) => page,
+        Err(error) if inaccessible(&error) => return Ok(unconfirmed(agent)),
+        Err(error) => return Err(error),
+    };
     let runs: Vec<_> = page
         .items
         .iter()
@@ -554,13 +567,11 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
     let enabled = source.enabled(request);
     let t = tokens();
     let mut card = ui::info_card().children(description(request).into_iter().map(line));
+    if let Some(note) = source.inline_note(&request.id) {
+        card = card.child(line(note.into()));
+    }
     if request.state != RequestState::Pending {
         return card.child(line("This request isn’t pending.".into()));
-    }
-    match source.notes.get(&request.id) {
-        Some(Note::Retry(text)) => card = card.child(line(text.clone())),
-        Some(Note::Sending) => card = card.child(line("Sending your answer…".into())),
-        _ => {}
     }
     for (index, choice) in choices(request).into_iter().enumerate() {
         let entity = entity.clone();
@@ -609,7 +620,7 @@ pub(super) fn cards(entity: &Entity<CommandRequests>, cx: &App) -> Vec<Div> {
         .collect();
     for (id, note) in &source.notes {
         match note {
-            Note::Checking(name) => {
+            Note::Checking(name) if !source.open.iter().flatten().any(|r| &r.id == id) => {
                 cards.push(ui::info_card().child(line(format!("{} · {CHECKING}", token(name)))))
             }
             Note::Ended(text) if !text.is_empty() => {
@@ -752,6 +763,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn lost_denial_checks_only_its_request_until_runs_are_inaccessible(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        for status in [403, 404] {
+            let core = FakeCore::start("command-denial");
+            let mut list: Value = serde_json::from_str(REQUESTS).unwrap();
+            let mut other = list["items"][0].clone();
+            other["id"] = json!("second");
+            let sibling: Request = serde_json::from_value(other.clone()).unwrap();
+            list["items"].as_array_mut().unwrap().push(other.clone());
+            core.route("GET", OPEN, FakeReply::ok(&list));
+            let source = cx.update(|cx| CommandRequests::shared(&core.connection(), cx));
+            let r = request();
+            wait(cx, &source, |s| s.count() == 2);
+
+            let deny = format!("/api/command-requests/{}", r.id);
+            let runs = format!("/api/command-runs?request_id={}", r.id);
+            core.route("DELETE", &deny, FakeReply::raw(503, ""));
+            list["items"][0]["state"] = json!("approved");
+            core.route("GET", OPEN, FakeReply::ok(list));
+            core.route_prefix("GET", &runs, FakeReply::raw(503, ""));
+            source.update(cx, |s, cx| s.answer(&r, None, cx));
+            wait(cx, &source, |s| s.retry.is_some());
+            source.read_with(cx, |s, _| {
+                assert_eq!(s.inline_note(&r.id), Some(CHECKING));
+                assert!(s.inline_note(&sibling.id).is_none() && s.enabled(&sibling));
+            });
+            assert_eq!(cx.update(|cx| cards(&source, cx).len()), 2);
+
+            // The checking notice moves off the card only when the request leaves.
+            core.route("GET", OPEN, FakeReply::ok(json!({"items": [other]})));
+            cx.executor().advance_clock(READ_AGAIN);
+            wait(cx, &source, |s| s.open.len() == 1 && s.retry.is_some());
+            assert_eq!(cx.update(|cx| cards(&source, cx).len()), 2);
+
+            core.route_prefix("GET", &runs, FakeReply::raw(status, ""));
+            cx.executor().advance_clock(READ_AGAIN);
+            wait(cx, &source, |_| true);
+            source.read_with(cx, |s, _| {
+                assert!(matches!(s.notes.get(&r.id), Some(Note::Ended(text))
+                    if text.contains("Couldn't confirm")));
+                assert!(s.retry.is_none() && s.enabled(&sibling));
+            });
+            let cursor = core.request_cursor();
+            cx.executor().advance_clock(READ_AGAIN);
+            cx.run_until_parked();
+            assert_eq!(core.request_cursor(), cursor);
+            assert_eq!(core.requests().iter().filter(|r| r.method == "DELETE").count(), 1);
+        }
+    }
+
+    #[gpui::test]
     fn lost_approval_retries_reads_only_and_a_closed_request_stays_closed(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let core = FakeCore::start("command-requests");
@@ -769,6 +831,7 @@ mod tests {
         });
         wait(cx, &source, |s| s.current == Some(false));
         assert!(!source.read_with(cx, |s, _| s.enabled(&r)));
+        assert_eq!(cx.update(|cx| cards(&source, cx).len()), 1);
         core.route("GET", OPEN, FakeReply::ok(json!({"items": []})));
         core.route_prefix(
             "GET",
