@@ -6,8 +6,8 @@ use agent_interface_roster::{
     Machine,
     profiles::{
         access::{
-            Agent, AgentAccess, BulkResult, Capability, Grant, GrantEntry, GrantStatus, Mode,
-            Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+            Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
+            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -808,11 +808,6 @@ impl Model {
                     .flatten()
             });
         }
-        let agent_id = agent
-            .machine
-            .as_ref()
-            .map(|m| m.id.trim())
-            .filter(|s| !s.is_empty());
         let mut has_matching_unknown = false;
         let mut has_unproven_different = false;
         let mut unsettled = None;
@@ -823,9 +818,7 @@ impl Model {
             if path != value {
                 continue;
             }
-            let grant_id = machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let proven_different_machine =
-                self.overview_fresh && matches!((grant_id, agent_id), (Some(g), Some(a)) if g != a);
+            let proven_different_machine = self.elsewhere(agent, machine.as_deref());
             if entry.grant.readable() {
                 if !proven_different_machine {
                     unsettled = unsettled.or(unsettled_why(entry));
@@ -844,6 +837,35 @@ impl Model {
         } else {
             unsettled
         }
+    }
+
+    /// Why adding the repository, or else the folder, `value` to `agent` is
+    /// held: as [`Self::held`], or it holds that path as a single file,
+    /// which is only ever read and so never becomes a folder grant.
+    pub fn add_held(&self, agent: &Agent, repository: bool, value: &str) -> Option<&'static str> {
+        let held = self.held(agent, repository, value);
+        if held.is_some() || repository {
+            return held;
+        }
+        grants(agent)
+            .iter()
+            .any(|entry| {
+                matches!(
+                    &entry.grant,
+                    Grant::Folder { entry: Entry::File, path, machine, .. }
+                        if path == value && !self.elsewhere(agent, machine.as_deref())
+                )
+            })
+            .then_some("It holds this path as a single file, which can't become a folder grant.")
+    }
+
+    /// Whether a grant on `machine` is known to be on another machine than
+    /// `agent`, which a fresh read shows.
+    fn elsewhere(&self, agent: &Agent, machine: Option<&str>) -> bool {
+        let named = |id: &str| Some(id.trim().to_owned()).filter(|id| !id.is_empty());
+        let agent_id = agent.machine.as_ref().and_then(|m| named(&m.id));
+        self.overview_fresh
+            && matches!((machine.and_then(named), agent_id), (Some(g), Some(a)) if g != a)
     }
 
     /// The agent named `name`.
@@ -1546,6 +1568,22 @@ mod tests {
             model.held(&folder_agent, false, "/srv/old"),
             Some("This version can't change this.")
         );
+        // A file is never added as a folder, but may be revoked; the same
+        // path on another machine is another file.
+        let grants = &mut folder_agent.access.execution_access.grants;
+        let entry = grants.last_mut().unwrap();
+        entry.status = GrantStatus::ActiveInLaunch;
+        let Grant::Folder { entry: kind, .. } = &mut entry.grant else {
+            unreachable!()
+        };
+        *kind = Entry::File;
+        assert_eq!(model.held(&folder_agent, false, "/srv/old"), None);
+        assert!(model.add_held(&folder_agent, false, "/srv/old").is_some());
+        folder_agent.machine = Some(Machine {
+            id: "m-local".into(),
+            name: "Local".into(),
+        });
+        assert_eq!(model.add_held(&folder_agent, false, "/srv/old"), None);
     }
 
     #[test]
@@ -1687,11 +1725,24 @@ mod tests {
                 folder("/srv/d", Access::Write),
                 GrantStatus::Configured,
             ),
+            // No file is ever written: its level isn't one to repeat.
+            grant_entry(
+                "g5",
+                Grant::Folder {
+                    entry: Entry::File,
+                    machine: None,
+                    machine_name: None,
+                    path: "/srv/e".into(),
+                    access: Access::Write,
+                    external_read_only: false,
+                },
+                GrantStatus::ActiveInLaunch,
+            ),
         ];
         assert_eq!(
             summary(&loose),
             "/srv/a (read · recorded only), /srv/b (write), /srv/c (revocation pending), \
-             /srv/d (write · next launch)"
+             /srv/d (write · next launch), /srv/e"
         );
     }
 

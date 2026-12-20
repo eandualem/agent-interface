@@ -129,7 +129,7 @@ impl Pane {
         let every = bulk.edit == Edit::Revoke && (bulk.every || bulk.kind == Kind::Docker);
         let named = bulk.edit != Edit::Capability && bulk.kind != Kind::Docker && !every;
         if named && target.is_empty() {
-            return self.bulk_error("Type the repository or folder.", cx);
+            return self.bulk_error("Type the repository or path.", cx);
         }
         let mut agents = Vec::new();
         let mut skipped = Vec::new();
@@ -146,7 +146,12 @@ impl Pane {
                 // Adding or revoking one named grant, as the agent's own pane
                 // would allow it.
                 Some((model, agent)) if named => {
-                    model.held(agent, bulk.kind == Kind::Repository, &target)
+                    let repository = bulk.kind == Kind::Repository;
+                    if bulk.edit == Edit::Add {
+                        model.add_held(agent, repository, &target)
+                    } else {
+                        model.held(agent, repository, &target)
+                    }
                 }
                 // Adding Docker beside a Docker row that is read-only, which
                 // the agent's own pane wouldn't allow.

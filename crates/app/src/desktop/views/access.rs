@@ -2213,7 +2213,7 @@ impl Pane {
             let local_error: Option<&'static str> = if !agent.access.writable() {
                 Some("This version can't change this.")
             } else {
-                model.held(agent, matches!(adding, Adding::Repository(_)), &value)
+                model.add_held(agent, matches!(adding, Adding::Repository(_)), &value)
             };
             if let Some(message) = local_error {
                 self.add_error = Some(message.into());
@@ -2435,8 +2435,6 @@ impl Pane {
         }
     }
 
-    /// The last change's notice, with the button that dismisses it: a served
-    /// warning in the accent tint, a refusal in the attention tint.
     /// What Core left on disk, each with its own dismissal.
     fn cleanup_bands(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (t, c) = (tokens(), colors());
@@ -2488,6 +2486,8 @@ impl Pane {
         )
     }
 
+    /// The last change's notice, with the button that dismisses it: a served
+    /// warning in the accent tint, a refusal in the attention tint.
     fn notice_band(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
         let notice = self.notice.as_ref()?;
@@ -2512,6 +2512,7 @@ impl Pane {
                     .text_color(c.text),
                 &t.text.status,
             )
+            .debug_selector(|| "access-notice".into())
             .capture_any_mouse_down(cx.listener(|pane, _, _, cx| pane.clear_github_selection(cx)))
             .child(ui::icon("triangle-alert", t.size.icon - 1.0, tint).mt(px(t.space.s4)))
             .child(

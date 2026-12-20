@@ -391,14 +391,24 @@ impl Pane {
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) else {
+            // A profile without agents may still hold a cleanup notice, whose
+            // failed dismissal is said here.
             return div()
                 .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .justify_center()
-                .when(!model.overview.agents.is_empty(), |el| {
-                    el.child(meta("Choose an agent to see what it may reach.".to_owned()))
-                });
+                .flex_col()
+                .children(self.notice_band(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(!model.overview.agents.is_empty(), |el| {
+                            el.child(meta("Choose an agent to see what it may reach.".to_owned()))
+                        }),
+                );
         };
         let chain = model::chain(&model.overview.agents, &agent.name);
         // In a narrow pane the chain is cut at its end; the name keeps its
@@ -2294,6 +2304,7 @@ pub(super) fn fold_summary(
                             GrantStatus::Unknown => Some("status unknown"),
                         };
                         let access = match access {
+                            _ if !entry.grant.readable() => None,
                             Access::Read => Some("read"),
                             Access::Write => Some("write"),
                             Access::Unknown => None,

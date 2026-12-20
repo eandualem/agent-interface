@@ -1228,6 +1228,35 @@ fn dismissing_a_cleanup_notice_asks_core_and_hides_it(cx: &mut gpui::TestAppCont
             assert_eq!(pane.notice, None);
         })
         .unwrap();
+
+    // A refused dismissal keeps its notice, and says so with no agent chosen.
+    let id = "019c0000000070008000000000000042";
+    h.core.enqueue(
+        "DELETE",
+        &format!("{ROUTE}/{id}"),
+        FakeReply::raw(500, "{}"),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                format!("access-cleanup-{id}"),
+                Change::DismissCleanup(id.into()),
+                cx,
+            );
+        })
+        .unwrap();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        pane.notice.is_some() && !pane.reading_cleanup
+    });
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            assert_eq!(pane.cleanup.len(), 1);
+            pane.selected = None;
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(h.visual.debug_bounds("access-notice").is_some());
     h.finish();
 }
 
