@@ -1432,8 +1432,10 @@ passphrase or key path.
 2. Enter `user@host`, `user@host:port` or a name from your SSH settings
    and click **Check**. Check the resolved account, host and port. For a
    new server, compare each fingerprint with the server's own key through
-   a trusted channel before ticking the box. A changed host key stops the
-   form. Find out why before trying again.
+   a trusted channel before ticking the box. A key that differs from your
+   known hosts stops the form. **Server key changed** means the agent already
+   has a sign-in at this address under another key. In both cases, find out
+   why before you continue.
 3. If the server is another machine in this profile, read the separate
    warning. Signing in as the user who runs Core there gives the agent
    control of Core on that machine. Confirm only if you accept that access.

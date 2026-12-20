@@ -605,7 +605,12 @@ impl Pane {
         match &form.step {
             Step::Checking => card = card.child(line("Checking the server…".into())),
             Step::Reviewed(review) if review.check.requested == text => {
-                card = card.child(review.render(seq, &name, cx));
+                card = card.child(review.render(
+                    seq,
+                    &name,
+                    key_replaced(agent, &review.check.server),
+                    cx,
+                ));
                 if agent.access.confinement().now() == Some(Mode::Unsandboxed)
                     || agent.access.mode == Mode::Unsandboxed
                 {
@@ -703,8 +708,31 @@ fn option(
         .on_click(cx.listener(move |pane, _, _, cx| pane.choose_ssh(seq, choice, cx)))
 }
 
+/// Whether the agent already signs in at this address under none of the keys
+/// the server shows now. Core compares them only with the owner's known hosts.
+fn key_replaced(agent: &Agent, server: &Server) -> bool {
+    let mut held = model::grants(agent)
+        .iter()
+        .filter_map(|entry| match &entry.grant {
+            Grant::SshDestination(held) => Some(&held.server),
+            _ => None,
+        })
+        .filter(|held| {
+            held.machine == server.machine
+                && held.host.eq_ignore_ascii_case(&server.host)
+                && held.port == server.port
+        })
+        .peekable();
+    held.peek().is_some()
+        && !held.any(|held| {
+            held.host_keys
+                .iter()
+                .any(|key| server.host_keys.contains(key))
+        })
+}
+
 impl Review {
-    fn render(&self, seq: u64, agent: &str, cx: &mut Context<Pane>) -> Div {
+    fn render(&self, seq: u64, agent: &str, replaced: bool, cx: &mut Context<Pane>) -> Div {
         let server = &self.check.server;
         let host = token(&server.host);
         let mut card = fold_card().gap(px(tokens().space.s8)).child(line(format!(
@@ -719,14 +747,21 @@ impl Review {
                 core_text(&key.fingerprint)
             )));
         }
+        if replaced {
+            card = card.child(line(format!(
+                "Server key changed. {agent} already has a sign-in at this address under another key."
+            )));
+        }
         if self.check.known_host == KnownHost::Known {
             card = card.child(line("Already in your known hosts.".into()));
         } else {
+            let compare = "Compare this key with the server's own before you continue.";
             card = card
-                .child(line(
-                    "New server. Compare this key with the server's own before you continue."
-                        .into(),
-                ))
+                .child(line(if replaced {
+                    compare.into()
+                } else {
+                    format!("New server. {compare}")
+                }))
                 .child(option(
                     seq,
                     Choice::Compared,
@@ -858,6 +893,26 @@ mod tests {
         assert!(request(&review).is_none());
         review.check.known_host = KnownHost::Known;
         assert!(!request(&review).unwrap().confirm_profile_machine);
+    }
+
+    #[test]
+    fn a_held_address_under_another_key_is_never_called_new() {
+        let access: AgentAccess = serde_json::from_str(ACCESS).unwrap();
+        let agent = Agent {
+            name: access.name.clone(),
+            access,
+            ..Default::default()
+        };
+        let Grant::SshDestination(held) = &model::grants(&agent)[0].grant else {
+            panic!()
+        };
+        let mut server = held.server.clone();
+        assert!(!key_replaced(&agent, &server));
+        server.host_keys[0].fingerprint = "SHA256:OTHER".into();
+        server.host_keys.truncate(1);
+        assert!(key_replaced(&agent, &server));
+        server.port = 2022;
+        assert!(!key_replaced(&agent, &server));
     }
 
     fn open(
