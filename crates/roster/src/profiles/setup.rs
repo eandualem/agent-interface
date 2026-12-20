@@ -135,7 +135,8 @@ impl Prepared {
         agent: Agent,
         start_greeting: bool,
     ) -> Result<Self, Error> {
-        if !request_id_form(request_id) || !hex(profile_id, 12) || !choices(&agent) {
+        if !request_id_form(request_id) || !crate::is_lower_hex(profile_id, 12) || !choices(&agent)
+        {
             return Err(Error::Invalid);
         }
         let name = agent.name.clone();
@@ -208,15 +209,9 @@ impl Prepared {
 /// A UUIDv7 in its simple form, as the contract's pattern says.
 fn request_id_form(id: &str) -> bool {
     let bytes = id.as_bytes();
-    hex(id, 32) && bytes[12] == b'7' && matches!(bytes[16], b'8' | b'9' | b'a' | b'b')
-}
-
-/// `length` lowercase hexadecimal digits.
-fn hex(text: &str, length: usize) -> bool {
-    text.len() == length
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::is_lower_hex(id, 32)
+        && bytes[12] == b'7'
+        && matches!(bytes[16], b'8' | b'9' | b'a' | b'b')
 }
 
 /// Whether every choice is one the contract takes.
@@ -583,23 +578,6 @@ enum DecodedLine {
 
 /// Validate the envelope and step/result fields shared by every setup stream,
 /// in the exact order callers depend on.
-fn decode_line(
-    bytes: &[u8],
-    request_id: &str,
-    sequence: u64,
-    has_result: bool,
-    action_name: &str,
-) -> Result<DecodedLine, Error> {
-    decode_line_version(
-        bytes,
-        SCHEMA_VERSION,
-        request_id,
-        sequence,
-        has_result,
-        action_name,
-    )
-}
-
 fn decode_line_version(
     bytes: &[u8],
     expected_schema: u32,

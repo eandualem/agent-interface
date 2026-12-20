@@ -8,16 +8,14 @@ use super::{
     design::{colors, tokens},
 };
 use agent_interface_roster::profiles::{
-    Connection, ConnectionKey, Error,
+    Connection, Error,
     access::Failure,
     browsers::{
         Change, Complete, Detail, Request, RequestState, SignIn, SignInState, SignInTo, State,
     },
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{
-    App, Context, Div, Entity, Global, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
-};
+use gpui::{App, Context, Div, Entity, SharedString, Task, Window, div, prelude::*, px};
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
@@ -29,10 +27,6 @@ const RETRY: u32 = 12;
 const RETRY_REFUSED_MAX: u32 = 240;
 /// How long a failed read waits before it is tried again.
 const READ_AGAIN: Duration = Duration::from_secs(5);
-
-#[derive(Default)]
-struct Sources(HashMap<ConnectionKey, WeakEntity<SiteRequests>>);
-impl Global for Sources {}
 
 /// What one read returns: the open requests, the owner's sign-ins for
 /// those being signed in, by request ID, whether every one of those
@@ -90,10 +84,8 @@ impl Drop for SiteRequests {
 
 impl SiteRequests {
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        super::connections::shared_entity::<Sources, Self>(
+        super::connections::shared_entity(
             connection.connection_key(),
-            |s| &s.0,
-            |s| &mut s.0,
             |cx| Self::new(connection.clone(), cx),
             cx,
         )

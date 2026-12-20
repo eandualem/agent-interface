@@ -51,6 +51,7 @@ pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
 mod connections;
+pub(super) use connections::clock as local_clock;
 mod decisions;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
@@ -3068,7 +3069,14 @@ impl ViewPane {
                             )
                             .when(
                                 self.source.is_some() && self.view.kind == ViewKind::Reports,
-                                |el| el.child(reports::refresh_toolbar(self, cx)),
+                                |el| {
+                                    el.child(reports::controls(
+                                        self,
+                                        &self.reports.agents,
+                                        true,
+                                        cx,
+                                    ))
+                                },
                             )
                             .children(
                                 (self.view.kind == ViewKind::Reports)

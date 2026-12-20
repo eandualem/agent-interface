@@ -26,17 +26,6 @@ pub(super) struct Reading {
     pub selection: Rgba,
 }
 
-/// `from` moved `amount` of the way to `to`, opaque.
-fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
-    let part = |from: f32, to: f32| from + (to - from) * amount;
-    Rgba {
-        r: part(from.r, to.r),
-        g: part(from.g, to.g),
-        b: part(from.b, to.b),
-        a: 1.,
-    }
-}
-
 /// How far a block of code sits below the page: the step from page to
 /// window ground in the dark theme, where that ground reads as a well.
 const WELL_STEP: f32 = 0.035;
@@ -48,14 +37,14 @@ fn well(page: Rgba, ground: Rgba) -> Rgba {
     let lightness = |c: Rgba| (c.r + c.g + c.b) / 3.;
     let step = (lightness(page) - lightness(ground)).abs();
     // No step at all divides to infinity, which `min` keeps at the ground.
-    mix(page, ground, (WELL_STEP / step).min(1.))
+    ui::mix(page, ground, (WELL_STEP / step).min(1.))
 }
 
 pub(super) fn look() -> Reading {
     let c = colors();
     // The page with a little of its text colour: visible in every theme
     // without the weight of a selected row.
-    let tint = mix(c.surface, c.text, 0.05);
+    let tint = ui::mix(c.surface, c.text, 0.05);
     Reading {
         tint,
         table_head: tint,
@@ -94,13 +83,13 @@ fn diff_colours(c: &crate::desktop::design::Colors) -> [(Rgba, Rgba); 2] {
             white
         };
         (0..=10)
-            .map(|step| byte_exact(mix(ink, far, step as f32 / 10.)))
+            .map(|step| byte_exact(ui::mix(ink, far, step as f32 / 10.)))
             .find(|ink| contrast(*ink, fill) >= 4.5)
             .unwrap_or(far)
     };
     // Checked as the page gets them: in whole bytes, as `hex` writes them.
-    let add = byte_exact(mix(c.surface, c.ok, 0.16));
-    let remove = byte_exact(mix(c.surface, c.attention, 0.16));
+    let add = byte_exact(ui::mix(c.surface, c.ok, 0.16));
+    let remove = byte_exact(ui::mix(c.surface, c.attention, 0.16));
     [
         (add, readable(c.ok, add)),
         (remove, readable(c.attention_text, remove)),

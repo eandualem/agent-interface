@@ -17,8 +17,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Connection, Error, access::Failure, github_setup, successful};
-use crate::{RESPONSE_LIMIT, views::encode};
+use super::{
+    Connection, Error,
+    access::{Failure, agent_path},
+    github_setup, successful,
+};
+use crate::RESPONSE_LIMIT;
 
 const IDENTITY: &str = "/api/github/identity";
 const AUTHOR: &str = "/api/github/identity/author";
@@ -295,10 +299,10 @@ impl Connection {
     /// return it to the default with none, and say what it acts as now.
     /// Runs on an I/O worker.
     pub fn set_agent_github(&self, name: &str, mode: Option<Mode>) -> Result<AgentGitHub, Failure> {
-        if !crate::valid_agent(name) || mode == Some(Mode::Unknown) {
+        if mode == Some(Mode::Unknown) {
             return Err(Error::Invalid.into());
         }
-        let path = format!("/api/agents/{}/github-identity", encode(name));
+        let path = agent_path(name, "github-identity")?;
         let response = match mode {
             Some(mode) => self.send_change("PUT", &path, Some(json!({ "mode": mode })))?,
             None => self.send_change("DELETE", &path, None)?,

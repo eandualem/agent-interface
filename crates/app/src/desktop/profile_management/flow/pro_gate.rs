@@ -155,12 +155,7 @@ impl Flow {
     /// Cancel or Back while signing in, or the flow closed: the sign-in
     /// stops and the name is kept.
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.held(cx) {
-            pro::session(cx).update(cx, |s, cx| {
-                s.cancel(cx);
-                s.release(cx);
-            });
-        }
+        pro::let_go(&self.pro.key, cx);
         cx.notify();
     }
 

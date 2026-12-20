@@ -100,7 +100,7 @@ impl Pane {
                     )),
             )
             .children(
-                model::machine_label(Some(local_id), self.local_machine_name(model), None)
+                model::machine_label(Some(local_id), model::machine_name(model, local_id), None)
                     .map(ui::machine_chip),
             )
             .child(

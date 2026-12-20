@@ -143,8 +143,10 @@ impl Render for Form {
                 body = body.child(self.more_toggle(cx));
                 if self.more {
                     if let Some(runtime) = self.runtime() {
-                        body =
-                            body.child(line("Model", self.models(runtime, cx).into_any_element()));
+                        body = body.child(line(
+                            "Model",
+                            self.models(runtime, false, cx).into_any_element(),
+                        ));
                     }
                     let typed = self.repository.read(cx).value().trim().to_owned();
                     body = body.child(line(
@@ -558,7 +560,7 @@ impl Form {
             }))
     }
     /// The models of `runtime` to choose from, its default first.
-    fn models(&self, runtime: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
+    fn models(&self, runtime: &Runtime, edit: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let runtime_id = runtime.id.clone();
         let mut models = ui::segments().flex_wrap();
         for model in std::iter::once(None).chain(runtime.models.iter().cloned().map(Some)) {
@@ -579,7 +581,16 @@ impl Form {
                     {
                         return;
                     }
-                    if form.choose_model(model.clone()) {
+                    if edit {
+                        if form
+                            .runtime()
+                            .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
+                        {
+                            form.model = model.clone();
+                            form.changed = true;
+                            cx.notify();
+                        }
+                    } else if form.choose_model(model.clone()) {
                         cx.notify();
                     }
                 })),
@@ -1033,38 +1044,10 @@ impl Form {
             group = group.child(self.brief.clone());
         }
         if let Some(runtime) = self.runtime() {
-            let runtime_id = runtime.id.clone();
-            let mut models = ui::segments().flex_wrap();
-            for model in std::iter::once(None).chain(runtime.models.iter().cloned().map(Some)) {
-                let expected = ticket.clone();
-                let selected = self.model == model;
-                let label = model.clone().unwrap_or_else(|| "Tool's default".into());
-                let origin_runtime = runtime_id.clone();
-                models = models.child(
-                    ui::segment(
-                        SharedString::from(format!("model-{label}")),
-                        label,
-                        selected,
-                    )
-                    .on_click(cx.listener(move |form, _, _, cx| {
-                        if form.finished
-                            || !form.ticket.accepts(&expected)
-                            || form.runtime.as_ref() != Some(&origin_runtime)
-                        {
-                            return;
-                        }
-                        if form
-                            .runtime()
-                            .is_some_and(|r| model.as_ref().is_none_or(|m| r.models.contains(m)))
-                        {
-                            form.model = model.clone();
-                            form.changed = true;
-                            cx.notify();
-                        }
-                    })),
-                );
-            }
-            group = group.child(row("Model", models.into_any_element()));
+            group = group.child(row(
+                "Model",
+                self.models(runtime, true, cx).into_any_element(),
+            ));
         }
         let expected = ticket.clone();
         group = group.child(row(

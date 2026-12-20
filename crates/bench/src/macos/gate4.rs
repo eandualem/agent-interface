@@ -345,11 +345,7 @@ fn verdict(settings: &Settings, results: &[Measured]) -> (String, Vec<String>) {
             if passes { "passes" } else { "fails" },
         ));
     }
-    reasons.push(
-        "An acceptance result needs three independent runs of a clean build on a quiet \
-         machine; this report alone does not make one."
-            .to_owned(),
-    );
+    reasons.push(report::ACCEPTANCE_DISCLAIMER.to_owned());
     (
         report::verdict(
             4,

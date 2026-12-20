@@ -5,8 +5,10 @@ use super::ui;
 use crate::{
     desktop::{
         design::{colors, tokens},
+        join_requests::lost,
         name::NameField,
         pro,
+        views::local_clock as clock,
     },
     profiles::Client,
 };
@@ -15,8 +17,9 @@ use agent_interface_roster::{
     joining::Machine,
     pro::Feature,
     profiles::{AddError, Connection, Error, Identity, Profile, machines::MachineEntry},
+    views::epoch_seconds,
 };
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
     ClipboardItem, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px,
@@ -510,12 +513,7 @@ impl Section {
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.held = None;
         let key = self.key(cx);
-        if pro::read(cx).is_some_and(|s| s.holds(&key)) {
-            pro::session(cx).update(cx, |s, cx| {
-                s.cancel(cx);
-                s.release(cx);
-            });
-        }
+        pro::let_go(&key, cx);
         cx.notify();
     }
 
@@ -558,16 +556,9 @@ impl Section {
                 ("A join code can be made now.", "Get a join code"),
             ),
         };
-        let this = cx.entity().downgrade();
-        let hook = |act: fn(&mut Self, &mut Context<Self>)| -> pro::Hook {
-            let this = this.clone();
-            Rc::new(move |_, cx| {
-                let _ = this.update(cx, act);
-            })
-        };
         let actions = pro::Actions {
-            not_now: Some(hook(Self::let_go)),
-            resume: Some(hook(Self::resume_held)),
+            not_now: Some(pro::hook(cx, Self::let_go)),
+            resume: Some(pro::hook(cx, Self::resume_held)),
             ..Default::default()
         };
         let (code, _) = self.pro.as_ref()?;
@@ -673,21 +664,8 @@ fn later(a: &str, b: &str) -> bool {
     }
 }
 
-/// The service's deadlines, read as the roster validated them.
-fn epoch_seconds(at: &str) -> Option<f64> {
-    agent_interface_roster::views::epoch_seconds(at)
-}
-
 fn now() -> f64 {
     chrono::Utc::now().timestamp_millis() as f64 / 1000.
-}
-
-/// Whether the reply was lost, so the outcome is unknown.
-fn lost(error: &AddError) -> bool {
-    matches!(
-        error,
-        AddError::Connection(Error::Unavailable | Error::Refused(500..=599))
-    )
 }
 
 /// What the person reads when sharing failed.
@@ -715,13 +693,6 @@ fn lapsed(at: &str) -> bool {
     epoch_seconds(at).is_none_or(|at| at <= now())
 }
 
-/// A time the service gave, on this machine's clock.
-fn clock(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-        .unwrap_or_else(|_| at.to_owned())
-}
-
 /// How a machine stands, for its row.
 fn standing(machine: &ProfileMachine) -> String {
     let mut parts = Vec::new();
@@ -731,7 +702,7 @@ fn standing(machine: &ProfileMachine) -> String {
     match machine.state {
         MachineState::Online => parts.push("Online".to_owned()),
         MachineState::Offline => parts.push(match &machine.last_seen {
-            Some(at) => match agent_interface_roster::views::epoch_seconds(at) {
+            Some(at) => match epoch_seconds(at) {
                 Some(at) => format!(
                     "Offline · last seen {}",
                     crate::desktop::agent_groups::relative_seen(

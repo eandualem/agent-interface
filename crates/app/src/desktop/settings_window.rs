@@ -3,8 +3,8 @@
 //! Built from the design components.
 
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Entity, EventEmitter, Global, MouseButton, SharedString,
-    WeakEntity, Window, WindowHandle, div, point, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Global, MouseButton, SharedString, WeakEntity,
+    Window, WindowHandle, div, prelude::*, px,
 };
 
 use super::{
@@ -464,13 +464,7 @@ pub(super) fn layer(
                 .overflow_hidden()
                 .border(px(t.size.hairline))
                 .border_color(if t.light { c.line_strong } else { c.line })
-                .shadow(vec![BoxShadow {
-                    color: c.shadow.into(),
-                    offset: point(px(0.0), px(t.size.popover_shadow_offset)),
-                    blur_radius: px(t.size.popover_shadow_blur),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
+                .shadow(ui::popover_shadow())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(design::Lifted(view.into_any_element()))
                 .child(measure),
@@ -708,24 +702,17 @@ impl SettingsWindow {
     /// Whether the page shown must stay: Profiles with work under way, or
     /// unsaved theme edits being asked about.
     fn holds_page(&self, cx: &App) -> bool {
-        self.profiles
-            .as_ref()
-            .is_some_and(|profiles| profiles.read(cx).under_way(cx))
+        self.under_way(cx)
             || self
                 .editing
                 .as_ref()
                 .is_some_and(|editing| editing.discarding)
     }
 
-    /// Whether something under way keeps Settings open.
-    fn keeps_open(&mut self, cx: &mut Context<Self>) -> bool {
-        self.under_way(cx)
-    }
-
     /// Whether Esc, a press outside, Close or a move to another window may
     /// close it: never while something is under way, else as `may_close`.
     fn may_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        !self.keeps_open(cx) && self.may_close(cx)
+        !self.under_way(cx) && self.may_close(cx)
     }
 
     /// As `may_dismiss`, but unsaved theme edits keep it open without
@@ -2196,7 +2183,7 @@ impl Render for SettingsWindow {
                         } else if view.import_open {
                             view.import_open = false;
                             cx.notify();
-                        } else if !view.keeps_open(cx) {
+                        } else if !view.under_way(cx) {
                             cx.emit(Dismiss);
                         }
                         cx.stop_propagation();
@@ -2245,6 +2232,7 @@ impl Render for SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::point;
 
     /// Settings as a layer over its main window closes a menu or Jump left
     /// open under it; Esc, a press outside it and Close close it and give the keyboard back to what had it; Close while

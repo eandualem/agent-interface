@@ -348,7 +348,7 @@ impl Pane {
 
     /// Open the connect popover, or close it when it is open.
     pub(super) fn toggle_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connecting() || self.just_dismissed(&Menu::Connect) {
+        if self.connecting() || ui::just_dismissed(&mut self.dismissed, Menu::Connect) {
             self.close_connect(cx);
             return;
         }

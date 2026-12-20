@@ -219,10 +219,6 @@ impl From<Error> for Failure {
 
 fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> {
     #[derive(Deserialize)]
-    struct Body {
-        detail: Detail,
-    }
-    #[derive(Deserialize)]
     struct Detail {
         code: String,
         reason: Option<Reason>,
@@ -230,7 +226,8 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
     }
     if let Err(error) = super::successful(&response) {
         if !super::no_such_route(&response)
-            && let Ok(Body { detail }) = serde_json::from_slice(&response.body)
+            && let Ok(crate::DetailBody { detail }) =
+                serde_json::from_slice::<crate::DetailBody<Detail>>(&response.body)
             && !detail.message.trim().is_empty()
             && !detail.code.trim().is_empty()
             && !matches!(detail.code.as_str(), "internal" | "outcome_unknown")

@@ -2334,6 +2334,47 @@ impl Pane {
             .children(rows.iter().map(|entry| self.cli_strategy_row(entry, cx)))
     }
 
+    /// Dropdown trigger button for a CLI or agent strategy row.
+    fn strategy_trigger(
+        &self,
+        selector: String,
+        key: &StrategyTarget,
+        plannable: bool,
+        attention: bool,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (t, c) = (tokens(), colors());
+        ui::text(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(gpui::accesskit::Role::Button)
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(t.space.s4))
+                .text_color(if attention { c.attention_text } else { c.muted }),
+            &t.text.meta,
+        )
+        .child(div().min_w_0().child(text))
+        .when(plannable, |el| {
+            let key = key.clone();
+            el.cursor_pointer()
+                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    let dismissed = ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
+                    pane.menu = None;
+                    pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
+                    cx.notify();
+                }))
+        })
+    }
+
     /// One `(machine_id, source_runtime)` CLI strategy row.
     fn cli_strategy_row(&self, entry: &CliStrategy, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
@@ -2353,44 +2394,18 @@ impl Pane {
         {
             self.strategy_model_field(modelling, cx)
         } else {
-            let selector = format!("cli-strategy-{}-{}", entry.machine_id, entry.source_runtime);
-            let line = ui::text(
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .role(gpui::accesskit::Role::Button)
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .text_color(if entry.target_unavailable.is_some() {
-                        c.attention_text
-                    } else {
-                        c.muted
-                    }),
-                &t.text.meta,
-            )
-            .child(div().min_w_0().child(if saving {
-                "Saving\u{2026}".to_owned()
-            } else {
-                words::cli_strategy_line(entry)
-            }))
-            .when(plannable, |el| {
-                let key = key.clone();
-                el.cursor_pointer()
-                    .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        let dismissed =
-                            ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
-                        pane.menu = None;
-                        pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
-                            None
-                        } else {
-                            Some(key.clone())
-                        };
-                        cx.notify();
-                    }))
-            });
+            let line = self.strategy_trigger(
+                format!("cli-strategy-{}-{}", entry.machine_id, entry.source_runtime),
+                &key,
+                plannable,
+                entry.target_unavailable.is_some(),
+                if saving {
+                    "Saving\u{2026}".to_owned()
+                } else {
+                    words::cli_strategy_line(entry)
+                },
+                cx,
+            );
             div()
                 .flex()
                 .flex_col()
@@ -2497,7 +2512,6 @@ impl Pane {
         binding: &Binding,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (t, c) = (tokens(), colors());
         let key = StrategyTarget::Agent(entry.registration_id.clone());
         let plannable = self.plannable(&entry.registration_id);
         let open = plannable && self.planning.as_ref() == Some(&key);
@@ -2509,43 +2523,18 @@ impl Pane {
         {
             return self.strategy_model_field(modelling, cx);
         }
-        let selector = format!("agent-strategy-{}", entry.registration_id);
-        let line = ui::text(
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .role(gpui::accesskit::Role::Button)
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(t.space.s4))
-                .text_color(if entry.target_unavailable.is_some() {
-                    c.attention_text
-                } else {
-                    c.muted
-                }),
-            &t.text.meta,
-        )
-        .child(div().min_w_0().child(if saving {
-            "Saving\u{2026}".to_owned()
-        } else {
-            words::strategy_line(entry)
-        }))
-        .when(plannable, |el| {
-            let key = key.clone();
-            el.cursor_pointer()
-                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    let dismissed = ui::just_dismissed(&mut pane.planning_dismissed, key.clone());
-                    pane.menu = None;
-                    pane.planning = if pane.planning.as_ref() == Some(&key) || dismissed {
-                        None
-                    } else {
-                        Some(key.clone())
-                    };
-                    cx.notify();
-                }))
-        });
+        let line = self.strategy_trigger(
+            format!("agent-strategy-{}", entry.registration_id),
+            &key,
+            plannable,
+            entry.target_unavailable.is_some(),
+            if saving {
+                "Saving\u{2026}".to_owned()
+            } else {
+                words::strategy_line(entry)
+            },
+            cx,
+        );
         div().relative().child(line).when(open, |el| {
             let clear_label = (self.strategies.cli_supported
                 && entry.origin == Some(StrategyOrigin::Agent))

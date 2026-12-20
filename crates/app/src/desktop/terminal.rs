@@ -958,6 +958,23 @@ impl LiveTerminal {
         }
     }
 
+    /// Subscribe to a newly opened terminal view, bind file drop routing, and
+    /// install it as the active view.
+    fn attach_view(&mut self, view: Entity<TerminalView>, cx: &mut Context<Self>) {
+        cx.subscribe(&view, |_, _, _: &crate::view::Focus, cx| {
+            cx.emit(crate::view::Focus);
+        })
+        .detach();
+        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
+            cx.emit(Connected);
+        })
+        .detach();
+        self.bind_files(&view, cx);
+        self.view = Some(view);
+        self.sync_reconnect_task(cx);
+        cx.emit(Connected);
+    }
+
     /// Resolve against the current roster on the gesture and on completion.
     /// A reconnect creates a new view, even when the agent name stays the same.
     fn bind_files(&self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
@@ -1120,18 +1137,7 @@ impl LiveTerminal {
                                 cx.notify();
                             },
                         ));
-                        cx.subscribe(&view, |_, _, _: &crate::view::Focus, cx| {
-                            cx.emit(crate::view::Focus)
-                        })
-                        .detach();
-                        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
-                            cx.emit(Connected)
-                        })
-                        .detach();
-                        terminal.bind_files(&view, cx);
-                        terminal.view = Some(view);
-                        terminal.sync_reconnect_task(cx);
-                        cx.emit(Connected);
+                        terminal.attach_view(view, cx);
                     }
                     Err(error) => {
                         terminal.refresh_on_reopen = matches!(
@@ -1304,18 +1310,7 @@ impl LiveTerminal {
                                 cx.notify();
                             },
                         ));
-                        cx.subscribe(&view, |_, _, _: &crate::view::Focus, cx| {
-                            cx.emit(crate::view::Focus);
-                        })
-                        .detach();
-                        cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
-                            cx.emit(Connected)
-                        })
-                        .detach();
-                        terminal.bind_files(&view, cx);
-                        terminal.view = Some(view);
-                        terminal.sync_reconnect_task(cx);
-                        cx.emit(Connected);
+                        terminal.attach_view(view, cx);
                     }
                     // The view kept through a failed switch takes no more
                     // input, so the window it shows is connected again.

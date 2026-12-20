@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Global, SharedString,
     Task, Window,
 };
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 mod banner;
 mod card;
@@ -212,6 +212,17 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A Pro card button's callback, run on `cx`'s entity while it stays live.
+pub(super) fn hook<T: 'static>(
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Hook {
+    let this = cx.entity().downgrade();
+    Rc::new(move |_, cx| {
+        let _ = this.update(cx, |this, cx| act(this, cx));
+    })
 }
 
 /// A field for the one-time code. Enter verifies it with the session.

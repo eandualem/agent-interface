@@ -3148,27 +3148,16 @@ impl BrowserStream {
     /// the pane reads again, which reads the shown browser and the requests
     /// anew; an agent's newer record is read and applied.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
-        let live = agent_interface_roster::StreamCancel::new();
-        let (sender, mut changes) = futures::channel::mpsc::unbounded();
-        let following = live.clone();
-        let started = std::thread::Builder::new()
-            .name("access browsers stream".into())
-            .spawn(move || {
-                while following.is_live() {
-                    let ended = connection.watch_access_with_cancel(&following, &mut |change| {
-                        let _ = sender.unbounded_send(change);
-                    });
-                    if ended == Err(Error::Unsupported) {
-                        break;
-                    }
-                    if following.is_live() {
-                        std::thread::park_timeout(Duration::from_secs(2));
-                    }
-                }
-            });
-        if let Err(error) = started {
-            tracing::debug!(event = "access_browsers_stream", %error, "Browser stream did not start");
-        }
+        let (live, mut changes) = crate::desktop::connections::follow_stream(
+            "access browsers stream",
+            "access_browsers_stream",
+            Duration::from_secs(2),
+            move |following, sender| {
+                connection.watch_access_with_cancel(following, &mut |change| {
+                    let _ = sender.unbounded_send(change);
+                })
+            },
+        );
         let task = cx.spawn(async move |this, cx| {
             while let Some(change) = changes.next().await {
                 let applied = this.update(cx, |pane, cx| {

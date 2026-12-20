@@ -292,18 +292,14 @@ impl Connection {
             return detail(&response.body, id).map_err(|_| StopFailure::Unconfirmed);
         }
         #[derive(Deserialize)]
-        struct Body {
-            detail: Refusal,
-        }
-        #[derive(Deserialize)]
         struct Refusal {
             code: String,
             message: String,
         }
         // Only a client error with the service's words settles that nothing
         // was stopped.
-        match serde_json::from_slice::<Body>(&response.body) {
-            Ok(Body { detail })
+        match serde_json::from_slice::<crate::DetailBody<Refusal>>(&response.body) {
+            Ok(crate::DetailBody { detail })
                 if (400..500).contains(&response.status)
                     && detail.code != "outcome_unknown"
                     && !detail.message.trim().is_empty() =>

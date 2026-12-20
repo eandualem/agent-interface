@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{
     column,
-    queue::{act, block_element, link_text, node_title, plan_of, trace_rows},
+    queue::{act, detail_prose, link_text, node_title, plan_of, trace_rows},
 };
 use crate::desktop::{
     components as ui,
@@ -421,22 +421,8 @@ fn answered(
                 })
         });
     }
-    let details = (!decision.details.is_empty()).then(|| {
-        let mut prose = ui::text(
-            div()
-                .pt(px(t.space.s8))
-                .max_w(px(t.size.decision_prose))
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s10))
-                .text_color(c.text_2),
-            &t.text.doc_body,
-        );
-        for block in &decision.details {
-            prose = prose.child(block_element(pane, block, cx));
-        }
-        prose
-    });
+    let details = (!decision.details.is_empty())
+        .then(|| detail_prose(pane, &decision.details, cx).pt(px(t.space.s8)));
     let mut next = div()
         .flex()
         .flex_col()

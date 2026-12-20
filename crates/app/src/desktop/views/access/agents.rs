@@ -646,6 +646,26 @@ impl Pane {
         }
     }
 
+    /// A grant revocation switch, clickable when revocable and dimmed otherwise.
+    pub(super) fn revoke_switch(
+        &self,
+        key: String,
+        on: bool,
+        agent: &Agent,
+        entry: &GrantEntry,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let switch = ui::switch(SharedString::from(key.clone()), on);
+        if model::revocable(agent, entry) {
+            let change = Change::Revoke(agent.name.clone(), entry.id.clone());
+            self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
+                pane.send(key.clone(), change.clone(), cx);
+            })))
+        } else {
+            switch.opacity(colors().pane_dim).cursor_default()
+        }
+    }
+
     /// A menu's button and, while it is open, the menu below it.
     /// `build_items` runs only when `has_items` is true and this menu is open.
     pub(super) fn with_menu(
@@ -1508,11 +1528,6 @@ impl Pane {
     /// Whether a grant is on this app's own machine, or names none.
     pub(super) fn on_this_machine(&self, id: Option<&String>) -> bool {
         id.is_none_or(|id| id == &self.connection.identity().installation_id)
-    }
-
-    /// Look up this installation's machine name from Core's reported records.
-    pub(super) fn local_machine_name<'a>(&self, model: &'a model::Model) -> Option<&'a str> {
-        model::machine_name(model, &self.connection.identity().installation_id)
     }
 
     fn github(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {
@@ -2730,6 +2745,26 @@ fn live_skip_prompts_summary(
 /// top-level `mode` and `unsandboxed_skip_prompts` (never from
 /// `restart_context.mode`). Keeps legacy wording only when neither
 /// `restart_context`, live skip-prompts fields, nor a refresh hold is active.
+fn live_unknown_summary(
+    access: &agent_interface_roster::profiles::access::AgentAccess,
+) -> (String, Summary) {
+    match access.mode {
+        Mode::Sandboxed => (
+            "Sandboxed on next start · live state unknown".into(),
+            Summary::Warm,
+        ),
+        Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
+            "Unsandboxed · skips prompts on next start (live state unknown)".into(),
+            Summary::Warm,
+        ),
+        Mode::Unsandboxed => (
+            "Unsandboxed · asks on next start (live state unknown)".into(),
+            Summary::Warm,
+        ),
+        Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
+    }
+}
+
 pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary) {
     use agent_interface_roster::profiles::access::LaunchState;
 
@@ -2744,21 +2779,7 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
             return live_skip_prompts_summary(access);
         }
         if refreshing {
-            return match access.mode {
-                Mode::Sandboxed => (
-                    "Sandboxed on next start · live state unknown".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                    "Unsandboxed · skips prompts on next start (live state unknown)".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unsandboxed => (
-                    "Unsandboxed · asks on next start (live state unknown)".into(),
-                    Summary::Warm,
-                ),
-                Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
-            };
+            return live_unknown_summary(access);
         }
         return match access.mode {
             Mode::Sandboxed => ("Sandboxed".into(), Summary::Plain),
@@ -2776,21 +2797,7 @@ pub(super) fn runs_summary(agent: &Agent, refreshing: bool) -> (String, Summary)
     if ctx.launch_state == LaunchState::Unknown
         || (ctx.launch_state == LaunchState::Running && !ctx.has_identifiable_running_launch())
     {
-        return match access.mode {
-            Mode::Sandboxed => (
-                "Sandboxed on next start · live state unknown".into(),
-                Summary::Warm,
-            ),
-            Mode::Unsandboxed if access.unsandboxed_skip_prompts => (
-                "Unsandboxed · skips prompts on next start (live state unknown)".into(),
-                Summary::Warm,
-            ),
-            Mode::Unsandboxed => (
-                "Unsandboxed · asks on next start (live state unknown)".into(),
-                Summary::Warm,
-            ),
-            Mode::Unknown => ("Live state unknown".into(), Summary::Quiet),
-        };
+        return live_unknown_summary(access);
     }
     if ctx.launch_state == LaunchState::Stopped {
         return match access.mode {

@@ -399,12 +399,9 @@ impl Connection {
             #[serde(default)]
             reason: Reason,
         }
-        #[derive(Deserialize)]
-        struct Body {
-            detail: Refusal,
-        }
-        let Body { detail } =
-            serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
+        let crate::DetailBody { detail } =
+            serde_json::from_slice::<crate::DetailBody<Refusal>>(&response.body)
+                .map_err(|_| Failure::Unconfirmed)?;
         Err(match (response.status, detail.code.as_str()) {
             (409, "command_request_closed") => Failure::Closed(detail.message),
             (400..=499, code) if code != "outcome_unknown" && code != "internal" => {

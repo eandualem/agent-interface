@@ -565,7 +565,20 @@ command = {}
 /// a workload's command, or the `/bin/sh -c` that runs Ghostty's `command`
 /// setting.
 pub fn shell_word(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+    crate::shell_quote(&path.to_string_lossy())
+}
+
+/// Replaces any stale file at `path` with a fresh named pipe.
+pub(super) fn create_fifo(path: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(path);
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if !made.success() {
+        return Err("mkfifo failed".to_owned());
+    }
+    Ok(())
 }
 
 /// Waits for the benchmark window's `ready` line in `output`, the file its

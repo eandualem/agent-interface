@@ -28,7 +28,7 @@ fn line(icon: &'static str, text: impl Into<String>, tone: Tone) -> StateLine {
 }
 
 /// A service timestamp as local HH:MM, or as sent when it does not parse.
-pub(super) fn clock(stamp: &str) -> String {
+pub(in crate::desktop) fn clock(stamp: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(stamp)
         .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_else(|_| stamp.to_owned())

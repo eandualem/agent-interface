@@ -478,13 +478,7 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
         .bg(c.panel)
         .border(px(t.size.hairline))
         .border_color(c.line_strong)
-        .shadow(vec![gpui::BoxShadow {
-            color: c.shadow.into(),
-            offset: gpui::point(px(0.0), px(t.size.popover_shadow_offset)),
-            blur_radius: px(t.size.popover_shadow_blur),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(ui::popover_shadow())
         .occlude()
         .child(list);
     div()

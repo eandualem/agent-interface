@@ -114,9 +114,7 @@ impl Entry {
                 // Only Pro locks a profile; another reason is a failure to serve it.
                 locked = code.as_deref() == Some("pro_required");
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
-                let reason = reason.filter(|reason| {
-                    !reason.trim().is_empty() && !reason.chars().any(char::is_control)
-                });
+                let reason = reason.filter(|reason| crate::is_one_line(reason));
                 let failure = (!locked).then_some(Failure::Other);
                 (profile_id, name, None, reason, failure, accounts)
             }
@@ -129,9 +127,7 @@ impl Entry {
             } => {
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 // A sentence that can't be shown as given is no reason.
-                let reason = reason.filter(|reason| {
-                    !reason.trim().is_empty() && !reason.chars().any(char::is_control)
-                });
+                let reason = reason.filter(|reason| crate::is_one_line(reason));
                 (profile_id, name, None, reason, code, accounts)
             }
             Self::Serving {

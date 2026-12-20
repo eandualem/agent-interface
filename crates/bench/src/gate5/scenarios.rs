@@ -776,7 +776,7 @@ fn count(seconds: f64) -> Result<String, String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     Ok(format!(
         "{} count --seconds {seconds}",
-        super::session::quote(&program.display().to_string())
+        crate::shell_quote(&program.display().to_string())
     ))
 }
 

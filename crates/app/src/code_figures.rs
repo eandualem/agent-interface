@@ -1155,6 +1155,43 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
         Pointer::Code { .. } => 1,
     };
     let cache = || CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let fail = |error, stale, verified_match| ProbeOutcome {
+        result: Err(error),
+        stale,
+        verified_match,
+    };
+    let deadline_outcome = |stale, verified_match| {
+        if until.is_cancelled() {
+            Some(fail(git::ReadError::Unchanged, stale, verified_match))
+        } else if until.passed() {
+            Some(fail(git::ReadError::TimedOut, stale, verified_match))
+        } else {
+            None
+        }
+    };
+    let step_error = |error: git::ReadError,
+                      record_refusal: bool,
+                      last_refusal: &mut Option<git::ReadError>,
+                      stale: bool,
+                      verified_match: bool|
+     -> Option<ProbeOutcome> {
+        match error {
+            git::ReadError::TimedOut => {
+                *last_refusal = Some(git::ReadError::TimedOut);
+                until
+                    .passed()
+                    .then(|| fail(git::ReadError::TimedOut, stale, verified_match))
+            }
+            git::ReadError::Unchanged if until.is_cancelled() => {
+                Some(fail(git::ReadError::Unchanged, stale, verified_match))
+            }
+            refusal if record_refusal && refusal != git::ReadError::Unchanged => {
+                *last_refusal = Some(refusal);
+                None
+            }
+            _ => None,
+        }
+    };
     let mut stale = false;
     let mut verified_match = false;
     let mut last_refusal = None;
@@ -1162,19 +1199,8 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
         .iter()
         .filter(|checkout| checkout.is(pointer.repo()))
     {
-        if until.is_cancelled() {
-            return ProbeOutcome {
-                result: Err(git::ReadError::Unchanged),
-                stale,
-                verified_match,
-            };
-        }
-        if until.passed() {
-            return ProbeOutcome {
-                result: Err(git::ReadError::TimedOut),
-                stale,
-                verified_match,
-            };
+        if let Some(outcome) = deadline_outcome(stale, verified_match) {
+            return outcome;
         }
         // Re-verify the checkout on disk before trusting any cached entry: the
         // folder may now hold another clone, a partial clone, or no repo.
@@ -1184,25 +1210,14 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
                 stale = true;
                 continue;
             }
-            Err(git::ReadError::TimedOut) => {
-                last_refusal = Some(git::ReadError::TimedOut);
-                if until.passed() {
-                    return ProbeOutcome {
-                        result: Err(git::ReadError::TimedOut),
-                        stale,
-                        verified_match,
-                    };
+            Err(error) => {
+                if let Some(outcome) =
+                    step_error(error, false, &mut last_refusal, stale, verified_match)
+                {
+                    return outcome;
                 }
                 continue;
             }
-            Err(git::ReadError::Unchanged) if until.is_cancelled() => {
-                return ProbeOutcome {
-                    result: Err(git::ReadError::Unchanged),
-                    stale,
-                    verified_match,
-                };
-            }
-            Err(_) => continue,
         };
         if verified.common() != checkout.common() || !verified.is(pointer.repo()) {
             stale = true;
@@ -1210,47 +1225,21 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
         }
         let present = match git::has_commits(checkout.top(), &commits[..commit_count], until) {
             Ok(present) => present,
-            Err(git::ReadError::TimedOut) => {
-                last_refusal = Some(git::ReadError::TimedOut);
-                if until.passed() {
-                    return ProbeOutcome {
-                        result: Err(git::ReadError::TimedOut),
-                        stale,
-                        verified_match,
-                    };
+            Err(error) => {
+                if let Some(outcome) =
+                    step_error(error, true, &mut last_refusal, stale, verified_match)
+                {
+                    return outcome;
                 }
                 continue;
             }
-            Err(git::ReadError::Unchanged) if until.is_cancelled() => {
-                return ProbeOutcome {
-                    result: Err(git::ReadError::Unchanged),
-                    stale,
-                    verified_match,
-                };
-            }
-            Err(refusal) if refusal != git::ReadError::Unchanged => {
-                last_refusal = Some(refusal);
-                continue;
-            }
-            Err(_) => continue,
         };
         verified_match = true;
         if !present.into_iter().all(|ok| ok) {
             continue;
         }
-        if until.is_cancelled() {
-            return ProbeOutcome {
-                result: Err(git::ReadError::Unchanged),
-                stale,
-                verified_match,
-            };
-        }
-        if until.passed() {
-            return ProbeOutcome {
-                result: Err(git::ReadError::TimedOut),
-                stale,
-                verified_match,
-            };
+        if let Some(outcome) = deadline_outcome(stale, verified_match) {
+            return outcome;
         }
         let key = (checkout.common().to_owned(), Question::of(pointer));
         if let Some(read) = cache().0.get(&key).cloned() {

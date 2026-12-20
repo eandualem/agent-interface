@@ -358,7 +358,7 @@ pub(in crate::desktop) fn sign_in(
         } else {
             primary("pro-card-verify", "Verify").on_click(move |_, _, cx| {
                 let field = field.clone();
-                session_of(cx).update(cx, |s, cx| s.complete(&field, cx));
+                super::session(cx).update(cx, |s, cx| s.complete(&field, cx));
             })
         };
         // While the code is checked, neither goes back nor cancels.
@@ -414,7 +414,7 @@ pub(in crate::desktop) fn sign_in(
                 .child(quiet("pro-card-paste", "Paste a one-time code").on_click({
                     let code = code.clone();
                     move |_, window, cx| {
-                        session_of(cx).update(cx, |s, cx| s.paste(true, cx));
+                        super::session(cx).update(cx, |s, cx| s.paste(true, cx));
                         // The field the code goes in takes the keys.
                         window.focus(&code.read(cx).focus.clone(), cx);
                     }
@@ -422,10 +422,6 @@ pub(in crate::desktop) fn sign_in(
                 .child(quiet("pro-card-cancel", "Cancel").on_click(with_session(Session::cancel))),
         )
         .gap(px(t.space.s10))
-}
-
-fn session_of(cx: &mut App) -> Entity<Session> {
-    session(cx)
 }
 
 /// 06: signed in, the held action runs.
