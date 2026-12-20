@@ -4,10 +4,7 @@ use super::*;
 fn service(name: &str) -> Value {
     serde_json::from_str(match name {
         "first_agent" => include_str!("fixtures/setup-first-agent.json"),
-        "orchestrator" => include_str!("fixtures/setup-first-agent-orchestrator.json"),
         "cancel" => include_str!("fixtures/setup-cancel-first-agent.json"),
-        "step" => include_str!("fixtures/setup-event-step.json"),
-        "result" => include_str!("fixtures/setup-event-result.json"),
         "sandbox_unavailable" => include_str!("fixtures/setup-event-sandbox-unavailable.json"),
         "account_required" => include_str!("fixtures/setup-event-account-required.json"),
         _ => unreachable!("{name}"),

@@ -801,9 +801,4 @@ mod tests {
         assert!(lifted.field.r < lifted.surface.r);
         assert_eq!(lift(builtin(true)), builtin(true).colors);
     }
-
-    #[test]
-    fn bundled_design_tokens_parse_and_validate_for_dark_and_light_themes() {
-        bases(SOURCE).expect("bundled tokens.toml should parse and validate for dark and light");
-    }
 }

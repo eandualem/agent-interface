@@ -2547,73 +2547,44 @@ exit 2
     }
 
     #[gpui::test]
-    fn escape_closes_new_profile_flow(cx: &mut gpui::TestAppContext) {
+    fn escape_closes_profile_flow_except_on_first_run(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let client = noop_cli(&root);
 
-        let (flow, cx) = cx.add_window_view(|window, cx| {
-            Flow::for_test(
-                client,
-                Some(root),
-                String::new(),
-                None,
-                ("Ada".into(), "ada@example.com".into()),
-                window,
-                cx,
-            )
-        });
-        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let flag = closed.clone();
-        let _sub = cx.update(|_, cx| {
-            cx.subscribe(&flow, move |_, event: &Event, _| {
-                if matches!(event, Event::Close) {
-                    flag.set(true);
+        for first_run in [false, true] {
+            let client = noop_cli(&root);
+            let root_clone = root.clone();
+            let (flow, cx) = cx.add_window_view(|window, cx| {
+                let mut flow = Flow::for_test(
+                    client,
+                    Some(root_clone),
+                    String::new(),
+                    None,
+                    ("Ada".into(), "ada@example.com".into()),
+                    window,
+                    cx,
+                );
+                if first_run {
+                    flow.for_first_run(None, cx);
                 }
-            })
-        });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        assert!(closed.get());
-    }
-
-    #[gpui::test]
-    fn first_run_profile_flow_ignores_escape(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let client = noop_cli(&root);
-
-        let (flow, cx) = cx.add_window_view(|window, cx| {
-            let mut flow = Flow::for_test(
-                client,
-                Some(root),
-                String::new(),
-                None,
-                ("Ada".into(), "ada@example.com".into()),
-                window,
-                cx,
-            );
-            flow.for_first_run(None, cx);
-            flow
-        });
-        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let flag = closed.clone();
-        let _sub = cx.update(|_, cx| {
-            cx.subscribe(&flow, move |_, event: &Event, _| {
-                if matches!(event, Event::Close) {
-                    flag.set(true);
-                }
-            })
-        });
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        assert!(!closed.get());
+                flow
+            });
+            let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let flag = closed.clone();
+            let _sub = cx.update(|_, cx| {
+                cx.subscribe(&flow, move |_, event: &Event, _| {
+                    if matches!(event, Event::Close) {
+                        flag.set(true);
+                    }
+                })
+            });
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            assert_eq!(closed.get(), !first_run, "first_run={first_run}");
+        }
     }
 
     #[gpui::test]

@@ -10,20 +10,6 @@ use std::{
 
 const REQUEST: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
 
-/// The service's own fixtures, copied byte for byte.
-fn fixture(name: &str) -> Json {
-    serde_json::from_str(match name {
-        "secrets" => include_str!("fixtures/secrets.json"),
-        "secret-value" => include_str!("fixtures/secret-value.json"),
-        "secrets-gate-identity" => include_str!("fixtures/secrets-gate-identity.json"),
-        "secrets-gate-identity-app-missing" => {
-            include_str!("fixtures/secrets-gate-identity-app-missing.json")
-        }
-        _ => include_str!("fixtures/secret-changed.json"),
-    })
-    .unwrap()
-}
-
 /// A served profile on a fake socket answering `replies` in turn, after the
 /// version and identity its connection asks for first; the requests it got come back.
 pub(in crate::profiles) fn served(
@@ -100,7 +86,8 @@ fn serve(
 
 #[test]
 fn the_list_has_names_only_set_or_not() {
-    let (connection, server) = served(vec![(200, fixture("secrets"))]);
+    let secrets: Json = serde_json::from_str(include_str!("fixtures/secrets.json")).unwrap();
+    let (connection, server) = served(vec![(200, secrets)]);
     assert_eq!(
         connection.secrets(),
         Ok(vec![
