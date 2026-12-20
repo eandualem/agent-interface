@@ -935,6 +935,24 @@ runs, then start or resume the agent.
 | OpenCode 2.5.1 | Each agent has its own database. Home memory defaults to off in release builds and on in local and development builds. Merge `{"experimental":{"home_memory":true}}` into the active `opencode.json`. Memory maintenance can then read recent conversations across projects in the same data home. |
 | Antigravity CLI 1.6.1 | Transcripts are in the agent's own home. Core sets no memory override. No memory switch is documented, and what the CLI recalls across sessions is unverified. |
 
+### After a missed handoff
+
+If an agent stopped before leaving notes, choose **Resume** to continue
+its saved conversation when available. If you've already started a fresh
+session, ask the agent to run `agent-interface output --previous`. You can
+also run `agent-interface output --previous NAME` yourself.
+
+Core reads just the session immediately before the current one, or the
+last session if the agent is stopped. It looks on the machine that holds
+the record, using the same profile and agent registration. Reading the
+record leaves the current conversation in place. If Core can't read it,
+it explains why.
+
+- `previous_session_none` means this agent has no previous session.
+- `previous_session_machine_offline` means the machine holding the record
+  is offline. Try again when it reconnects.
+- `previous_session_pruned` means the record is gone.
+
 ## Agents on other machines
 
 A profile can run agents on more than one machine. In the sidebar's **AGENTS**
