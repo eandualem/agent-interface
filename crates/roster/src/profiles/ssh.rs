@@ -230,6 +230,10 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
     if let Err(error) = super::successful(&response) {
         if let Ok(Body { detail }) = serde_json::from_slice(&response.body)
             && !detail.message.trim().is_empty()
+            && !detail.code.trim().is_empty()
+            && !matches!(detail.code.as_str(), "internal" | "outcome_unknown")
+            && ((400..500).contains(&response.status)
+                || (response.status == 502 && detail.code == "ssh_destination_unreachable"))
         {
             return Err(Failure::Refused {
                 code: detail.code,
@@ -286,7 +290,10 @@ impl Connection {
 
     /// Grant exactly the sign-in reviewed by the owner. Never retry a write.
     pub fn grant_ssh(&self, name: &str, request: &Request) -> Result<AgentAccess, Failure> {
-        self.ssh_post(&agent_path(name, "grant")?, request.body()?)
+        match self.ssh_post(&agent_path(name, "grant")?, request.body()?) {
+            Err(Failure::Connection(_)) => Err(Failure::Connection(Error::Unavailable)),
+            result => result,
+        }
     }
 
     fn ssh_post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, Failure> {
@@ -307,7 +314,7 @@ pub struct Request {
 }
 
 impl Request {
-    pub(super) fn body(&self) -> Result<Value, Error> {
+    fn body(&self) -> Result<Value, Error> {
         if !self.grant.readable() || self.destination.trim().is_empty() {
             return Err(Error::Invalid);
         }

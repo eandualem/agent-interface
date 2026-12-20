@@ -13,23 +13,18 @@ macro_rules! fixture {
 
 #[test]
 fn ssh_grant_uses_checked_server_and_destination_specific_key() {
-    let (dir, listener, socket) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(dir.path(), &socket);
-    let access =
-        serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
-    let server = serve(
+    let (_dir, c, listener) = crate::transport::tests::served_connection();
+    let server = crate::views::tests::serve_requests(
         listener,
         vec![
-            (200, identity),
-            (200, fixture!("ssh-identities-empty")),
-            (200, fixture!("ssh-destination-check")),
-            (200, fixture!("ssh-identities")),
-            (200, access),
-            (200, fixture!("ssh-destination-check-profile-machine")),
-            (409, fixture!("error-ssh-identity-not-loaded")),
+            (200, include_str!("../ssh/fixtures/ssh-identities-empty.json").into()),
+            (200, include_str!("../ssh/fixtures/ssh-destination-check.json").into()),
+            (200, include_str!("../ssh/fixtures/ssh-identities.json").into()),
+            (200, include_str!("../access/fixtures/agent-access-ssh.json").into()),
+            (200, include_str!("../ssh/fixtures/ssh-destination-check-profile-machine.json").into()),
+            (409, include_str!("../ssh/fixtures/error-ssh-identity-not-loaded.json").into()),
         ],
     );
-    let c = profile.connect().unwrap();
     let machine = "5f2c9e0d1b7a4e38";
     let text = "deploy@server.example.com";
     assert_eq!(
@@ -50,8 +45,6 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
         confirm_profile_machine: false,
     };
     let mut expected = fixture!("ssh-grant-request");
-    // The socket harness lowercases requests, including fingerprints.
-    assert_eq!(request.body().unwrap(), expected);
     let record = c.grant_ssh("deployer", &request).unwrap();
     let other = c.check_ssh_destination(machine, "server-2").unwrap();
     assert_eq!(other.known_host, KnownHost::New);
@@ -62,26 +55,20 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     expected["confirm_profile_machine"] = json!(true);
     expected["destination"] = json!("server-2");
     expected["grant"]["host"] = json!("server-2.example.com");
-    assert_eq!(request.body().unwrap(), expected);
     assert!(
         matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded")
     );
     let sent = server.join().unwrap();
-    assert!(sent[1].starts_with(&format!("get /api/ssh-identities?machine={machine} ")));
-    assert!(sent[2].starts_with("post /api/ssh-destinations/check "));
-    let body = |i: usize| {
-        serde_json::from_str::<Value>(sent[i].split_once("\r\n\r\n").unwrap().1).unwrap()
-    };
-    assert_eq!(body(2), fixture!("ssh-destination-check-request"));
-    assert!(sent[3].starts_with(&format!(
-        "get /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com "
+    assert!(sent[0].0.starts_with(&format!("GET /api/ssh-identities?machine={machine} ")));
+    assert!(sent[1].0.starts_with("POST /api/ssh-destinations/check "));
+    let body = |i: usize| serde_json::from_slice::<Value>(&sent[i].2).unwrap();
+    assert_eq!(body(1), fixture!("ssh-destination-check-request"));
+    assert!(sent[2].0.starts_with(&format!(
+        "GET /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com "
     )));
-    for (index, grant) in [(4, fixture!("ssh-grant-request")), (6, expected)] {
-        assert!(sent[index].starts_with("post /api/agents/deployer/grant "));
-        assert_eq!(
-            body(index),
-            serde_json::from_str::<Value>(&grant.to_string().to_ascii_lowercase()).unwrap()
-        );
+    for (index, grant) in [(3, fixture!("ssh-grant-request")), (5, expected)] {
+        assert!(sent[index].0.starts_with("POST /api/agents/deployer/grant "));
+        assert_eq!(body(index), grant);
     }
 
     let grants = record.execution_access.grants;
@@ -160,6 +147,9 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
             .map(|(status, body, _)| (*status, body.clone())),
     );
     replies.push((200, fixture!("ssh-destination-check")));
+    let uncertain = [(500, "failure"), (409, "outcome_unknown"), (422, "internal"), (409, "")];
+    replies.extend(uncertain.map(|(status, code)| (status, json!({"detail":{"code":code,"message":"Cannot confirm"}}))));
+    replies.push((502, fixture!("error-ssh-destination-unreachable")));
     let server = serve(listener, replies);
     let c = profile.connect().unwrap();
     let check = || c.check_ssh_destination("5f2c9e0d1b7a4e38", "other");
@@ -177,5 +167,14 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
         assert_eq!(reason, expected);
     }
     assert!(matches!(check(), Err(Failure::Connection(Error::Invalid))));
+    let request = Request {
+        destination: "deploy@server.example.com".into(),
+        grant: serde_json::from_value(fixture!("ssh-grant-request")["grant"].clone()).unwrap(),
+        confirm_profile_machine: false,
+    };
+    for _ in uncertain {
+        assert!(matches!(c.grant_ssh("deployer", &request), Err(Failure::Connection(Error::Unavailable))));
+    }
+    assert!(matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_destination_unreachable"));
     server.join().unwrap();
 }
