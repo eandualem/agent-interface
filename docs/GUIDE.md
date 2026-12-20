@@ -2396,7 +2396,10 @@ still, the agents and one agent's messages take turns.
 Interface Core keeps for the profile, newest first. It is there only when your
 version of Agent Interface Core keeps reviews. Each row shows the repository,
 how the review stands, when it was asked for, the commits, who asked and which
-CLI and model reviewed. **Show older** adds the next ones.
+CLI and model they requested. The requested reasoning effort, if specified,
+appears only in the open review. These settings don't prove what the
+reviewer used.
+**Show older** adds the next ones.
 
 Only a review that ran to its end and approves reads **Approved**, with the
 number of findings if it has any. The others say what they are:
@@ -2410,12 +2413,15 @@ number of findings if it has any. The others say what they are:
 | **Stopped** | Someone stopped it |
 | **Lost** | It ended without Agent Interface Core recording how |
 
-Choose a review to read it in full: its summary, each finding with its severity
-and place in the code, the instructions the reviewer was given, the version of
-the review policy it followed, whether it could run tests and type checks, and
-the tokens it used. Some results are taken from the reviewer's last message
-because the reviewer submitted none. The review then says that its findings were
-not recorded separately: read the summary for them.
+Open a review to read its summary, each finding with its severity and place
+in the code, the instructions, the review policy version and token usage.
+For a static review, **Tests and types** says **Told not to run them**.
+Core instructs the reviewer to skip tests and type checks but doesn't
+enforce that instruction.
+
+If the reviewer left a final message but submitted no result or an invalid
+one, Core uses that message as the summary. Read the summary for any
+findings, since Core doesn't record them separately in this case.
 
 To stop a queued or running review, open it, choose **Stop**, then **Stop
 review**; **Keep** leaves it running. If Agent Interface Core refuses, or no

@@ -257,7 +257,7 @@ fn a_review_shows_its_findings_and_one_that_failed_says_why(cx: &mut gpui::TestA
         "Could not resolve head ref",
         "refs/heads/missing-branch against develop",
         "default model",
-        "Not allowed, it read the source only",
+        "Told not to run them",
         "Not measured",
         "None recorded.",
     ] {

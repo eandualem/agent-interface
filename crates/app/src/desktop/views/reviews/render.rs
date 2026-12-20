@@ -413,7 +413,7 @@ fn facts(view: &Reviews, review: &Review, cx: &mut Context<Reviews>) -> Div {
         |version| format!("Version {version}"),
     );
     let checks = match review.verification {
-        Verification::Static => "Not allowed, it read the source only",
+        Verification::Static => "Told not to run them",
         Verification::Development => "Allowed",
         Verification::Unknown => "Not known to this version",
     };
