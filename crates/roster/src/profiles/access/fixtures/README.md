@@ -22,3 +22,11 @@ Also from that crate:
   context changed.
 - `tell-expected-registration.json`: a message meant for one registration;
   `error-tell-registration-changed.json` is its refusal.
+- `agent-access-extras-default.json`, `agent-access-extras-controls.json`,
+  `agent-access-extras-not-present.json` and
+  `agent-access-machine-offline.json`: records with the CLI extras: none
+  allowed, each limit Core reports, extras a CLI does not have, and an agent
+  whose machine is offline. `agent-runtime-extra-set.json` is the body that
+  changes one, `error-outside-authority-runtime-extra.json` its refusal, and
+  `profile-capabilities-sprint-ac.json` the `GET /api/profile` reply of a
+  service that lists them.

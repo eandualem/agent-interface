@@ -1353,7 +1353,7 @@ fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
         ("quick-reviews", &["review_runs_v1"][..], true),
         ("quick-no-reviews", &[][..], false),
     ] {
-        let core = FakeCore::start_with_capabilities(label, capabilities);
+        let core = FakeCore::start_listing(label, capabilities);
         route_default_core(&core);
         let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
         wait_until(&mut vcx, window, |browser, _| {

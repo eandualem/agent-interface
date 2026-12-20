@@ -57,7 +57,7 @@ fn page(items: &[Value], next: Option<&str>) -> FakeReply {
 }
 
 fn changed(core: &FakeCore, number: u32) {
-    core.send_event(
+    core.push_event_on(
         STREAM,
         "reviews.changed",
         &json!({ "review_id": id(number) }),
@@ -70,7 +70,7 @@ fn open(
     cx: &mut gpui::TestAppContext,
 ) -> BoundViewHarness {
     let mut harness = BoundViewHarness::open_section_on(
-        FakeCore::start_with_capabilities(label, &["review_runs_v1"]),
+        FakeCore::start_listing(label, &["review_runs_v1"]),
         Section::Reviews,
         setup,
         cx,

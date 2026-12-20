@@ -400,6 +400,13 @@ impl Connection {
         self.local_machine.reviews_listed
     }
 
+    /// Whether the connected Core listed `runtime_extras_v1`, read and kept
+    /// as [`Self::document_streams_listed`] is. Without it a record carries no
+    /// [`access::AgentAccess::extras`] and none can be changed.
+    pub fn runtime_extras_listed(&self) -> bool {
+        self.local_machine.runtime_extras_listed
+    }
+
     /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path

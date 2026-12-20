@@ -1,5 +1,8 @@
 //! Behavioural GPUI tests for the Access and Named Browsers pane.
 
+#[cfg(debug_assertions)]
+mod extras;
+
 use super::*;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
@@ -99,13 +102,21 @@ impl AccessHarness {
         browsers_body: &str,
         mutate_agents: impl FnOnce(&mut Value),
     ) -> Self {
+        Self::open_on(cx, FakeCore::start(label), browsers_body, mutate_agents)
+    }
+
+    fn open_on(
+        cx: &mut gpui::TestAppContext,
+        core: FakeCore,
+        browsers_body: &str,
+        mutate_agents: impl FnOnce(&mut Value),
+    ) -> Self {
         let mut agents_json: Value =
             serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
         mutate_agents(&mut agents_json);
         let worker_access = agent_access_from_fixture(&agents_json, "worker");
         let reviewer_access = agent_access_from_fixture(&agents_json, "reviewer");
 
-        let core = FakeCore::start(label);
         core.route("GET", "/api/agents", FakeReply::ok(&agents_json));
         core.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
         core.route("GET", "/api/browsers", FakeReply::raw(200, browsers_body));

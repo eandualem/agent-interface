@@ -237,6 +237,8 @@ pub(super) struct LocalMachine {
     pub document_streams_listed: bool,
     /// Whether it listed `review_runs_v1` there.
     pub reviews_listed: bool,
+    /// Whether it listed `runtime_extras_v1` there.
+    pub runtime_extras_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -272,11 +274,12 @@ pub(super) fn verify(
         .map(|name| crate::profiles::setup::one_line(&name))
         .filter(|name| !name.is_empty());
     let capabilities = reply.capabilities.unwrap_or_default();
-    let listed = |name: &str| capabilities.iter().any(|capability| capability == name);
+    let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
     Ok(LocalMachine {
         name,
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
+        runtime_extras_listed: listed("runtime_extras_v1"),
     })
 }
 
@@ -618,5 +621,30 @@ mod tests {
                 .document_streams_listed
             );
         }
+    }
+
+    #[test]
+    fn verify_records_runtime_extras_only_for_their_own_token() {
+        let expected = Identity {
+            profile_id: "0190c3a2b4d87e1fa2b3c4d5e6f70812".into(),
+            installation_id: "5f2c9e0d1b7a4e38".into(),
+            lifecycle_id: "5f2c9e0d1b7a4e38".into(),
+        };
+        let listed = |fixture: &[u8]| {
+            let local = verify(fixture, &expected, None).unwrap();
+            (local.document_streams_listed, local.runtime_extras_listed)
+        };
+        assert_eq!(
+            listed(include_bytes!(
+                "access/fixtures/profile-capabilities-sprint-ac.json"
+            )),
+            (true, true)
+        );
+        assert_eq!(
+            listed(include_bytes!(
+                "../views/fixtures/profile-capabilities.json"
+            )),
+            (true, false)
+        );
     }
 }

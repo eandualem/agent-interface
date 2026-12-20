@@ -67,6 +67,12 @@ impl Selection {
         self.invalidated
     }
 
+    /// The selectable text last drawn, in order.
+    #[cfg(test)]
+    pub(super) fn texts(&self) -> Vec<String> {
+        self.parts.iter().map(|part| part.text.clone()).collect()
+    }
+
     pub(super) fn has_selection(&self) -> bool {
         self.anchor != self.cursor
     }

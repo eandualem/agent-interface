@@ -372,7 +372,11 @@ impl Pane {
             self.save_add_draft(cx);
             self.selected = Some(name.clone());
             self.restart.clear_draft();
-            self.read_record(name, cx);
+            self.forget_extras(&name);
+            // Its machine as it is before this read, so that a change after
+            // it has the record read again.
+            self.machine_moved();
+            self.read_record_again(name, cx);
             self.newest_due = true;
             self.read_newest(cx);
             self.menu = None;
@@ -461,10 +465,16 @@ impl Pane {
         let stacked = self.stacked();
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
+            if fold == Fold::Extras && !self.connection.runtime_extras_listed() {
+                continue;
+            }
             let refreshing = self.restart.is_refreshing(agent);
-            let Some((summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
+            let Some((mut summary, tone)) = fold_summary(fold, agent, model, refreshing) else {
                 continue;
             };
+            if fold == Fold::Extras && self.reading_extras(agent) {
+                summary = "Reading…".into();
+            }
             let is_open = open == Some(fold);
             let body = is_open.then(|| match fold {
                 Fold::Runs => self.confinement(agent, cx),
@@ -473,6 +483,7 @@ impl Pane {
                 Fold::Browsers => self.browsers_section(agent, model, cx),
                 Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
                 Fold::Commands => self.approved_commands(agent, cx),
+                Fold::Extras => self.extras(agent, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
@@ -544,6 +555,7 @@ impl Pane {
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
+                .debug_selector(move || format!("access-fold-{}", fold.label()))
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(fold.label())
                 .aria_expanded(open)
@@ -598,6 +610,11 @@ impl Pane {
             pane.sync_commands(cx);
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
+            }
+            if pane.fold == Some(Fold::Extras)
+                && let Some(name) = pane.selected.clone()
+            {
+                pane.read_record(name, cx);
             }
             // A field in the row that closed is no longer drawn.
             pane.leave_field(window, cx);
@@ -2320,6 +2337,8 @@ pub(super) enum Fold {
     Browsers,
     Docker,
     Commands,
+    /// What its CLI brings along, shown only from a Core that says so.
+    Extras,
     /// Grants this version does not change, shown only when there are any.
     Other,
     Manages,
@@ -2327,13 +2346,14 @@ pub(super) enum Fold {
 }
 
 impl Fold {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Runs,
         Self::GitHub,
         Self::Folders,
         Self::Browsers,
         Self::Docker,
         Self::Commands,
+        Self::Extras,
         Self::Other,
         Self::Manages,
         Self::Role,
@@ -2347,6 +2367,7 @@ impl Fold {
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
+            Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
@@ -2541,6 +2562,7 @@ pub(super) fn fold_summary(
             1 => ("1 grant · Recent runs".into(), Summary::Warm),
             count => (format!("{count} grants · Recent runs"), Summary::Warm),
         },
+        Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Other => {
             let entries = other_access_entries(agent, model);
             let n = entries.len();
