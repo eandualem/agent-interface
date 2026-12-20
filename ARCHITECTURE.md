@@ -4259,8 +4259,8 @@ replacement made under the same name. The Skills view and the Documents section
 add a person's own folder or HTML file to the profile through the provider: a skill is
 copied for every agent in the profile and the folder stays in place, and a document is
 published under the reserved `operator` author. On the Rust service, a profile's
-management screen lists its secrets by name (`GET /api/secrets`) and adds, replaces or
-removes one (`PUT` and `DELETE /api/secrets/{name}`, each with a new
+management screen lists its secrets by name (`GET /api/secrets`) and sets, replaces or
+removes a listed one (`PUT` and `DELETE /api/secrets/{name}`, each with a new
 `x-agent-interface-request-id`). A value is typed into a field that shows only dots and has no
 copy, selection or accessible text, and it is never shown, logged or saved. What was
 typed is overwritten when the field closes, backspace overwrites what it removes, and

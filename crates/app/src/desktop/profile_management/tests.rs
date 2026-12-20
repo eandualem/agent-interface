@@ -176,7 +176,9 @@ fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::Tes
     server.route(
         "GET",
         "/api/secrets",
-        crate::desktop::tests::FakeReply::ok(serde_json::json!({"secrets": []})),
+        crate::desktop::tests::FakeReply::ok(
+            serde_json::json!({"secrets": [{"name": "GITHUB_TOKEN", "set": true}]}),
+        ),
     );
     let client = fake_show_cli(&root, &serving_profile_json(&server, "esc"));
     let (pane, cx) = cx.add_window_view(|_, cx| {
@@ -198,7 +200,11 @@ fn escape_closes_an_open_secret_field_before_leaving_the_page(cx: &mut gpui::Tes
         |_, cx| cx.subscribe(&pane, move |_, _: &Back, _| backs.set(backs.get() + 1))
     });
     let secrets = pane.read_with(cx, |view, _| view.secrets.clone().unwrap());
-    cx.update(|window, cx| secrets.update(cx, |section, cx| section.edit(None, window, cx)));
+    cx.update(|window, cx| {
+        secrets.update(cx, |section, cx| {
+            section.edit("GITHUB_TOKEN".into(), window, cx)
+        })
+    });
     cx.run_until_parked();
     assert!(secrets.read_with(cx, |section, _| section.editing()));
 
@@ -262,7 +268,9 @@ fn leaving_the_page_waits_for_the_answer_to_a_change(cx: &mut gpui::TestAppConte
 
     cx.run_until_parked();
     // An ordinary unsent secret form is still disposed when leaving Profiles.
-    secrets.update_in(cx, |section, window, cx| section.edit(None, window, cx));
+    secrets.update_in(cx, |section, window, cx| {
+        section.edit("GITHUB_TOKEN".into(), window, cx)
+    });
     assert!(secrets.read_with(cx, |section, _| section.editing()));
     assert!(!settings.update(cx, |settings, cx| {
         settings.leave_and_return_profiles_for_test(pane.clone(), cx)
