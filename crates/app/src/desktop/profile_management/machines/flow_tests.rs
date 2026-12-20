@@ -1426,7 +1426,19 @@ fn a_replace_answer_outlives_the_page_that_asked(cx: &mut gpui::TestAppContext) 
 
 #[gpui::test]
 fn a_replace_answer_waits_while_its_open_page_has_no_list(cx: &mut gpui::TestAppContext) {
-    let (server, _) = replace_home("replace-unlisted", REGISTRATION);
+    // The answer goes to the page that shows the machines first.
+    for same_page in [true, false] {
+        replace_answer_waits(same_page, cx);
+    }
+}
+
+fn replace_answer_waits(same_page: bool, cx: &mut gpui::TestAppContext) {
+    let label = if same_page {
+        "replace-unlisted"
+    } else {
+        "replace-other"
+    };
+    let (server, _) = replace_home(label, REGISTRATION);
     server.enqueue(
         "POST",
         "/api/agents/builder/replace",
@@ -1460,14 +1472,25 @@ fn a_replace_answer_waits_while_its_open_page_has_no_list(cx: &mut gpui::TestApp
         assert!(!s.replace.executing);
         assert!(s.pending_replace(cx).is_none());
         assert!(s.replace.changed_warning.is_none(), "nothing could show it");
+        // The check was used: it can't be sent again from here.
+        assert!(s.replace.preview.is_none());
+        assert!(!s.replace.overlap_acknowledged);
     });
-
-    let (reopened, cx) =
-        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    if !same_page {
+        let (other, cx) =
+            cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+        cx.run_until_parked();
+        other.read_with(cx, |s, _| {
+            assert!(s.replace.open);
+            assert!(s.replace.changed_warning.is_some());
+        });
+    }
+    section.update(cx, |s, cx| s.reload_machines_only(cx));
     cx.run_until_parked();
-    reopened.read_with(cx, |s, _| {
-        assert!(s.replace.open);
-        assert!(s.replace.changed_warning.is_some());
+    section.read_with(cx, |s, _| {
+        assert!(!s.list_unavailable());
+        assert_eq!(s.replace.changed_warning.is_some(), same_page);
+        assert!(s.replace.preview.is_none());
     });
 }
 

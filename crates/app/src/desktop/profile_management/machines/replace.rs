@@ -601,7 +601,12 @@ impl Section {
                 let shown = this.update(cx, |section, cx| {
                     section.replace.executing = false;
                     cx.notify();
-                    unanswered || section.replace_availability() == Some(true)
+                    let shown = unanswered || section.replace_availability() == Some(true);
+                    if !shown {
+                        // Another page may take the answer: this check is spent.
+                        section.replace.invalidate_preview();
+                    }
+                    shown
                 });
                 match this.upgrade() {
                     Some(section) if shown.unwrap_or(false) => section.update(cx, |section, cx| {

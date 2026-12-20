@@ -128,42 +128,63 @@ fn a_redelivery_settled_in_another_pane_is_not_repeated() {
 }
 
 #[test]
-fn a_refused_redelivery_keeps_the_request_another_pane_repeated() {
+fn panes_share_a_redelivery_until_it_is_settled() {
     let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
-    let key = (
-        super::super::seen::origin_key(connection.identity()),
-        Kind::Response,
-        "1".to_owned(),
-        1,
-    );
-    let refused = Redelivery::Note("Try again later.".into());
-    let lost = Redelivery::Unconfirmed {
+    let origin = connection.identity().clone();
+    let client = stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+    let mut pane = Stored::new(client, Kind::Response);
+    let key = pane.entry_key(1);
+    let note = Redelivery::Note("Try again later.".into());
+    let unconfirmed = |refusal: Option<&str>| Redelivery::Unconfirmed {
         request: "first".into(),
         since: std::time::Instant::now(),
-        refusal: None,
-    };
-    let start = |joined| {
-        REDELIVERIES
-            .with_borrow_mut(|requests| requests.insert(key.clone(), ("first".into(), joined)));
+        refusal: refusal.map(Into::into),
     };
     let open = || REDELIVERIES.with_borrow(|requests| requests.contains_key(&key));
 
-    start(false);
-    settle_redelivery(&key, "first", false, &refused);
-    assert!(!open(), "nothing else was sent with it");
+    // Core refused every attempt, so nothing is left to repeat.
+    open_redelivery(&key, "first");
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", false, &note);
+    assert!(open(), "the other pane has no answer yet");
+    close_redelivery(&key, "first", true, &unconfirmed(Some("Try again later.")));
+    assert!(!open());
 
-    start(false);
-    start(true);
-    settle_redelivery(&key, "first", false, &refused);
-    assert!(open(), "the repeat has no answer yet");
-    settle_redelivery(&key, "first", true, &lost);
+    // The other pane's reply was lost, so its request is repeated.
+    open_redelivery(&key, "first");
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", false, &note);
+    close_redelivery(&key, "first", true, &unconfirmed(None));
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", true, &unconfirmed(Some("Try again later.")));
     assert!(open());
-    settle_redelivery(
-        &key,
-        "first",
-        true,
-        &Redelivery::Queued(std::time::Instant::now()),
-    );
+
+    // That pane closes. A pane with only the refusal sees the entry recover.
+    let show = |pane: &mut Stored, delivery: &str| {
+        let mut shown = page(&[], None);
+        shown.entries = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": "Again",
+                "delivery": delivery,
+            }))
+            .unwrap(),
+        ];
+        pane.page = Some(shown);
+    };
+    let before = std::time::Instant::now() - Duration::from_secs(10);
+    let after = std::time::Instant::now() + Duration::from_secs(10);
+    pane.redelivery.insert(1, note);
+    show(&mut pane, "failed");
+    pane.settle(after, &[1]);
+    assert!(open());
+    show(&mut pane, "pending");
+    pane.settle(before, &[1]);
+    assert!(open(), "read before the retry was sent");
+    pane.settle(after, &[1]);
     assert!(!open());
 }
 
@@ -1625,8 +1646,7 @@ mod view_tests {
                 c.stored.as_ref().unwrap().entry_key(42)
             })
             .unwrap();
-        REDELIVERIES
-            .with_borrow_mut(|requests| requests.insert(key.clone(), (unanswered.clone(), false)));
+        open_redelivery(&key, &unanswered);
         let since = harness.core.requests().len();
         harness
             .window

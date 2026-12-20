@@ -700,33 +700,58 @@ impl Redelivery {
 /// A stored entry on its origin: the same one in every pane that shows it.
 type EntryKey = (String, Kind, String, u64);
 
+/// One request for a redelivery, and what its attempts from all panes came to.
+struct OpenRedelivery {
+    request: String,
+    /// When it was first sent.
+    since: std::time::Instant,
+    /// The attempts still without a reply.
+    waiting: usize,
+    /// Whether the reply to one was lost.
+    lost: bool,
+}
+
 thread_local! {
     /// The request of each redelivery without a confirmed answer, so a retry
-    /// from any pane repeats it, and whether one has.
-    static REDELIVERIES: RefCell<HashMap<EntryKey, (String, bool)>> = RefCell::default();
+    /// from any pane repeats it.
+    static REDELIVERIES: RefCell<HashMap<EntryKey, OpenRedelivery>> = RefCell::default();
     /// The documents whose conversation panel was last left open, by origin.
     static PANELS: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }
 
-/// Forget `request` once it is settled, unless a newer one took its place.
-fn forget_redelivery(key: &EntryKey, request: &str) {
-    REDELIVERIES.with_borrow_mut(|requests| {
-        if requests.get(key).is_some_and(|(kept, _)| kept == request) {
-            requests.remove(key);
-        }
+/// Record an attempt with `request` as begun.
+fn open_redelivery(key: &EntryKey, request: &str) {
+    REDELIVERIES.with_borrow_mut(|open| {
+        let redelivery = open.entry(key.clone()).or_insert_with(|| OpenRedelivery {
+            request: request.to_owned(),
+            since: std::time::Instant::now(),
+            waiting: 0,
+            lost: false,
+        });
+        redelivery.waiting += 1;
     });
 }
 
-/// Forget `request` if `state`, what one attempt came to, settles it. A refused
-/// first attempt (not `repeated`) says nothing of another pane's repeat.
-fn settle_redelivery(key: &EntryKey, request: &str, repeated: bool, state: &Redelivery) {
-    let joined =
-        REDELIVERIES.with_borrow(|requests| requests.get(key).is_some_and(|(_, joined)| *joined));
-    match state {
-        Redelivery::Unconfirmed { .. } => {}
-        Redelivery::Note(_) if joined && !repeated => {}
-        _ => forget_redelivery(key, request),
-    }
+/// Record that an attempt with `request` ended as `state`, and forget the
+/// request once that settles it, unless a newer one took its place. A refusal
+/// settles only its own attempt; Core's conflict over a `repeated` request
+/// comes back as a note and settles it.
+fn close_redelivery(key: &EntryKey, request: &str, repeated: bool, state: &Redelivery) {
+    REDELIVERIES.with_borrow_mut(|open| {
+        let Some(redelivery) = open.get_mut(key).filter(|open| open.request == request) else {
+            return;
+        };
+        redelivery.waiting = redelivery.waiting.saturating_sub(1);
+        redelivery.lost |= matches!(state, Redelivery::Unconfirmed { refusal: None, .. });
+        let settled = match state {
+            Redelivery::Queued(_) => true,
+            Redelivery::Note(_) if repeated => true,
+            _ => redelivery.waiting == 0 && !redelivery.lost,
+        };
+        if settled {
+            open.remove(key);
+        }
+    });
 }
 
 /// A document on its origin, whatever the revision.
@@ -2703,22 +2728,20 @@ impl Conversation {
         };
         let key = stored.entry_key(entry);
         let outstanding = REDELIVERIES
-            .with_borrow(|requests| requests.get(&key).map(|(request, _)| request.clone()));
+            .with_borrow(|open| open.get(&key).map(|redelivery| redelivery.request.clone()));
         let Some((request, previously_unconfirmed)) =
             Redelivery::begin(&mut stored.redelivery, entry, outstanding)
         else {
             return;
         };
-        REDELIVERIES.with_borrow_mut(|requests| {
-            requests.insert(key.clone(), (request.clone(), previously_unconfirmed))
-        });
+        open_redelivery(&key, &request);
         let sent = request.clone();
         let worker = cx.background_executor().spawn(async move {
             Redelivery::send(&target, entry, request, previously_unconfirmed)
         });
         cx.spawn(async move |this, cx| {
             let (state, accepted) = worker.await;
-            settle_redelivery(&key, &sent, previously_unconfirmed, &state);
+            close_redelivery(&key, &sent, previously_unconfirmed, &state);
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
                     conversation.add_entry(*accepted);
