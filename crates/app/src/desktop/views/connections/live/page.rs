@@ -456,21 +456,31 @@ impl Pane {
         if self.preview.is_some() {
             return None;
         }
-        let dismiss = |id: &'static str, retry: bool| {
-            self.live_button(id, "Dismiss", ui::Button::Secondary, cx, move |p, w, cx| {
+        let dismiss_notice = self.live_button(
+            "dismiss-notice",
+            "Dismiss",
+            ui::Button::Secondary,
+            cx,
+            |p, w, cx| {
                 p.keep_focus(&p.entry.clone(), w, cx);
-                if retry {
-                    p.live.retry = None;
-                } else {
-                    p.live.notice = None;
-                }
+                p.live.notice = None;
                 cx.notify();
-            })
+            },
+        );
+        let dismiss_retry = || {
+            self.live_button(
+                "dismiss-retry",
+                "Dismiss",
+                ui::Button::Secondary,
+                cx,
+                |p, w, cx| {
+                    p.keep_focus(&p.entry.clone(), w, cx);
+                    p.dismiss_retry(cx);
+                },
+            )
         };
         if let Some(notice) = &self.live.notice {
-            return Some(
-                notice_frame(&notice.text, notice.calm).child(dismiss("dismiss-notice", false)),
-            );
+            return Some(notice_frame(&notice.text, notice.calm).child(dismiss_notice));
         }
         let pending = self.live.retry.as_ref()?;
         let error = pending.error.as_ref()?;
@@ -502,13 +512,25 @@ impl Pane {
                     },
                 ));
             }
-            return Some(notice.when(!self.live.sending, |el| {
-                el.child(dismiss("dismiss-retry", true))
-            }));
+            return Some(notice.when(!self.live.sending, |el| el.child(dismiss_retry())));
         }
-        let mut notice = notice_frame(error, false);
+        let blocked_revise = self.revise_replay_block(pending);
+        let mut notice = notice_frame(blocked_revise.as_deref().unwrap_or(error), false);
         if pending.action.belongs_to(self.live.selected.as_ref()) {
-            if self.live.stream_ok && !self.live.sending {
+            if blocked_revise.is_some() {
+                if !self.live.sending {
+                    notice = notice.child(self.live_button(
+                        "check-history-banner",
+                        "Check history",
+                        ui::Button::Secondary,
+                        cx,
+                        |p, w, cx| {
+                            p.keep_focus(&p.entry.clone(), w, cx);
+                            p.check_revise_history(cx);
+                        },
+                    ));
+                }
+            } else if self.live.stream_ok && !self.live.sending {
                 notice = notice.child(self.live_button(
                     "retry-action",
                     "Retry action",
@@ -533,9 +555,7 @@ impl Pane {
             ));
         }
         // While the retry is in flight, giving up on it would lose its answer.
-        Some(notice.when(!self.live.sending, |el| {
-            el.child(dismiss("dismiss-retry", true))
-        }))
+        Some(notice.when(!self.live.sending, |el| el.child(dismiss_retry())))
     }
 
     /// What a request's page holds: the request to answer, or where one

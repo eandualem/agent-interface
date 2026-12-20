@@ -219,8 +219,7 @@ pub(super) fn code_field<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<NameField> {
-    let field =
-        cx.new(|cx| NameField::bare("", window, cx).with_limit(super::profile_join::CODE_LIMIT));
+    let field = cx.new(|cx| NameField::bare("", window, cx));
     cx.subscribe(&field, |_, field, event, cx| {
         if let NameEvent::Save = event {
             let field = field.clone();

@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "not_found",
+    "message": "The requested media object is missing.",
+    "reason": "missing"
+  }
+}

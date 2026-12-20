@@ -254,7 +254,9 @@ Agent Interface Core keeps its data in its own PostgreSQL server, which comes
 with it and starts with its service; there is no database to install or set up.
 On Linux this needs glibc 2.36 or later.
 
-Running the installer again updates Agent Interface Core to its latest release.
+Running the installer again updates Agent Interface Core to its latest release
+and restarts its login service if that is running; your agents' sessions keep
+running.
 It never installs a version older than the one installed, also after
 `agent-interface upgrade` updated it, or older than the lowest version this
 Agent Interface works with. The one exception repairs a broken install: if the

@@ -61,7 +61,7 @@ does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
 
 Use the workspace heading to choose a workspace, then choose a tab. The saved
-split layout contains actual sessions; click a terminal before typing. Command-1
+split layout contains actual sessions; click a terminal to type in it. Command-1
 through Command-9 select tabs, and Command-Option-1 through Command-Option-9 select
 workspaces. Command-[ and Command-] cycle panes; add Shift to cycle tabs.
 Command-Option-Left/Right cycle workspaces, Command-Shift-Enter expands or
@@ -86,7 +86,7 @@ cannot receive files. Plain terminals and local unsandboxed agents continue
 to use local paths. If the app can’t confirm the agent’s destination,
 check the profile and machine, then drop or paste again.
 
-Keys follow the destination pane's application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
+Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
@@ -207,8 +207,8 @@ choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
 whether the row shows your presence. A view taken out of the row closes if
 you opened it from there; a link or decision that needs it still opens it.
-Beside **Decisions** is how many decisions and machine join requests wait on
-you, and beside **Responses** how many responses you have not read; both are
+Beside **Decisions** is how many decisions, machine join requests, and agents'
+site sign-in and command requests wait on you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
 again, the down arrow in its corner or Escape to close it. It stays open while
 you work beside it: click a pane, the sidebar or a note and that takes your
@@ -255,7 +255,12 @@ they all fit (up to four per message). Otherwise the draft includes their
 file paths.
 
 If a note fails to save, the pad shows **Not saved** and the reason under
-the list until a save succeeds.
+the list until a save succeeds. When you quit from the menu or shortcut, or
+close the last window, the app tries to save pending note edits and, if saving
+fails, asks you to **Retry save**, **Discard and quit** (or **Discard and
+close**), or **Cancel** even if the notes pad is already closed. The app cannot
+stop a Dock quit or logout. It tries to save once more, but unsaved edits may
+be lost.
 When another copy of the app has written the notes file since, that file is
 kept beside it as `notes.json.replaced-<seconds>` (with `-1`, `-2` … added
 when that name is taken) before this copy saves.
@@ -318,8 +323,10 @@ back to having none, once you confirm it. A Dedicated profile's new terminals
 start in the machine's workspace root; a Flexible profile's start in the folder
 chosen for each machine under **Machines**; a split usually keeps
 the folder of the pane it splits), **Secrets**
-(one set for the profile, kept on its home machine only, and whose values are
-never shown back),
+(the sign-in values Agent Interface Core itself uses, such as its GitHub
+token: **Set**, **Replace** or **Remove** each one it lists. They are one set
+for the profile, kept on its home machine only, and never shown back. Secrets
+for agents' own programs are not stored here),
 **Machines** (shared by the whole profile: the same list on every machine), and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
@@ -473,9 +480,14 @@ shows just this machine if it has no list yet.
 
 The **Accounts** tab lists accounts by CLI with how much of the session and
 the week is left and which agents use each one. **Last known** shows an
-older reading. Select the account to see when Core checked it. **Refresh**
-reads the machine's accounts again; Core checks providers on its own
-schedule. **Rename** changes the account's name: Agent Interface Core names a new
+older reading. Select the account to see its masked login when reported (or
+**Login not reported** when Core has none) and when Core checked it. When a
+provider limits some models apart from the rest, an account is **Low** only
+when its overall allowance is, or, where it has none, when every group of
+models is. A single model's limit that is low or used up gets its own line
+under the account, and its alert names the model. **Refresh** asks Core to
+check this machine's accounts with their providers. Core may reuse recent
+readings. **Rename** changes the account's name: Agent Interface Core names a new
 account after its CLI, and you can rename it at any time. **Not reported** means
 the provider has no reading for that window. Core may still be able to show
 each agent's share of usage. Several agents can use the same account.
@@ -491,17 +503,26 @@ which CLIs need a sign-in, Usage says so with **Retry** and asks for none.
 An agent's pane header shows the account it runs on, even on another
 machine. When that account is signed out, or the agent's CLI has no account
 on its machine yet, the header also offers **Sign in** where the app can
-sign in there. It is a shortcut: it opens Usage on the agent's machine and
-runs the same sign-in dialog, and the CLI's own login in the terminal works
-as before. If other agents share the login, the dialog names them before it
-starts, since signing in changes it for them too; agents still running on
-it must be stopped first. If stopping an agent moves it to another account,
-the dialog shows that account and who shares it, and waits for you again.
-The account is shown by its name, or by its ID until Usage has read that
-machine's accounts. If Core then starts a sign-in for yet another account,
-the dialog shows nothing of it and says whether Core confirmed cancelling
-it; one it couldn't confirm may run until it expires. If the agent is pinned to an account its machine
-doesn't have, change the pin on the Agents tab. The Usage dot counts what needs attention on the profile's machines
+sign in there. Where it can't, the header of a signed-out account offers
+**Usage**, which opens on that account and says what to do. **Sign in** is a
+shortcut: it opens Usage on the agent's machine and runs the same sign-in
+dialog, and the CLI's own login in the terminal works as before. You do not
+need to stop running agents before signing in. If other agents share the
+login, the dialog names them first and notes that signing in to a different
+account moves only this agent. If the agent's account or who shares it
+changes before you continue, the dialog shows the updated details and waits
+for you again. Once Usage has read that machine's accounts, the dialog shows
+the account by name. If Core then starts a sign-in for a different account,
+the dialog hides it and says whether Core confirmed cancelling it; one it
+couldn't confirm may run until it expires. Renewing the same login confirms
+the renewal. Signing in to the CLI's first account on that machine makes it
+the CLI default there without asking **Who uses it?**. Signing in with a
+different provider account moves only this agent, leaving other agents and
+the CLI default unchanged. The dialog then reports whether the agent's
+session restarted on the new account, is still waiting to restart, failed to
+restart with the account saved, or could not be confirmed. If the agent is
+pinned to an account its machine doesn't have, change the pin on the Agents
+tab. The Usage dot counts what needs attention on the profile's machines
 that are connected; a machine that is away is left out, even while one of
 its agents' panes is still shown.
 Every agent runs on a managed account, sandboxed or not. On the Agents tab,
@@ -509,19 +530,35 @@ an agent with no default and no account of its own shows **No managed account
 selected**, and one running before Core has confirmed its account shows
 **Current account unknown**.
 
+On the Agents tab, above each machine's agents, **By CLI · When an account
+gives out** lists any per-CLI settings Agent Interface Core has for that
+machine. Click a CLI's line to choose what its agents do when an account gives
+out (**Only tell me**, or **Move to** another account of the same CLI or
+another CLI and model) or **Clear setting** to remove the CLI's saved rule.
+Moving automatically is offered only for CLIs whose accounts Core manages on
+that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
+**Clear setting**). Offline machines show their CLI settings read-only and say why. Any notices
+from Core about updated saved strategies appear once above all machines.
+
 Under each agent's account, the Agents tab says what the agent does when
-its account gives out. Click the line to change it: **Only tell me**,
-**Stop and wait**, or **Move to** another account of its CLI or to another
-CLI and model, from the accounts Agent Interface Core says it can move to.
-Core suggests models for some CLIs. To run any other, choose the account's
-**other model…** entry, type the model as that CLI names it, and press
-Enter or **Save**; Escape leaves the strategy as it was. Core refuses a
-model the CLI can't start with.
+its account gives out and, when Core reports it, whether that setting is set
+for this agent, inherited from its CLI setting, or the default. Click the line
+to change it: **Only tell me**, or **Move to** another account of its CLI or
+to another CLI and model, from the accounts Agent Interface Core says it can
+move to. An agent still set to stop and wait by an older version of Core says
+so on its line until you choose again. When Core supports per-CLI settings,
+choosing **Only tell me** saves an explicit setting for that agent; choose
+**Use the CLI’s setting** on an agent override to clear it and follow its CLI
+setting or the default again. Core suggests models for some CLIs. To run any
+other, choose the account's **other model…** entry, type the model as that CLI
+names it, and press Enter or **Save**; Escape leaves the strategy as it was.
+Core refuses a model the CLI can't start with.
 For a strategy that acts, the same menu sets when (at a percentage used,
 when nothing is left, when its login has ended) and how long the agent gets
-to save its work first. Each choice is saved as you make it. If Core
-refuses one, the notice above the tabs says why, and the line shows the
-strategy as Core has it.
+to save its work first. When the agent's provider has already blocked it, it
+can't save its work, so Core acts at once and the line says so. Each choice is
+saved as you make it. If Core refuses one, the notice above the tabs says why,
+and the line shows the strategy as Core has it.
 
 Each CLI has one **Default** per profile and machine. The first account you
 add becomes the default. On **Accounts**, choose another account and
@@ -541,7 +578,9 @@ says what applies to it.
   today’s default and the default changes later.
 
 Neither choice requires signing in again. Changes apply at the next start.
-When the running account differs, the row shows both accounts. If Core
+When the running account differs, the row shows both accounts, and **Left
+now** shows what is left on the account the agent runs on now (or starts on
+next when stopped). If Core
 cannot verify the current account, the row says so. **Restart now**, when
 available, starts a fresh session. Leave the agent running to keep its
 current session. While a change to the agent's mode also waits for a restart,
@@ -555,23 +594,29 @@ use **Rename** in Usage afterwards to change it. An account added from the
 terminal or from an agent's pane appears in Usage by itself and says where
 it came from. Under a CLI's accounts, Usage notes what limits it on that
 machine, such as running without a sandbox or not reporting usage limits. Check the profile and machine
-shown in the dialog. The login stays on that machine. You can add Claude
-Code, Codex or OpenCode accounts remotely when both machines support it.
-For remote Codex or OpenCode, enter the device code on the provider’s page.
-For remote Claude Code, choose **Enter code**, paste the complete code with
-the `#` in the middle and choose **Send code**. Remote sign-in never reads
-the clipboard automatically. To renew an existing account, open Usage and
-select its machine. If the CLI supports renewing an existing login, choose
-**Renew login** or, if signed out, **Sign in again**. You can do this
-remotely when both machines support remote sign-in. Otherwise, use the
-account's own machine. If renewal is unavailable, follow the instructions
-on the account card. Agents running on the account must be stopped first:
-the dialog names any that still run. If you sign in with a different
-provider account, that login is kept as a new account and the original is
-left as it was.
+shown in the dialog. The login stays on that machine. You can add an
+account remotely when the target machine reports remote sign-in support for
+that CLI; where it doesn't, the dialog says to sign in on that machine
+itself. The dialog follows whatever step Core asks for on that machine:
+either entering a device code on the provider's page, or pasting the code or
+callback address the provider's page gives back and choosing **Send code**
+(if it isn't accepted, the code stays in the field to correct). Remote
+sign-in never reads the clipboard automatically. To renew an existing
+account, open Usage and select its machine. If the CLI reports renewal
+support there, choose **Renew login** or, if signed out, **Sign in again**;
+you do not need to stop running agents first. You can renew remotely when
+that machine supports remote sign-in for the CLI; otherwise sign in on that
+machine itself. If renewal is unavailable (for example, when the machine
+can't isolate the sign-in), follow the instructions on the account card.
+Renewing the same provider login confirms the renewal. If you sign in with a
+different provider account from Usage, that login is kept, the original
+account is unchanged, and no agents move. If a renewal can't be verified,
+nothing is replaced and the earlier login stays saved; if an account's
+identity isn't recorded, add the login as a new account instead.
 
-For additional accounts, **Who uses it?** keeps the default as it is, makes the new account the
-default, or gives it only to the agents you choose. For local sign-in,
+For additional accounts added with **Add account**, **Who uses it?** keeps
+the default as it is, makes the new account the default, or gives it only to
+the agents you choose. For local sign-in,
 if **Finish in your browser** shows a device code, the app copies it to the clipboard. Paste it on the
 provider's page. Use **Copy** beside the code to copy it again.
 When the page gives you a code
@@ -580,6 +625,10 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
+Closing the window also cancels one this dialog started that is still waiting
+for you. A renewal that was already under way when you opened the dialog, or
+that the app found again after losing the reply that started it, keeps waiting:
+choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
@@ -589,7 +638,8 @@ you open Usage.
 Usage lists each account in trouble above its tabs, on any machine of the
 profile: one running low, one with nothing left, one signed out, or one
 Core couldn't check, with the agents that use it. One on a machine that is
-away is shown as last known. **Dismiss** hides an alert until its trouble
+away is shown as last known. **Show account** opens the account on its
+machine. **Dismiss** hides an alert until its trouble
 ends; if the same trouble begins again, it is a new alert.
 
 The agent roster refreshes immediately, and at once when Agent Interface Core reports
@@ -604,10 +654,11 @@ seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type.
+find them as you type. Access is read every three seconds while shown,
+except while an agent's own record is still being read.
 While a window is hidden, minimised or fully covered, its views stop reading.
-When it shows, they read again at once, and an open Document rereads its
-revision; the Sheets list checks again within three seconds, and an open
+When it shows, they read again at once, and an open Document checks for a newer
+revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
@@ -810,11 +861,11 @@ row, **Open the Documents view** or **Open the Sheets view**, opens the whole
 table. Escape, or Backspace in an empty prompt, goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
-source server. Attempts run at the two-second window-refresh interval and never
-start an agent or create a session on their own. A pane showing an agent on
-another machine retries after a dropped connection, and while its agent
-restarts: at once, then less often after each failure, until it waits 30
-seconds between tries while shown or two minutes while hidden. When the pane shows a stopped
+source server. A pane tries at once, then less often after each failure, until it
+waits 30 seconds between tries while shown or two minutes while hidden; a try
+never starts an agent or creates a session on its own. A pane showing an agent on
+another machine retries in the same way after a dropped connection, and while
+its agent restarts. When the pane shows a stopped
 Agent Interface Core agent, **Resume** asks Agent Interface Core to continue its saved conversation
 and **Start new** starts a new one, both with the agent's saved runtime and model;
 the pane connects once the agent's session appears. While Agent Interface Core restarts an
@@ -883,12 +934,15 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. A machine that serves another profile
-keeps each profile's work in a folder of its own: when Agent Interface Core
-asks for one, the page takes a full folder path and **Join with this folder**
-starts the join again with it. When a profile lacks a workspace root on a
-machine, the page names the profile and the machine; set one there under
-**Terminals**, then choose **Check again**. A join code you used is kept.
+the join goes on once you are signed in. Each machine keeps a profile's work in
+a folder of its own: type its full path before joining, or leave it empty and,
+when Agent Interface Core asks for one, type it then and choose **Join with this
+folder**. To join with a code from the command line, run
+`agent-interface profile join CODE --root DIR`. When a profile lacks a workspace
+root on a machine, the page names the profile and the machine; set one there
+under **Terminals**, then choose **Check again**. Opening a profile for joining,
+or getting a join code, names the machines of the profile that still lack one.
+A join code you used is kept.
 
 ### Approve a machine that asks to join
 
@@ -913,8 +967,55 @@ for 15 minutes, and also opens the profile for joining on that machine's
 network for as long. On this machine, choose **Join with a code** on the **Join
 a profile** page, enter the code and choose **Join**. The code approves the
 join, so there is no fingerprint to compare. The **Machines** section also lists
-the profile's machines, which is home and whether each is online;
+the profile's machines, which is home, whether each is online and each
+machine's Agent Interface Core version when reported;
 **Refresh** reads them again.
+
+### Leaving, disconnecting, continuing offline and replacing a machine
+
+Under **Machines**, every action names the machine being managed, and your files
+on disk always stay where they are:
+
+- **Leave** (shown on a member machine's own row only, never on home or for
+  another machine): checks locally which agents on this machine will stop, how
+  many local items are unsynced, whether home is reachable, open panes in
+  this profile that will close, and how many unsent or unconfirmed
+  drafts the profile has.
+  Leaving reports whether home acknowledged it, whether this machine left
+  locally without telling home yet, whether agents only partly stopped (which
+  keeps this machine in the profile until you run a fresh check), or whether
+  the outcome is unknown. Unsent changes are never claimed to have reached home.
+  Pending and kept leaves stay visible under **Settings → Profiles → Saved
+  requests** (**Profile leaves**), even after the last profile is gone; checking
+  an expired or evicted record reports that it is no longer known. Leaving the
+  last profile on a machine frees its main-profile slot so you can start a fresh
+  local profile on the free plan; your working files stay on disk without any
+  home-only profile state.
+- **Disconnect** (shown on home for each member row only): confirms with
+  **Disconnect \<machine\> from this profile**, revokes trust and grants on
+  home, cancels pending home launch requests for that machine, and reports
+  whether remote stop was confirmed (offline machines cannot be confirmed
+  stopped). If membership changes meanwhile, the list refreshes so you can
+  confirm again.
+- **Continue offline** (shown on a member machine only while disconnected from
+  home and allowed by Core): lets you keep working locally without leaving the
+  profile, and returns to connected automatically when home is reachable again.
+  When an agent's superseded status is unknown, it is shown as unknown; kept
+  local work paths are listed for reference.
+- **Replace agent machine** (shown on home or a connected member): always runs
+  a check first, showing the whole workspace that moves, every affected agent,
+  and noting that only the main agent starts while the others move and stay
+  stopped. If the previous machine cannot be confirmed stopped, you must
+  explicitly acknowledge possible overlap before replacing. If the outcome is
+  unknown, retry with the same request instead of running a new check.
+- **Upgrade guide and rollout progress**: single member machines cannot be
+  upgraded from home. Choose **Upgrade guide** on a member row to copy
+  `agent-interface upgrade --machine` and
+  `agent-interface upgrade --machine --status` to run on that machine. When a
+  whole-profile rollout is active, **Machines** shows read-only progress per
+  machine apart from its last reported Core version; if contact drops while
+  home restarts, the page shows **Connection lost. Checking again** and keeps
+  the last reported state without calling it failed.
 
 **Settings** on a machine's row opens that machine's own settings, which the
 other machines of the profile don't share:
@@ -959,17 +1060,6 @@ anything you had typed. If they can't be read again either, they are put out
 of sight and nothing can be sent, while what you typed and marked is kept:
 **Read again** shows them once Agent Interface Core answers. Only the profile's owner changes them; anyone else
 sees them shown only.
-
-**Secrets** on a machine's row opens the secrets kept on that machine for the
-programs its agents run, such as `API_KEY`. Only names are listed, each **Set**
-or **Not set**; values are never shown. One an agent is granted there but that
-was never set on the machine is listed as **Not set**, ready to fill in. **Add a secret**, **Set**, **Replace**
-and **Remove** change them on that machine alone, and agents follow when they
-next start. Adding one here doesn't grant it: choose which agents get it under
-**Secrets** in **Access**. The machine must be online, and only the profile's
-owner can see or change its secrets. If a machine doesn't confirm a change, the
-app says it may have been made and reads the list again. The profile's own
-secrets, such as `GITHUB_TOKEN`, stay under **Secrets** on the profile's page.
 
 ## Watch and use an agent's browser
 
@@ -1189,8 +1279,9 @@ a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders**, **Browsers**, **Secrets**, **Other** (only when it
-holds grants this version can't change), **Manages** and **Role**, each saying
+**GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
+**Other** (only when it holds grants this version can't change),
+**Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
@@ -1202,7 +1293,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** to **Secrets** are what the agent itself may reach:
+The rows from **Runs** through **Approved commands** show the agent's own access.
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1223,35 +1314,90 @@ The rows from **Runs** to **Secrets** are what the agent itself may reach:
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- **Browsers**, **Folders** and **Secrets** (with Docker): a folder is granted
+- Under **Folders and files**, a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
-  outside a Dedicated Workspace Root. **Add a secret** takes a name, a value and the
-  machine it is kept on; if one of that name exists there, **Replace** offers
-  to overwrite it. The value is never kept after it is sent: a failed add
-  keeps the name and machine and asks for the value again. **Grant an
-  existing secret** lists the variables and files other agents hold with a
-  recorded machine ID that this agent does not already hold, with their
-  machines, and gives the chosen one to this agent without its value being
-  typed again.
+  outside a Dedicated Workspace Root. A grant of a single file is listed with
+  the folders, marked **File, read-only** or **External file, read-only**: a
+  file is only ever read, so it has no level to change, and is revoked the same
+  way. **Add a folder** grants folders only.
+- **Docker and SSH** has the Docker switch and lists each
+  [SSH sign-in](#give-an-agent-ssh-access) separately.
+- **Approved commands** lists the commands you let this agent run outside its
+  sandbox. Each grant shows the tool, resolved path, folder, machine and
+  status. An **Active** grant takes effect immediately. If you see
+  **Executable changed**, the agent needs to ask again. You can revoke the old
+  grant by switching it off. You can grant command access only by
+  [answering a request](#answer-a-command-request). Bulk edits leave these
+  grants alone.
 
-Each grant shows its status badge: **Active in launch**, **Configured (next
-launch)** (for launch-carried grants such as folders, secrets and Docker,
+Under **Approved commands**, **Recent runs** shows the newest runs first.
+Choose **Show older** to read further back. An exit code of zero means success.
+A nonzero code means failure. **Status unknown** leaves the outcome open.
+Use **Stop** on a running command to end that run. Switching off its grant also
+prevents future use and stops commands running under it. Both actions target
+the command's process group. A child that left the group may continue running.
+If the machine is offline, a stop may remain pending. When only command
+grants are being revoked, **Stopping a revoked command** appears above the
+agent's rows. The agent keeps running. Core blocks restarts until the command
+has stopped and the revocation clears.
+
+When Agent Interface Core reports an old program secrets file or AWS accounts
+folder it no longer uses, a line above the agents says where it still is, the
+names in it (never their values) and the agents that used it. Dismissing the
+line hides it and leaves the file on disk.
+
+Other grants show their status as **Active in launch**, **Configured (next
+launch)** (for launch-carried grants such as folders, files and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
-**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**. A revocation Agent Interface Core can't complete at once shows
-**Revocation pending** with its reason, and one it hasn't said is done shows
-**Revocation not confirmed yet**.
+**Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
+**Status unknown** can mean that Core could not reach the grant's machine. You
+can't change such a grant's level, but you can still revoke it.
+Repository changes and browser holds apply live. Revoking launch-carried access
+excludes it from future launches and immediately starts stopping affected
+running launches. When a running agent is using a folder, file or Docker grant,
+removing it from the agent's rows first names the agent it stops: choose
+**Revoke** to go on, or **Keep** (or Escape) to leave it. While a launch is stopping, **Access** shows a
+**Revocation pending** card above the agent's rows and hides restart choices
+until Agent Interface Core confirms the launch has cleared. If the only
+pending revocations are SSH sign-ins, restart choices stay available so you
+can end open connections. The card names each affected server. If Core
+cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
+
+When saved changes need a restart on a running agent (such as execution mode,
+**Skip prompts**, account selection, or launch-carried grants), **Access**
+lists all pending changes together above the agent's rows and offers three
+choices. **Apply on next restart** keeps the saved settings and sends no
+restart request. **Ask agent to restart** sends a message to the running agent
+and marks the request as asked, never as done. If the agent was re-registered
+first, nothing is delivered and **Access** refreshes. If delivery cannot be
+confirmed, **Access** tells you the request may have arrived and does not retry
+on its own. **Restart now** shows all pending changes together, asks for a
+short reason (1 to 500 characters, required by Agent Interface Core), and
+restarts the agent into a fresh session. If pending changes or the running
+launch changed first, or if the answer is lost, **Access** closes the
+confirmation, refreshes the record, and asks you to confirm again without
+resending on its own. An accepted restart stays in progress until it completes,
+fails, or becomes unknown, and **Access** refreshes the agent afterward to show
+whether the new settings are live.
+
+Live changes apply at once and offer no restart. Stopped agents note that saved
+changes take effect on the next start. When the running state or pending status
+is unknown, **Access** reports it as unknown (never as stopped or unchanged)
+and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
 whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the eleven capabilities, each with Agent Interface
+there), or the whole profile, and the ten capabilities, each with Agent Interface
 Core's sentence on what it lets this agent do. A capability can be switched
 only once that sentence has been read.
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
-one grant or, chosen as such, every grant of a kind, or set a capability.
+one grant or, chosen as such, every grant of a kind, or set a capability. To
+revoke access to a single file, open its agent, or revoke every folder and file
+grant.
 **Apply** shows each agent's result, and lists any chosen agent it was not
 sent to, with why. Agents this version can't change can't be chosen.
 
@@ -1283,6 +1429,60 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Give an agent SSH access
+
+Only the profile owner can add a sign-in. Both the agent's machine and the
+server need OpenSSH 8.9 or later. Load the key in your SSH agent on the
+machine where the agent runs. Interface never asks for a private key,
+passphrase or key path.
+
+1. In **Access → Agents**, choose the agent and open **Docker and SSH**.
+   Click **Add a server**. If Core is too old, the row tells you here.
+2. Enter `user@host`, `user@host:port` or a name from your SSH settings
+   and click **Check**. Check the resolved account, host and port. For a
+   new server, or one whose key changed, compare each fingerprint with the
+   server's own key through a trusted channel before ticking the box. A key that differs from your
+   known hosts stops the form. **Server key changed** means the agent already
+   has a sign-in at this address under another key. In both cases, find out
+   why before you continue. To replace the old sign-in, switch it off first.
+3. If the server is another machine in this profile, read the separate
+   warning. Signing in as the user who runs Core there gives the agent
+   control of Core on that machine. Confirm only if you accept that access.
+4. Choose one loaded key and click **Let AGENT sign in**. Changing the
+   server text requires a new check. You can switch between the listed
+   keys without repeating the check.
+
+The agent can do anything the remote user can do, including reaching other
+systems. Core checks the server key and remote user. A different name or
+port can reach a server with the same key. The signing key stays in your
+SSH agent. On an unsandboxed agent the grant is only recorded.
+
+Some servers are refused at the check. For GitHub, give the agent repository
+access instead. The agent's own machine needs no sign-in. A server reached
+through a jump host or proxy can't be added.
+
+Each sign-in shows its state:
+
+- **Ready** works immediately.
+- **Configured (next launch)** takes effect when the agent next starts.
+- **Key not loaded**: load the key on the agent's machine, then check again.
+  On a Mac, run `ssh-add --apple-load-keychain`; if the key's passphrase is
+  not in your Keychain yet, run `ssh-add --apple-use-keychain` once with the
+  path of the key. On Linux, run `ssh-add` with the path of the key.
+- **SSH agent unavailable**: Core can't reach an SSH agent on that machine.
+- **Client unsupported**: OpenSSH on that machine is older than 8.9.
+
+A refused sign-in shows Core's
+message and the time. An older server or a client that cannot prove which
+server it reached can cause this refusal. If the reply to an add is lost,
+Interface reads the agent's access. If that read fails too, **Read again**
+checks access without resending the grant.
+
+Switch off a sign-in to revoke it. New sign-ins are blocked immediately.
+An existing connection may last until the agent stops. Restart the agent
+to finish a pending SSH revocation. To change a sign-in, revoke it and add
+a new one. Bulk edits leave SSH sign-ins alone.
 
 ### The machine's signed-in browser
 
@@ -1339,7 +1539,7 @@ GitHub credential: **Default** follows the profile's choice, while **Bot** or
 and shows its refusal if a change isn't allowed; agents below it don't inherit
 an override.
 
-When a form submission fails — adding a grant or secret, a bulk edit,
+When a form submission fails — adding a grant, a bulk edit,
 creating, saving or cancelling a new browser, adding a browser user or giver,
 or confirming a browser deletion — the form or selection stays intact with the
 refusal shown inline (and open repository and folder drafts are preserved
@@ -1397,15 +1597,29 @@ use until the new one is confirmed, and the same two switches say what the new
 one may write. The App's private key never passes
 through Agent Interface.
 
-**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Sign in
-with GitHub** shows a code to enter on GitHub's page (**Copy code**, **Open
-GitHub**) and which agents act as you once you do; the tab follows it until
-you are signed in, then shows your account and its scopes, or why the sign-in
-didn't finish, until you leave the tab. When the profile already has a GitHub
-credential, signing in asks first and says what Agent Interface Core changes.
-**Paste a token** stores a token you created on GitHub yourself instead; it
-replaces the one stored and is never shown again. **Remove** asks first:
-agents acting as you are refused on GitHub until another token is stored.
+**YOUR GITHUB ACCOUNT** says whether your `GITHUB_TOKEN` is stored. **Paste a
+token** is the primary option and opens the form to store a personal access
+token. Agents using a personal token act as you with that token's permissions.
+The GitHub App above acts as a separate bot with per-repository tokens. When
+Agent Interface Core reports supported token kinds, the token form lists
+classic token scopes and fine-grained permissions separately as Core sends
+them, and shows any unfamiliar token kind by name alone. Fine-grained
+permissions are for GitHub intake only. That list does not verify your token or
+show whether it can push code, write pull requests, or edit workflows. You can
+open GitHub from the form to create a token. When the form opens or you return
+to the active window, it checks the clipboard once for a `ghp_` or
+`github_pat_` token. Only an empty, focused field can be filled. Paste manually
+to replace it. **Save** sends the token to Core, replaces any stored token, and
+never shows it again. **Remove** asks first, and agents acting as you are
+refused on GitHub until another token is stored. When Agent Interface Core
+reports device sign-in is available (or on an older Core that does not report
+availability), **Sign in with GitHub** shows a code to enter on GitHub's page
+(**Copy code**, **Open GitHub**) and which agents act as you once you do. When
+Core reports sign-in is unavailable, the sign-in button is hidden. The tab
+follows an active sign-in until you are signed in, then shows your account and
+its scopes, or why the sign-in didn't finish, until you leave the tab. When the
+profile already has a GitHub credential, signing in asks first and says what
+Agent Interface Core changes.
 
 **GIT AUTHOR** is the name and email agents' commits carry. **Set the Git
 author** or **Change** takes both; **Remove** clears it.
@@ -1475,7 +1689,9 @@ opened again before editing it.
 The original name starts selected; Enter saves it, Escape or
 clicking elsewhere cancels, and Ctrl-U clears the field. Names are limited to 80
 characters. A failed save retains the edit and offers **Retry saving** or
-**Discard**. Discard restores the last shared arrangement and
+**Discard**. A tab or workspace reorder dropped while that save was running is
+kept until **Retry saving** succeeds, and dropped if you choose **Discard**.
+Discard restores the last shared arrangement and
 resumes polling with surviving local navigation. Panes that remain displayed keep
 their connections.
 A conflicting peer edit refreshes the saved arrangement and asks you to repeat
@@ -1534,8 +1750,8 @@ responses** reads further back.
 
 ### Waiting on You
 
-**Waiting on You** holds the decisions your orchestrators put to you, oldest
-first, as one queue, under any machines asking to join the profile (see
+**Waiting on You**, opened with **Decisions** in the status row, holds the
+decisions your orchestrators put to you, oldest first, as one queue, under any machines asking to join the profile (see
 [Approve a machine that asks to join](#approve-a-machine-that-asks-to-join))
 and any agents asking you to sign in to a site in their machine's signed-in
 browser; a request from another machine names it, as its Chrome window
@@ -1545,7 +1761,15 @@ asked use the site, and **Cancel** lets nobody new use it (agents that
 could already still can). A refused answer stays on its
 card with the reason. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
-Each card says who asks and what it is about, the question and a short
+
+Agents can also [ask to run commands outside their sandbox](#answer-a-command-request).
+You answer these requests directly on the card. If the program changed after
+the agent asked, Core refuses the approval and says so on the card. The
+request stays open there until you deny it or the agent withdraws it; ask the
+agent to request the command again. Core can also refuse a command meant for
+GitHub, where repository access under **Access** applies instead.
+
+Each decision card says who asks and what it is about, the question and a short
 outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
@@ -1556,7 +1780,7 @@ sources it had: documents and sheets open in a pane, responses in
 **Chat with** the agent's name opens what it
 has been doing in Interactions; going back from that agent returns here.
 
-Nothing is sent until you submit. The bar under the queue counts the answers
+Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
 **⌘↵** (Ctrl-Enter on Linux), sends them all at once. One submission holds at
 most 100 answers and 128 KiB; past that, the first ones go and the rest stay
@@ -1571,13 +1795,52 @@ the direction of writing waits until they are removed, and one whose
 question no longer takes a note waits until you discard the note. When Agent Interface Core
 does not confirm a submission, **Submit again** sends the same answers, which
 are taken once; **Change answers** unlocks them instead. If sending them
-again is refused, the earlier submission is still unconfirmed and stays. Unsent answers and unconfirmed submissions stay with the profile while you close Waiting on You or switch workspaces; disconnecting the profile or closing the app discards them.
+again is refused, the earlier submission is still unconfirmed and stays. Unsent answers stay while you close Waiting on You or switch workspaces.
+Notes and unconfirmed submissions are also
+[saved on this computer](#documents), so they return after you disconnect the
+profile or restart the app. An option you chose without a note, and had not
+submitted, is not saved.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn
 or replaced, by the day they closed. Open one to see the question as it was
 put to you, what happened next, and its trace: the links the agent had when it
 asked. Escape closes the agent list or the open decision first. An answer
 cannot be edited; to change your mind, tell the agent.
+
+#### Answer a command request
+
+In **Waiting on You**, check the agent, machine, folder and every command
+before you answer. Commands run outside the agent's sandbox with the sign-ins
+on that machine. The output goes back to the agent. The task, intended sign-in
+and target are the agent's statements. Core does not verify those statements.
+Some tools may also run code from the agent's folder. Look for the warning
+under each affected command.
+
+The card shows the resolved path and quotes each argument separately.
+For example, `["a b"]` is one argument and `["a", "b"]` is two. Invisible
+characters appear as escapes such as `\u{200b}`. In Hebrew or Arabic names
+and folders, right-to-left letters and some digits appear as escapes such
+as `\u{5d0}` so arguments and path components stay in order.
+A literal backslash in a quoted value appears as `\\`. Read the explanation
+directly above each approval button to see what it allows.
+
+- **Deny** refuses the whole request.
+- **Run once** runs all listed commands in order, stopping at the first failure.
+- **Allow these commands** also lets the agent repeat the named subcommands
+  with any arguments after them. For example, allowing `git push` leaves the
+  remote and branch open to change. Every command needs a subcommand for
+  this choice to appear.
+- **Allow any TOOL command** also covers other subcommands and arguments
+  for that resolved executable. When other tools appear in the request,
+  the button names the commands that will run once.
+
+Both standing approvals apply only to this agent, machine and folder until
+you revoke them in **Access → Agents → Approved commands**. A button sends
+your answer immediately. If the reply is lost, the app checks the open
+requests and, if necessary, the runs for that request. It never sends the
+answer again on its own. If Core still lists the request as open, you can
+answer again. A closed request with no visible runs leaves the outcome
+uncertain.
 
 ### Documents
 
@@ -1630,7 +1893,8 @@ active responsible agent is named (for example, after an author retires), the
 composer lets you pick an active recipient; one-way feedback checks that the
 author is still registered before sending. A message shows **Sending…** until Agent
 Interface Core answers, then the time it was sent; **Not sent** offers **Retry**,
-and **Edit** to move the text back into an empty message field.
+and **Edit** to move the text back into an empty message field. It is kept until
+you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with an **N new** divider before what arrived since you last
@@ -1666,11 +1930,52 @@ that keeps them; an earlier one says so when you send.
 
 When Agent Interface Core has no record of the item, the thread shows only
 the messages sent from this pane, and if delivery is uncertain the message
-says so: check with the author before sending it again. Delivered or queued
-does not mean the author has read it. Threads and drafts remain with their
-record when switching tabs or workspaces; detaching or closing the pane or app
-discards the ones Agent Interface Core does not keep. A message never changes the authored
-record.
+says so. Check with the author before sending it again. Delivered or queued
+does not mean the author has read it. Sent one-way messages that Agent
+Interface Core does not keep still disappear when you close the pane or quit
+the app. A message never changes the authored record.
+
+**Local draft recovery** saves your in-progress text in three places. Those are
+the chat box beside Documents, Responses, Sheets, Skills, Policies, and
+Interactions, Decision notes (preserving wording-changed checks without saving
+question text or unsubmitted option choices that have no note), and live
+Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
+join codes, account and Git identities, one-line fields, terminals, and browser
+pages do not opt in and are never saved as drafts. An **Ask to revise** note is
+saved with the ID of the connection it belongs to, so it can be restored; what
+you type in the Connect field is not saved.
+
+Drafts are kept only on this computer, in one private (`0600`) file per profile
+beside the app settings, and are never synced or sent to Agent Interface Core.
+They save shortly after you pause typing (about 400 ms) and when you close a
+pane, tab, or window, or quit the app. Characters typed in the split second
+before a sudden crash or power loss may not have been written yet. If the drafts
+can't be saved when you quit, the app asks before it closes. Two copies of the
+app keep each other's drafts, and if you edit the same one in both, the last
+edit saved is kept. Only the
+current text and minimal recovery details are stored, with no edit history. A
+draft clears only when Agent Interface Core confirms your message was stored
+for that edit (newer edits are kept), when you clear or discard it, or when what
+it was for is settled: a Decision that closed without your answer, or a message
+you passed through or declined after writing an **Ask to revise** note.
+
+Reopening an item on a newer revision shows which revision your draft was
+written against instead of silently switching it. Attached images are never
+copied into drafts. Only their file names (such as `chart.png` or `pasted
+image`, never full paths or image bytes) are saved locally so a restored draft
+can name which images were dropped and need to be attached again. A plaintext
+password or secret pasted into a chat or note field is treated as ordinary text
+and stays saved in your local draft until you send or clear it.
+
+If a send's outcome was not confirmed, it survives closing the pane or
+restarting the app under its original request ID marked **May have been sent**,
+replaying the exact same message and target when you retry (including
+option-only answers that were part of the same unconfirmed Decision batch).
+Editing an unconfirmed message starts a new request ID and warns that the
+earlier attempt may have arrived. After seven days, or if the profile was
+reinstalled or moved to another machine, direct retry is disabled. Check the
+conversation near the send time, individual decision history, or connection
+history, then decide whether to edit and send again or discard.
 
 A shared skill or policy opened in its reader has the same conversation once
 its snapshot has been read from the profile, so you can work on it with an
@@ -1713,17 +2018,20 @@ Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
 <pre data-agent-interface-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
 ```
 
-The reader opens the first two levels and shows item counts. Select a summary
-to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
-block within 1 MiB and use text only. Invalid blocks and blocks beyond the
-reader’s limits retain their original content.
+The reader renders tagged JSON blocks lazily as you scroll near them, opening
+the first two levels and showing item counts, with no per-page block count
+limit. Select a summary to expand or collapse it. Other HTML viewers display
+the plain JSON. Keep each block within 1 MiB and use text only. Invalid blocks
+stay as authored, and blocks that hit a per-figure size or time guard keep
+their original text with a short inline note explaining why.
 
-Documents can also embed read-only Git diffs and code excerpts resolved from
-local, non-partial SHA-1 Git checkouts with a matching GitHub `origin` remote
-and the named commits available, starting with saved workspace folders and then
-agent folders (up to 64 candidate folders), with up to 64 pointers per Document,
-up to 100 optional path filters per diff, 4 MiB output per Git command and
-20,000 rendered rows:
+Documents can also embed read-only Git diffs and code excerpts resolved lazily
+as you scroll near them from local, non-partial SHA-1 Git checkouts with a
+matching GitHub `origin` remote and the named commits available, starting with
+saved workspace folders and then agent folders (up to 64 candidate folders),
+with no per-page pointer count limit and per-figure guards of up to 100
+optional path filters per diff, 4 MiB output per Git command, 20,000 rendered
+rows, and 32 MiB rendered view HTML:
 
 ```html
 <figure data-agent-interface-diff="1" data-repo="owner/name"
@@ -1735,15 +2043,31 @@ up to 100 optional path filters per diff, 4 MiB output per Git command and
 ```
 
 Diffs require Git 2.41 or later and code excerpts Git 2.31 or later. After new
-commits arrive, the reader's refresh button reads them from Git again;
-unresolved, partial-clone or over-limit figures are left as authored.
+commits arrive, the reader's refresh button reads them from Git again.
+Unresolved or partial-clone figures stay as authored with no note added.
+Figures that hit a per-figure resource or time limit keep their original
+fallback with a short inline note explaining why. Documents kept from a peer's
+share still render tagged JSON lazily while leaving Git figures untouched
+without reading local checkouts.
 
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 32 MiB, including inline assets. A
-document larger than this version opens is still listed, and opening it says
-to update the app. Network
+Images, audio and video published as named assets show in place. When Agent
+Interface Core can stream Documents, they open at any size. The exceptions are
+a Document kept from a peer's share and every Document on a Core that does not
+stream Documents: those open up to 32 MiB of HTML, inline assets included, and
+56 MiB with named assets. A larger one is still listed, and opening it says to
+update the app.
+A file you add with **Add document…** can be up to 32 MiB.
+
+A streamed Document can also name large files that stay on an agent's machine,
+such as a recording. Each shows as one line with its name and size, and does
+not play in the page. When the file can't be had, the line says why: it was
+not found, its machine is offline, it changed since publication, access to it
+was revoked, or its kind is not supported.
+
+Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
@@ -1816,45 +2140,52 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
-only reads them, every 20 seconds while it is shown.
+reads them every 20 seconds while it is shown.
 
-The quick view starts on the fleet as one row per agent: its current
-direction, its state, and under it what it is working on now. Choose a row to
-open that agent's current direction in place. **Fleet**, **Direction**,
-**Work** and **Steps** sit in the header, and the path to what is open sits
-under it. **Between agents** lists which work waits on another agent's work,
-and how many plan items wait on a decision from you; choose that line to
-answer them in Waiting on You. A line under the fleet says which agents have
-not published a plan, by name while they are few and by number when they are
-many. Every state is said in words beside its mark, and the legend that ends
-the list names the marks.
+Agents are grouped by what they need:
 
-A plan marks what its agent is on whether that agent is running or not, so
-the view asks the roster before it says an agent is working. While the agent
-is working, the item reads **Working** and its mark turns. While it is idle,
-waiting, offline or its state is unknown, the same item reads **Current**
-and its mark stands still.
+- **Needs you**: the agent waits on a decision from you, or for you in its
+  terminal. **Decide** opens the decision.
+- **Stopped**: it is not working, has work left, and nothing holds that work.
+  The row says for how long, and **Resume** starts an offline agent again in
+  its last session.
+- **Working**: it is working now.
+- **Waiting**: it waits on other work, or on its own runs. Choose **waits
+  on** to go to that work.
+- **State not known**: it has work left, and the app cannot say how it is.
+- **Nothing under way**: agents with no work left or planned, by name.
 
-Choose a direction or a work item to zoom in, or use
-**Fleet**, **Direction**, **Work** and **Steps** in the header. An agent's plan
-lists its directions and why it takes them in that order; a direction opens
-into its work, the finished part folded to the last two, and a work item into
-its steps and explanation. Choosing a row always zooms in place. What a
-direction, work item or step links to is shown as small chips that say what
-each is (**Document**, **Sheet**, **Response**, **Issue**, **Pull request**);
-only a chip opens its record or its page on GitHub, and a link no longer
-found says so. **References and the context the agent had** stays closed
-until you choose it. Choose a step to read its note and links. A direction or
-work item still in outline says so, and when its steps will be written. Choose a tag such as **Waits on** to open the other agent's
-work, or a decision to open it in Waiting on You. **Look back** shows an
-agent's finished directions, each with its work once opened, and **Older
-finished directions** reads further back. A link to work under an older
-finished direction reads back through up to 20 more pages of finished
-directions until it finds it, and says so if it is no longer in the plan,
-was not found in those pages while older ones remain, or could not be read. The path and **Esc** go
-back out one level at a time. On the keyboard, the arrow keys move through
-what is shown (agents, directions, work items or steps) and **Enter** opens
-it.
+Each row shows the agent's name, the work it is on, and a track of its
+current direction. Finished work is left of the line they all share, what is
+on now sits on it, and what comes next is on the right. A track shows the
+last nine finished; its line runs on where there are more. Rest the pointer
+on a mark for its title, or click it to open the agent there.
+
+Choose a row to open the agent in its place, and again to close it. It shows
+its current direction: finished work folded into one line, then the rest, with
+the steps of the item it is on. Choose another item to see its steps. Choose
+the direction's title, the open item or a step with an arrow beside it to
+read what the agent wrote: what it is for, why it is needed, what waits on it,
+what it produced and its references. One is open at a time. What it produced
+is shown as small chips that say what each is (**Document**, **Sheet**,
+**Response**, **Issue**, **Pull request**); choosing one opens its record or
+its page on GitHub, and a link no longer found says so.
+
+Below the work, **more directions** lists the agent's other open directions
+and **finished directions** those it closed; choose one to see its work.
+**Older** reads further back. **Where this is going, and why** is the agent's
+explanation of the whole plan. A link to work under an older finished
+direction reads back through up to 20 more pages of finished directions until
+it finds it, and says so if it is no longer in the plan, was not found in
+those pages while older ones remain, or could not be read.
+
+On the keyboard, the arrow keys move through everything shown and **Enter**
+does what a click does. **Esc** puts away the explanation you are reading,
+then closes the agent, then the view.
+
+To see what one agent is on without opening Plans, rest the pointer on its
+name in the panel or in its pane's header. A card shows its direction, work
+and step, how much of each is done, and what follows.
 
 ## Interactions
 

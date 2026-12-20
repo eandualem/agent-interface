@@ -1,0 +1,77 @@
+{
+  "schema_version": 2,
+  "name": "ops",
+  "revision": 9,
+  "mode": "unsandboxed",
+  "live_mode": "unsandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": true,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": true,
+  "restart_context": {
+    "registration_id": "019c0000000070008000000000000101",
+    "access_revision": 9,
+    "launch_id": "019c0000000070008000000000000201",
+    "runtime": "claude",
+    "mode": "unsandboxed",
+    "next_account_id": "00000000000000000000000000000002",
+    "pending_changes": [
+      {
+        "kind": "skip_prompts"
+      },
+      {
+        "kind": "folder",
+        "grant_id": "019c0000000070008000000000000099"
+      },
+      {
+        "kind": "account"
+      }
+    ],
+    "revocation_pending": false,
+    "launch_state": "running"
+  },
+  "execution_access": {
+    "grants": [
+      {
+        "id": "019c0000000070008000000000000099",
+        "grant": {
+          "kind": "folder",
+          "entry": "file",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "path": "/home/user/keys/service.json",
+          "access": "read",
+          "external_read_only": true
+        },
+        "status": "configured",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-19T10:00:00Z",
+        "granted_by": null,
+        "status_detail": null
+      }
+    ],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {},
+  "warning": "If 'ops' runs now, it keeps its previous launch settings until it is started again."
+}

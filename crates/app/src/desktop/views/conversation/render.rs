@@ -198,6 +198,7 @@ impl Conversation {
                 })
                 .on_click(cx.listener(move |conversation, _, _, cx| {
                     conversation.recipient = Some(name.clone());
+                    conversation.persist_draft_metadata(cx);
                     cx.notify();
                 })),
             );
@@ -615,6 +616,18 @@ impl Conversation {
         markdown::render_in(blocks, &look, self, cx).min_w_0()
     }
 
+    /// The failed read to say under the thread, and whether it was of an
+    /// earlier page, which is then the one to try again. A record Core has
+    /// no conversation for just keeps its one-way messages.
+    pub(super) fn failed_read(&self) -> Option<(stored::Error, bool)> {
+        self.read_error
+            .filter(|error| *error != stored::Error::UnknownArtifact)
+            .or_else(|| self.older_refresh_error())
+            .map(|error| (error, false))
+            .or_else(|| self.earlier_error.map(|error| (error, true)))
+            .filter(|_| self.has_thread())
+    }
+
     pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let kind = self.about.trim_start_matches("about this ");
@@ -622,9 +635,7 @@ impl Conversation {
         let mut day: Option<Local> = None;
         if !self.has_thread() {
             let agent = self.agent();
-            let note = if let Some(error) = self.read_error.filter(|error| {
-                !self.stored_live() || matches!(error, stored::Error::Connection(_))
-            }) {
+            let note = if let Some(error) = self.read_error {
                 error.message().to_owned()
             } else if self.unchosen() {
                 "Choose an agent below to enable Send. Your draft stays here while you choose."
@@ -765,41 +776,89 @@ impl Conversation {
                     ))))
                     .child("Sending…"),
                 Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
-                Delivery::NotSent(reason) => ui::message_meta()
-                    .text_color(c.attention_text)
-                    .child(SharedString::from(format!("Not sent: {reason}")))
-                    .when(message.via != Some(Via::Owner) && retryable, |meta| {
-                        meta.child(
-                            action("retry", "Retry")
+                Delivery::NotSent(reason) => {
+                    let origin_mismatch = self.not_sent_origin_mismatch(message);
+                    let note = if origin_mismatch {
+                        format!(
+                            "Not sent: {reason} Written on a different installation or profile lifecycle — use Edit to send here, or Discard."
+                        )
+                    } else {
+                        format!("Not sent: {reason}")
+                    };
+                    ui::message_meta()
+                        .text_color(c.attention_text)
+                        .child(SharedString::from(note))
+                        .when(
+                            message.via != Some(Via::Owner)
+                                && retryable
+                                && !origin_mismatch
+                                && message.dropped_images.is_empty(),
+                            |meta| {
+                                meta.child(
+                                    action("retry", "Retry")
+                                        .text_color(c.attention_text)
+                                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                                            conversation.retry(index, cx)
+                                        })),
+                                )
+                            },
+                        )
+                        .when(
+                            !self.blocked
+                                && self.draft(cx).is_empty()
+                                && self.draft_images.is_empty()
+                                && self.loading_images == 0,
+                            |meta| {
+                                meta.child(
+                                    action("edit", "Edit")
+                                        .text_color(c.attention_text)
+                                        .on_click(cx.listener(
+                                            move |conversation, _, window, cx| {
+                                                conversation.edit(index, window, cx)
+                                            },
+                                        )),
+                                )
+                            },
+                        )
+                        .child(
+                            action("discard-not-sent", "Discard")
                                 .text_color(c.attention_text)
                                 .on_click(cx.listener(move |conversation, _, _, cx| {
-                                    conversation.retry(index, cx)
+                                    conversation.discard_not_sent(index, cx)
                                 })),
                         )
-                    })
-                    .child(
-                        action("edit", "Edit")
-                            .text_color(c.attention_text)
-                            .on_click(cx.listener(move |conversation, _, window, cx| {
-                                conversation.edit(index, window, cx)
-                            })),
-                    ),
-                Delivery::Unconfirmed(reason) if message.via != Some(Via::Feedback) => {
+                }
+                Delivery::Unconfirmed(reason) => {
+                    let blocked = self.replay_block(message);
+                    let note = match &blocked {
+                        Some(why) => why.clone(),
+                        None => format!("May have been sent: {reason}"),
+                    };
                     ui::message_meta()
-                        .child(SharedString::from(format!("Not confirmed: {reason}")))
-                        .when(retryable, |meta| {
+                        .child(SharedString::from(note))
+                        .when(blocked.is_none() && retryable, |meta| {
                             meta.child(action("retry", "Retry the same request").on_click(
                                 cx.listener(move |conversation, _, _, cx| {
                                     conversation.retry(index, cx)
                                 }),
                             ))
                         })
-                }
-                Delivery::Unconfirmed(reason) => {
-                    ui::message_meta().child(SharedString::from(format!(
-                        "Not confirmed: {reason} Ask {} before sending it again.",
-                        self.agent
-                    )))
+                        .when(
+                            !self.blocked
+                                && self.draft(cx).is_empty()
+                                && self.draft_images.is_empty()
+                                && self.loading_images == 0,
+                            |meta| {
+                                meta.child(action("edit-uncertain", "Edit as new").on_click(
+                                    cx.listener(move |conversation, _, window, cx| {
+                                        conversation.edit_uncertain(index, window, cx)
+                                    }),
+                                ))
+                            },
+                        )
+                        .child(action("discard-uncertain", "Discard").on_click(cx.listener(
+                            move |conversation, _, _, cx| conversation.discard_uncertain(index, cx),
+                        )))
                 }
             };
             let shown: Vec<(images::Shown, images::Original)> = message
@@ -936,6 +995,26 @@ impl Conversation {
         });
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
+        let mut notices = Vec::new();
+        if self.has_unresolved_refused() {
+            notices.push(
+                "A previous message was not sent. Retry or discard it before sending a new one."
+                    .to_owned(),
+            );
+        }
+        if let Some(mismatch) = self.draft_revision_mismatch() {
+            notices.push(mismatch);
+        }
+        if self.prior_may_have_arrived {
+            notices.push(
+                "Previous attempt may have been sent — sending this will use a new request ID."
+                    .to_owned(),
+            );
+        }
+        if let Some(dropped) = &self.dropped_images_notice {
+            notices.push(dropped.clone());
+        }
+        let draft_notice = (!notices.is_empty()).then(|| notices.join(" "));
         let draft_images: Vec<(images::Shown, images::Original)> = self
             .draft_images
             .iter()
@@ -970,17 +1049,21 @@ impl Conversation {
         } else {
             format!("Message {agent}…")
         };
-        let alert =
-            self.read_error
-                .filter(|error| matches!(error, stored::Error::Connection(_)) && self.has_thread())
-                .map(|error| {
-                    ui::thread_alert(
-                        error.message(),
-                        div().id("conversation-reread").child("Try again").on_click(
-                            cx.listener(|conversation, _, _, cx| conversation.refresh(cx)),
-                        ),
-                    )
-                });
+        let alert = self.failed_read().map(|(error, earlier)| {
+            ui::thread_alert(
+                error.message(),
+                div()
+                    .id("conversation-reread")
+                    .child("Try again")
+                    .on_click(cx.listener(move |conversation, _, _, cx| {
+                        if earlier {
+                            conversation.load_earlier(cx);
+                        } else {
+                            conversation.retry_refresh(cx);
+                        }
+                    })),
+            )
+        });
         let focused = self.field.read(cx).focus.is_focused(window);
         let card = ui::conversation_card()
             .child(ui::conversation_header(
@@ -1025,8 +1108,10 @@ impl Conversation {
                     Some("Waiting to send".into())
                 } else if let Some(busy) = self.images_busy(cx) {
                     Some(busy.into())
+                } else if let Some(note) = self.image_note.clone() {
+                    Some(SharedString::from(note))
                 } else {
-                    self.image_note.clone().map(SharedString::from)
+                    draft_notice.map(SharedString::from)
                 },
                 div()
                     .id("conversation-actions")

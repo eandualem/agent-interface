@@ -322,10 +322,14 @@ impl Browser {
         }
         match target {
             Target::Tab { origin, tab } => {
-                self.select_navigation(&origin, &tab, None);
+                if self.select_navigation(&origin, &tab, None) {
+                    self.focus_selected(window, cx);
+                }
             }
             Target::Pane { origin, tab, pane } => {
-                self.select_navigation(&origin, &tab, Some(&pane));
+                if self.select_navigation(&origin, &tab, Some(&pane)) {
+                    self.focus_selected(window, cx);
+                }
             }
             Target::Agent(target) => self.go_to_agent_target(&target, window, cx),
             Target::Command(action, target) => {

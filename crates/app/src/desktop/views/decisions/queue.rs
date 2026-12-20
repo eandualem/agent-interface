@@ -7,10 +7,12 @@ use gpui::{AnyElement, Context, Entity, SharedString, Stateful, Window, div, pre
 
 use super::super::{ViewPane, selection::text as selectable};
 use super::{
-    answer, asked, column, lock, note_field, open_link, opens, over_limit, plural,
-    refused_characters, routing, submit, unwanted_note,
+    answer, asked, column, lock, note_field, note_text, open_link, opens, over_limit,
+    persist_note_edit, persist_note_metadata, plural, refused_characters, release_unconfirmed,
+    routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
 };
 use crate::desktop::{
+    command_requests::{self, CommandRequests},
     components as ui,
     design::{colors, tokens},
     join_requests::{self, Requests},
@@ -18,28 +20,57 @@ use crate::desktop::{
     site_requests::{self, SiteRequests},
 };
 
+/// Said while who asks to join or for a site can't be read.
+const UNREAD: &str = "Couldn't read who is asking to join or to sign in to a site. Trying again.";
+/// The same, over requests read earlier.
+const STALE: &str = "Couldn't read again who is asking to join or to sign in to a site, so what shows here may be out of date. Trying again.";
+
 pub(super) fn queue(
     pane: &mut ViewPane,
-    page: &DecisionPage,
+    page: Option<&DecisionPage>,
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    let identity = pane.connection.as_ref().map(|c| c.identity().clone());
+    if pane
+        .reports
+        .waiting
+        .ensure_restored(identity.as_ref(), page)
+    {
+        lock(&pane.reports.waiting, cx);
+    }
     let (t, c) = (tokens(), colors());
     let open: Vec<&Decision> = page
-        .items
         .iter()
+        .flat_map(|page| &page.items)
         .filter(|d| d.state == DecisionState::Open)
         .collect();
     let joins = joins(pane, cx);
     let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let sites = sites(pane, cx);
     let asking = sites.as_ref().map_or(0, |(open, _)| *open);
+    if pane.reports.waiting.commands.is_none()
+        && let Some(connection) = pane.connection.as_ref()
+    {
+        let requests = CommandRequests::shared(connection, cx);
+        let redraw = cx.observe(&requests, |_, _, cx| cx.notify());
+        pane.reports.waiting.commands = Some((requests, redraw));
+    }
+    let commands = pane
+        .reports
+        .waiting
+        .commands
+        .as_ref()
+        .map(|(requests, _)| command_requests::cards(requests, cx))
+        .unwrap_or_default();
+    let has_commands = !commands.is_empty();
     let mut list = column()
         .pt(px(t.space.s18))
         .pb(px(t.space.s24))
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
-        .children(sites.map(|(_, group)| group));
+        .children(sites.map(|(_, group)| group))
+        .children(commands);
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(&to, cx));
     }
@@ -64,9 +95,75 @@ pub(super) fn queue(
             None,
         ));
     }
-    if open.is_empty() && joining == 0 && asking == 0 {
+    if let Some(batch) = &pane.reports.waiting.unconfirmed {
+        for pending in &batch.answers {
+            if !open.iter().any(|d| d.decision_id == pending.decision_id) {
+                list = list.child(ui::notice_with(
+                    "triangle-alert",
+                    selectable(pane, &submitted_summary(pending, None, page.is_some()), cx),
+                    None,
+                ));
+            }
+        }
+    }
+    // Each is read on its own: what one shows never waits for another, and
+    // nothing is said to wait only once all four were read.
+    let waiting = &pane.reports.waiting;
+    let read = [
+        match pane.error {
+            Some(_) => Some(false),
+            None => page.map(|_| true),
+        },
+        waiting
+            .joins
+            .as_ref()
+            .map_or(Some(true), |(requests, _)| requests.read(cx).current),
+        waiting
+            .sites
+            .as_ref()
+            .map_or(Some(true), |(requests, _)| requests.read(cx).current),
+    ];
+    let command_read = waiting
+        .commands
+        .as_ref()
+        .map_or(Some(true), |(requests, _)| requests.read(cx).current);
+    if command_read == Some(false) {
+        list = list.child(ui::notice(
+            "triangle-alert",
+            "Couldn't read command requests. Trying again.",
+            None,
+        ));
+    }
+    // Over a page, the pane itself says that a later read failed.
+    if let Some(error) = pane.error.filter(|_| page.is_none()) {
+        list = list.child(ui::notice("triangle-alert", error, None));
+    }
+    if read[1..].contains(&Some(false)) {
+        let (name, said) = if joining + asking > 0 {
+            ("waiting-stale", STALE)
+        } else {
+            ("waiting-unread", UNREAD)
+        };
+        list = list.child(div().debug_selector(|| name.into()).child(ui::notice(
+            "triangle-alert",
+            said,
+            None,
+        )));
+    }
+    if read.contains(&None) || command_read.is_none() {
+        list = list.child(
+            ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
+        );
+    } else if open.is_empty()
+        && joining == 0
+        && asking == 0
+        && !has_commands
+        && command_read == Some(true)
+        && !read.contains(&Some(false))
+    {
         list = list.child(
             div()
+                .debug_selector(|| "waiting-none".into())
                 .py(px(t.space.s28 * 2.0))
                 .px(px(t.space.s16))
                 .flex()
@@ -147,6 +244,7 @@ fn joins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> Option<(usize, gpui
     let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.row).child(text);
     let waiting = requests.waiting.len();
     let group = column()
+        .debug_selector(|| "waiting-joins".into())
         .gap(px(t.space.s8))
         .when(waiting > 0, |el| {
             el.child(
@@ -305,10 +403,16 @@ fn card(
         div().child(asked(&decision.asked_at))
     });
     let mut options = div().flex().flex_wrap().gap(px(t.space.s8));
-    let chosen = waiting
-        .picks
-        .get(&id)
-        .and_then(|pick| pick.option.as_deref());
+    let submitted = waiting.submitted_answer(&id);
+    let chosen = submitted.map_or_else(
+        || {
+            waiting
+                .picks
+                .get(&id)
+                .and_then(|pick| pick.option.as_deref())
+        },
+        |answer| answer.option_id.as_deref(),
+    );
     for choice in &decision.options {
         options = options.child(option(
             decision,
@@ -420,6 +524,33 @@ fn card(
             ),
         );
     }
+    if let Some(submitted) = submitted {
+        let mut line = submitted_summary(submitted, Some(decision), true);
+        if waiting.written.contains(&id)
+            && note_text(waiting, &id, cx)
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                != submitted
+                    .note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+        {
+            line.push_str(" Your newer draft note is kept if you choose Change answers.");
+        }
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .child(selectable(pane, &line, cx)),
+        );
+    }
+    if waiting.prior_may_have_arrived.contains(&id) {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(
+                "An earlier submission for this note may have been sent. Check History before submitting again.",
+            ),
+        );
+    }
     if let Some(reason) = waiting.refused.get(&id) {
         card = card.child(
             ui::text(div().text_color(c.attention_text), &t.text.status)
@@ -462,15 +593,16 @@ fn card(
                             pick.option = None;
                         }
                         pane.reports.waiting.settle(&id);
+                        persist_note_metadata(pane, &id, cx);
                         cx.notify();
                     })),
             ),
         );
     }
     if unwanted_note(waiting, decision)
-        && let Some(field) = waiting.notes.get(&id).cloned()
+        && let Some(raw_note) = note_text(waiting, &id, cx)
     {
-        let note = field.read(cx).value().trim().to_owned();
+        let note = raw_note.trim().to_owned();
         let id = id.clone();
         card = card.child(
             ui::text(
@@ -498,8 +630,11 @@ fn card(
                         if let Some(field) = waiting.notes.get(&id) {
                             field.update(cx, |field, cx| field.clear(cx));
                         }
+                        waiting.note_drafts.remove(&id);
+                        waiting.restored_text.remove(&id);
                         waiting.written.remove(&id);
                         waiting.settle(&id);
+                        persist_note_edit(pane, &id, cx);
                         cx.notify();
                     })),
             ),
@@ -615,6 +750,7 @@ fn option(
             Some(option_id.clone())
         };
         pane.reports.waiting.settle(&id);
+        persist_note_metadata(pane, &id, cx);
         cx.notify();
     }))
 }
@@ -912,18 +1048,33 @@ fn submit_bar(
         .filter_map(|(d, a)| Some((*d, a.clone()?)))
         .unzip();
     if let Some(batch) = &waiting.unconfirmed {
-        // Sent before, its outcome never read: the same answers go again.
+        // Sent before, its outcome never read: the same answers go again unless
+        // past the 7-day idempotency window or on a different origin.
         let n = batch.answers.len();
+        let blocked =
+            unconfirmed_replay_block(waiting, pane.connection.as_ref().map(|c| c.identity()));
         row = row
             .child(summary(
-                format!("{} not confirmed", plural(n, "answer", "answers")),
+                format!("{} may have been sent", plural(n, "answer", "answers")),
                 if waiting.sending {
                     "Sending…".to_owned()
+                } else if let Some(reason) = &blocked {
+                    reason.clone()
                 } else {
                     "Agent Interface Core did not confirm them. Submit again; they are taken once."
                         .to_owned()
                 },
             ))
+            .when(blocked.is_some() && !waiting.sending, |row| {
+                row.child(
+                    act("waiting-check-history".into())
+                        .child("Check History")
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.reports.waiting.show_history(true);
+                            pane.refetch(true, cx);
+                        })),
+                )
+            })
             .when(!waiting.sending, |row| {
                 // Answers taken already are refused as answered, so
                 // changing them sends nothing twice.
@@ -931,9 +1082,7 @@ fn submit_bar(
                     act("waiting-release".into())
                         .child("Change answers")
                         .on_click(cx.listener(|pane, _, _, cx| {
-                            let waiting = &mut pane.reports.waiting;
-                            waiting.release();
-                            waiting.failure = None;
+                            release_unconfirmed(pane, cx);
                             // Unlocked, they meet the queue as it is now.
                             if let Some(super::super::Data::Decisions(page)) = &pane.data {
                                 pane.reports.waiting.observe(page);
@@ -943,11 +1092,12 @@ fn submit_bar(
                         })),
                 )
             })
-            .child(keycap)
-            .child(
-                submit_button("Submit again", !waiting.sending)
-                    .on_click(cx.listener(|pane, _, _, cx| submit(pane, cx))),
-            );
+            .when(blocked.is_none(), |row| {
+                row.child(keycap).child(
+                    submit_button("Submit again", !waiting.sending)
+                        .on_click(cx.listener(|pane, _, _, cx| submit(pane, cx))),
+                )
+            });
     } else if ready.is_empty() {
         row = row
             .child(

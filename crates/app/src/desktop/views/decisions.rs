@@ -4,19 +4,26 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use agent_interface_roster::views::{
-    self as views, content,
-    decisions::{
-        self, AnswerDraft, Decision, DecisionPage, DecisionQuery, DecisionState, Judged, Link,
-        SubmitError, Target,
+use agent_interface_roster::{
+    profiles::Identity,
+    views::{
+        self as views, content,
+        decisions::{
+            self, AnswerDraft, Decision, DecisionPage, DecisionQuery, DecisionState, Judged, Link,
+            SubmitError, Target,
+        },
+        epoch_seconds,
     },
-    epoch_seconds,
 };
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
 
 use super::{ViewPane, ago_now, rolls_in};
 use crate::desktop::{
     design::tokens,
+    drafts::{
+        self, DraftData, DraftKey, Origin, Outgoing, OutgoingPayload, PersistedAnswerDraft,
+        ReplayCheck,
+    },
     name::{NameEvent, NameField},
 };
 
@@ -43,6 +50,9 @@ struct Batch {
     request_id: String,
     answers: Vec<AnswerDraft>,
     questions: Vec<String>,
+    /// Persisted note `edit_gen` captured per answer at submit time so replay
+    /// (including after restart) clears only the submitted edit.
+    note_gens: Vec<Option<u64>>,
 }
 
 /// Waiting on You's own state: the answers being written and what came of
@@ -77,7 +87,21 @@ pub(super) struct State {
     /// A submission whose outcome never came back: sent again as it was,
     /// under its request ID, so it is taken once.
     unconfirmed: Option<Batch>,
+    /// Origin on which `unconfirmed` was first submitted.
+    unconfirmed_origin: Option<Origin>,
     sending: bool,
+    /// Profile ID already hydrated from `drafts`.
+    restored_profile: Option<String>,
+    /// Restored note text waiting to hydrate each decision's `NameField`.
+    note_drafts: HashMap<String, String>,
+    /// Latest persisted `edit_gen` per decision note.
+    note_gens: HashMap<String, u64>,
+    /// Exact text pushed via `set_value` during restore so deferred
+    /// `NameEvent::Changed` does not count as a user edit.
+    restored_text: HashMap<String, String>,
+    /// Decisions whose retained note had an earlier uncertain submission
+    /// released via Change answers (persists across restart until cleared/sent).
+    prior_may_have_arrived: HashSet<String>,
     /// Why the last submission was refused whole.
     failure: Option<String>,
     /// Why the last link chosen could not be opened.
@@ -104,6 +128,11 @@ pub(super) struct State {
         Entity<crate::desktop::join_requests::Requests>,
         Subscription,
     )>,
+    /// Agent requests to run commands outside their sandbox.
+    commands: Option<(
+        Entity<crate::desktop::command_requests::CommandRequests>,
+        Subscription,
+    )>,
     /// Agents asking the owner for a site, answered here, and what redraws
     /// the pane when they change.
     sites: Option<(
@@ -123,6 +152,96 @@ impl State {
         } else {
             DecisionQuery::Open
         }
+    }
+
+    /// Hydrate persisted decision notes once per profile without deleting on
+    /// missing cards, and follow the profile's unconfirmed batch. Whether the
+    /// answers that are locked changed.
+    pub(super) fn ensure_restored(
+        &mut self,
+        identity: Option<&Identity>,
+        page: Option<&DecisionPage>,
+    ) -> bool {
+        let Some(identity) = identity else {
+            return false;
+        };
+        let followed = self.follow_unconfirmed(&identity.profile_id);
+        let mut hydrated = followed;
+        if self.restored_profile.as_deref() != Some(identity.profile_id.as_str()) {
+            self.restored_profile = Some(identity.profile_id.clone());
+            hydrated |= self.restore_notes(&identity.profile_id);
+        }
+        if hydrated && let Some(page) = page {
+            self.observe(page);
+        }
+        followed
+    }
+
+    fn restore_notes(&mut self, profile_id: &str) -> bool {
+        let mut hydrated = false;
+        for (decision_id, record) in drafts::decision_notes(profile_id) {
+            if let Some(DraftData::DecisionNote {
+                note,
+                wording_revision,
+                option_id,
+            }) = record.draft
+            {
+                if !self.notes.contains_key(&decision_id) {
+                    self.note_drafts.insert(decision_id.clone(), note);
+                }
+                self.note_gens.insert(decision_id.clone(), record.edit_gen);
+                self.written.insert(decision_id.clone());
+                if record.prior_may_have_arrived {
+                    self.prior_may_have_arrived.insert(decision_id.clone());
+                }
+                self.picks.entry(decision_id).or_insert(Pick {
+                    revision: wording_revision,
+                    option: option_id,
+                });
+                hydrated = true;
+            }
+        }
+        hydrated
+    }
+
+    /// Match the profile's one unconfirmed batch, which another window can
+    /// send, settle or release. Whether it changed here.
+    fn follow_unconfirmed(&mut self, profile_id: &str) -> bool {
+        if self.sending || profile_id.is_empty() {
+            return false;
+        }
+        let stored = drafts::get(profile_id, &DraftKey::DecisionBatch)
+            .and_then(|record| record.outgoing)
+            .filter(|outgoing| outgoing.was_uncertain);
+        if stored.as_ref().map(|outgoing| &outgoing.request_id)
+            == self.unconfirmed.as_ref().map(|batch| &batch.request_id)
+        {
+            return false;
+        }
+        self.release();
+        for (decision_id, record) in drafts::decision_notes(profile_id) {
+            if record.prior_may_have_arrived {
+                self.prior_may_have_arrived.insert(decision_id);
+            }
+        }
+        if let Some(outgoing) = stored
+            && let OutgoingPayload::DecisionBatch { answers } = outgoing.payload
+        {
+            let restored: Vec<AnswerDraft> = answers
+                .iter()
+                .map(PersistedAnswerDraft::to_answer_draft)
+                .collect();
+            let note_gens: Vec<Option<u64>> = answers.iter().map(|a| a.note_edit_gen).collect();
+            self.in_flight = restored.iter().map(|a| a.decision_id.clone()).collect();
+            self.unconfirmed = Some(Batch {
+                request_id: outgoing.request_id,
+                questions: vec![String::new(); restored.len()],
+                answers: restored,
+                note_gens,
+            });
+            self.unconfirmed_origin = Some(outgoing.origin);
+        }
+        true
     }
 
     /// Keep only what still applies to the queue just read: answers for
@@ -151,6 +270,8 @@ impl State {
         let (revisions, in_flight) = (&self.revisions, &self.in_flight);
         self.picks.retain(|id, _| keep(id, revisions, in_flight));
         self.notes.retain(|id, _| keep(id, revisions, in_flight));
+        self.note_drafts
+            .retain(|id, _| keep(id, revisions, in_flight));
         self._fields.retain(|id, _| keep(id, revisions, in_flight));
         self.written.retain(|id| keep(id, revisions, in_flight));
         self.refused.retain(|id, _| revisions.contains_key(id));
@@ -337,6 +458,7 @@ impl State {
     /// can change again. Whatever was taken is refused as already answered.
     fn release(&mut self) {
         self.unconfirmed = None;
+        self.unconfirmed_origin = None;
         self.in_flight.clear();
     }
 
@@ -344,11 +466,274 @@ impl State {
     fn forget(&mut self, id: &str) {
         self.picks.remove(id);
         self.notes.remove(id);
+        self.note_drafts.remove(id);
+        // Its note's `note_gens` entry stays for `clear_closed_notes`.
+        self.restored_text.remove(id);
+        self.prior_may_have_arrived.remove(id);
         self._fields.remove(id);
         self.written.remove(id);
         self.stale.remove(id);
         self.refused.remove(id);
         self.open.remove(id);
+    }
+
+    /// The exact answer queued in an unconfirmed batch for `decision_id`, if any.
+    pub(super) fn submitted_answer(&self, decision_id: &str) -> Option<&AnswerDraft> {
+        self.unconfirmed
+            .as_ref()?
+            .answers
+            .iter()
+            .find(|answer| answer.decision_id == decision_id)
+    }
+}
+
+/// Review text for one answer inside an unconfirmed batch, showing the exact
+/// submitted option (including option-only siblings), wording revision, and
+/// note text that `Submit again` will send without storing question text. `read`
+/// is whether the open queue was read, so a missing `decision` has left it.
+pub(super) fn submitted_summary(
+    answer: &AnswerDraft,
+    decision: Option<&Decision>,
+    read: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(option_id) = &answer.option_id {
+        let label = decision
+            .and_then(|d| d.options.iter().find(|o| &o.option_id == option_id))
+            .map_or(option_id.as_str(), |o| o.label.as_str());
+        parts.push(label.to_owned());
+    }
+    if let Some(note) = answer
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let clipped = match note.char_indices().nth(160) {
+            Some((at, _)) => format!("{}…", &note[..at]),
+            None => note.to_owned(),
+        };
+        parts.push(format!("note “{clipped}”"));
+    }
+    let body = if parts.is_empty() {
+        "submitted answer".to_owned()
+    } else {
+        parts.join(" · ")
+    };
+    match decision {
+        Some(_) => format!("Pending submission (rev {}): {body}", answer.revision),
+        None => format!(
+            "Pending submission for decision {} ({}rev {}): {body}",
+            answer.decision_id,
+            if read {
+                "no longer in open queue, "
+            } else {
+                ""
+            },
+            answer.revision
+        ),
+    }
+}
+
+/// Read the current note text for `decision_id`, falling back to any restored
+/// text whose `NameField` has not been created yet (such as an unwanted note
+/// after restart).
+pub(super) fn note_text(waiting: &State, decision_id: &str, cx: &gpui::App) -> Option<String> {
+    waiting
+        .notes
+        .get(decision_id)
+        .map(|field| field.read(cx).value().to_owned())
+        .or_else(|| waiting.note_drafts.get(decision_id).cloned())
+}
+
+/// Persist an explicit note edit or explicit Discard for `decision_id`.
+/// Clearing is gated on matching `edit_gen` so a stale pane with an empty
+/// field never erases another pane's newer note.
+pub(super) fn persist_note_edit(
+    pane: &mut ViewPane,
+    decision_id: &str,
+    cx: &mut Context<ViewPane>,
+) {
+    let Some(profile_id) = pane
+        .connection
+        .as_ref()
+        .map(|c| c.identity().profile_id.clone())
+    else {
+        return;
+    };
+    let key = DraftKey::DecisionNote {
+        decision_id: decision_id.to_owned(),
+    };
+    let note = note_text(&pane.reports.waiting, decision_id, cx).unwrap_or_default();
+    let waiting = &mut pane.reports.waiting;
+    if note.trim().is_empty() {
+        if let Some(expected_gen) = waiting.note_gens.get(decision_id).copied()
+            && let Some(new_gen) = drafts::clear_draft_if_gen(&profile_id, &key, expected_gen, cx)
+        {
+            waiting.note_gens.insert(decision_id.to_owned(), new_gen);
+            waiting.prior_may_have_arrived.remove(decision_id);
+        }
+        return;
+    }
+    let pick = waiting.picks.get(decision_id);
+    let wording_revision = pick
+        .map(|p| p.revision)
+        .or_else(|| waiting.rendered.get(decision_id).copied())
+        .or_else(|| waiting.revisions.get(decision_id).copied())
+        .unwrap_or(0);
+    let option_id = pick.and_then(|p| p.option.clone());
+    let edit_gen = drafts::save_draft(
+        &profile_id,
+        &key,
+        Some(DraftData::DecisionNote {
+            note,
+            wording_revision,
+            option_id,
+        }),
+        cx,
+    );
+    waiting.note_gens.insert(decision_id.to_owned(), edit_gen);
+}
+
+/// Clear the saved note of every decision the open queue just read no longer
+/// holds: it can't be sent, and no card is left to discard it on. One being
+/// sent keeps its note until it is judged.
+pub(super) fn clear_closed_notes(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = &pane.connection else {
+        return;
+    };
+    let profile_id = &connection.identity().profile_id;
+    let waiting = &mut pane.reports.waiting;
+    let (revisions, in_flight) = (&waiting.revisions, &waiting.in_flight);
+    waiting.note_gens.retain(|id, edit_gen| {
+        if revisions.contains_key(id) || in_flight.contains(id) {
+            return true;
+        }
+        let key = DraftKey::DecisionNote {
+            decision_id: id.clone(),
+        };
+        drafts::clear_draft_if_gen(profile_id, &key, *edit_gen, cx);
+        false
+    });
+}
+
+/// Update `wording_revision` / `option_id` on an already-persisted note when
+/// the person clicks an option or `Keep my answer`. Never writes when the note
+/// is empty and never clears or overwrites a newer note from another pane.
+pub(super) fn persist_note_metadata(
+    pane: &mut ViewPane,
+    decision_id: &str,
+    cx: &mut Context<ViewPane>,
+) {
+    let Some(profile_id) = pane
+        .connection
+        .as_ref()
+        .map(|c| c.identity().profile_id.clone())
+    else {
+        return;
+    };
+    let Some(note) =
+        note_text(&pane.reports.waiting, decision_id, cx).filter(|n| !n.trim().is_empty())
+    else {
+        return;
+    };
+    let waiting = &mut pane.reports.waiting;
+    let Some(expected_gen) = waiting.note_gens.get(decision_id).copied() else {
+        return;
+    };
+    let key = DraftKey::DecisionNote {
+        decision_id: decision_id.to_owned(),
+    };
+    let pick = waiting.picks.get(decision_id);
+    let wording_revision = pick
+        .map(|p| p.revision)
+        .or_else(|| waiting.rendered.get(decision_id).copied())
+        .or_else(|| waiting.revisions.get(decision_id).copied())
+        .unwrap_or(0);
+    let option_id = pick.and_then(|p| p.option.clone());
+    if let Some(new_gen) = drafts::save_draft_if_gen(
+        &profile_id,
+        &key,
+        expected_gen,
+        DraftData::DecisionNote {
+            note,
+            wording_revision,
+            option_id,
+        },
+        cx,
+    ) {
+        waiting.note_gens.insert(decision_id.to_owned(), new_gen);
+    }
+}
+
+/// Explicitly release an unconfirmed batch and clear its persisted replay
+/// record while preserving a `prior_may_have_arrived` warning on every
+/// retained note in that batch across restarts and edits until cleared or sent.
+pub(super) fn release_unconfirmed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (request_id, answer_ids): (Option<String>, Vec<String>) =
+        match &pane.reports.waiting.unconfirmed {
+            Some(batch) => (
+                Some(batch.request_id.clone()),
+                batch
+                    .answers
+                    .iter()
+                    .map(|a| a.decision_id.clone())
+                    .collect(),
+            ),
+            None => (None, Vec::new()),
+        };
+    let mark_keys: Vec<DraftKey> = answer_ids
+        .iter()
+        .map(|id| DraftKey::DecisionNote {
+            decision_id: id.clone(),
+        })
+        .collect();
+    if let Some(profile_id) = pane
+        .connection
+        .as_ref()
+        .map(|c| c.identity().profile_id.clone())
+    {
+        drafts::clear_outgoing_keeping_warning(
+            &profile_id,
+            &DraftKey::DecisionBatch,
+            request_id.as_deref(),
+            &mark_keys,
+            cx,
+        );
+    }
+    let waiting = &mut pane.reports.waiting;
+    for id in answer_ids {
+        if waiting.written.contains(&id) {
+            waiting.prior_may_have_arrived.insert(id);
+        }
+    }
+    waiting.release();
+    waiting.failure = None;
+}
+
+/// Why an unconfirmed decision batch may not be blindly submitted again.
+pub(super) fn unconfirmed_replay_block(
+    waiting: &State,
+    identity: Option<&Identity>,
+) -> Option<String> {
+    let batch = waiting.unconfirmed.as_ref()?;
+    match drafts::check_replay_parts(
+        &batch.request_id,
+        waiting.unconfirmed_origin.as_ref(),
+        identity,
+        drafts::now_ms(),
+    ) {
+        ReplayCheck::Allowed => None,
+        ReplayCheck::Expired { sent_at } => {
+            let around = sent_at.map(|at| format!(" around {at}")).unwrap_or_default();
+            Some(format!(
+                "May have been sent{around}. More than 7 days have passed, so check each decision in History before deciding whether to submit again."
+            ))
+        }
+        ReplayCheck::OriginMismatch => Some(
+            "May have been sent on a different installation or profile lifecycle. Check each decision in History before deciding whether to submit again."
+                .into(),
+        ),
     }
 }
 
@@ -367,10 +752,7 @@ fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDr
         return None;
     }
     let pick = state.picks.get(&decision.decision_id);
-    let note = state
-        .notes
-        .get(&decision.decision_id)
-        .map(|field| field.read(cx).value().to_owned())
+    let note = note_text(state, &decision.decision_id, cx)
         .filter(|note| !note.trim().is_empty() && decision.note_accepted);
     // An option the wording shown no longer offers is not sent; the card
     // cannot show it to be cleared.
@@ -400,10 +782,8 @@ fn over_limit(state: &State, decision: &Decision, cx: &gpui::App) -> Option<usiz
     if !decision.note_accepted || !state.written.contains(&decision.decision_id) {
         return None;
     }
-    state
-        .notes
-        .get(&decision.decision_id)
-        .map(|field| field.read(cx).value().chars().count())
+    note_text(state, &decision.decision_id, cx)
+        .map(|note| note.chars().count())
         .filter(|&count| count > decisions::NOTE_LIMIT)
 }
 
@@ -414,10 +794,7 @@ fn over_limit(state: &State, decision: &Decision, cx: &gpui::App) -> Option<usiz
 fn refused_characters(state: &State, decision: &Decision, cx: &gpui::App) -> bool {
     decision.note_accepted
         && state.written.contains(&decision.decision_id)
-        && state
-            .notes
-            .get(&decision.decision_id)
-            .is_some_and(|field| field.read(cx).value().chars().any(refused))
+        && note_text(state, &decision.decision_id, cx).is_some_and(|note| note.chars().any(refused))
 }
 
 /// A character a decision's note may not hold.
@@ -505,11 +882,25 @@ fn note_field(
         .waiting
         .in_flight
         .contains(&decision.decision_id);
+    let restored = pane
+        .reports
+        .waiting
+        .note_drafts
+        .remove(&decision.decision_id);
     let field = cx.new(|cx| {
         let mut field = NameField::feedback(window, cx).with_height(height);
         field.set_read_only(locked);
+        if let Some(note) = &restored {
+            field.set_value(note, cx);
+        }
         field
     });
+    if let Some(note) = restored {
+        pane.reports
+            .waiting
+            .restored_text
+            .insert(decision.decision_id.clone(), note);
+    }
     let id = decision.decision_id.clone();
     let revision = decision.revision;
     let subscription = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
@@ -523,9 +914,21 @@ fn note_field(
             }
             cx.notify();
         } else if let NameEvent::Changed(value) = event {
+            if pane
+                .reports
+                .waiting
+                .restored_text
+                .get(&id)
+                .is_some_and(|expected| expected == value.as_str())
+            {
+                pane.reports.waiting.restored_text.remove(&id);
+                return;
+            }
+            pane.reports.waiting.restored_text.remove(&id);
             pane.reports
                 .waiting
                 .write(&id, revision, !value.trim().is_empty());
+            persist_note_edit(pane, &id, cx);
             cx.notify();
         }
     });
@@ -539,22 +942,22 @@ fn note_field(
     field
 }
 
-/// Waiting on You, open or answered.
+/// Waiting on You, open or answered. With no `page` read, what waits
+/// beside the decisions still shows.
 pub(super) fn body(
     pane: &mut ViewPane,
-    page: &DecisionPage,
+    page: Option<&DecisionPage>,
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let history_shown = pane.reports.waiting.history;
-    let content = if history_shown {
-        history(pane, page, window, cx)
-    } else {
-        queue(pane, page, window, cx)
+    let content = match page {
+        Some(page) if history_shown => history(pane, page, window, cx),
+        _ => queue(pane, page, window, cx),
     };
     let open = page
-        .items
         .iter()
+        .flat_map(|page| &page.items)
         .filter(|d| d.state == DecisionState::Open)
         .count();
     let about =
@@ -823,6 +1226,12 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if waiting.sending || waiting.history {
         return;
     }
+    if let Some(blocked) = unconfirmed_replay_block(waiting, Some(connection.identity())) {
+        pane.reports.waiting.failure = Some(blocked);
+        cx.notify();
+        return;
+    }
+    let was_unconfirmed = waiting.unconfirmed.is_some();
     let batch = match &waiting.unconfirmed {
         Some(batch) => batch.clone(),
         None => {
@@ -843,14 +1252,68 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             if count == 0 {
                 return;
             }
+            let note_gens: Vec<Option<u64>> = answers[..count]
+                .iter()
+                .map(|a| {
+                    a.note
+                        .as_ref()
+                        .and_then(|_| waiting.note_gens.get(&a.decision_id).copied())
+                })
+                .collect();
             Batch {
                 request_id: uuid::Uuid::now_v7().simple().to_string(),
                 answers: answers[..count].to_vec(),
                 questions: written[..count].iter().map(|(_, q)| q.clone()).collect(),
+                note_gens,
             }
         }
     };
+    let identity = connection.identity().clone();
+    let profile_id = identity.profile_id.clone();
+    let batch_origin = pane
+        .reports
+        .waiting
+        .unconfirmed_origin
+        .clone()
+        .unwrap_or_else(|| Origin::from_identity(&identity));
+    let note_gens: Vec<(String, u64)> = batch
+        .answers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            batch
+                .note_gens
+                .get(i)
+                .copied()
+                .flatten()
+                .map(|g| (a.decision_id.clone(), g))
+        })
+        .collect();
+    let outgoing_payload = OutgoingPayload::DecisionBatch {
+        answers: batch
+            .answers
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                PersistedAnswerDraft::from_draft(a, batch.note_gens.get(i).copied().flatten())
+            })
+            .collect(),
+    };
+    let outgoing = Outgoing {
+        request_id: batch.request_id.clone(),
+        origin: batch_origin.clone(),
+        was_uncertain: was_unconfirmed,
+        replay_conflicted: false,
+        refused_reason: None,
+        payload: outgoing_payload.clone(),
+    };
+    if let Err(why) = drafts::mark_outgoing(&profile_id, &DraftKey::DecisionBatch, outgoing, None) {
+        pane.reports.waiting.failure = Some(why.into());
+        cx.notify();
+        return;
+    }
     let waiting = &mut pane.reports.waiting;
+    waiting.unconfirmed_origin = Some(batch_origin);
     waiting.in_flight = batch
         .answers
         .iter()
@@ -864,7 +1327,82 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     cx.notify();
     let worker = cx.background_executor().spawn({
         let (answers, request_id) = (batch.answers.clone(), batch.request_id.clone());
-        async move { decisions::submit(&connection, &answers, &request_id) }
+        async move {
+            if drafts::persist_before_send(
+                &profile_id,
+                &DraftKey::DecisionBatch,
+                &request_id,
+                &outgoing_payload,
+            )
+            .is_err()
+            {
+                let _ = drafts::settle_refused_on_worker(
+                    &profile_id,
+                    &DraftKey::DecisionBatch,
+                    &request_id,
+                    None,
+                    None,
+                );
+                return Err(SubmitError::Refused(
+                    "The recovery copy could not be saved.".into(),
+                ));
+            }
+            let result = decisions::submit(&connection, &answers, &request_id);
+            match &result {
+                Ok(judged) => {
+                    let clear_gens: Vec<(DraftKey, u64)> = answers
+                        .iter()
+                        .zip(judged)
+                        .filter_map(|(answer, outcome)| {
+                            if !matches!(outcome, Judged::Accepted(_)) {
+                                return None;
+                            }
+                            note_gens
+                                .iter()
+                                .find(|(id, _)| id == &answer.decision_id)
+                                .map(|(id, g)| {
+                                    (
+                                        DraftKey::DecisionNote {
+                                            decision_id: id.clone(),
+                                        },
+                                        *g,
+                                    )
+                                })
+                        })
+                        .collect();
+                    drafts::settle_accepted_on_worker(
+                        &profile_id,
+                        &DraftKey::DecisionBatch,
+                        &request_id,
+                        &clear_gens,
+                    );
+                }
+                Err(SubmitError::Unknown) => {
+                    drafts::settle_uncertain_on_worker(
+                        &profile_id,
+                        &DraftKey::DecisionBatch,
+                        &request_id,
+                    );
+                }
+                Err(SubmitError::Refused(_)) if was_unconfirmed => {
+                    drafts::settle_uncertain_on_worker(
+                        &profile_id,
+                        &DraftKey::DecisionBatch,
+                        &request_id,
+                    );
+                }
+                Err(SubmitError::Refused(_)) => {
+                    let _ = drafts::settle_refused_on_worker(
+                        &profile_id,
+                        &DraftKey::DecisionBatch,
+                        &request_id,
+                        None,
+                        None,
+                    );
+                }
+            }
+            result
+        }
     });
     cx.spawn(async move |pane, cx| {
         let result = worker.await;
@@ -921,6 +1459,7 @@ fn judge(
     match result {
         Ok(judged) => {
             waiting.unconfirmed = None;
+            waiting.unconfirmed_origin = None;
             waiting.in_flight.clear();
             let mut accepted = Vec::new();
             for ((answer, question), judged) in
@@ -939,7 +1478,12 @@ fn judge(
                             // No card left to say it on.
                             None => {
                                 waiting.forget(id);
-                                waiting.gone.push((question.clone(), text));
+                                let label = if question.is_empty() {
+                                    "Decision".to_owned()
+                                } else {
+                                    question.clone()
+                                };
+                                waiting.gone.push((label, text));
                                 settled.push((id.clone(), None));
                             }
                             // Reworded: the answer waits to be taken again

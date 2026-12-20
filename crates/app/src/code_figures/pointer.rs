@@ -32,8 +32,6 @@ use html5ever::{
 
 use super::{Until, json};
 
-/// The most pointers read from one Document; later ones stay as authored.
-pub const LIMIT: usize = 64;
 /// The most bytes fed to the tokenizer at once. The tokenizer compares each
 /// new attribute of a tag with all before it, so a step's cost grows with
 /// the attributes already in its tag; at this size the slowest step measured
@@ -101,25 +99,37 @@ pub struct Found {
     pub caption: Option<Range<usize>>,
 }
 
-/// The pointers in `html`, in page order, at most [`LIMIT`]. A pointer is a
-/// `figure` in HTML content with valid pointer attributes, holding only
-/// whitespace, comments and at most one `figcaption` of the content the
-/// module describes, closed by `</figure>`.
-/// None are found once `until` passes.
+/// The pointers in `html`, in page order. A pointer is a `figure` in HTML
+/// content with valid pointer attributes, holding only whitespace, comments
+/// and at most one `figcaption` of the content the module describes, closed by
+/// `</figure>`. None are found once `until` passes.
 #[cfg(test)]
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
-    scan(html, until, false, html.len()).pointers
+    scan(html, until, true, false, html.len()).pointers
+}
+
+/// Decoded body of a text-only tagged JSON `<pre>` block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum JsonBody {
+    Text(String),
+    TooLarge,
 }
 
 /// Completed, non-overlapping blocks. Each list is in source order.
 #[derive(Default)]
 pub(super) struct Blocks {
     pub pointers: Vec<Found>,
-    pub json: Vec<(Range<usize>, String)>,
+    pub json: Vec<(Range<usize>, JsonBody)>,
 }
 
-pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: usize) -> Blocks {
-    if until.passed() {
+pub(super) fn scan(
+    html: &str,
+    until: &Until,
+    include_pointers: bool,
+    include_json: bool,
+    stop_after: usize,
+) -> Blocks {
+    if until.passed() || (!include_pointers && !include_json) {
         return Blocks::default();
     }
     let tokenizer = Tokenizer::new(
@@ -131,7 +141,8 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: us
                 json: None,
                 containers: VecDeque::new(),
                 text_namespace: Namespace::Html,
-                json_left: if include_json { json::BLOCK_LIMIT } else { 0 },
+                include_pointers,
+                include_json,
                 found: Blocks::default(),
             }),
             end: Cell::new(0),
@@ -179,11 +190,7 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: us
         }
         {
             let scan = tokenizer.sink.scan.borrow();
-            if (scan.markup_end >= stop_after && scan.open.is_none() && scan.json.is_none())
-                || (scan.found.pointers.len() == LIMIT
-                    && scan.json_left == 0
-                    && scan.json.is_none())
-            {
+            if scan.markup_end >= stop_after && scan.open.is_none() && scan.json.is_none() {
                 break;
             }
         }
@@ -197,6 +204,7 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: us
 
 /// `html` with each range replaced by its view. Ranges come from [`find`]:
 /// in order, apart and on character boundaries.
+#[cfg(test)]
 pub fn splice(html: &str, views: &[(Range<usize>, String)]) -> String {
     let added: usize = views.iter().map(|(_, view)| view.len()).sum();
     let mut out = String::with_capacity(html.len() + added);
@@ -250,6 +258,7 @@ impl TokenSink for Sink<'_> {
                 if closed_in == Close::Blocked {
                     // Still markup inside a candidate, even when it closes nothing.
                     if let Some(block) = &mut scan.json {
+                        block.invalid = true;
                         block.text = None;
                     }
                     scan.open = None;
@@ -316,10 +325,14 @@ impl TokenSink for Sink<'_> {
             Token::CharacterTokens(text) => {
                 let mut scan = self.scan.borrow_mut();
                 if let Some(block) = &mut scan.json {
-                    if let Some(decoded) = &mut block.text {
+                    if !block.invalid
+                        && !block.too_large
+                        && let Some(decoded) = &mut block.text
+                    {
                         if decoded.len() + text.len() <= json::SOURCE_LIMIT {
                             decoded.push_str(&text);
                         } else {
+                            block.too_large = true;
                             block.text = None;
                         }
                     }
@@ -330,6 +343,7 @@ impl TokenSink for Sink<'_> {
             }
             Token::NullCharacterToken => {
                 if let Some(block) = &mut self.scan.borrow_mut().json {
+                    block.invalid = true;
                     block.text = None;
                 }
                 Event::Text(false)
@@ -419,7 +433,8 @@ struct Scan<'a> {
     containers: VecDeque<Container>,
     /// Tokenization of raw text can return to HTML inside an authored foreign block.
     text_namespace: Namespace,
-    json_left: usize,
+    include_pointers: bool,
+    include_json: bool,
     found: Blocks,
 }
 
@@ -483,6 +498,8 @@ enum Close {
 struct JsonBlock {
     content: usize,
     text: Option<String>,
+    too_large: bool,
+    invalid: bool,
     /// A nested pre invalidates the block; keep its entire fallback intact.
     nested: usize,
 }
@@ -566,7 +583,7 @@ impl Scan<'_> {
                         && &*parent.name == "annotation-xml"
                         && parent.foreign == foreign
                 });
-            let json_container = (self.json_left > 0 || self.json.is_some())
+            let json_container = (self.include_json || self.json.is_some())
                 && CONTAINERS.contains(&tag.name.as_ref());
             // Track the direct child of an annotation even if it is otherwise
             // uninteresting: only a direct SVG child switches namespace here.
@@ -660,20 +677,31 @@ impl Scan<'_> {
             match &event {
                 Event::End(name) if &**name == "pre" && block.nested == 0 => {
                     let block = self.json.take().unwrap();
-                    if let Some(text) = block.text
+                    if !block.invalid
                         && let Some(stop) = tag_start(self.html, self.markup_end, end, "</pre")
-                        && stop - block.content <= json::SOURCE_LIMIT
                     {
-                        self.found.json.push((block.content..stop, text));
+                        if block.too_large || stop - block.content > json::SOURCE_LIMIT {
+                            self.found
+                                .json
+                                .push((block.content..stop, JsonBody::TooLarge));
+                        } else if let Some(text) = block.text {
+                            self.found
+                                .json
+                                .push((block.content..stop, JsonBody::Text(text)));
+                        }
                     }
                 }
                 Event::End(name) if &**name == "pre" => block.nested -= 1,
                 Event::Start(tag, true) if &*tag.name == "pre" => {
                     block.nested += 1;
+                    block.invalid = true;
                     block.text = None;
                 }
                 Event::Text(_) => {}
-                _ => block.text = None,
+                _ => {
+                    block.invalid = true;
+                    block.text = None;
+                }
             }
             if !matches!(event, Event::Text(_)) {
                 self.markup_end = end;
@@ -690,9 +718,9 @@ impl Scan<'_> {
                     return;
                 }
             }
-        } else if let Event::Start(tag, true) = &event
+        } else if self.include_pointers
+            && let Event::Start(tag, true) = &event
             && &*tag.name == "figure"
-            && self.found.pointers.len() < LIMIT
             && let Some(pointer) = pointer(tag)
         {
             self.open = Some(Open {
@@ -700,8 +728,8 @@ impl Scan<'_> {
                 content: end,
                 caption: Caption::Before,
             });
-        } else if let Event::Start(tag, true) = &event
-            && self.json_left > 0
+        } else if self.include_json
+            && let Event::Start(tag, true) = &event
             && &*tag.name == "pre"
             && !tag.had_duplicate_attributes
             && tag
@@ -709,10 +737,11 @@ impl Scan<'_> {
                 .iter()
                 .any(|attr| &*attr.name.local == "data-agent-interface-json" && &*attr.value == "1")
         {
-            self.json_left -= 1;
             self.json = Some(JsonBlock {
                 content: end,
                 text: Some(String::new()),
+                too_large: false,
+                invalid: false,
                 nested: 0,
             });
         }
@@ -812,7 +841,7 @@ impl Scan<'_> {
 /// Where the tag `name` (such as `</figure`) begins in `html[from..to]`,
 /// matched as the tokenizer does: ASCII case-insensitive, then whitespace,
 /// `/` or `>`.
-fn tag_start(html: &str, from: usize, to: usize, name: &str) -> Option<usize> {
+pub(crate) fn tag_start(html: &str, from: usize, to: usize, name: &str) -> Option<usize> {
     let bytes = html.as_bytes();
     let name = name.as_bytes();
     (from..to).find(|&at| {

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use agent_interface_roster::conversations::{self as stored, Body};
 
+use super::super::seen::origin_key;
 use super::{Redelivery, Stored};
 
 /// What [`Stored::receive`] changed, without cloning the conversation history.
@@ -115,8 +116,10 @@ impl Stored {
     /// Older owner messages whose delivery may still change, at most 50:
     /// the newest page does not hold them, so they are read by ID.
     /// Those with an unanswered redelivery count too. With more than 50, each
-    /// poll takes the next 50 in turn.
+    /// poll takes the next 50 in turn; an explicit retry prioritizes IDs whose
+    /// previous by-ID refresh failed.
     pub(super) fn unsettled(&mut self) -> Vec<u64> {
+        let prioritize = std::mem::take(&mut self.prioritize_failed);
         let all: Vec<u64> = self
             .earlier
             .iter()
@@ -132,8 +135,13 @@ impl Stored {
             })
             .map(|entry| entry.id)
             .collect();
+        self.failed_older
+            .retain(|id, _| all.binary_search(id).is_ok());
         if all.len() <= 50 {
             return all;
+        }
+        if prioritize && !self.failed_older.is_empty() {
+            return self.failed_older.keys().copied().take(50).collect();
         }
         let start = self.turn % all.len();
         self.turn = start + 50;
@@ -192,9 +200,11 @@ impl Stored {
     /// After a read that began at `started` and returned `returned`: forget
     /// redeliveries queued before it whose entries it returned, since it shows
     /// their state. A later read that sees the entry recover also settles an
-    /// unconfirmed retry. Notes disappear once the shown entry stops failing.
+    /// unconfirmed retry, whichever pane sent it. Notes disappear once the
+    /// shown entry stops failing.
     /// Returns whether `redelivery` changed.
     pub(super) fn settle(&mut self, started: Instant, returned: &[u64]) -> bool {
+        self.forget_recovered(started, returned);
         if self.redelivery.is_empty() {
             return false;
         }
@@ -247,6 +257,34 @@ impl Stored {
             }
         }
         self.redelivery.len() != before
+    }
+
+    /// Forget the open request of each entry that a read begun after it shows
+    /// as no longer failed. The pane that sent it may have closed.
+    fn forget_recovered(&mut self, started: Instant, returned: &[u64]) {
+        use stored::Delivery::{Delivered, Held, Pending};
+        if super::REDELIVERIES.with_borrow(HashMap::is_empty) {
+            return;
+        }
+        let (origin, kind, artifact) = self.bound.thread();
+        let origin = origin_key(&origin);
+        super::REDELIVERIES.with_borrow_mut(|open| {
+            open.retain(|(at, of, thread, id), redelivery| {
+                let read = redelivery.since < started
+                    && (at, *of, thread) == (&origin, kind, &artifact)
+                    && returned.contains(id);
+                !read
+                    || !self.entry_mut(*id).is_some_and(|entry| {
+                        matches!(
+                            entry.body,
+                            Body::Message {
+                                delivery: Some(Pending | Held | Delivered),
+                                ..
+                            }
+                        )
+                    })
+            });
+        });
     }
 
     /// The shown copy of entry `id`, wherever it was loaded.

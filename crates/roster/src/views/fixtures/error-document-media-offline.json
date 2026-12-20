@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "unavailable",
+    "message": "The machine holding this media object is offline.",
+    "reason": "offline"
+  }
+}

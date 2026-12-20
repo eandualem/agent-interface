@@ -107,7 +107,9 @@ impl Request {
     pub fn join_in(request_id: &str, start: &Start, root: Option<&str>) -> Result<Self, Error> {
         let root = root.map(str::trim);
         if root.is_some_and(|root| {
-            root.is_empty() || root.len() > 1024 || root.chars().any(char::is_control)
+            root.is_empty()
+                || super::super::operations::check_local_path_length(root).is_err()
+                || root.chars().any(char::is_control)
         }) {
             return Err(Error::Invalid);
         }

@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "Choose a destination directory and run the replacement check again.",
+    "reason": "destination_dir_required"
+  }
+}

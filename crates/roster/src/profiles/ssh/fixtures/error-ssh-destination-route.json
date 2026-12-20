@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "ssh_destination_refused",
+    "reason": "indirect_route",
+    "message": "Your SSH settings reach this server through another one. That isn't supported yet."
+  }
+}

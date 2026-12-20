@@ -1141,6 +1141,7 @@ fn drawn_machine_alike(
         state: a_state,
         joined_at: a_joined_at,
         last_seen: a_last_seen,
+        version: a_version,
     } = a;
     let agent_interface_roster::ProfileMachine {
         id: b_id,
@@ -1149,12 +1150,14 @@ fn drawn_machine_alike(
         state: b_state,
         joined_at: b_joined_at,
         last_seen: b_last_seen,
+        version: b_version,
     } = b;
     a_id == b_id
         && a_name == b_name
         && a_home == b_home
         && a_state == b_state
         && a_joined_at == b_joined_at
+        && a_version == b_version
         && (*a_state != agent_interface_roster::MachineState::Offline || a_last_seen == b_last_seen)
 }
 

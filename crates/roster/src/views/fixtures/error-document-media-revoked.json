@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "forbidden",
+    "message": "Access to this media object has been revoked.",
+    "reason": "revoked"
+  }
+}

@@ -165,10 +165,10 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `group_title` | A major section of a grouped list; an agent's current direction on its card in Plans |
+| `group_title` | A major section of a grouped list; the direction an opened agent shows in Plans |
 | `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
 | `quote` | The question a person asked, atop an answer |
-| `card_title`, `step_mark` | An agent's name on its card in Plans; the `!` in a waiting mark |
+| `card_title`, `step_mark` | A card's title, such as an account's in Usage; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and tagline in the opening scene. Setup screens reuse the tagline style for their subtitles. |
 | `setup_title` | Titles on first-run and New profile screens |
 

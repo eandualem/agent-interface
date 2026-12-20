@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "affected agents or session evidence changed since the check; run check again before replacing",
+    "reason": "affected_agents_changed"
+  }
+}

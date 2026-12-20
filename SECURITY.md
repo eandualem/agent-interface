@@ -62,7 +62,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | Capability | Current behavior |
 | --- | --- |
 | Terminal output | Printed bytes are parsed as terminal data. Output does not automatically open links, run commands in the app, or access the clipboard. An allocated operating system command (OSC) sequence is discarded at 1 MiB, matching tmux's default input limit, so an unfinished sequence cannot keep growing the parser's memory. This is terminal robustness, not an agent execution policy. |
-| Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. For sandboxed and remote agents, explicit file drops and file or image pastes send copies of up to 32 MiB each through the owner’s profile socket. Only paths confirmed by Agent Interface Core are pasted. Dropping a note with images on an agent row or terminal uses local paths only for a verified local unsandboxed agent or an ordinary shell. Other destinations refuse the note. Watch-only panes send no files. These safeguards help prevent unintended input. |
+| Paste and dropped files | Keyboard paste goes to the focused pane; dropped files hit-test the pointer, select that pane, and paste their paths, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; large text pastes and dropped notes stream in bounded chunks, with at most one paste over 4 MiB queued or in flight per view (using 1 of the 64 queue slots separately from the 8 MiB normal byte budget, plus a reserved mouse-release slot). For sandboxed and remote agents, explicit file drops and file or image pastes send copies of up to 32 MiB each through the owner’s profile socket. Only paths confirmed by Agent Interface Core are pasted. Dropping a note with images on an agent row or terminal uses local paths only for a verified local unsandboxed agent or an ordinary shell. Other destinations refuse the note. Watch-only panes send no files. These safeguards help prevent unintended input. |
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
 | Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
@@ -77,15 +77,15 @@ capabilities. It opens no network listener and runs no daemon of its own.
   its own and opens no network listener. When an agent runs **Sandboxed**,
   Agent Interface Core enforces OS confinement and credential custody, while
   Interface renders the `GrantStatus` badge Agent Interface Core returns (`Active in
-  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`, or
-  `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
+  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`,
+  `Active`, `Executable changed`, `Ready`, `Key not loaded`, `SSH agent unavailable`,
+  `Client unsupported` or `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
   local actions under your OS account; Interface renders Agent Interface Core's
   reported grant statuses—normally `Recorded only (unsandboxed)` for
-  unsandboxed folder, secret-file and Docker grants (with `Revocation pending`
+  unsandboxed folder, file, Docker and SSH grants (with `Revocation pending`
   and `Path missing` taking precedence when applicable), while repository and
-  browser grants report `Active in launch` and launch-carried secret-variable
-  grants can report `Active in launch` or `Configured (next launch)`.
+  browser grants report `Active in launch`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
     single authoritative access record from Agent Interface Core (separating what
@@ -102,9 +102,51 @@ capabilities. It opens no network listener and runs no daemon of its own.
     targeted agent (an HTTP refusal with an unreadable error body falls back to
     its HTTP status without marking the record incomplete).
     An unrecognized role, scope, repository reach, extra capability key, grant,
-    status, access level, or malformed GitHub identity locks only the affected
+    folder entry, status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
-    schema-1 record writable.
+    schema-2 record writable. A readable grant whose status is unknown keeps
+    its level locked but can still be revoked, which only narrows access.
+  - **Commands outside the sandbox.** An owner can authorize Core to run
+    commands for an agent using the target machine's sign-ins. The agent
+    receives the output. A tool can also execute code from an agent-writable
+    folder. The card marks the agent's description of its task, sign-in and
+    target as unverified. The decision covers the displayed commands and any
+    standing scope you choose. A command set allows arbitrary arguments after
+    each approved prefix. A tool approval covers the resolved executable.
+    Both are specific to an agent, machine and working directory.
+  - **Approval integrity.** Interface shows every command in order, with
+    resolved paths, separate quoted arguments and visible escapes for control,
+    directional formatting and zero-width characters. It also escapes
+    right-to-left letters and Arabic numbers that can reorder arguments or
+    path components on screen. Each approval button is grouped with its
+    scope. Incomplete requests and unknown states offer no approval.
+    The app never automatically resends an uncertain answer. Changing the
+    executable requires a fresh request: Core refuses to approve the old one,
+    which stays open with that message until it is denied or withdrawn.
+    Stop and revocation target the command's process group. A child that left
+    the group can survive. Pending stops and unknown outcomes remain explicit.
+    Revoking command access leaves the agent running. A pending command
+    revocation blocks guarded restarts.
+  - **SSH sign-in.** Only the owner can grant one agent use of one loaded
+    identity for a remote user and server keys. Core checks the binding
+    between the sign-in and the server's key, which OpenSSH 8.9 and later
+    send to the SSH agent (`session-bind@openssh.com`), before the key signs.
+    The private key never enters the agent's sandbox. Host names and ports are
+    connection details. Another server sharing a key can satisfy the same
+    check. The agent gains the remote user's authority, including access
+    to other systems and potentially control of Core on another profile
+    machine. Interface requires separate confirmation of that risk and of
+    unfamiliar server keys. It offers no override for changed keys.
+    Interface shows escaped values and sends only the reviewed sign-in.
+    It never runs SSH tools, reads SSH configuration or handles private keys,
+    passphrases or key paths. Destinations, public keys and labels stay out
+    of diagnostics, notifications and saved layouts. Core blocks new sign-ins
+    on revoke. Existing connections may last until the agent stops. Restart
+    choices remain available when every pending revocation is SSH and at
+    least one such grant explains the pending state.
+  - *Cleanup notices:* Interface shows the path and variable names Agent
+    Interface Core reports for old secret storage left on disk, never a value,
+    and neither opens nor deletes the file; dismissing a notice only hides it.
   - *Machine identity, mode switches and Skip prompts:* Interface displays the
     machine names or IDs Agent Interface Core reports, runs a preflight check before mode
     switches (showing incompatibility reasons, upfront native-session reset and
@@ -123,9 +165,9 @@ capabilities. It opens no network listener and runs no daemon of its own.
     another pane are dropped). Watch-only remote terminals allow local
     selection and scrolling without transmitting input, and Interface exposes
     no terminal-input API to agents.
-  - *Drafts and secrets:* Failed Access form drafts stay intact with inline
-    refusals, while secret values are wiped once sent and never kept or shown
-    back.
+  - *Drafts and credentials:* Failed Access form drafts stay intact with inline
+    refusals, while masked GitHub token values and Core's own profile secrets
+    are wiped once sent and never kept or shown back.
 - **Intended by design, real security defects, and non-goals:** Security
   reviews of Agent Interface follow the same boundaries as
   `assets/docs/security.md` and `contributing/security.md` in the Agent
@@ -173,6 +215,11 @@ sharing, and delete them when no longer needed. No AI or regular-expression
 filter can guarantee that arbitrary diagnostic text is free of secrets; the app
 does not promise universal secret scrubbing. See the
 [logging guide](docs/GUIDE.md#find-work-and-change-appearance) for file locations.
+
+Command arguments can contain sensitive information. They appear on request
+cards and in run history. Interface keeps them out of diagnostic records,
+errors, notifications, window titles and saved layouts. Neither Interface
+nor Core retains command output in this history.
 
 Off controls optional diagnostics, not the data needed to perform the work:
 saved layouts and settings, setup requests and resumable progress, terminal

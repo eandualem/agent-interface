@@ -19,7 +19,7 @@ use crate::{
 };
 use agent_interface_roster::profiles::{
     Accounts, Connection, Profile,
-    operations::{Prepared, Receipt, Status},
+    operations::{Prepared, Receipt, Status, check_local_path_length},
 };
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window,
@@ -226,7 +226,7 @@ impl Flow {
         let name = cx.new(|cx| NameField::bare("", window, cx));
         let git_name = cx.new(|cx| NameField::bare("", window, cx));
         let git_email = cx.new(|cx| NameField::bare("", window, cx));
-        let root = cx.new(|cx| NameField::bare("", window, cx).with_limit(1024));
+        let root = cx.new(|cx| NameField::bare("", window, cx));
         let fields = [&name, &git_name, &git_email, &root]
             .into_iter()
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
@@ -523,7 +523,16 @@ impl Flow {
             && self.profile.is_none()
             && matches!(self.stalled, None | Some(Stalled::Failed))
         {
-            self.chosen = Some(self.identity(cx));
+            let chosen = self.identity(cx);
+            if self.directory.is_none()
+                && let Identity::Typed(name, email) = &chosen
+                && !crate::desktop::settings::setup_identity_fits(name, email)
+            {
+                self.error = Some("That Git name or email is too long to save.".into());
+                cx.notify();
+                return;
+            }
+            self.chosen = Some(chosen);
             return self.set_up_first(display, cx);
         }
         let resume = self.stalled.take();
@@ -549,7 +558,10 @@ impl Flow {
                 } else if let Ok(rooted) = named.with_root(&root) {
                     Some(rooted)
                 } else {
-                    self.error = Some("That folder can\u{2019}t be a workspace root.".into());
+                    self.error = Some(match check_local_path_length(&root) {
+                        Err(limit) => crate::desktop::profile_join::path_too_long_note(limit),
+                        Ok(()) => "That folder can\u{2019}t be a workspace root.".into(),
+                    });
                     cx.notify();
                     return;
                 }
@@ -988,12 +1000,7 @@ impl Flow {
                     }),
             );
         // What its agents commit as: this computer's own, which can change.
-        let locked = self.busy
-            || self.adopted.is_some()
-            || matches!(
-                self.stalled,
-                Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
-            );
+        let locked = self.locked();
         let sent = self.sent();
         if locked && self.root.read(cx).focus.is_focused(window) {
             window.focus(&self.focus, cx);
@@ -1265,16 +1272,22 @@ impl Flow {
         true
     }
 
-    /// Tab moves between the name and, while open, the Git fields.
-    /// The Git name and email typed for a request already sent, while it
-    /// is pending: shown as they are, not as fields.
-    fn sent(&self) -> Option<(String, String)> {
-        let pending = self.busy
+    /// Whether a create is under way or its outcome is pending, so nothing
+    /// typed for it can change.
+    fn locked(&self) -> bool {
+        self.busy
             || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
-            );
+            )
+    }
+
+    /// Tab moves between the name and, while open, the Git fields.
+    /// The Git name and email typed for a request already sent, while it
+    /// is pending: shown as they are, not as fields.
+    fn sent(&self) -> Option<(String, String)> {
+        let pending = self.locked();
         match &self.chosen {
             Some(Identity::Typed(name, email)) if pending => Some((name.clone(), email.clone())),
             _ => None,
@@ -1289,6 +1302,10 @@ impl Flow {
         if self.git.open && self.sent().is_none() {
             fields.push(self.git.name.read(cx).focus.clone());
             fields.push(self.git.email.read(cx).focus.clone());
+        }
+        // Drawn after Git, and only where a root is asked for.
+        if !self.first && !self.locked() {
+            fields.push(self.root.read(cx).focus.clone());
         }
         let at = fields
             .iter()
@@ -2212,6 +2229,13 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
+            assert!(view.root.read(cx).focus.is_focused(window));
+        });
+
+        cx.simulate_keystrokes("tab");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update_in(cx, |view, window, cx| {
             assert!(view.name.read(cx).focus.is_focused(window));
         });
 
@@ -2219,7 +2243,12 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         flow.update_in(cx, |view, window, cx| {
-            assert!(view.git.email.read(cx).focus.is_focused(window));
+            assert!(view.root.read(cx).focus.is_focused(window));
+            // First run draws no root field, so Tab never goes there.
+            view.first = true;
+            window.focus(&view.git.email.read(cx).focus.clone(), cx);
+            assert!(view.tab(false, window, cx));
+            assert!(view.name.read(cx).focus.is_focused(window));
         });
     }
 
@@ -2585,5 +2614,67 @@ exit 2
         cx.refresh().unwrap();
         cx.run_until_parked();
         assert!(!closed.get());
+    }
+
+    #[gpui::test]
+    fn oversized_first_run_identity_is_refused_before_set_up_and_keeps_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let called = calls.clone();
+        let setup = FirstRunSetup {
+            set_up: std::sync::Arc::new(move |_| {
+                called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("setup blocked in test".into())
+            }),
+            ready: std::sync::Arc::new(|_| Ok(())),
+        };
+        let huge = "A".repeat(70 * 1024);
+        let (flow, cx) = cx.add_window_view(|window, cx| {
+            let mut flow = Flow::for_test(
+                client,
+                None,
+                String::new(),
+                None,
+                (String::new(), String::new()),
+                window,
+                cx,
+            );
+            flow.for_first_run(Some(setup), cx);
+            flow
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        flow.update(cx, |view, cx| {
+            view.git.open = true;
+            view.git
+                .name
+                .update(cx, |field, cx| field.set_value(&huge, cx));
+            view.create(cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        flow.read_with(cx, |view, cx| {
+            assert!(!view.busy);
+            assert_eq!(view.git.name.read(cx).value(), huge.as_str());
+            assert!(
+                view.error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("too long to save"))
+            );
+        });
+
+        // Explicit --data-dir bypasses global settings preflight and reaches set_up.
+        flow.update(cx, |view, cx| {
+            view.directory = Some(root);
+            view.create(cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

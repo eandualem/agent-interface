@@ -277,6 +277,11 @@ pub fn profile_mark(name: &str, size: f32) -> Div {
     .child(letter)
 }
 
+/// A count, with a plus when there may be more than was counted.
+pub fn count_label(count: usize, more: bool) -> String {
+    format!("{count}{}", if more { "+" } else { "" })
+}
+
 /// A small filled dot, such as the needs-you mark on a tab or slot.
 pub fn dot(color: Rgba) -> Div {
     let t = tokens();

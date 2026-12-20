@@ -21,86 +21,123 @@ pub struct Checkout {
     origin: Option<String>,
 }
 
-/// The checkouts that `folders` are in, one per clone, in the folders' order.
-/// Folders that are not in a checkout are left out, and so are partial
-/// clones, which Git would fill in from the network.
-pub fn checkouts(folders: &[PathBuf], until: &Until) -> Vec<Checkout> {
+/// Inspect one folder and return its non-partial SHA-1 Git checkout, if any.
+/// Preserves timeout errors distinctly from missing or ineligible folders.
+pub fn inspect(folder: &Path, until: &Until) -> Result<Option<Checkout>, git::ReadError> {
+    if until.is_cancelled() {
+        return Err(git::ReadError::Unchanged);
+    }
+    if until.passed() {
+        return Err(git::ReadError::TimedOut);
+    }
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Ok(None);
+    }
+    let out = match git::run_checked(
+        folder,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+        64 * 1024,
+        until,
+    ) {
+        Ok(out) => out,
+        Err(git::ReadError::TimedOut) => return Err(git::ReadError::TimedOut),
+        Err(_) if until.is_cancelled() => return Err(git::ReadError::Unchanged),
+        Err(_) => return Ok(None),
+    };
+    let Ok(out) = String::from_utf8(out) else {
+        return Ok(None);
+    };
+    let mut lines = out.lines();
+    let (Some(top), Some(common)) = (lines.next(), lines.next()) else {
+        return Ok(None);
+    };
+    let top = PathBuf::from(top);
+    let common = PathBuf::from(common);
+    // The origin as stored, not as `url.*.insteadOf` would rewrite it.
+    let config = match git::run_checked(
+        &top,
+        &[
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^(remote\.origin\.url|extensions\.(partialclone|objectformat)|remote\..*\.(promisor|partialclonefilter))$",
+        ],
+        64 * 1024,
+        until,
+    ) {
+        Ok(config) => config,
+        Err(git::ReadError::TimedOut) => return Err(git::ReadError::TimedOut),
+        Err(_) if until.is_cancelled() => return Err(git::ReadError::Unchanged),
+        Err(_) => Vec::new(),
+    };
+    let mut origin = None;
+    // A partial clone, or one whose object IDs are not SHA-1, is refused.
+    let mut refused = false;
+    for entry in config
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        match String::from_utf8_lossy(entry).split_once('\n') {
+            Some(("remote.origin.url", url)) => {
+                origin.get_or_insert_with(|| url.trim().to_owned());
+            }
+            Some(("extensions.objectformat", format))
+                if format.trim().eq_ignore_ascii_case("sha1") => {}
+            _ => refused = true,
+        }
+    }
+    Ok((!refused).then_some(Checkout {
+        top,
+        common,
+        origin,
+    }))
+}
+
+/// The checkouts that `folders` are in, one per clone, in the folders' order,
+/// plus whether any folder probe timed out. Healthy checkouts already found
+/// are kept even if another candidate folder times out, as long as `until`
+/// still has budget remaining.
+pub fn checkouts(folders: &[PathBuf], until: &Until) -> (Vec<Checkout>, bool) {
     let mut seen = HashSet::new();
     let mut found: Vec<Checkout> = Vec::new();
+    let mut timed_out = false;
     let folders = folders
         .iter()
         .filter(|folder| seen.insert(*folder))
         .take(LIMIT);
     for folder in folders {
         if until.passed() {
+            if !until.is_cancelled() {
+                timed_out = true;
+            }
             break;
         }
-        if !folder.is_absolute() || !folder.is_dir() {
-            continue;
-        }
-        let Some(out) = git::run(
-            folder,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-            ],
-            64 * 1024,
-            until,
-        ) else {
-            continue;
-        };
-        let Ok(out) = String::from_utf8(out) else {
-            continue;
-        };
-        let mut lines = out.lines();
-        let (Some(top), Some(common)) = (lines.next(), lines.next()) else {
-            continue;
-        };
-        let common = PathBuf::from(common);
-        if found.iter().any(|checkout| checkout.common == common) {
-            continue;
-        }
-        let top = PathBuf::from(top);
-        // The origin as stored, not as `url.*.insteadOf` would rewrite it.
-        let config = git::run(
-            &top,
-            &[
-                "config",
-                "-z",
-                "--get-regexp",
-                r"^(remote\.origin\.url|extensions\.(partialclone|objectformat)|remote\..*\.(promisor|partialclonefilter))$",
-            ],
-            64 * 1024,
-            until,
-        )
-        .unwrap_or_default();
-        let mut origin = None;
-        // A partial clone, or one whose object IDs are not SHA-1, is refused.
-        let mut refused = false;
-        for entry in config
-            .split(|&byte| byte == 0)
-            .filter(|entry| !entry.is_empty())
-        {
-            match String::from_utf8_lossy(entry).split_once('\n') {
-                Some(("remote.origin.url", url)) => {
-                    origin.get_or_insert_with(|| url.trim().to_owned());
+        match inspect(folder, until) {
+            Ok(Some(checkout)) => {
+                if !found
+                    .iter()
+                    .any(|existing| existing.common == checkout.common)
+                {
+                    found.push(checkout);
                 }
-                Some(("extensions.objectformat", format))
-                    if format.trim().eq_ignore_ascii_case("sha1") => {}
-                _ => refused = true,
             }
-        }
-        if !refused {
-            found.push(Checkout {
-                top,
-                common,
-                origin,
-            });
+            Ok(None) => {}
+            Err(git::ReadError::TimedOut) => {
+                timed_out = true;
+                if until.passed() {
+                    break;
+                }
+            }
+            Err(_) if until.is_cancelled() => break,
+            Err(_) => {}
         }
     }
-    found
+    (found, timed_out)
 }
 
 impl Checkout {
@@ -203,11 +240,15 @@ mod tests {
             other.clone(),
         ]);
         std::fs::create_dir(main.join("sub")).unwrap();
-        assert_eq!(checkouts(&folders, &Until::new(Instant::now())), vec![]);
-        let found = checkouts(
+        assert_eq!(
+            checkouts(&folders, &Until::new(Instant::now())),
+            (vec![], true)
+        );
+        let (found, timed_out) = checkouts(
             &folders,
             &Until::new(Instant::now() + Duration::from_secs(10)),
         );
+        assert!(!timed_out);
         // Repeated folders count once. The partial and SHA-256 clones are left
         // out, and the worktree shares its clone with `main`, so only the first
         // is kept.

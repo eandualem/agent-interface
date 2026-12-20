@@ -1,20 +1,17 @@
 //! The secrets of a profile on the Rust service, such as `GITHUB_TOKEN`: their
-//! names, whether each is set, and a masked field to add, replace or remove
-//! one. A value is never shown, logged or saved. What was typed is
-//! overwritten when the field closes, and the worker's copy right after its
-//! request; the request body that carries it to the service is freed, not
-//! overwritten.
+//! names, whether each is set, and a masked field to set, replace or remove
+//! one. Only the names Core lists are offered, as it reads no other. A value
+//! is never shown, logged or saved. What was typed is overwritten when the
+//! field closes, and the worker's copy right after its request; the request
+//! body that carries it to the service is freed, not overwritten.
 
 use super::ui;
-use crate::desktop::{
-    design::{colors, tokens},
-    name::{NameEvent, NameField},
-};
+use crate::desktop::design::{colors, tokens};
 use agent_interface_roster::{
     StreamCancel,
     profiles::{
         AddError, Connection, Error, Profile,
-        secrets::{self as service, Change, Secret},
+        secrets::{Change, Secret},
     },
 };
 use field::{Event, Masked, wipe};
@@ -30,12 +27,6 @@ pub(super) const CHANGED: &str =
     "This profile's service changed. Go back and open the profile again.";
 const UNREACHABLE: &str = "The profile can't be reached, so its secrets can't be shown.";
 
-/// How wide a new secret's name field is.
-const NAME_WIDTH: f32 = 200.;
-/// The longest name a secret's name field takes. A longer paste empties the field: a name
-/// cut short is another secret's.
-pub(in crate::desktop) const NAME_LIMIT: usize = 1024;
-
 #[derive(Debug, PartialEq)]
 enum List {
     Loading,
@@ -44,13 +35,11 @@ enum List {
     Shown(Vec<Secret>),
 }
 
-/// A value being typed, for the secret `name`, or for a new secret whose
-/// name is typed in `naming`.
+/// A value being typed for the secret `name`.
 struct Edit {
-    name: Option<String>,
-    naming: Option<Entity<NameField>>,
+    name: String,
     value: Entity<Masked>,
-    _events: Vec<Subscription>,
+    _event: Subscription,
 }
 
 pub(super) struct Section {
@@ -202,6 +191,11 @@ impl Section {
                 }
                 match list {
                     Ok(secrets) => {
+                        // A field whose row is gone is no longer drawn.
+                        section.edit = section
+                            .edit
+                            .take()
+                            .filter(|edit| secrets.iter().any(|s| s.name == edit.name));
                         section.list = List::Shown(secrets);
                         section.refresh = None;
                     }
@@ -213,46 +207,24 @@ impl Section {
         .detach();
     }
 
-    /// Type a value for `name`, or for a new secret when there is none.
-    pub(super) fn edit(
-        &mut self,
-        name: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Type a value for `name`.
+    pub(super) fn edit(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let naming = name
-            .is_none()
-            .then(|| cx.new(|cx| NameField::bare("", window, cx).with_limit(NAME_LIMIT)));
         let value = cx.new(|cx| Masked::new(window, cx));
-        let mut events =
-            vec![cx.subscribe_in(
-                &value,
-                window,
-                |section, _, event, window, cx| match event {
-                    Event::Save => section.save(window, cx),
-                    Event::Cancel => section.close(cx),
-                },
-            )];
-        if let Some(naming) = &naming {
-            window.focus(&naming.read(cx).focus.clone(), cx);
-            events.push(cx.subscribe_in(
-                naming,
-                window,
-                |section, _, event, window, cx| match event {
-                    NameEvent::Save => section.save(window, cx),
-                    NameEvent::Cancel => section.close(cx),
-                    NameEvent::Changed(_) => {}
-                },
-            ));
-        }
+        let event = cx.subscribe_in(
+            &value,
+            window,
+            |section, _, event, window, cx| match event {
+                Event::Save => section.save(window, cx),
+                Event::Cancel => section.close(cx),
+            },
+        );
         self.edit = Some(Edit {
             name,
-            naming,
             value,
-            _events: events,
+            _event: event,
         });
         self.removing = None;
         self.note = None;
@@ -264,6 +236,11 @@ impl Section {
     /// A value field is open, so Escape is its own.
     pub(super) fn editing(&self) -> bool {
         self.edit.is_some()
+    }
+
+    /// Whether something sent from here is not answered.
+    pub(super) fn saving(&self) -> bool {
+        self.busy
     }
 
     /// Close the field, wiping what was typed in it.
@@ -278,19 +255,7 @@ impl Section {
         let Some(edit) = &self.edit else {
             return;
         };
-        let name = match (&edit.name, &edit.naming) {
-            (Some(name), _) => name.clone(),
-            (None, Some(naming)) => naming.read(cx).value().trim().to_owned(),
-            (None, None) => return,
-        };
-        if !service::is_name(&name) {
-            self.note = Some(
-                "A name is capital letters, digits and _, starting with a letter, such as GITHUB_TOKEN."
-                    .into(),
-            );
-            cx.notify();
-            return;
-        }
+        let name = edit.name.clone();
         if !edit.value.read(cx).takes() {
             self.note = Some("A value is one line of text.".into());
             cx.notify();
@@ -303,7 +268,7 @@ impl Section {
 
     /// Set `name` to `value`, or remove it when there is no value, then read
     /// the list again.
-    fn send(&mut self, name: String, value: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, name: String, value: Option<String>, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             if let Some(value) = value {
                 wipe(value);
@@ -494,7 +459,7 @@ fn problem_line(message: &str) -> gpui::Div {
 }
 
 impl Render for Section {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let meta =
             |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
@@ -520,12 +485,6 @@ impl Render for Section {
                 .gap(px(t.space.s8))
                 .px(px(t.space.s14))
                 .py(px(t.space.s8))
-                .children(edit.naming.as_ref().map(|naming| {
-                    div().w(px(NAME_WIDTH)).child(
-                        ui::setup_field(naming.read(cx).focus.is_focused(window))
-                            .child(naming.clone()),
-                    )
-                }))
                 .child(div().flex_1().min_w_0().child(edit.value.clone()))
                 .child(
                     ui::button("secret-save", "Save", ui::Button::Primary)
@@ -584,7 +543,7 @@ impl Render for Section {
                             )
                             .on_click(cx.listener(
                                 move |section, _, window, cx| {
-                                    section.edit(Some(edited.clone()), window, cx)
+                                    section.edit(edited.clone(), window, cx)
                                 },
                             )),
                         )
@@ -619,21 +578,12 @@ impl Render for Section {
                             .as_ref()
                             .map(|problem| problem_line(&problem.message)),
                     )
-                    .when(editing.as_ref() == Some(&Some(name.clone())), |el| {
+                    .when(editing.as_ref() == Some(&name), |el| {
                         el.children(self.edit.as_ref().map(|edit| value_row(edit, cx)))
                     }),
             );
         }
-        if editing == Some(None) {
-            card = card.child(
-                div()
-                    .when(!rows.is_empty(), |el| {
-                        el.border_t(px(t.size.hairline)).border_color(c.line)
-                    })
-                    .children(self.edit.as_ref().map(|edit| value_row(edit, cx))),
-            );
-        }
-        if !rows.is_empty() || editing == Some(None) {
+        if !rows.is_empty() {
             body = body.child(card);
         }
         if let Some(note) = &self.note {
@@ -647,13 +597,6 @@ impl Render for Section {
         }
         if self.busy {
             body = body.child(ui::group_note("Sending…"));
-        } else if editing.is_none() {
-            body =
-                body.child(div().flex().child(
-                    ui::button("secret-new", "Add secret", ui::Button::Secondary).on_click(
-                        cx.listener(|section, _, window, cx| section.edit(None, window, cx)),
-                    ),
-                ));
         }
         body
     }

@@ -161,6 +161,85 @@ fn an_unbounded_writer_hits_the_pipe_collection_limit() {
     );
 }
 
+#[test]
+fn large_stdin_streams_nonblocking_with_stdout_drain_refusal_and_cancellation() {
+    // 512 KiB exceeds OS pipe capacity while staying within OUTPUT_LIMIT so
+    // echoing stdin back proves concurrent stdin/stdout progress and prompt EOF.
+    let payload: Vec<u8> = (0..512 * 1024).map(|i| b'a' + (i % 26) as u8).collect();
+    let (_dir, echo) = stub("exec cat");
+    let echoed = echo
+        .output(
+            &["echo"],
+            Some(&payload),
+            &|| true,
+            Duration::from_secs(5),
+            true,
+        )
+        .unwrap();
+    assert_eq!(echoed.0, Some(0));
+    assert_eq!(echoed.1, payload);
+
+    // Larger than any 1 MiB pipe buffer so unread stdin guarantees early EPIPE / partial write.
+    let large = vec![b'x'; 1024 * 1024 + 65_536];
+
+    // Early EPIPE on stdin preserves a failing exit and its stdout refusal body.
+    let (_dir, refuse) = stub(
+        r#"exec 0<&-
+printf '{"detail":{"code":"invalid_code","message":"Bad code"}}\n'
+exit 1"#,
+    );
+    let refused = refuse.pro(&["login", "complete"], Some(&large), &|| true);
+    assert_eq!(
+        refused,
+        Err(ProFailure::Refused(pro::Refusal {
+            code: pro::Code::InvalidCode,
+            feature: None,
+            message: Some("Bad code".into()),
+        }))
+    );
+
+    // Exiting 0 without reading all of stdin must never report success.
+    let (_dir, ignore) = stub("exec 0<&-\nprintf 'ok\\n'\nexit 0");
+    assert_eq!(
+        ignore.output(
+            &["ignore"],
+            Some(&large),
+            &|| true,
+            Duration::from_secs(5),
+            true
+        ),
+        Err(Error::CommandFailed)
+    );
+
+    // Timeout and cancellation both work even when the child never reads stdin.
+    let (_dir, hang) = stub("exec sleep 30");
+    assert_eq!(
+        hang.output(
+            &["hang"],
+            Some(&large),
+            &|| true,
+            Duration::from_millis(80),
+            true
+        ),
+        Err(Error::TimedOut)
+    );
+    let checks = std::cell::Cell::new(0usize);
+    assert_eq!(
+        hang.output(
+            &["hang"],
+            Some(&large),
+            &|| {
+                let n = checks.get();
+                checks.set(n + 1);
+                n < 3
+            },
+            Duration::from_secs(5),
+            true
+        ),
+        Err(Error::Cancelled)
+    );
+}
+
 /// A first agent `name` of the profile `profile_id`, which the Rust service
 /// serves, under `request_id`, with the choices of the service's
 /// first-agent fixture.

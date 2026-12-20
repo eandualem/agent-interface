@@ -217,26 +217,37 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
         beat(&mut harness);
         assert_eq!(harness.read(|_, cx| dialog.read(cx).picked.clone()), None);
     }
+    let long_picked = format!("{}#state", "a".repeat(2500));
     harness
         .visual
-        .write_to_clipboard(ClipboardItem::new_string("abc-123#state".into()));
+        .write_to_clipboard(ClipboardItem::new_string(long_picked.clone()));
     beat(&mut harness);
-    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some("abc-123#state"));
+    harness.wait_until(|_, cx| dialog.read(cx).picked.as_deref() == Some(long_picked.as_str()));
 
-    // A typed code Core refuses as not whole keeps the step open with
-    // Core's words, to paste again.
+    // A confirmed clipboard code Core refuses keeps the step open with Core's
+    // words and reopens it as an editable draft.
     let since = harness.core.requests().len();
-    harness
-        .update(|_, _, cx| dialog.update(cx, |dialog, cx| dialog.send_code("abc-123".into(), cx)));
-    harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| dialog.send_code(long_picked.clone(), cx))
+    });
+    let sent = harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    assert_eq!(sent.json(), json!({"code": long_picked}));
     harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.draw();
     harness.read(|_, cx| {
         let dialog = dialog.read(cx);
         assert_eq!(dialog.note.as_deref(), Some(whole));
         assert!(dialog.wants_code() && !dialog.unanswered);
+        let (field, _) = dialog
+            .typing
+            .as_ref()
+            .expect("refused confirmed clipboard code opens editable draft");
+        assert_eq!(field.read(cx).value(), long_picked.as_str());
     });
 
-    // A whole code the CLI still refuses ends the sign-in with Core's words.
+    // A whole long code pasted into the open field dispatches whole; if the CLI
+    // still refuses it, the sign-in ends with Core's words.
+    let corrected = format!("{}#fixed", "b".repeat(2500));
     let mut failed = sign_in("s3", "failed", "none", None);
     failed["error"] = json!({
         "code": "verification_failed",
@@ -248,11 +259,22 @@ fn only_a_code_of_the_hinted_shape_is_offered_and_a_refused_one_can_be_pasted_ag
     harness
         .core
         .route("GET", &path("/sign-ins/s3"), FakeReply::ok(&failed));
-    harness.update(|_, _, cx| {
+    let since = harness.core.requests().len();
+    harness.update(|_, window, cx| {
         dialog.update(cx, |dialog, cx| {
-            dialog.send_code("abc-123#state".into(), cx)
+            let focus = dialog.typing.as_ref().unwrap().0.read(cx).focus.clone();
+            window.focus(&focus, cx);
         })
     });
+    harness.draw();
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string(corrected.clone()));
+    harness.visual.simulate_keystrokes("secondary-a");
+    harness.visual.simulate_keystrokes("secondary-v");
+    harness.visual.simulate_keystrokes("enter");
+    let sent = harness.drive_until_request(since, "POST", &path("/sign-ins/s3/code"));
+    assert_eq!(sent.json(), json!({"code": corrected}));
     harness.wait_until(|_, cx| {
         dialog
             .read(cx)
@@ -360,6 +382,7 @@ fn a_lapsed_code_field_releases_only_its_own_focus(cx: &mut gpui::TestAppContext
     for elsewhere in [true, false] {
         harness.update(|_, window, cx| {
             dialog.update(cx, |dialog, cx| {
+                dialog.stage = super::Stage::Choose;
                 dialog.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
                 dialog.type_code(window, cx);
             })
@@ -415,10 +438,14 @@ fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppCon
         dialog.update(cx, |dialog, cx| {
             let waiting = sign_in("s8", "waiting", "paste_into_app", None);
             dialog.take(serde_json::from_value(waiting).unwrap(), cx);
+            dialog.opened = Some("https://example.org/login".into());
             dialog.send_code("example".into(), cx);
+            assert!(dialog.opened.is_some());
         })
     });
     harness.wait_until(|_, cx| !dialog.read(cx).busy);
+    // Its sign-in page is let go with it.
+    assert!(harness.read(|_, cx| dialog.read(cx).opened.is_none()));
     harness.draw();
     assert!(harness.visual.debug_bounds("sign-in-close").is_some());
     harness.update(|_, _, cx| {
@@ -566,7 +593,7 @@ fn a_device_page_waits_for_the_active_dialog_to_copy_its_code(cx: &mut gpui::Tes
     harness
         .core
         .route("GET", &path("/sign-ins/device"), FakeReply::ok(&device));
-    add(&mut harness, &accounts, None);
+    add(&mut harness, &accounts, Some("opencode"));
     let dialog = dialog(&harness, &accounts);
     harness
         .visual
@@ -719,10 +746,18 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
             .action()
             .is_some_and(|action| action.id == "s9")
     });
+    // Adopted from a running renewal: dropping leaves it alone, while
+    // explicit Close still cancels it.
+    assert!(harness.read(|_, cx| {
+        let dialog = renewing.read(cx);
+        dialog.adopted && dialog.abandon_id().is_none()
+    }));
     harness
         .core
         .route("DELETE", &path("/sign-ins/s9"), FakeReply::raw(204, ""));
+    let close_since = harness.core.request_cursor();
     harness.update(|_, _, cx| renewing.update(cx, |dialog, cx| dialog.close(cx)));
+    harness.drive_until_request(close_since, "DELETE", &path("/sign-ins/s9"));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
 
     // A code to enter on the site is shown, never looked for on the
@@ -826,7 +861,11 @@ fn a_failed_sign_in_says_cores_words_and_one_under_way_is_cancelled_on_close(
     let since = harness.core.requests().len();
     harness.update(|_, _, cx| second.update(cx, |dialog, cx| dialog.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
-    assert!(harness.core.requests()[since..].is_empty());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|request| request.method == "DELETE")
+    );
 
     // A sign-in Core no longer knows is over, and closes without a cancel.
     let not_found = FakeReply::json(
@@ -887,6 +926,7 @@ fn signed_in_to_c(
         .route("POST", &path("/sign-ins"), FakeReply::ok(signed_in));
     add(harness, accounts, None);
     let dialog = dialog(harness, accounts);
+    let since = harness.core.requests().len();
     // Until a read has it, nothing is offered: Done closes.
     harness
         .core
@@ -895,6 +935,8 @@ fn signed_in_to_c(
     harness.wait_until(|_, cx| {
         matches!(&dialog.read(cx).stage, super::Stage::Users(users) if users.seen.is_some())
     });
+    // What is left on it is asked for at once.
+    harness.drive_until_request(since, "POST", &path("/refresh"));
     dialog
 }
 
@@ -1469,6 +1511,32 @@ fn remote_refusal_surfaces_core_message(cx: &mut gpui::TestAppContext) {
             Some("Install this CLI on the selected machine.")
         );
     });
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(
+            409,
+            json!({"detail": {
+                "code": "conflict",
+                "reason": "out_of_band_unsupported",
+                "message": "This CLI cannot sign in out of band."
+            }}),
+        ),
+    );
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            d.stage = super::Stage::Choose;
+            d.note = None;
+            d.continue_in_browser(cx);
+        })
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.read(|_, cx| {
+        assert_eq!(
+            dialog.read(cx).note.as_deref(),
+            Some("Sign in on Linux. This CLI can\u{2019}t sign in remotely.")
+        );
+    });
     harness.finish();
 }
 
@@ -1592,13 +1660,13 @@ fn remote_add_account_uses_cached_snapshot_and_holds_submit_on_sse_without_wipin
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
                             200,
                             format!(
-                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"revision\":2,\"kind\":\"updated\"}}\n\n"
+                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"runtime\":\"claude\",\"revision\":2,\"kind\":\"future_kind\",\"account_id\":\"other\",\"registration_id\":\"other-reg\",\"origin\":\"future_origin\",\"change\":\"future_change\",\"outcome\":\"future_outcome\"}}\n\n"
                             ),
                         )
                     } else {
@@ -1725,13 +1793,13 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
                             200,
                             format!(
-                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"revision\":2,\"kind\":\"updated\"}}\n\n"
+                                "event: account.changed\ndata: {{\"machine\":\"{PEER}\",\"runtime\":\"claude\",\"revision\":2,\"kind\":\"future_kind\",\"account_id\":\"other\",\"registration_id\":\"other-reg\",\"origin\":\"future_origin\",\"change\":\"future_change\",\"outcome\":\"future_outcome\"}}\n\n"
                             ),
                         )
                     } else {
@@ -1782,9 +1850,12 @@ fn remote_paste_challenge_preserves_code_draft_across_sse_account_change_and_cle
     harness.drive_until_request(poll_since, "GET", &remote_path("/sign-ins/sse-paste"));
     harness.wait_until(|_, cx| !dialog.read(cx).reading);
 
-    // Active challenge input and typed code draft must survive SSE refresh lag.
+    // Active challenge input, open dialog, and typed code draft must survive
+    // SSE account.changed for another account/agent with unknown open-text values.
     harness.read(|_, cx| {
+        assert!(accounts.read(cx).sign_in.is_some());
         let d = dialog.read(cx);
+        assert_eq!(d.action().map(|a| a.state), Some(SignInState::Waiting));
         assert!(d.wants_code());
         let (field, _) = d.typing.as_ref().expect("code draft must not be cleared");
         assert_eq!(field.read(cx).value(), "draft-code#state");
@@ -1872,7 +1943,7 @@ fn remote_users_stage_guards_stale_apply_without_stranding_pinning(cx: &mut gpui
             );
             core.route_fn(
                 "GET",
-                "/api/stream?kinds=account.changed,account.alert,account.strategy,resync",
+                agent_interface_roster::profiles::runtime_accounts::ACCOUNTS_STREAM_PATH,
                 move |_| {
                     if send_sse_srv.swap(false, Ordering::AcqRel) {
                         FakeReply::raw(
@@ -2582,13 +2653,15 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
         assert!(!d.matches_target(&serde_json::from_value(wrong_account).unwrap()));
     });
 
-    // Terminal SignedIn with omitted expires_at still completes cleanly without Stage::Users.
+    // Terminal SignedIn with omitted expires_at stays open to confirm renewal,
+    // without Stage::Users or claiming running agents already use it.
     let signed_in = json!({
         "id": "ren-1",
         "runtime": "claude",
         "machine": PEER,
         "account_id": "acc-1",
         "state": "signed_in",
+        "outcome": "renewed",
         "next_action": "none",
         "url": null,
         "user_code": null,
@@ -2606,12 +2679,36 @@ fn remote_renewal_succeeds_and_keeps_target_account_id(cx: &mut gpui::TestAppCon
         FakeReply::ok(&signed_in),
     );
     harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
+    harness.wait_until(|_, cx| {
+        login
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::SignedIn)
+    });
+    harness.read(|_, cx| {
+        assert!(accounts.read(cx).sign_in.is_some());
+        let d = login.read(cx);
+        assert!(matches!(d.stage, super::Stage::Running(_)));
+        assert_eq!(
+            d.signed_in_lines(d.action().unwrap(), "Claude Code"),
+            ["Login renewed for Remote Claude."]
+        );
+    });
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|r| r.method == "DELETE")
+    );
     harness.finish();
 }
 
 #[gpui::test]
-fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::TestAppContext) {
+fn a_remote_renewal_with_another_login_keeps_prior_account_and_moves_no_agents(
+    cx: &mut gpui::TestAppContext,
+) {
     let (mut harness, accounts, login, _) = remote_renewal(cx);
     let moved = json!({
         "id": "ren-1",
@@ -2672,20 +2769,52 @@ fn a_remote_renewal_with_another_login_goes_on_as_a_new_account(cx: &mut gpui::T
         &remote_path("/acc-1/renew/ren-1"),
         FakeReply::ok(&moved),
     );
+    let refreshed = json!({
+        "schema_version": 1, "machine": PEER, "revision": 2, "config_revision": 2,
+        "runtimes": [{
+            "runtime": "claude",
+            "default_account_id": "acc-1",
+            "items": [
+                {"id": "acc-1", "runtime": "claude", "label": "Remote Claude", "is_default": true},
+                {"id": "acc-2", "runtime": "claude", "label": "Other Claude", "is_default": false}
+            ],
+            "capabilities": {
+                "sign_in": true,
+                "remote_sign_in": true,
+                "renew": {"supported": true, "reason": null}
+            }
+        }]
+    });
+    harness
+        .core
+        .route("GET", &remote_path(""), FakeReply::ok(refreshed));
+    let since = harness.core.request_cursor();
     harness.update(|_, _, cx| login.update(cx, |d, cx| d.send_code("code-123#state".into(), cx)));
-    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Users(_)));
-    // The dialog stays, on the new account, and says whose login it wasn't.
+    harness.wait_until(|_, cx| {
+        login
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::SignedIn)
+            && login.read(cx).name == "Other Claude"
+    });
+    // No Who uses it picker, no implicit move; stays on result until Close.
     harness.draw();
     harness.read(|_, cx| {
         assert!(accounts.read(cx).sign_in.is_some());
         let d = login.read(cx);
-        assert!(matches!(&d.stage, super::Stage::Users(users) if users.account == "acc-2"));
-        assert_eq!(d.asked_for.as_deref(), Some("Remote Claude"));
+        assert!(matches!(d.stage, super::Stage::Running(_)));
         assert_eq!(
-            d.name,
-            format!("The new {} account", words::runtime_label("claude"))
+            d.signed_in_lines(d.action().unwrap(), "Claude Code"),
+            ["Signed in to Other Claude. Remote Claude is unchanged. No agents moved."]
         );
     });
+    assert!(
+        !harness.core.requests()[since..]
+            .iter()
+            .any(|r| r.path.contains("make-default") || r.path.contains("/bindings/"))
+    );
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
     harness.finish();
 }
 
@@ -2781,11 +2910,11 @@ fn a_pane_sign_in_says_who_shares_the_login_and_follows_cores_own_sign_in(
     cx: &mut gpui::TestAppContext,
 ) {
     let (mut harness, accounts) = open(cx);
-    harness.core.route(
-        "GET",
-        "/api/agents/guide/account",
-        FakeReply::ok(agent_account("guide", Some("a"), &["reviewer"])),
-    );
+    let mut shared = agent_account("guide", Some("a"), &["reviewer"]);
+    shared["running_agents"] = json!(["guide", "writer"]);
+    harness
+        .core
+        .route("GET", "/api/agents/guide/account", FakeReply::ok(shared));
     let mut started = sign_in("s7", "waiting", "none", None);
     started["account_id"] = "a".into();
     started["registration_id"] = "r1".into();
@@ -2814,6 +2943,21 @@ fn a_pane_sign_in_says_who_shares_the_login_and_follows_cores_own_sign_in(
     harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
     harness.wait_until(|_, cx| login.read(cx).action().is_some());
     beat(&mut harness);
+    harness.wait_until(|_, cx| {
+        login
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::SignedIn)
+    });
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert!(matches!(d.stage, super::Stage::Running(_)));
+        assert_eq!(
+            d.signed_in_lines(d.action().unwrap(), "Codex"),
+            ["Login renewed for Personal."]
+        );
+    });
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
     let requests = &harness.core.requests()[since..];
     let asked = requests
@@ -2897,10 +3041,32 @@ fn a_pane_sign_in_points_to_the_pin_core_refuses_and_a_first_account_asks_nothin
     harness
         .core
         .route("GET", &path("/sign-ins/s8"), FakeReply::ok(added));
+    harness
+        .core
+        .route("GET", &path(""), FakeReply::ok(with_new_account(true)));
     let first = sign_in_from_pane(&mut harness, &accounts, "builder");
     harness.wait_until(|_, cx| first.read(cx).action().is_some());
     harness.read(|_, cx| assert_eq!(first.read(cx).name, "The new Codex account"));
     beat(&mut harness);
+    harness.wait_until(|_, cx| {
+        first
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::SignedIn)
+            && first.read(cx).name == "Codex"
+    });
+    harness.read(|_, cx| {
+        let d = first.read(cx);
+        assert!(matches!(d.stage, super::Stage::Running(_)));
+        let on = words::on_machine(&d.place.name, d.place.local);
+        assert_eq!(
+            d.signed_in_lines(d.action().unwrap(), "Codex"),
+            [format!(
+                "Signed in to Codex. It\u{2019}s the default for Codex on {on}."
+            )]
+        );
+    });
+    harness.update(|_, _, cx| first.update(cx, |d, cx| d.close(cx)));
     harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
     harness.finish();
 }
@@ -2917,11 +3083,10 @@ fn posts(harness: &BoundViewHarness, since: usize) -> usize {
 #[gpui::test]
 fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
-    let mut running = agent_account("guide", Some("a"), &[]);
-    running["running_agents"] = json!(["guide"]);
+    let shared = agent_account("guide", Some("a"), &["reviewer"]);
     harness
         .core
-        .route("GET", "/api/agents/guide/account", FakeReply::ok(running));
+        .route("GET", "/api/agents/guide/account", FakeReply::ok(shared));
     let since = harness.core.requests().len();
     let login = sign_in_from_pane(&mut harness, &accounts, "guide");
     harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
@@ -2955,11 +3120,9 @@ fn a_pane_sign_in_starts_only_for_the_account_and_agents_last_shown(cx: &mut gpu
         "/api/agents/guide/sign-in",
         FakeReply::json(201, started.clone()),
     );
-    harness.core.route(
-        "DELETE",
-        &path("/sign-ins/s9"),
-        FakeReply::json(204, json!(null)),
-    );
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/s9"), FakeReply::raw(204, ""));
     harness.update(|_, _, cx| login.update(cx, |dialog, cx| dialog.read_agent(cx)));
     harness.wait_until(|_, cx| !login.read(cx).busy);
     harness.read(|_, cx| {
@@ -3003,7 +3166,7 @@ fn a_pane_sign_in_begun_elsewhere_is_cancelled_where_it_began_or_said_to_be_left
     harness.core.route(
         "DELETE",
         &remote_path("/sign-ins/s10"),
-        FakeReply::json(204, json!(null)),
+        FakeReply::raw(204, ""),
     );
     let since = harness.core.requests().len();
     let moved = sign_in_from_pane(&mut harness, &accounts, "guide");
@@ -3077,7 +3240,7 @@ fn a_pane_sign_in_names_the_account_once_its_machine_is_read(cx: &mut gpui::Test
     let since = harness.core.requests().len();
     let login = sign_in_from_pane(&mut harness, &accounts, "guide");
     harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::Stage::Shared(_)));
-    let first = harness.read(|_, cx| login.read(cx).name.clone());
+    harness.read(|_, cx| assert_eq!(login.read(cx).name, "This agent\u{2019}s Codex account"));
 
     // The agent moves to its next account, with the same agent on it.
     harness.core.route(
@@ -3092,7 +3255,7 @@ fn a_pane_sign_in_names_the_account_once_its_machine_is_read(cx: &mut gpui::Test
         assert!(matches!(&dialog.stage, super::Stage::Shared(account)
             if account.account_id.as_deref() == Some("b")));
         assert_eq!(dialog.note.as_deref(), Some(words::AGENT_TARGET_MOVED));
-        assert_ne!(dialog.name, first);
+        assert_eq!(dialog.name, "This agent\u{2019}s Codex account");
     });
 
     // Going on from it, Core refuses the start: the account confirmed is
@@ -3183,5 +3346,858 @@ fn a_pane_sign_in_points_to_the_pin_when_the_start_is_refused_and_a_failed_read_
         );
     });
     assert_eq!(posts(&harness, since), 0);
+    harness.finish();
+}
+
+/// Running agents never block a pane sign-in; different-identity pane results
+/// show every session outcome, handle missing/conflicting previous_account_id,
+/// and never leak labels across runtimes.
+#[gpui::test]
+fn pane_sign_in_auto_starts_with_running_agents_and_shows_session_outcomes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    // Snapshot with claude Work (c1) and codex Default (b2c5) so cross-runtime
+    // ID collision on b2c5 must never leak codex's "Default" label into claude.
+    let multi = json!({
+        "schema_version": 1, "machine": MACHINE, "revision": 200, "config_revision": 50,
+        "runtimes": [
+            {
+                "runtime": "claude", "default_account_id": "c1",
+                "capabilities": {"managed": true, "sign_in": true, "renew": {"supported": true}},
+                "items": [
+                    {"id": "c1", "runtime": "claude", "label": "Work", "is_default": true},
+                    {"id": "c2", "runtime": "claude", "label": "Personal", "is_default": false}
+                ]
+            },
+            {
+                "runtime": "codex", "default_account_id": "b2c5",
+                "capabilities": {"managed": true, "sign_in": true, "renew": {"supported": true}},
+                "items": [
+                    {"id": "b2c5", "runtime": "codex", "label": "Default", "is_default": true}
+                ]
+            }
+        ],
+        "agents": [
+            {
+                "agent": "guide", "registration_id": "reg-1", "runtime": "claude",
+                "mode": "sandboxed", "binding": "managed",
+                "effective_account_id": "c1", "next_account_id": "c1"
+            }
+        ]
+    });
+    harness.core.route("GET", &path(""), FakeReply::ok(&multi));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.into(), cx)));
+    harness.wait_until(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot()
+            .is_some_and(|s| s.revision == 200)
+    });
+
+    // Wrong agent name or registration mismatch vs snapshot binding must refuse with no POST.
+    for (wrong_agent, wrong_reg) in [("other", "reg-1"), ("guide", "reg-wrong")] {
+        harness.core.route(
+            "GET",
+            "/api/agents/guide/account",
+            FakeReply::ok(json!({
+                "registration_id": wrong_reg, "agent": wrong_agent, "machine": MACHINE,
+                "runtime": "claude", "account_id": "c1", "shared_slot": false,
+                "other_agents": [], "running_agents": []
+            })),
+        );
+        let since = harness.core.request_cursor();
+        harness.update(|_, window, cx| {
+            accounts.update(cx, |pane, cx| {
+                pane.sign_in_agent("guide", MACHINE, "claude", window, cx)
+            })
+        });
+        let bad = dialog(&harness, &accounts);
+        harness.wait_until(|_, cx| bad.read(cx).note.is_some());
+        assert_eq!(posts(&harness, since), 0);
+        harness.update(|_, _, cx| bad.update(cx, |d, cx| d.close(cx)));
+        harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    }
+
+    // No other_agents, but running_agents is non-empty -> starts immediately.
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(json!({
+            "registration_id": "reg-1", "agent": "guide", "machine": MACHINE,
+            "runtime": "claude", "account_id": "c1", "shared_slot": false,
+            "other_agents": [], "running_agents": ["guide", "writer"]
+        })),
+    );
+    let mut started = sign_in("p1", "waiting", "none", None);
+    started["runtime"] = "claude".into();
+    started["account_id"] = "c1".into();
+    started["registration_id"] = "reg-1".into();
+    started["other_agents"] = json!([]);
+    harness.core.route(
+        "POST",
+        "/api/agents/guide/sign-in",
+        FakeReply::json(201, &started),
+    );
+    harness
+        .core
+        .route("GET", &path("/sign-ins/p1"), FakeReply::ok(&started));
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.sign_in_agent("guide", MACHINE, "claude", window, cx)
+        })
+    });
+    let login = dialog(&harness, &accounts);
+    harness.wait_until(|_, cx| login.read(cx).action().is_some());
+
+    // Check every pane different_identity session outcome + cross-runtime isolation.
+    let ended =
+        |account_id: &str, prev: Option<&str>, session: Option<&str>, reason: Option<&str>| {
+            let mut value = started.clone();
+            value["state"] = "signed_in".into();
+            value["outcome"] = "different_identity".into();
+            value["account_id"] = account_id.into();
+            value["previous_account_id"] = prev.map_or(Value::Null, Into::into);
+            if let Some(session) = session {
+                value["session"] = session.into();
+            }
+            if let Some(reason) = reason {
+                value["session_reason"] = reason.into();
+            }
+            serde_json::from_value::<super::SignIn>(value).unwrap()
+        };
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        // Another agent's registration_id is rejected on pane sign-ins.
+        let mut wrong_reg = started.clone();
+        wrong_reg["registration_id"] = "reg-other".into();
+        assert!(!d.matches_target(&serde_json::from_value(wrong_reg).unwrap()));
+        // Conflicting previous_account_id is rejected; omitted previous_account_id is accepted.
+        assert!(!d.matches_target(&ended("c2", Some("wrong"), Some("restarted"), None)));
+        assert!(d.matches_target(&ended("c2", None, Some("restarted"), None)));
+        // Cross-runtime b2c5 must NOT resolve to codex's "Default" label.
+        let cross = ended("b2c5", Some("c1"), Some("restarted"), None);
+        assert_eq!(
+            d.signed_in_lines(&cross, "Claude Code"),
+            [
+                "Only guide changed from Work to another account. The CLI default is unchanged.",
+                "guide is running in a fresh session on another account.",
+            ]
+        );
+        // Missing previous_account_id omits "from {old}".
+        let no_prev = ended("c2", None, Some("waiting"), None);
+        assert_eq!(
+            d.signed_in_lines(&no_prev, "Claude Code"),
+            [
+                "Only guide changed to Personal. The CLI default is unchanged.",
+                "The account is assigned. The session hasn\u{2019}t restarted yet.",
+            ]
+        );
+        // Failed with Core's reason vs fallback.
+        let failed = ended("c2", Some("c1"), Some("failed"), Some("Session refused."));
+        assert_eq!(
+            d.signed_in_lines(&failed, "Claude Code")[1],
+            "Session refused."
+        );
+        let failed_blank = ended("c2", Some("c1"), Some("failed"), Some("  "));
+        assert_eq!(
+            d.signed_in_lines(&failed_blank, "Claude Code")[1],
+            "The account was saved. The session didn\u{2019}t restart."
+        );
+        // Missing or unknown session state never reads as success.
+        for unknown in [
+            ended("c2", Some("c1"), None, None),
+            ended("c2", Some("c1"), Some("deferred"), None),
+        ] {
+            assert_eq!(
+                d.signed_in_lines(&unknown, "Claude Code")[1],
+                "We couldn't confirm whether the session restarted."
+            );
+        }
+        // Unknown outcome or error on SignedIn takes the unconfirmed path.
+        let mut weird = started.clone();
+        weird["state"] = "signed_in".into();
+        weird["outcome"] = "future_outcome".into();
+        let weird: super::SignIn = serde_json::from_value(weird).unwrap();
+        assert!(d.unconfirmed_result(&weird));
+        assert_eq!(
+            d.signed_in_lines(&weird, "Claude Code"),
+            ["We couldn't confirm the result."]
+        );
+        let mut errored = started.clone();
+        errored["state"] = "signed_in".into();
+        errored["outcome"] = "renewed".into();
+        errored["error"] = json!({"code": "partial", "message": "Unverified."});
+        assert!(d.unconfirmed_result(&serde_json::from_value(errored).unwrap()));
+    });
+    // Finish with a real different_identity reply via GET for b2c5 (which collides
+    // with codex's "Default"): stale refresh must NOT select codex's b2c5, and a
+    // refresh omitting the account keeps dialog.name in sync with the body.
+    let mut final_reply = started.clone();
+    final_reply["state"] = "signed_in".into();
+    final_reply["outcome"] = "different_identity".into();
+    final_reply["account_id"] = "b2c5".into();
+    final_reply["previous_account_id"] = "c1".into();
+    final_reply["session"] = "restarted".into();
+    harness
+        .core
+        .route("GET", &path("/sign-ins/p1"), FakeReply::ok(&final_reply));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| {
+        login
+            .read(cx)
+            .action()
+            .is_some_and(|a| a.state == SignInState::SignedIn)
+    });
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            assert_eq!(d.name, "another account");
+            assert_eq!(
+                d.signed_in_lines(d.action().unwrap(), "Claude Code"),
+                [
+                    "Only guide changed from Work to another account. The CLI default is unchanged.",
+                    "guide is running in a fresh session on another account.",
+                ]
+            );
+            d.take(serde_json::from_value(started.clone()).unwrap(), cx);
+            assert_eq!(d.action().map(|a| a.state), Some(SignInState::SignedIn));
+        })
+    });
+    // Stale refresh (codex has b2c5, claude does not) and ambiguous refresh (both
+    // claude and codex have b2c5) must not consume pane.showing; once b2c5 is unique
+    // to claude, it is selected with runtime == claude.
+    assert!(harness.read(|_, cx| {
+        accounts.read(cx).showing.is_some() && accounts.read(cx).selected_id() != Some("b2c5")
+    }));
+    let mut ambiguous = multi.clone();
+    ambiguous["revision"] = 201.into();
+    ambiguous["runtimes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "b2c5", "runtime": "claude", "label": "Alt Claude"}));
+    harness
+        .core
+        .route("GET", &path(""), FakeReply::ok(&ambiguous));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.into(), cx)));
+    harness.wait_until(|_, cx| login.read(cx).name == "Alt Claude");
+    assert!(harness.read(|_, cx| {
+        accounts.read(cx).showing.is_some() && accounts.read(cx).selected_id() != Some("b2c5")
+    }));
+    let mut unique_claude = ambiguous.clone();
+    unique_claude["revision"] = 202.into();
+    unique_claude["runtimes"][1]["items"] = json!([]);
+    harness
+        .core
+        .route("GET", &path(""), FakeReply::ok(&unique_claude));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.into(), cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).selected_id() == Some("b2c5"));
+    assert_eq!(
+        harness.read(|_, cx| {
+            accounts
+                .read(cx)
+                .selected_account()
+                .map(|a| a.runtime.clone())
+        }),
+        Some("claude".into())
+    );
+    // Subsequent refresh omitting b2c5 and c1 drops stale labels in both name and body.
+    let mut omitted = multi.clone();
+    omitted["revision"] = 203.into();
+    omitted["runtimes"][0]["items"] = json!([]);
+    harness
+        .core
+        .route("GET", &path(""), FakeReply::ok(&omitted));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read(MACHINE.into(), cx)));
+    harness.wait_until(|_, cx| login.read(cx).name == "another account");
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert_eq!(
+            d.signed_in_lines(d.action().unwrap(), "Claude Code")[0],
+            "Only guide changed from another account to another account. The CLI default is unchanged."
+        );
+    });
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+/// Local target binding enforces machine/runtime/id/registration_id/expiry,
+/// and renewal recovery excludes pane sign-ins.
+#[gpui::test]
+fn local_binding_guards_and_recovery_exclude_pane_sign_ins(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, Some("codex"));
+    let login = dialog(&harness, &accounts);
+    let waiting = sign_in(
+        "loc1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+            // Wrong machine, runtime, id, registration_id, or extended deadline are rejected locally.
+            for (field, val) in [
+                ("machine", json!("other-machine")),
+                ("runtime", json!("claude")),
+                ("id", json!("other-id")),
+                ("registration_id", json!("reg-pane")),
+                ("expires_at", json!("2100-01-01T00:00:00Z")),
+            ] {
+                let mut bad = waiting.clone();
+                bad[field] = val;
+                assert!(
+                    !d.matches_target(&serde_json::from_value(bad).unwrap()),
+                    "{field}"
+                );
+            }
+            // Earlier local deadline is still accepted.
+            let mut earlier = waiting.clone();
+            earlier["expires_at"] = "2050-01-01T00:00:00Z".into();
+            assert!(d.matches_target(&serde_json::from_value(earlier).unwrap()));
+            // Non-null previous_account_id on new/first SignedIn is rejected.
+            for outcome in [json!("added"), Value::Null] {
+                let mut bogus = waiting.clone();
+                bogus["state"] = "signed_in".into();
+                bogus["account_id"] = "new-1".into();
+                bogus["outcome"] = outcome;
+                bogus["previous_account_id"] = "old-1".into();
+                assert!(!d.matches_target(&serde_json::from_value(bogus).unwrap()));
+            }
+        })
+    });
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/loc1"), FakeReply::raw(204, ""));
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // Registration confirmed in Stage::Shared stays stable across Continue reread.
+    harness.core.route(
+        "GET",
+        "/api/agents/guide/account",
+        FakeReply::ok(agent_account("guide", Some("a"), &["reviewer"])),
+    );
+    let shared_login = sign_in_from_pane(&mut harness, &accounts, "guide");
+    harness.wait_until(|_, cx| matches!(shared_login.read(cx).stage, super::Stage::Shared(_)));
+    let mut swapped = agent_account("guide", Some("a"), &["reviewer"]);
+    swapped["registration_id"] = "r-different".into();
+    harness
+        .core
+        .route("GET", "/api/agents/guide/account", FakeReply::ok(swapped));
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| shared_login.update(cx, |d, cx| d.read_agent(cx)));
+    harness.wait_until(|_, cx| !shared_login.read(cx).busy);
+    assert!(harness.read(|_, cx| shared_login.read(cx).note.is_some()));
+    assert_eq!(posts(&harness, since), 0);
+    harness.update(|_, _, cx| shared_login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+
+    // Renewal recovery must exclude pane sign-ins (non-null registration_id).
+    harness.core.route(
+        "POST",
+        &path("/a/renew"),
+        FakeReply::refused(503, "unavailable", "Try again."),
+    );
+    harness.core.route(
+        "GET",
+        &path("/sign-ins"),
+        FakeReply::ok(
+            json!({"items": [{"id": "pane-s1", "runtime": "codex", "state": "waiting"}]}),
+        ),
+    );
+    let mut pane_active = sign_in(
+        "pane-s1",
+        "waiting",
+        "open_url",
+        Some("https://example.org/login"),
+    );
+    pane_active["account_id"] = "a".into();
+    pane_active["registration_id"] = "reg-1".into();
+    harness
+        .core
+        .route("GET", &path("/a/renew/pane-s1"), FakeReply::ok(pane_active));
+    let personal = harness.read(|_, cx| {
+        accounts
+            .read(cx)
+            .snapshot()
+            .unwrap()
+            .account("a")
+            .unwrap()
+            .clone()
+    });
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| pane.sign_in_again(&personal, window, cx))
+    });
+    let renewing = dialog(&harness, &accounts);
+    harness.wait_until(|_, cx| !renewing.read(cx).busy);
+    harness.read(|_, cx| {
+        let d = renewing.read(cx);
+        assert!(d.action().is_none() && d.unsure);
+    });
+    harness.update(|_, _, cx| renewing.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.finish();
+}
+
+/// Every real end clears ephemeral challenge material (leaving OS clipboard
+/// untouched), while unanswered-send recovery keeps deduplication intact.
+#[gpui::test]
+fn challenge_clears_on_real_end_and_preserves_dedup_across_unanswered_send(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in(
+        "clr1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    harness
+        .core
+        .route("GET", &path("/sign-ins/clr1"), FakeReply::ok(&waiting));
+    harness.core.route(
+        "POST",
+        &path("/sign-ins/clr1/code"),
+        FakeReply::refused(503, "unavailable", "Try again."),
+    );
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("keep-me".into()));
+    add(&mut harness, &accounts, Some("codex"));
+    let login = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        login.update(cx, |d, cx| {
+            d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+            d.copied = Some("DEV-1".into());
+            d.send_code("ABC-123".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| login.read(cx).unanswered);
+    // Sentinel proves recovery poll after unanswered 503 does not reopen the browser.
+    harness.update(|_, _, cx| cx.open_url("https://sentinel.example"));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !login.read(cx).unanswered);
+    assert_eq!(
+        harness.visual.opened_url().as_deref(),
+        Some("https://sentinel.example")
+    );
+    assert!(
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some("keep-me")
+    );
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert_eq!(d.opened.as_deref(), Some("https://example.org/login"));
+        assert!(d.clipboard.is_some() && d.copied.is_some());
+    });
+
+    // Nonterminal outcome_unknown returned from send_code keeps polling same ID,
+    // holds challenge actions, preserves submitted draft & dedupe, and avoids refresh storms.
+    let mut nonterm = waiting.clone();
+    nonterm["error"] = json!({"code": "outcome_unknown", "message": "Still checking."});
+    harness.core.route(
+        "POST",
+        &path("/sign-ins/clr1/code"),
+        FakeReply::ok(&nonterm),
+    );
+    harness
+        .core
+        .route("GET", &path("/sign-ins/clr1"), FakeReply::ok(&nonterm));
+    let before_nonterm = harness.core.request_cursor();
+    harness.update(|_, window, cx| {
+        login.update(cx, |d, cx| {
+            d.type_code(window, cx);
+            d.send_code("pending-draft".into(), cx);
+        })
+    });
+    harness
+        .wait_until(|_, cx| !login.read(cx).busy && login.read(cx).nonterminal_outcome_unknown());
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert!(d.page().is_none() && d.device_code().is_none() && !d.wants_code());
+        assert!(d.draft.is_some() && d.opened.is_some() && d.clipboard.is_some());
+        assert!(d._poll.is_some() && d.abandon_id().is_none());
+    });
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !login.read(cx).reading);
+    let refreshes = harness.core.requests()[before_nonterm..]
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == path(""))
+        .count();
+    assert_eq!(
+        refreshes, 1,
+        "repeated outcome_unknown must not storm refreshes"
+    );
+    harness
+        .core
+        .route("GET", &path("/sign-ins/clr1"), FakeReply::ok(&waiting));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| !login.read(cx).nonterminal_outcome_unknown());
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert!(d.wants_code());
+        assert!(d.draft.is_none());
+        let (field, _) = d.typing.as_ref().expect("recovered draft opened in field");
+        assert!(field.read(cx).value() == "pending-draft");
+    });
+
+    let assert_cleared = |d: &super::Dialog| {
+        assert!(d.copied.is_none());
+        assert!(d.clipboard.is_none());
+        assert!(d.opened.is_none());
+        assert!(d.picked.is_none());
+        assert!(d.draft.is_none());
+        assert!(d.typing.is_none());
+        if let Some(action) = d.action() {
+            assert!(action.url.is_none() && action.user_code.is_none());
+        }
+    };
+    let copy_selection = |harness: &mut BoundViewHarness, login: &Entity<super::Dialog>| {
+        harness
+            .visual
+            .write_to_clipboard(ClipboardItem::new_string("empty-sentinel".into()));
+        harness.update(|_, _, cx| {
+            login.update(cx, |d, cx| {
+                let mut sel = d.selection.borrow_mut();
+                sel.select_all();
+                sel.copy(cx);
+            })
+        });
+        harness
+            .visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap()
+    };
+    let no_challenge_text = |text: &str| {
+        [
+            "https://example.org/login",
+            "CODE-99",
+            "DEV-1",
+            "PICK",
+            "DRAFT",
+            "pending-draft",
+            "ABC-123",
+        ]
+        .iter()
+        .all(|secret| !text.contains(secret))
+    };
+
+    // Older paste refusal note clears when a final result arrives, and terminal
+    // outcome_unknown stops polling, clears challenge + selection, and blocks late replies.
+    harness.draw();
+    let mut uncertain = waiting.clone();
+    uncertain["state"] = "failed".into();
+    uncertain["error"] = json!({"code": "outcome_unknown", "message": ""});
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            d.note = Some("Older paste refusal.".into());
+            d.take(serde_json::from_value(uncertain).unwrap(), cx);
+            assert!(d.note.is_none());
+            assert!(d.unconfirmed_result(d.action().unwrap()));
+            assert!(d._poll.is_none());
+            assert_cleared(d);
+            // Late waiting reply cannot reopen an ended dialog.
+            d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+            assert_eq!(d.action().map(|a| a.state), Some(SignInState::Failed));
+        })
+    });
+    assert!(no_challenge_text(&copy_selection(&mut harness, &login)));
+
+    // Real ends (SignedIn, Failed, Expired, Cancelled, lapse, lose, close) clear
+    // all challenge fields and selection cache, while live hidden retains cache.
+    let mut device = waiting.clone();
+    device["next_action"] = "enter_on_site".into();
+    device["user_code"] = "CODE-99".into();
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            d.stage = super::Stage::Choose;
+            d.take(serde_json::from_value(device.clone()).unwrap(), cx);
+        })
+    });
+    harness.draw();
+    // Live + hidden retains selection cache.
+    harness.read(|_, cx| accounts.read(cx).visible.set(false));
+    assert!(copy_selection(&mut harness, &login).contains("CODE-99"));
+    harness.read(|_, cx| accounts.read(cx).visible.set(true));
+
+    for end_state in ["failed", "expired", "cancelled", "signed_in"] {
+        let mut end = waiting.clone();
+        end["state"] = end_state.into();
+        if end_state == "signed_in" {
+            end["account_id"] = "b".into();
+        }
+        harness.update(|_, window, cx| {
+            login.update(cx, |d, cx| {
+                d.stage = super::Stage::Choose;
+                d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+                d.copied = Some("DEV-1".into());
+                d.picked = Some("PICK".into());
+                d.draft = Some("DRAFT".into());
+                d.note = Some("Old note.".into());
+                d.type_code(window, cx);
+                d.take(serde_json::from_value(end).unwrap(), cx);
+                assert!(d.note.is_none());
+                assert_cleared(d);
+            })
+        });
+        assert!(no_challenge_text(&copy_selection(&mut harness, &login)));
+    }
+    // Late lapsed waiting reply & late lapsed paste refusal while hidden drop
+    // challenge fields immediately; a confirmed result after deadline still wins.
+    let mut lapsed = waiting.clone();
+    lapsed["expires_at"] = "2000-01-01T00:00:00Z".into();
+    harness.core.route(
+        "POST",
+        &path("/sign-ins/clr1/code"),
+        FakeReply::refused(422, "invalid_request", "Bad code."),
+    );
+    harness.update(|_, window, cx| {
+        accounts.read(cx).visible.set(false);
+        login.update(cx, |d, cx| {
+            d.stage = super::Stage::Choose;
+            d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+            d.type_code(window, cx);
+            d.send_code("BAD-1".into(), cx);
+            // Deadline passes while /code is in flight.
+            if let super::Stage::Running(action) = &mut d.stage {
+                action.expires_at = Some("2000-01-01T00:00:00Z".into());
+            }
+        })
+    });
+    harness.wait_until(|_, cx| !login.read(cx).busy);
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert!(d.note.is_none());
+        assert_cleared(d);
+    });
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            d.note = Some("Stale cancel refusal.".into());
+            d.clear_inactive_field(cx);
+            assert!(d.note.is_none());
+            d.take(serde_json::from_value(lapsed.clone()).unwrap(), cx);
+            assert!(d.note.is_none());
+            assert_cleared(d);
+            let mut confirmed = lapsed.clone();
+            confirmed["state"] = "signed_in".into();
+            confirmed["account_id"] = "b".into();
+            d.take(serde_json::from_value(confirmed).unwrap(), cx);
+            assert!(matches!(d.stage, super::Stage::Users(_)));
+        })
+    });
+    harness.read(|_, cx| accounts.read(cx).visible.set(true));
+
+    // lose() (404) and close()/cancel with retained dialog drop all challenge fields.
+    harness.update(|_, window, cx| {
+        login.update(cx, |d, cx| {
+            d.stage = super::Stage::Choose;
+            d.take(serde_json::from_value(waiting.clone()).unwrap(), cx);
+            d.copied = Some("DEV-1".into());
+            d.picked = Some("PICK".into());
+            d.type_code(window, cx);
+            d.lose(cx);
+            assert_cleared(d);
+        })
+    });
+    harness
+        .core
+        .route("DELETE", &path("/sign-ins/clr1"), FakeReply::raw(204, ""));
+    harness.update(|_, _, cx| {
+        login.update(cx, |d, cx| {
+            d.gone = false;
+            d.stage = super::Stage::Choose;
+            d.take(serde_json::from_value(device).unwrap(), cx);
+            d.note = Some("Stale note.".into());
+        })
+    });
+    harness.draw();
+    harness.update(|_, _, cx| login.update(cx, |d, cx| d.close(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).sign_in.is_none());
+    harness.read(|_, cx| {
+        let d = login.read(cx);
+        assert!(d.note.is_none());
+        assert_cleared(d);
+    });
+    assert!(copy_selection(&mut harness, &login) == "empty-sentinel");
+    harness.finish();
+}
+
+/// Nothing is read from the clipboard for another machine, so its code
+/// field opens by itself, without taking the keyboard from elsewhere, and
+/// keeps a code Core refuses. Closed by the owner, it stays closed.
+#[gpui::test]
+fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::TestAppContext) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut action = sign_in(
+        "field",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["runtime"] = "claude".into();
+    action["machine"] = PEER.into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::ok(&action),
+    );
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins/field/code"),
+        FakeReply::refused(422, "invalid_request", "That is not the whole code."),
+    );
+    let elsewhere = harness.update(|_, window, cx| {
+        let elsewhere = cx.focus_handle();
+        window.focus(&elsewhere, cx);
+        dialog.update(cx, |d, cx| d.continue_in_browser(cx));
+        elsewhere
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness.draw();
+    assert!(harness.update(|_, window, _| elsewhere.is_focused(window)));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            assert!(d.typing.is_some());
+            d.send_code("example-code".into(), cx);
+        })
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).note.is_some());
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("the refused code").0.clone();
+            assert_eq!(field.read(cx).value(), "example-code");
+            field.update(cx, |f, cx| f.set_value("edited-code", cx));
+        })
+    });
+    // A transient poll failure blocks sending and restores the edited code once
+    // the same waiting challenge is confirmed again.
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::raw(503, ""),
+    );
+    beat(&mut harness);
+    harness.wait_until(|_, cx| dialog.read(cx).unreachable && !dialog.read(cx).reading);
+    harness.draw();
+    assert!(harness.read(|_, cx| {
+        let d = dialog.read(cx);
+        !d.wants_code() && d.typing.is_none()
+    }));
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/field"),
+        FakeReply::ok(&action),
+    );
+    beat(&mut harness);
+    harness.wait_until(|_, cx| {
+        let d = dialog.read(cx);
+        !d.unreachable && !d.reading && d.wants_code()
+    });
+    harness.draw();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("edited code restored").0.clone();
+            assert_eq!(field.read(cx).value(), "edited-code");
+            field.update(cx, |_, cx| cx.emit(super::NameEvent::Cancel));
+        })
+    });
+    harness.draw();
+    assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none() && dialog.read(cx).wants_code()));
+    harness.finish();
+}
+
+/// A dialog dropped with its window, not closed, leaves no sign-in running
+/// unseen, even one Core was still starting; a code already given is left
+/// to finish.
+#[gpui::test]
+fn a_dropped_dialog_cancels_a_sign_in_still_waiting(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in("left", "waiting", "open_url", None);
+    let cancel = path("/sign-ins/left");
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(&waiting));
+    harness.core.route("GET", &cancel, FakeReply::ok(&waiting));
+    harness
+        .core
+        .route("DELETE", &cancel, FakeReply::raw(204, ""));
+    for state in [Some("signing_in"), Some("waiting"), None] {
+        add(&mut harness, &accounts, Some("codex"));
+        let since = harness.core.request_cursor();
+        harness.update(|_, _, cx| {
+            accounts.update(cx, |pane, cx| {
+                let (dialog, _) = pane.sign_in.take().unwrap();
+                dialog.update(cx, |dialog, cx| match state {
+                    Some(state) => {
+                        let action = sign_in("left", state, "none", None);
+                        dialog.take(serde_json::from_value(action).unwrap(), cx);
+                    }
+                    // Dropped before Core answers.
+                    None => dialog.continue_in_browser(cx),
+                });
+            })
+        });
+        if state == Some("signing_in") {
+            harness.visual.run_until_parked();
+        } else {
+            harness.drive_until_request(since, "DELETE", &cancel);
+        }
+    }
+    let cancels = harness.core.requests();
+    let cancels = cancels.iter().filter(|r| r.method == "DELETE").count();
+    assert_eq!(cancels, 2, "a code already given is left to finish");
+
+    // Ownership decision for late start replies: only direct, matching Waiting.
+    let renew = super::Start::Renew {
+        runtime: "codex".into(),
+        account_id: "a".into(),
+    };
+    let mut waiting_renew = sign_in("s9", "waiting", "open_url", None);
+    waiting_renew["account_id"] = "a".into();
+    let waiting_renew: super::SignIn = serde_json::from_value(waiting_renew).unwrap();
+    let code_received: super::SignIn =
+        serde_json::from_value(sign_in("s9", "code_received", "none", None)).unwrap();
+    assert!(super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        false,
+        &waiting_renew
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        true,
+        &waiting_renew
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        MACHINE,
+        true,
+        false,
+        &code_received
+    ));
+    assert!(!super::can_abandon_start(
+        &renew,
+        PEER,
+        true,
+        false,
+        &waiting_renew
+    ));
     harness.finish();
 }

@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "ssh_destination_refused",
+    "reason": "github",
+    "message": "GitHub is reached through repository access, not SSH."
+  }
+}

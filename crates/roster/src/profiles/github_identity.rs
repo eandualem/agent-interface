@@ -12,8 +12,10 @@
 //! either and refuses with a message written for the person; the token is
 //! never served.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Connection, Error, access::Failure, github_setup, successful};
 use crate::{RESPONSE_LIMIT, views::encode};
@@ -109,6 +111,49 @@ pub struct Identity {
     /// The profile's home machine, where GitHub is changed.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub home: Option<Home>,
+    /// Whether device-flow sign-in is configured on this profile; `None` means
+    /// unknown (older service or unreadable), never `false`.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub sign_in_available: Option<bool>,
+    /// Personal access token kinds Core supports, in Core's order.
+    #[serde(default, deserialize_with = "token_kinds")]
+    pub supported_token_kinds: Vec<TokenKind>,
+    /// Classic token scopes Core asks for; applies to classic tokens only.
+    #[serde(default, deserialize_with = "string_list")]
+    pub required_scopes: Vec<String>,
+    /// Fine-grained token permissions guidance for GitHub intake only;
+    /// applies to fine-grained tokens only.
+    #[serde(default, deserialize_with = "fine_grained")]
+    pub fine_grained_permissions: Option<FineGrainedPermissions>,
+}
+
+/// One personal access token kind Core reports in `supported_token_kinds`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TokenKind {
+    /// Classic personal access token (`ghp_`), paired with `required_scopes`.
+    Classic,
+    /// Fine-grained personal access token (`github_pat_`), paired with
+    /// `fine_grained_permissions`.
+    FineGrained,
+    /// A token kind name this version does not recognize, shown by name alone.
+    Unknown(String),
+}
+
+/// Fine-grained personal access token permissions guidance from Core for
+/// GitHub intake only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FineGrainedPermissions {
+    /// Repository permissions (`name -> level`), as sent by Core.
+    pub repository: BTreeMap<String, String>,
+    /// Account permissions (`name -> level`), as sent by Core.
+    pub account: BTreeMap<String, String>,
+}
+
+impl FineGrainedPermissions {
+    /// Whether neither repository nor account lists any permission entries.
+    pub fn is_empty(&self) -> bool {
+        self.repository.is_empty() && self.account.is_empty()
+    }
 }
 
 /// The name and email agents' commits carry.
@@ -302,6 +347,63 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Changed> {
         b"github.bot_setup.changed" => Changed::Setup,
         _ => return None,
     })
+}
+
+fn token_kinds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<TokenKind>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(items) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| match s {
+            "classic" => TokenKind::Classic,
+            "fine_grained" => TokenKind::FineGrained,
+            other => TokenKind::Unknown(other.to_owned()),
+        })
+        .collect())
+}
+
+fn string_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(items) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn string_map(value: Option<&Value>) -> BTreeMap<String, String> {
+    let Some(obj) = value.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, v)| {
+            let level = v.as_str()?.trim();
+            (!k.trim().is_empty() && !level.is_empty()).then(|| (k.clone(), level.to_owned()))
+        })
+        .collect()
+}
+
+fn fine_grained<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FineGrainedPermissions>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(obj) = value.as_object() else {
+        return Ok(None);
+    };
+    Ok(Some(FineGrainedPermissions {
+        repository: string_map(obj.get("repository")),
+        account: string_map(obj.get("account")),
+    }))
 }
 
 #[cfg(test)]

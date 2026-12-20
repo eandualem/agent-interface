@@ -634,7 +634,7 @@ impl Counts {
                         continue;
                     }
                     // The count is of accounts, not of strategies.
-                    Some(AccountEvent::Strategy(_)) => continue,
+                    Some(AccountEvent::Strategy(_) | AccountEvent::CliStrategy(_)) => continue,
                     Some(AccountEvent::Changed(change)) => Some(change),
                     None => None,
                 };
@@ -827,6 +827,23 @@ impl Browser {
             pane.update(cx, |pane, cx| {
                 pane.sign_in_agent(agent, machine, runtime, window, cx)
             });
+        }
+    }
+
+    /// Show in Usage the account an agent's pane names, where the pane can't
+    /// offer its sign-in.
+    pub(super) fn show_account(
+        &mut self,
+        machine: String,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_usage_tab(views::UsageTab::Accounts, window, cx);
+        if self.quick.open == Some(Quick::Usage)
+            && let Some(pane) = self.quick.shown()
+        {
+            pane.update(cx, |pane, cx| pane.show_account(machine, id, cx));
         }
     }
 
@@ -1225,7 +1242,13 @@ impl Browser {
             return;
         };
         let (decisions, responses) = (decisions.take_update(), responses.take_update());
-        let before = (counts.open, counts.unread());
+        let more = |counts: &Counts| {
+            counts
+                .responses_page
+                .as_ref()
+                .is_some_and(|page| page.next.is_some())
+        };
+        let before = (counts.open, counts.unread(), more(counts));
         if let Some((_, Ok(Data::Decisions(page)))) = decisions {
             counts.open = page
                 .items
@@ -1236,13 +1259,13 @@ impl Browser {
         if let Some((_, Ok(Data::Reports(page)))) = responses {
             counts.responses_page = Some(page);
         }
-        if (counts.open, counts.unread()) != before && !self.window_hidden {
+        if (counts.open, counts.unread(), more(counts)) != before && !self.window_hidden {
             cx.notify();
         }
     }
 
     /// What the status row counts beside `kind`: the decisions, the
-    /// machines asking to join and the agents asking for a site that wait
+    /// machines asking to join and the agents asking for a site or command that wait
     /// on you, the unread responses, or what the accounts need of you.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
@@ -1262,12 +1285,28 @@ impl Browser {
                     .and_then(|space| self.site_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).open.len());
-                counts.open + joining + asking
+                let commands = space
+                    .and_then(|space| self.command_requests.get(&space.id))
+                    .filter(|(key, _, _)| *key == counts.owner)
+                    .map_or(0, |(_, requests, _)| requests.read(cx).count());
+                counts.open + joining + asking + commands
             }
             Quick::Responses => counts.unread(),
             Quick::Usage => counts.attention.get(),
             _ => 0,
         }
+    }
+
+    /// Whether any of `kinds` may count more than [`Self::quick_count`]
+    /// says: only the newest responses are read.
+    pub(super) fn quick_more(&self, kinds: &[Quick]) -> bool {
+        kinds.contains(&Quick::Responses)
+            && self
+                .quick
+                .counts
+                .as_ref()
+                .and_then(|counts| counts.responses_page.as_ref())
+                .is_some_and(|page| page.next.is_some())
     }
 
     /// Pause what the quick views read while the window is not visible;

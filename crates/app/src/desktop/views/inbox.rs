@@ -832,7 +832,8 @@ pub(super) fn body(
             pane,
             &page.agents,
             false,
-            (unread > 0).then(|| format!("{unread} unread")),
+            (unread > 0)
+                .then(|| format!("{} unread", ui::count_label(unread, page.next.is_some()))),
             cx,
         ))
         .children(pane.reports.waiting.link_failure().map(|failure| {
@@ -874,11 +875,11 @@ fn list(
     let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
         ui::choice_pill(id, label, state.tab == which)
             .gap(px(t.space.s6))
-            .children(
-                count
-                    .filter(|count| *count > 0)
-                    .map(|count| div().text_color(c.accent_text).child(count.to_string())),
-            )
+            .children(count.filter(|count| *count > 0).map(|count| {
+                div()
+                    .text_color(c.accent_text)
+                    .child(ui::count_label(count, page.next.is_some()))
+            }))
             .on_click(cx.listener(move |pane, _, _, cx| {
                 if pane.reports.inbox.tab != which {
                     pane.reports.waiting.drop_links();

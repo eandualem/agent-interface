@@ -41,16 +41,19 @@ impl Reader {
         section: AgentSection,
         live: &dyn Fn() -> bool,
     ) -> Result<Agent, runtime_context::Error> {
-        let mut agent = if let Some(target) = &self.target {
-            target.refresh()?
-        } else {
-            let inspection = runtime_context::inspect(
-                self.connection.clone(),
-                &self.name,
-                Some(&self.registration),
-            )?;
-            self.target = Some(inspection.target);
-            inspection.agent
+        let mut agent = match self.target.as_ref().map(|target| target.refresh()) {
+            // The same registration may have moved to another CLI, which a
+            // target refuses: it is inspected anew.
+            None | Some(Err(runtime_context::Error::Invalid)) => {
+                let inspection = runtime_context::inspect(
+                    self.connection.clone(),
+                    &self.name,
+                    Some(&self.registration),
+                )?;
+                self.target = Some(inspection.target);
+                inspection.agent
+            }
+            Some(refreshed) => refreshed?,
         };
         let part = match section {
             AgentSection::Skills => Part::Skills,

@@ -95,6 +95,11 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
     Ok(())
 }
 
+/// What a test process's registry folder is named by: short, as the path of
+/// every socket in it is limited.
+#[cfg(test)]
+pub(crate) const TEST_REGISTRY: &str = "ai-t-";
+
 /// The current user's shell-server registry, in the folder tmux itself keeps
 /// its sockets in: `$TMUX_TMPDIR`, or `/tmp` when that is unset or empty. Unit
 /// tests use a folder of their own, so a test never records a temporary
@@ -102,13 +107,14 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
 fn socket_directory(uid: u32) -> io::Result<PathBuf> {
     #[cfg(test)]
     {
+        let _ = uid;
         // A new private folder per test process, so no run reads another's registry.
         static TESTS: std::sync::LazyLock<agent_interface_test_support::ProcessDir> =
             std::sync::LazyLock::new(|| {
-                agent_interface_test_support::process_dir(Path::new("/tmp"), "ai-tests-")
-                    .expect("test registry folder")
+                use agent_interface_test_support::{process_dir, short_temp_dir};
+                process_dir(short_temp_dir(), TEST_REGISTRY).expect("test registry folder")
             });
-        Ok(TESTS.path().join(format!("agent-interface-{uid}")))
+        Ok(TESTS.path().join("r"))
     }
     #[cfg(not(test))]
     registry_in(std::env::var_os("TMUX_TMPDIR"), uid)
@@ -314,6 +320,7 @@ pub fn remember_shell_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_interface_test_support::short_temp_dir;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
@@ -324,6 +331,16 @@ mod tests {
         let uid = uzers::get_current_uid();
         let root = socket_directory(uid).unwrap();
         assert_ne!(root, PathBuf::from(format!("/tmp/agent-interface-{uid}")));
+        let longest = root
+            .join(format!("{}-terminals.sock", "0".repeat(32)))
+            .as_os_str()
+            .len();
+        assert!(
+            longest < SOCKET_PATH_LIMIT,
+            "test socket path ({longest} bytes) must fit in {} bytes: {}",
+            SOCKET_PATH_LIMIT - 1,
+            root.display()
+        );
     }
 
     #[test]
@@ -454,7 +471,9 @@ mod tests {
     fn moved_library_reuses_its_running_shell_and_copy_gets_a_separate_server() {
         use agent_interface_tmux::discovery::read_attachment_policy;
         use std::fs;
-        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let base = tempfile::Builder::new()
+            .tempdir_in(short_temp_dir())
+            .unwrap();
         let original = base.path().join("original");
         let root = base.path().join("sockets");
         fs::create_dir(&original).unwrap();
@@ -514,11 +533,11 @@ mod tests {
     #[test]
     fn failed_discovery_does_not_authorize_creation() {
         // A socket in a private folder that accepts connections but never
-        // answers, so its sessions cannot be read. The folder is in /tmp so
+        // answers, so its sessions cannot be read. The folder is a short one so
         // the path stays within macOS's Unix socket limit.
         let root = tempfile::Builder::new()
             .prefix("ai-s-")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp_dir())
             .unwrap();
         let unresponsive = root.path().join("unresponsive.sock");
         let _listener = UnixListener::bind(&unresponsive).unwrap();
@@ -530,7 +549,7 @@ mod tests {
         // Short private fixture paths stay within macOS's Unix socket limit.
         let fixture = tempfile::Builder::new()
             .prefix("ai-s-")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp_dir())
             .unwrap();
         let private = |name: &str| {
             let directory = fixture.path().join(name);

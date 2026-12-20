@@ -418,7 +418,6 @@ impl Settings {
                     .get(key)
                     .and_then(toml::Value::as_str)
                     // One may be empty: the form accepts a name or an email alone.
-                    .filter(|value| value.len() <= 1024)
                     .map(str::to_owned)
             };
             settings.setup_identity = text("git_name").zip(text("git_email"));
@@ -902,6 +901,27 @@ pub fn finish_saves(limit: std::time::Duration) {
     }
 }
 
+/// Serialize `settings` to TOML and refuse anything `load_from` would reject.
+fn encode(settings: &Settings) -> io::Result<String> {
+    let text = settings.to_toml();
+    if text.len() > MAX_SETTINGS_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings exceeds 64 KiB",
+        ));
+    }
+    Ok(text)
+}
+
+/// Whether saving `Settings::current()` with this typed setup identity and a
+/// maximum-length (128-byte) setup profile ID fits within [`MAX_SETTINGS_BYTES`].
+pub(super) fn setup_identity_fits(name: &str, email: &str) -> bool {
+    let mut settings = Settings::current();
+    settings.setup_profile = Some("p".repeat(128));
+    settings.setup_identity = Some((name.to_owned(), email.to_owned()));
+    encode(&settings).is_ok()
+}
+
 /// Save atomically: write a sibling file, then rename it over the old one.
 pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     save_with(settings, path, &|_| {})
@@ -910,12 +930,13 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
 /// As [`save`], calling `before_publish` with the file to be replaced once
 /// it has been checked.
 fn save_with(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
-    match save_once(settings, path, before_publish) {
+    let content = encode(settings)?;
+    match save_once(content.as_bytes(), path, before_publish) {
         // A file appeared where none was while this save ran: it was never
         // loaded, so the next attempt keeps it.
         Err(error) if error.get_ref().is_some_and(|inner| inner.is::<Appeared>()) => {
             set_source(path, None);
-            save_once(settings, path, before_publish)
+            save_once(content.as_bytes(), path, before_publish)
         }
         saved => saved,
     }
@@ -933,7 +954,7 @@ impl std::fmt::Display for Appeared {
 
 impl std::error::Error for Appeared {}
 
-fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
+fn save_once(content: &[u8], path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
     let original = path;
     let directory = path
         .parent()
@@ -992,7 +1013,7 @@ fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -
     before_publish(path);
     // The saved file is the temporary, as it was written: a file another
     // tool puts there after the rename is not taken for it.
-    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing)?;
+    let saved = save_to_temporary(content, path, &temporary, kept.as_deref(), !missing)?;
     set_source(original, identity(path, &saved));
     Ok(())
 }
@@ -1026,7 +1047,7 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
 /// place until its replacement is ready. Answers the written file's
 /// metadata.
 fn save_to_temporary(
-    settings: &Settings,
+    content: &[u8],
     path: &Path,
     temporary: &Path,
     kept: Option<&Path>,
@@ -1039,7 +1060,7 @@ fn save_to_temporary(
         .mode(0o600)
         .open(temporary)?;
     let written = file
-        .write_all(settings.to_toml().as_bytes())
+        .write_all(content)
         .and_then(|()| file.sync_all())
         .and_then(|()| file.metadata())
         .and_then(|info| {
@@ -1463,5 +1484,35 @@ mod tests {
             Some(PathBuf::from("/acct/.config/agent-interface/settings.toml"))
         );
         assert_eq!(path_from(None, None, || None), None);
+    }
+
+    #[test]
+    fn long_setup_identity_survives_save_and_oversized_save_leaves_existing_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let long_name = "A".repeat(1500);
+        let long_email = format!("{}@example.com", "b".repeat(1500));
+        let settings = Settings {
+            setup_identity: Some((long_name.clone(), long_email.clone())),
+            ..Settings::default()
+        };
+        save(&settings, &path).unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.setup_identity, Some((long_name, long_email)));
+        let original = std::fs::read(&path).unwrap();
+
+        let oversized = Settings {
+            setup_identity: Some(("x".repeat(MAX_SETTINGS_BYTES), String::new())),
+            ..Settings::default()
+        };
+        let error = save(&oversized, &path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("64 KiB"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("settings.toml")]);
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::profiles::access::{
-    Access, Capability, Grant, GrantStatus, Mode, Placed, Reach, Reached, RepositoryAccess, Role,
-    ScopeKind, Source,
+    Access, Capability, Entry, Grant, GrantStatus, Mode, Placed, Reach, Reached, RepositoryAccess,
+    Role, ScopeKind, Source,
 };
 
 fn fixture(name: &str) -> Value {
@@ -38,7 +38,7 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     );
     let access = &worker.access;
     assert!(access.writable());
-    assert_eq!((access.schema_version, access.revision), (1, 1));
+    assert_eq!((access.schema_version, access.revision), (2, 1));
     assert_eq!(access.mode, Mode::Sandboxed);
     assert_eq!(access.live_mode, Some(Mode::Sandboxed));
     assert_eq!(overview.agents[1].access.live_mode, None);
@@ -127,7 +127,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
     }
     let record = |rev: u64, mode: &str| {
         json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "name": "worker",
             "revision": rev,
             "mode": mode,
@@ -141,7 +141,7 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         })
     };
 
-    // Completeness & writability: valid schema_version 1 record is writable;
+    // Completeness & writability: valid schema_version 2 record is writable;
     // missing required fields, unknown schema_version, or mark_incomplete() disables writing.
     let mut good: AgentAccess = serde_json::from_value(record(2, "sandboxed")).unwrap();
     assert!(good.complete());
@@ -228,9 +228,18 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
+        c.bulk_edit(&BulkEdit {
+            agents: vec!["worker".into()],
+            add_grants: vec![Grant::Unknown],
+            ..BulkEdit::default()
+        }),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    assert_eq!(
         c.grant(
             "worker",
             &Grant::Folder {
+                entry: Entry::Folder,
                 machine: None,
                 machine_name: None,
                 path: "/tmp".into(),
@@ -368,4 +377,431 @@ fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_rec
 fn preflight_missing_an_answer_fails_closed() {
     let reply = json!({"compatible": true, "reasons": [], "running": false});
     assert!(serde_json::from_value::<crate::profiles::access::Preflight>(reply).is_err());
+}
+
+/// A file outside the workspace root is granted again as Core gave it; an
+/// entry this version can't read, or a file to write, is never sent.
+#[test]
+fn a_file_grant_is_sent_back_as_read_and_an_unknown_entry_never_is() {
+    let given: Value =
+        serde_json::from_str(include_str!("../access/fixtures/agent-grant-file.json")).unwrap();
+    let grant: Grant = serde_json::from_value(given["grant"].clone()).unwrap();
+    assert!(grant.readable());
+    assert_eq!(serde_json::to_value(&grant).unwrap(), given["grant"]);
+    for (field, value) in [
+        ("entry", json!("socket")),
+        ("entry", json!(7)),
+        ("entry", Value::Null),
+        ("access", json!("write")),
+    ] {
+        let mut changed = given["grant"].clone();
+        changed[field] = value;
+        let grant: Grant = serde_json::from_value(changed).unwrap();
+        assert!(matches!(grant, Grant::Folder { .. }) && !grant.readable());
+    }
+    let mut missing = given["grant"].clone();
+    missing.as_object_mut().unwrap().remove("entry");
+    assert!(!serde_json::from_value::<Grant>(missing).unwrap().readable());
+}
+
+/// A record of a later schema is shown with its grants and never changed.
+#[test]
+fn a_later_schema_is_read_and_never_written() {
+    let access: crate::profiles::access::AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-schema-v3.json"
+    ))
+    .unwrap();
+    assert!(access.complete() && !access.writable());
+    assert_eq!(access.execution_access.grants.len(), 4);
+}
+
+#[test]
+fn cleanup_notices_are_read_dismissed_and_absent_from_a_core_without_them() {
+    use crate::profiles::access::{CleanupKind, Failure};
+    let mut notices: Value =
+        serde_json::from_str(include_str!("../access/fixtures/cleanup-notices.json")).unwrap();
+    let items = notices["items"].as_array_mut().unwrap();
+    items.push(json!({"id": "n3", "kind": "old_cache", "path": "/old"}));
+    items.push(json!({"kind": "old_cache"}));
+    let (_dir, connection, listener) = crate::transport::tests::served_connection();
+    let server = serve(
+        listener,
+        vec![
+            (200, notices),
+            (404, json!({"detail": "Not Found"})),
+            (204, Value::Null),
+        ],
+    );
+    let read = connection.cleanup_notices().unwrap();
+    let kinds: Vec<_> = read.iter().map(|notice| notice.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            CleanupKind::ProgramSecretsFile,
+            CleanupKind::AwsAccountsFolder,
+            CleanupKind::Unknown
+        ]
+    );
+    assert_eq!(
+        (&read[0].names[..], &read[0].agents[..]),
+        (&["API_KEY".to_owned()][..], &["deployer".to_owned()][..])
+    );
+    assert_eq!(connection.cleanup_notices(), Ok(Vec::new()));
+    assert_eq!(connection.dismiss_cleanup_notice(&read[0].id), Ok(()));
+    assert_eq!(
+        connection.dismiss_cleanup_notice(""),
+        Err(Failure::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .starts_with("delete /api/cleanup-notices/019c0000000070008000000000000041 ")
+    );
+}
+
+#[test]
+fn restart_context_fixtures_decode_running_stopped_unknown_and_preserve_raw_json() {
+    use crate::profiles::access::{AgentAccess, LaunchState, PendingChange};
+
+    let running: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    assert!(running.writable());
+    assert!(matches!(
+        running.execution_access.grants[0].grant,
+        Grant::Folder {
+            entry: Entry::File,
+            ..
+        }
+    ));
+    assert_eq!(running.live_unsandboxed_skip_prompts, Some(false));
+    assert_eq!(running.skip_prompts_pending_until_restart, Some(true));
+    let ctx = running.restart_context.as_deref().expect("restart_context");
+    assert_eq!(ctx.registration_id, "019c0000000070008000000000000101");
+    assert_eq!(ctx.access_revision, Some(9));
+    assert_eq!(
+        ctx.launch_id.as_deref(),
+        Some("019c0000000070008000000000000201")
+    );
+    assert_eq!(ctx.launch_state, LaunchState::Running);
+    assert_eq!(ctx.revocation_pending, Some(false));
+    assert_eq!(
+        ctx.pending_changes,
+        vec![
+            PendingChange::SkipPrompts,
+            PendingChange::Folder {
+                grant_id: Some("019c0000000070008000000000000099".into()),
+            },
+            PendingChange::Account,
+        ]
+    );
+    assert!(ctx.offers_restart_choices(&running, Some("019c0000000070008000000000000101")));
+    // Mismatched registration fails validation closed.
+    assert!(!ctx.offers_restart_choices(&running, Some("019c0000000070008000000000000999")));
+
+    let stopped: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-stopped.json"
+    ))
+    .unwrap();
+    assert_eq!(stopped.live_unsandboxed_skip_prompts, None);
+    assert_eq!(stopped.skip_prompts_pending_until_restart, None);
+    let stopped_ctx = stopped.restart_context.as_deref().expect("stopped context");
+    assert_eq!(stopped_ctx.launch_state, LaunchState::Stopped);
+    assert_eq!(stopped_ctx.launch_id, None);
+    assert!(stopped_ctx.pending_changes.is_empty());
+    assert!(!stopped_ctx.offers_restart_choices(&stopped, None));
+
+    let unknown: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-unknown.json"
+    ))
+    .unwrap();
+    assert_eq!(unknown.live_unsandboxed_skip_prompts, None);
+    assert_eq!(unknown.skip_prompts_pending_until_restart, None);
+    let unknown_ctx = unknown.restart_context.as_deref().expect("unknown context");
+    assert_eq!(unknown_ctx.launch_state, LaunchState::Unknown);
+    assert_eq!(unknown_ctx.launch_id, None);
+    assert!(!unknown_ctx.offers_restart_choices(&unknown, None));
+
+    // Unknown pending_changes kind and extra fields stay visible and survive verbatim in raw JSON.
+    let mut extended: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    extended["restart_context"]["future_guard"] = json!("opaque-token");
+    extended["restart_context"]["pending_changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "network_policy", "policy_id": "p-7"}));
+    let expected_raw = extended["restart_context"].clone();
+    let parsed: AgentAccess = serde_json::from_value(extended).unwrap();
+    let parsed_ctx = parsed.restart_context.as_deref().unwrap();
+    assert!(
+        parsed_ctx
+            .pending_changes
+            .contains(&PendingChange::Unknown {
+                kind: "network_policy".into(),
+                grant_id: None,
+            })
+    );
+    assert_eq!(parsed_ctx.raw(), &expected_raw);
+
+    // Missing or malformed pending_changes fails closed and never enables restart choices.
+    for bad_pending in [
+        None,
+        Some(json!("mode")),
+        Some(json!([{"kind": ""}])),
+        Some(json!([42])),
+    ] {
+        let mut malformed: Value = serde_json::from_str(include_str!(
+            "../access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        match bad_pending {
+            None => {
+                malformed["restart_context"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pending_changes");
+            }
+            Some(val) => malformed["restart_context"]["pending_changes"] = val,
+        }
+        let parsed: AgentAccess = serde_json::from_value(malformed).unwrap();
+        let bad_ctx = parsed.restart_context.as_deref().unwrap();
+        assert!(!bad_ctx.is_valid_for(&parsed, Some("019c0000000070008000000000000101")));
+        assert!(!bad_ctx.offers_restart_choices(&parsed, Some("019c0000000070008000000000000101")));
+    }
+
+    // Invalid known guard fields (runtime, mode, next_account_id, launch_id) fail closed.
+    for (field, bad_val) in [
+        ("runtime", json!("")),
+        ("mode", json!("mystery")),
+        ("next_account_id", json!(123)),
+        ("launch_id", Value::Null),
+    ] {
+        let mut malformed: Value = serde_json::from_str(include_str!(
+            "../access/fixtures/agent-access-restart-context.json"
+        ))
+        .unwrap();
+        malformed["restart_context"][field] = bad_val;
+        let parsed: AgentAccess = serde_json::from_value(malformed).unwrap();
+        let bad_ctx = parsed.restart_context.as_deref().unwrap();
+        assert!(!bad_ctx.has_valid_guard(), "field {field} must fail guard");
+        assert!(!bad_ctx.offers_restart_choices(&parsed, Some("019c0000000070008000000000000101")));
+    }
+
+    // Mode switch pending (live_mode sandboxed, top-level + context mode unsandboxed)
+    // is valid and permits guarded restart.
+    let mut mode_pending: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    mode_pending["live_mode"] = json!("sandboxed");
+    mode_pending["mode"] = json!("unsandboxed");
+    mode_pending["mode_pending_until_restart"] = json!(true);
+    mode_pending["restart_context"]["mode"] = json!("unsandboxed");
+    mode_pending["restart_context"]["pending_changes"] = json!([{"kind": "mode"}]);
+    let mode_access: AgentAccess = serde_json::from_value(mode_pending).unwrap();
+    assert_eq!(mode_access.live_mode, Some(Mode::Sandboxed));
+    assert_eq!(mode_access.mode, Mode::Unsandboxed);
+    assert_eq!(mode_access.mode_pending_until_restart, Some(true));
+    assert!(
+        mode_access
+            .restart_context
+            .as_deref()
+            .unwrap()
+            .offers_restart_choices(&mode_access, Some("019c0000000070008000000000000101"))
+    );
+}
+
+#[test]
+fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_without_fallback() {
+    use crate::profiles::access::{
+        AgentAccess, RESTART_REASON_MAX_CHARS, RestartFailure, valid_restart_reason,
+    };
+    use crate::profiles::runtime_accounts::RestartStatus;
+    use crate::transport::tests::served_connection;
+    use crate::views::tests::serve_requests;
+
+    let access_val: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    let access: AgentAccess = serde_json::from_value(access_val.clone()).unwrap();
+
+    // Separate guarded-request fixture (pairing it with the access fixture is the stale case).
+    let guarded_req_fixture: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-restart-guarded-request.json"
+    ))
+    .unwrap();
+    let mut guarded_access_val = access_val.clone();
+    guarded_access_val["restart_context"] = guarded_req_fixture["expected_restart_context"].clone();
+    let guarded_access: AgentAccess = serde_json::from_value(guarded_access_val).unwrap();
+    let fixture_reason = guarded_req_fixture["reason"].as_str().unwrap();
+
+    let recovery_body = include_str!("../access/fixtures/agent-restart-guarded-recovery.json");
+    let stale_body = include_str!("../access/fixtures/error-restart-stale-context.json");
+
+    // Reason bounds: 1..=500 characters, including multi-byte UTF-8 characters.
+    assert!(valid_restart_reason("").is_err());
+    assert!(valid_restart_reason("   ").is_err());
+    assert!(valid_restart_reason(&"a".repeat(RESTART_REASON_MAX_CHARS)).is_ok());
+    assert!(valid_restart_reason(&"a".repeat(RESTART_REASON_MAX_CHARS + 1)).is_err());
+    assert!(valid_restart_reason(&"é".repeat(RESTART_REASON_MAX_CHARS)).is_ok());
+    assert!(valid_restart_reason(&"é".repeat(RESTART_REASON_MAX_CHARS + 1)).is_err());
+
+    // Extended context with unknown kind + extra field must be sent verbatim.
+    let mut extra_val = access_val.clone();
+    extra_val["restart_context"]["extra_guard"] = json!(true);
+    extra_val["restart_context"]["pending_changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "future_kind", "detail": 7}));
+    let extra_expected = extra_val["restart_context"].clone();
+    let extra_access: AgentAccess = serde_json::from_value(extra_val).unwrap();
+
+    let (_dir, c, listener) = served_connection();
+    let server = serve_requests(
+        listener,
+        vec![
+            // 1. Accepted guarded restart returning job fixture.
+            (200, recovery_body.to_owned()),
+            // 2. Stale context (409 stale_restart_context).
+            (409, stale_body.to_owned()),
+            // 3. 422 refusal — no fallback to unguarded restart.
+            (
+                422,
+                json!({"detail": {"code": "invalid_request", "message": "reason must be 1..500 chars"}})
+                    .to_string(),
+            ),
+            // 4. 200 without job id -> Unknown (never adopt history).
+            (
+                200,
+                json!({"session": "ops", "status": "pending"}).to_string(),
+            ),
+            // 5. 500 -> Unknown (never resend).
+            (500, "{}".into()),
+            // 6. Extended unknown kind + extra field sent verbatim.
+            (200, recovery_body.to_owned()),
+        ],
+    );
+
+    // Client-side checks reject empty/too-long reason and revocation_pending before I/O.
+    assert!(matches!(
+        c.restart_with_context(&guarded_access, "   "),
+        Err(RestartFailure::Refused(_))
+    ));
+    assert!(matches!(
+        c.restart_with_context(&guarded_access, &"é".repeat(501)),
+        Err(RestartFailure::Refused(_))
+    ));
+    let mut revoking_val = access_val.clone();
+    revoking_val["restart_context"]["revocation_pending"] = json!(true);
+    let revoking: AgentAccess = serde_json::from_value(revoking_val).unwrap();
+    assert!(matches!(
+        c.restart_with_context(&revoking, "reason"),
+        Err(RestartFailure::Refused(_))
+    ));
+
+    // 1. Accepted job matches recovery fixture.
+    let job = c
+        .restart_with_context(&guarded_access, fixture_reason)
+        .unwrap();
+    assert_eq!(job.id, 12);
+    assert_eq!(job.session, "ops");
+    assert_eq!(job.status, Some(RestartStatus::Pending));
+    assert_eq!(job.phase.as_deref(), Some("stopping"));
+
+    // 2. Pairing access fixture with stale 409 surfaces StaleRestartContext.
+    assert!(matches!(
+        c.restart_with_context(&access, "Apply pending changes"),
+        Err(RestartFailure::StaleRestartContext(r)) if r.code == "stale_restart_context"
+    ));
+
+    // 3. 422 stays Refused with no second/fallback request.
+    assert!(matches!(
+        c.restart_with_context(&access, "Apply pending changes"),
+        Err(RestartFailure::Refused(r)) if r.message.contains("1..500")
+    ));
+
+    // 4. 200 missing job id returns Unknown.
+    assert!(matches!(
+        c.restart_with_context(&access, "Apply pending changes"),
+        Err(RestartFailure::Unknown(Error::Invalid))
+    ));
+
+    // 5. 500 returns Unknown.
+    assert!(matches!(
+        c.restart_with_context(&access, "Apply pending changes"),
+        Err(RestartFailure::Unknown(Error::Refused(500)))
+    ));
+
+    // 6. Extra fields & unknown pending_changes kind preserved verbatim on wire.
+    c.restart_with_context(&extra_access, "Apply all pending")
+        .unwrap();
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[0].0, "POST /api/agents/ops/restart HTTP/1.1");
+    let body0: Value = serde_json::from_slice(&requests[0].2).unwrap();
+    assert_eq!(body0, guarded_req_fixture);
+    // Guarded access restart uses expected_restart_context only, never legacy account expected_* fields.
+    assert!(body0.get("expected_account_id").is_none());
+    assert!(body0.get("expected_runtime").is_none());
+    assert!(body0.get("expected_mode").is_none());
+    let body5: Value = serde_json::from_slice(&requests[5].2).unwrap();
+    assert_eq!(body5["expected_restart_context"], extra_expected);
+    assert_eq!(body5["resume"], json!(false));
+    assert_eq!(body5["start"], json!(true));
+}
+
+#[test]
+fn guarded_restart_posts_unchanged_context_only_for_ssh_revocation() {
+    use crate::profiles::access::{AgentAccess, RestartFailure};
+    let mut record: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    ))
+    .unwrap();
+    let context = &mut record["restart_context"];
+    context["revocation_pending"] = json!(true);
+    context["pending_changes"] = json!([]);
+    context["future_field"] = json!({"keep": true});
+    let expected = context.clone();
+    let mut access: AgentAccess = serde_json::from_value(record).unwrap();
+    let ssh: AgentAccess =
+        serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
+    let commands: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-commands.json"
+    ))
+    .unwrap();
+    let (_dir, c, listener) = crate::transport::tests::served_connection();
+    let server = crate::views::tests::serve_requests(
+        listener,
+        vec![(
+            200,
+            include_str!("../access/fixtures/agent-restart-guarded-recovery.json").into(),
+        )],
+    );
+    let restart = |record: &AgentAccess| c.restart_with_context(record, "Finish revocation");
+    assert!(matches!(restart(&access), Err(RestartFailure::Refused(_))));
+    access
+        .execution_access
+        .grants
+        .extend(ssh.execution_access.grants);
+    for mut blocking in [
+        access.execution_access.grants[0].clone(),
+        commands.execution_access.grants[0].clone(),
+    ] {
+        blocking.status = GrantStatus::RevocationPending;
+        let mut mixed = access.clone();
+        mixed.execution_access.grants.push(blocking);
+        assert!(matches!(restart(&mixed), Err(RestartFailure::Refused(_))));
+    }
+    restart(&access).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].0, "POST /api/agents/ops/restart HTTP/1.1");
+    let body: Value = serde_json::from_slice(&requests[0].2).unwrap();
+    assert_eq!(body["expected_restart_context"], expected);
 }

@@ -279,10 +279,12 @@ pub fn show(cx: &mut App) {
         }
         let _ = open_host.update(cx, |browser, _, cx| browser.close_settings(cx));
     }
-    let vscode = themes::vscode::chosen();
     let _ = host.update(cx, |browser, window, cx| {
         window.activate_window();
-        browser.open_settings(origin, vscode, window, cx);
+        browser.open_settings(origin, window, cx);
+        if let Some((view, _)) = &browser.settings {
+            view.update(cx, |view, cx| view.find_vscode(themes::vscode::chosen, cx));
+        }
     });
 }
 
@@ -290,7 +292,6 @@ impl Browser {
     pub(super) fn open_settings(
         &mut self,
         origin: super::settings_profiles::Origin,
-        vscode: Option<themes::vscode::Chosen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -299,7 +300,7 @@ impl Browser {
         // presses meant for it and take its keys.
         self.jump = None;
         self.close_menus();
-        let view = cx.new(|cx| SettingsWindow::build(origin, vscode, window, cx));
+        let view = cx.new(|cx| SettingsWindow::build(origin, window, cx));
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
@@ -485,7 +486,6 @@ impl SettingsWindow {
 
     fn build(
         origin: super::settings_profiles::Origin,
-        vscode: Option<themes::vscode::Chosen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -519,11 +519,29 @@ impl SettingsWindow {
             themes: theme_list(),
             import_open: false,
             import_dismissed: None,
-            vscode,
+            vscode: None,
             theme_note: None,
             editing: None,
             _keys: keys,
         }
+    }
+
+    /// Look for the theme VS Code uses off the UI thread: it reads every
+    /// installed extension's manifest. Import offers it once found.
+    fn find_vscode(
+        &self,
+        find: impl FnOnce() -> Option<themes::vscode::Chosen> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let found = cx.background_executor().spawn(async move { find() });
+        cx.spawn(async move |view, cx| {
+            let found = found.await;
+            let _ = view.update(cx, |view, cx| {
+                view.vscode = found;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn focus_handle(&self) -> gpui::FocusHandle {
@@ -538,12 +556,7 @@ impl SettingsWindow {
 
     #[cfg(test)]
     pub(super) fn for_test(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(
-            super::settings_profiles::Origin::capture(cx),
-            None,
-            window,
-            cx,
-        )
+        Self::build(super::settings_profiles::Origin::capture(cx), window, cx)
     }
 
     #[cfg(test)]
@@ -560,6 +573,28 @@ impl SettingsWindow {
         self.select_page(Page::Profiles, cx);
         cx.notify();
         profiles
+    }
+
+    #[cfg(test)]
+    pub(super) fn leave_and_return_profiles_for_test(
+        &mut self,
+        detail: gpui::Entity<super::profile_management::Management>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let focus = self.focus.clone();
+        let profiles = cx.new(|cx| {
+            super::settings_profiles::Profiles::with_detail_for_test(focus, detail.clone(), cx)
+        });
+        let id = profiles.entity_id();
+        self.profiles = Some(profiles);
+        self.page = Page::Profiles;
+        self.select_page(Page::General, cx);
+        let kept = self.profiles.as_ref().is_some_and(|p| p.entity_id() == id);
+        self.select_page(Page::Profiles, cx);
+        kept && self
+            .profiles
+            .as_ref()
+            .is_some_and(|p| p.entity_id() == id && p.read(cx).has_detail_for_test(&detail))
     }
     /// Apply new settings everywhere, then save them.
     fn change(&mut self, update: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
@@ -638,7 +673,15 @@ impl SettingsWindow {
     }
 
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page == Page::Profiles && self.page != page {
+        // Retain Profiles only while a sent change awaits an answer so its
+        // result is still visible on return; ordinary unsent forms drop.
+        if self.page == Page::Profiles
+            && self.page != page
+            && !self
+                .profiles
+                .as_ref()
+                .is_some_and(|profiles| profiles.read(cx).saving(cx))
+        {
             self.leave_profiles(cx);
         }
         // The page is kept while Settings is open, so a sign-up under way
@@ -2233,7 +2276,7 @@ mod tests {
             window
                 .update(vcx, |browser, window, cx| {
                     let origin = super::super::settings_profiles::Origin::capture(cx);
-                    browser.open_settings(origin, None, window, cx)
+                    browser.open_settings(origin, window, cx)
                 })
                 .unwrap();
             vcx.run_until_parked();
@@ -2315,6 +2358,26 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn the_vs_code_theme_is_looked_for_off_the_ui_thread(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_settings(cx);
+        let chosen = themes::vscode::Chosen {
+            name: "Quiet".into(),
+            path: "/quiet.json".into(),
+            light: Some(true),
+        };
+        let found = chosen.clone();
+        view.update(cx, |view, cx| {
+            view.find_vscode(move || Some(found), cx);
+            assert!(view.vscode.is_none(), "opening does not wait for it");
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.vscode.clone()),
+            Some(chosen)
+        );
     }
 
     #[gpui::test]

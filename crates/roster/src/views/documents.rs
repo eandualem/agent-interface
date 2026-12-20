@@ -1,13 +1,15 @@
 //! Durable Core document metadata and explicitly requested revision bodies.
 
-use std::sync::Arc;
+use std::{io, os::unix::fs::FileExt, path::Path, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE, UNREADABLE};
 
-/// Maximum decoded UTF-8 document size, including inline assets.
+mod streamed;
+
+/// Maximum decoded UTF-8 document size on the legacy/share route, including inline assets.
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Interface Core may take up to 90 s to carry a large one from the home.
@@ -15,11 +17,40 @@ pub(crate) const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_
 /// How long reading a page of the list waits.
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
+/// The most Core lets a document's HTML be with its named assets embedded.
+const EMBEDDED_LIMIT: usize = 56 * 1024 * 1024;
 const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 /// Error wording shown when a document revision or its history is no longer
-/// available from Agent Interface Core (HTTP 404 or empty revision list).
+/// available from Agent Interface Core (legacy HTTP 404, streamed HTTP 404
+/// with `detail.reason == "missing"`, or empty revision list).
 pub const DOCUMENT_NOT_FOUND: &str =
     "This document revision is no longer available from Agent Interface Core.";
+/// Error wording shown when the streamed manifest or HTML route answers HTTP
+/// 404 without `detail.reason == "missing"`.
+pub const DOCUMENT_MISSING: &str =
+    "Agent Interface Core could not find this document. Refresh to try again.";
+/// Error wording shown when a streamed document's HTML or asset fails its
+/// published size, ETag, or SHA-256 verification.
+pub const DOCUMENT_CORRUPT: &str =
+    "This document did not arrive as it was published, so it was not opened. Refresh to try again.";
+/// Error wording shown when a streamed document transfer stalls or ends before
+/// delivering all published bytes.
+pub const DOCUMENT_INCOMPLETE: &str =
+    "This document stopped arriving before it was complete. Refresh to try again.";
+/// Error wording shown when staging a streamed document fails with `ENOSPC`
+/// or `EDQUOT`.
+pub const DOCUMENT_DISK_FULL: &str = "There isn't enough free disk space to open this document.";
+/// Error wording shown when a streamed document cannot be staged in a private
+/// temporary file for any reason other than disk full.
+pub const DOCUMENT_TEMP_FAILED: &str =
+    "This document could not be saved to a temporary file, so it was not opened.";
+/// Error wording shown when a streamed document's asset is hosted on an
+/// offline machine.
+pub const DOCUMENT_ASSET_OFFLINE: &str = "Part of this document is on a machine that is offline.";
+/// Error wording shown when a streamed document's asset is refused or
+/// unavailable for any reason other than offline.
+pub const DOCUMENT_ASSET_UNAVAILABLE: &str =
+    "Part of this document is not available, so it was not opened.";
 const NOT_FOUND: &str = DOCUMENT_NOT_FOUND;
 
 /// Server-owned identity and immutable publication metadata.
@@ -68,8 +99,12 @@ impl DocumentMetadata {
 
     /// Whether this app can open it. A larger one is still listed, so a
     /// limit raised by Agent Interface Core never hides the rest of the list.
-    pub fn openable(&self) -> bool {
-        self.content_bytes <= DOCUMENT_HTML_LIMIT
+    ///
+    /// When `streamed` is true (the connected Core listed `document_streams_v1`),
+    /// local Documents have no size limit of ours; peer shares (`origin.is_some()`)
+    /// always keep today's route and [`DOCUMENT_HTML_LIMIT`].
+    pub fn openable(&self, streamed: bool) -> bool {
+        (streamed && self.origin.is_none()) || self.content_bytes <= DOCUMENT_HTML_LIMIT
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -99,24 +134,257 @@ fn hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// One retained revision. Its JavaScript state is not retained by the reader.
-#[derive(Clone, Debug)]
-pub struct DocumentRevision {
-    /// Server publication metadata, including any known correction.
-    pub metadata: DocumentMetadata,
-    /// Exact, size- and digest-checked HTML; never passed credentials.
-    /// Empty for one too large to open, whose metadata is still checked.
-    pub html: Arc<String>,
+/// Fixed MIME type for a named Document asset derived solely from its file
+/// extension. Never trust a manifest's MIME text in a `data:` URL.
+pub(crate) fn asset_media_type(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit_once('.')?.1 {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return None,
+    })
 }
 
-impl PartialEq for DocumentRevision {
-    fn eq(&self, other: &Self) -> bool {
-        self.metadata == other.metadata
-            && (Arc::ptr_eq(&self.html, &other.html) || *self.html == *other.html)
+/// One staged asset stored inside a streamed Document's temporary file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedAsset {
+    /// Authored file name, matched against `{{asset:NAME}}`.
+    pub name: String,
+    /// Byte offset inside the staged file where the raw asset bytes start.
+    pub offset: u64,
+    /// Verified byte length of the raw asset bytes.
+    pub len: u64,
+}
+
+/// One validated `{{asset:NAME}}` reference found during the single reference
+/// scan of the original streamed HTML.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetReference {
+    /// Byte range of `{{asset:NAME}}` inside the original HTML.
+    pub range: std::ops::Range<u64>,
+    /// Index into [`StagedDocument::assets`].
+    pub asset_index: usize,
+    /// Fixed MIME type derived from the asset's file extension.
+    pub media_type: &'static str,
+}
+
+/// One declared `{{media:NAME}}` reference found during the single reference
+/// scan of the original streamed HTML.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaReference {
+    /// Byte range of `{{media:NAME}}` inside the original HTML.
+    pub range: std::ops::Range<u64>,
+    /// Index into [`StagedDocument::media`].
+    pub media_index: usize,
+}
+
+/// Verified HTML and raw assets staged in an unnamed private temporary file.
+///
+/// The file holds the verified UTF-8 HTML at `0..html_len`, followed by each
+/// verified asset at its [`StagedAsset::offset`]. Reads use [`FileExt::read_at`]
+/// so concurrent readers never share a mutable seek cursor.
+#[derive(Debug)]
+pub struct StagedDocument {
+    file: std::fs::File,
+    html_len: u64,
+    assets: Vec<StagedAsset>,
+    asset_refs: Vec<AssetReference>,
+    media: Vec<crate::media::Descriptor>,
+    media_refs: Vec<MediaReference>,
+}
+
+impl StagedDocument {
+    /// Scan the verified UTF-8 HTML in `file` (`0..html_len`) once for both
+    /// `{{asset:...}}` and `{{media:...}}` references (with no time limit,
+    /// stopped only when `live()` becomes false) and wrap the file as a
+    /// [`StagedDocument`].
+    ///
+    /// When `assets` is non-empty, any unclosed `{{asset:` opener, undeclared
+    /// asset name, or unknown asset file extension is refused with
+    /// [`UNREADABLE`]. Empty lists leave their openers literal.
+    pub fn from_file(
+        file: std::fs::File,
+        html_len: u64,
+        assets: Vec<StagedAsset>,
+        media: Vec<crate::media::Descriptor>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Self, &'static str> {
+        let (asset_refs, media_refs) =
+            streamed::scan_references(&file, html_len, &assets, &media, live)?;
+        Ok(Self {
+            file,
+            html_len,
+            assets,
+            asset_refs,
+            media,
+            media_refs,
+        })
+    }
+
+    /// Exact byte length of the verified UTF-8 HTML at the start of the file.
+    pub fn html_len(&self) -> u64 {
+        self.html_len
+    }
+
+    /// Verified raw assets appended after the HTML in the staged file.
+    pub fn assets(&self) -> &[StagedAsset] {
+        &self.assets
+    }
+
+    /// Validated `{{asset:NAME}}` byte ranges in left-to-right source order.
+    pub fn asset_refs(&self) -> &[AssetReference] {
+        &self.asset_refs
+    }
+
+    /// Declared linked media descriptors from the manifest.
+    pub fn media(&self) -> &[crate::media::Descriptor] {
+        &self.media
+    }
+
+    /// Declared `{{media:NAME}}` byte ranges in left-to-right source order.
+    pub fn media_refs(&self) -> &[MediaReference] {
+        &self.media_refs
+    }
+
+    /// Read up to `buf.len()` verified HTML bytes starting at `offset`,
+    /// clamped to [`Self::html_len`], via [`FileExt::read_at`].
+    pub fn read_html_range(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        if offset >= self.html_len || buf.is_empty() {
+            return Ok(0);
+        }
+        let avail = (self.html_len - offset).min(buf.len() as u64) as usize;
+        loop {
+            match self.file.read_at(&mut buf[..avail], offset) {
+                Ok(n) => return Ok(n),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// Fill `buf` completely starting at byte `offset` in the staged file via
+    /// [`FileExt::read_exact_at`].
+    pub fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.file.read_exact_at(buf, offset)
+    }
+
+    /// Read the verified UTF-8 HTML (`0..html_len`) from the staged file.
+    pub fn read_html_string(&self) -> io::Result<String> {
+        let len = usize::try_from(self.html_len)
+            .map_err(|_| io::Error::other("staged HTML exceeds addressable memory"))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| io::Error::other("insufficient memory to read staged HTML"))?;
+        bytes.resize(len, 0);
+        self.read_exact_at(0, &mut bytes)?;
+        String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// Stream raw bytes of staged asset `asset_index` and append their
+    /// standard Base64 encoding to `out` in bounded chunks without holding a
+    /// second full copy of the asset. Returns `Ok(false)` when `live()` turns
+    /// false between chunks.
+    pub fn read_asset_base64(
+        &self,
+        asset_index: usize,
+        out: &mut Vec<u8>,
+        live: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        use base64::Engine as _;
+        const RAW_CHUNK: usize = 48 * 1024;
+        const ENC_CHUNK: usize = (RAW_CHUNK / 3) * 4 + 4;
+        let asset = self
+            .assets
+            .get(asset_index)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown asset index"))?;
+        let mut raw = vec![0u8; RAW_CHUNK];
+        let mut enc = vec![0u8; ENC_CHUNK];
+        let mut remaining = asset.len;
+        let mut offset = asset.offset;
+        while remaining > 0 {
+            if !live() {
+                return Ok(false);
+            }
+            let take = remaining.min(RAW_CHUNK as u64) as usize;
+            self.read_exact_at(offset, &mut raw[..take])?;
+            let written = base64::engine::general_purpose::STANDARD
+                .encode_slice(&raw[..take], &mut enc)
+                .map_err(|_| io::Error::other("base64 encode buffer too small"))?;
+            out.extend_from_slice(&enc[..written]);
+            offset = offset.saturating_add(take as u64);
+            remaining -= take as u64;
+        }
+        Ok(true)
     }
 }
 
-impl Eq for DocumentRevision {}
+/// Verified HTML body of a [`DocumentRevision`]: in memory on the legacy and
+/// peer-share routes, or staged in an unnamed private temporary file on the
+/// streamed route.
+#[derive(Clone, Debug)]
+pub enum DocumentBody {
+    /// Complete HTML in memory (with any legacy assets already embedded).
+    Memory(Arc<String>),
+    /// Verified HTML and raw assets staged in an unnamed private file.
+    Staged(Arc<StagedDocument>),
+}
+
+impl Default for DocumentBody {
+    fn default() -> Self {
+        Self::Memory(Arc::default())
+    }
+}
+
+impl DocumentBody {
+    /// Return the in-memory HTML string when backed by [`Self::Memory`].
+    pub fn as_memory(&self) -> Option<&Arc<String>> {
+        match self {
+            Self::Memory(html) => Some(html),
+            Self::Staged(_) => None,
+        }
+    }
+
+    /// Return the staged file handle when backed by [`Self::Staged`].
+    pub fn as_staged(&self) -> Option<&Arc<StagedDocument>> {
+        match self {
+            Self::Staged(staged) => Some(staged),
+            Self::Memory(_) => None,
+        }
+    }
+}
+
+impl PartialEq for DocumentBody {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Memory(a), Self::Memory(b)) => Arc::ptr_eq(a, b) || *a == *b,
+            (Self::Staged(a), Self::Staged(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for DocumentBody {}
+
+/// One retained revision. Its JavaScript state is not retained by the reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentRevision {
+    /// Server publication metadata, including any known correction.
+    pub metadata: DocumentMetadata,
+    /// Size- and digest-checked HTML body, held in memory on the legacy and
+    /// peer-share routes or staged in an unnamed temporary file on the
+    /// streamed route; never passed credentials.
+    /// Empty for one too large to open on the legacy route, whose metadata is
+    /// still checked.
+    pub html: DocumentBody,
+}
 
 /// The most documents one page of the list carries.
 const PAGE: usize = 100;
@@ -248,10 +516,22 @@ fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'sta
     })
 }
 
-pub(super) fn read(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static str> {
+pub(super) fn read(
+    api: &Api<'_>,
+    id: u64,
+    staging_dir: Option<&Path>,
+) -> Result<DocumentRevision, &'static str> {
     if !valid_id(id) {
         return Err(UNREADABLE);
     }
+    if api.connection().document_streams_listed() {
+        streamed::read(api, id, staging_dir)
+    } else {
+        read_legacy(api, id)
+    }
+}
+
+pub(super) fn read_legacy(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static str> {
     let path = format!("/api/documents/{id}");
     decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)
 }
@@ -351,7 +631,11 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
 /// title, size and digest stay as last read, since the history lists none,
 /// except a size too large to open: the new revision's own is read when it
 /// is opened.
-pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
+pub(super) fn advance(
+    known: &DocumentMetadata,
+    newest: &Newest,
+    streamed: bool,
+) -> DocumentMetadata {
     let mut metadata = known.clone();
     metadata.author_name = newest.author_name.clone();
     metadata.agent_name = newest.agent_name.clone();
@@ -360,7 +644,7 @@ pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMeta
         metadata.created_at = newest.created_at.clone();
         metadata.supersedes_id = None;
         metadata.superseded_by = None;
-        if !metadata.openable() {
+        if !metadata.openable(streamed) {
             metadata.content_bytes = 0;
         }
     }
@@ -479,9 +763,48 @@ impl<'de> Deserialize<'de> for HtmlSlot {
 /// `"html"` string directly instead of inserting 32 MiB into a `Value` tree.
 /// One difference: an object led by serde_json's private raw value key is
 /// refused rather than unwrapped.
+/// Named assets are kept out of the metadata, whose size is bounded.
 struct DecodedRevision {
     metadata: serde_json::Map<String, serde_json::Value>,
     html: Option<HtmlSlot>,
+    assets: Vec<Asset>,
+}
+
+/// A file the HTML refers to as `{{asset:NAME}}`.
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    data_base64: String,
+}
+
+impl Asset {
+    /// The media type Core gives the name's extension.
+    fn media_type(&self) -> Option<&'static str> {
+        asset_media_type(&self.name)
+    }
+}
+
+/// `html` with each `{{asset:NAME}}` replaced by its file as a data URL, as
+/// Core defines it: left to right, never looking inside a replacement.
+/// Nothing when a reference names no asset or the result is too large.
+fn embed(html: &str, assets: &[Asset]) -> Option<String> {
+    const OPEN: &str = "{{asset:";
+    let mut embedded = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(OPEN) {
+        let (name, after) = rest[at + OPEN.len()..].split_once("}}")?;
+        let asset = assets.iter().find(|asset| asset.name == name)?;
+        let url = ["data:", asset.media_type()?, ";base64,", &asset.data_base64];
+        let adds = at + url.iter().map(|part| part.len()).sum::<usize>();
+        if embedded.len() + adds + after.len() > EMBEDDED_LIMIT {
+            return None;
+        }
+        embedded.push_str(&rest[..at]);
+        embedded.extend(url);
+        rest = after;
+    }
+    embedded.push_str(rest);
+    (embedded.len() <= EMBEDDED_LIMIT).then_some(embedded)
 }
 
 impl<'de> Deserialize<'de> for DecodedRevision {
@@ -502,6 +825,7 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                 use serde::de::Error;
                 let mut metadata = serde_json::Map::new();
                 let mut html = None;
+                let mut assets = Vec::new();
                 let mut first = true;
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -523,13 +847,19 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                     if key == "html" {
                         html = Some(map.next_value::<HtmlSlot>()?);
                         metadata.insert(key, serde_json::Value::String(String::new()));
+                    } else if key == "assets" {
+                        assets = map.next_value::<Option<Vec<Asset>>>()?.unwrap_or_default();
                     } else {
                         let value: serde_json::Value = map.next_value()?;
                         metadata.insert(key, value);
                     }
                 }
 
-                Ok(DecodedRevision { metadata, html })
+                Ok(DecodedRevision {
+                    metadata,
+                    html,
+                    assets,
+                })
             }
         }
 
@@ -559,18 +889,21 @@ impl std::io::Write for BoundedCounter {
     }
 }
 
-fn sha256_matches_hex(bytes: &[u8], expected_hex: &str) -> bool {
+pub(super) fn sha256_matches_digest(digest: &[u8], expected_hex: &str) -> bool {
     if expected_hex.len() != 64 {
         return false;
     }
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
     let mut actual = [0u8; 64];
     for (i, &b) in digest.iter().enumerate() {
         actual[i * 2] = HEX[(b >> 4) as usize];
         actual[i * 2 + 1] = HEX[(b & 0x0f) as usize];
     }
     actual == expected_hex.as_bytes()
+}
+
+fn sha256_matches_hex(bytes: &[u8], expected_hex: &str) -> bool {
+    sha256_matches_digest(&Sha256::digest(bytes), expected_hex)
 }
 
 fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
@@ -597,12 +930,18 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
     }
     // One too large to open keeps its checked size and revision links, so
     // the reader can say so and step to the others; its HTML is dropped.
-    let html = if metadata.openable() {
-        Arc::new(html)
+    let html = if !metadata.openable(false) {
+        String::new()
+    } else if decoded.assets.is_empty() {
+        // Without assets the HTML is literal, a reference's text included.
+        html
     } else {
-        Arc::new(String::new())
+        embed(&html, &decoded.assets).ok_or(UNREADABLE)?
     };
-    Ok(DocumentRevision { metadata, html })
+    Ok(DocumentRevision {
+        metadata,
+        html: DocumentBody::Memory(Arc::new(html)),
+    })
 }
 
 #[cfg(test)]
@@ -642,6 +981,46 @@ mod tests {
     }
 
     #[test]
+    fn named_assets_are_embedded_after_the_authored_html_is_checked() {
+        let read = |html: &str, assets: serde_json::Value| {
+            let mut record = record(html);
+            record["assets"] = assets;
+            decode(&serde_json::to_vec(&record).unwrap(), 7)
+                .map(|r| r.html.as_memory().unwrap().to_string())
+        };
+        // Larger than the metadata may be, and holding text like a reference.
+        let data = "QUJD".repeat(METADATA_LIMIT);
+        let assets = serde_json::json!([
+            {"name": "plot.png", "data_base64": data},
+            {"name": "a.mp3", "data_base64": "{{asset:plot.png}}"}
+        ]);
+        assert_eq!(
+            read(
+                "<img src='{{asset:plot.png}}'>é{{asset:a.mp3}}.",
+                assets.clone()
+            )
+            .unwrap(),
+            format!(
+                "<img src='data:image/png;base64,{data}'>é\
+                 data:audio/mpeg;base64,{{{{asset:plot.png}}}}."
+            )
+        );
+        for broken in ["{{asset:other.png}}", "{{asset:plot.png"] {
+            assert_eq!(read(broken, assets.clone()), Err(UNREADABLE));
+        }
+        let literal = "{{asset:plot.png}}";
+        for none in [serde_json::json!([]), serde_json::Value::Null] {
+            assert_eq!(read(literal, none).unwrap(), literal);
+        }
+        // Repeats count towards the limit.
+        let large = serde_json::json!([
+            {"name": "plot.png", "data_base64": "A".repeat(EMBEDDED_LIMIT / 2)}
+        ]);
+        assert!(read(literal, large.clone()).is_ok());
+        assert_eq!(read(&literal.repeat(2), large), Err(UNREADABLE));
+    }
+
+    #[test]
     fn decode_matches_legacy_value_oracle_on_arbitrary_precision_duplicates_and_reserved_keys() {
         fn legacy_decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
             if body.len() > WIRE_LIMIT || !crate::within_depth(body) {
@@ -666,10 +1045,10 @@ mod tests {
             {
                 return Err(UNREADABLE);
             }
-            let html = if metadata.openable() {
-                Arc::new(html)
+            let html = if metadata.openable(false) {
+                DocumentBody::Memory(Arc::new(html))
             } else {
-                Arc::new(String::new())
+                DocumentBody::default()
             };
             Ok(DocumentRevision { metadata, html })
         }
@@ -842,12 +1221,19 @@ mod tests {
     fn document_validation_openable_limit_paging_guards_and_newest_head_enforce_invariants() {
         let mut meta: DocumentMetadata = serde_json::from_value(record("hello")).unwrap();
         assert!(meta.valid());
-        assert!(meta.openable());
+        assert!(meta.openable(false));
+        assert!(meta.openable(true));
 
-        // Oversized document stays valid metadata (so it can still be listed) but is not openable.
+        // Oversized document stays valid metadata (so it can still be listed):
+        // refused on the legacy route, openable on the streamed route unless it
+        // is a peer share (any origin, including Unknown).
         meta.content_bytes = DOCUMENT_HTML_LIMIT + 1;
         assert!(meta.valid());
-        assert!(!meta.openable());
+        assert!(!meta.openable(false));
+        assert!(meta.openable(true));
+        let mut shared = meta.clone();
+        shared.origin = Some(crate::origin::Origin::Unknown);
+        assert!(!shared.openable(true));
 
         // Invalid UUID, bad supersedes ordering (supersedes_id >= id), or bad superseded_by (<= id) fail valid().
         let mut bad_sup = meta.clone();

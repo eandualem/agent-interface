@@ -63,7 +63,7 @@ struct Value<'a> {
 
 /// Whether `name` is a secret's name as the service takes it: an upper-case
 /// letter, then upper-case letters, digits and `_`.
-pub fn is_name(name: &str) -> bool {
+fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|first| first.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')

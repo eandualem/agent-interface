@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "conflict",
+    "message": "membership changed before the request could run; refresh and confirm again",
+    "reason": "membership_changed"
+  }
+}

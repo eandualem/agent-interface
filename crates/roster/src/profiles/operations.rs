@@ -12,8 +12,24 @@ use serde_json::json;
 /// Maximum bytes in a consumer-generated request ID, which `profiles create`
 /// takes as one command argument.
 const REQUEST_ID_LIMIT: usize = 1024;
-/// Maximum bytes in a new profile's workspace root.
-const ROOT_LIMIT: usize = 1024;
+
+/// Check that trimmed `path` fits this OS's UTF-8 path limit, leaving one byte
+/// for the terminating NUL (`PATH_MAX`: 1024 on macOS, 4096 on Linux). Unknown
+/// OSes return `Ok(())` without guessing.
+pub fn check_local_path_length(path: &str) -> Result<(), usize> {
+    let limit = if cfg!(target_os = "macos") {
+        1023
+    } else if cfg!(target_os = "linux") {
+        4095
+    } else {
+        return Ok(());
+    };
+    if path.trim().len() > limit {
+        Err(limit)
+    } else {
+        Ok(())
+    }
+}
 
 /// The result of one original request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -91,7 +107,10 @@ impl Prepared {
     /// that serves more than one. Core judges the folder itself.
     pub fn with_root(self, root: &str) -> Result<Self, Error> {
         let root = root.trim();
-        if root.is_empty() || root.len() > ROOT_LIMIT || root.chars().any(char::is_control) {
+        if root.is_empty()
+            || check_local_path_length(root).is_err()
+            || root.chars().any(char::is_control)
+        {
             return Err(Error::Invalid);
         }
         let mut body: serde_json::Value =

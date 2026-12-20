@@ -47,7 +47,7 @@ pub struct TmuxServer {
     _owned: std::fs::File,
 }
 
-/// Set once this process has swept stale fixture servers in `/tmp`.
+/// Set once this process has swept stale fixture servers in [`short_temp_dir`].
 static SWEPT: Once = Once::new();
 
 /// A private per-process test directory kept locked for the process's lifetime.
@@ -61,6 +61,26 @@ impl ProcessDir {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// The folder for test directories that hold sockets, whose paths macOS
+/// limits to 104 bytes: `/tmp`, as the default temporary directory is long
+/// there. Where a sandbox refuses `/tmp`, the temporary directory it gives,
+/// without the `/private` that `/tmp` is a link into.
+pub fn short_temp_dir() -> &'static Path {
+    static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+        if tempfile::tempdir_in("/tmp").is_ok() {
+            return "/tmp".into();
+        }
+        let given = std::env::temp_dir();
+        given
+            .strip_prefix("/private")
+            .map(|rest| Path::new("/").join(rest))
+            .ok()
+            .filter(|short| short.canonicalize().ok() == given.canonicalize().ok())
+            .unwrap_or(given)
+    });
+    &DIR
 }
 
 /// Creates a private `0700` directory under `parent` named `<prefix><pid>-XXXXXX`,
@@ -126,6 +146,7 @@ fn sweep_process_dirs(parent: &Path, prefix: &str, own: &Path) {
             continue;
         };
         if lock.try_lock().is_ok()
+            && clear_registry(&candidate.join("r"), uid, deadline)
             && clear_registry(
                 &candidate.join(format!("agent-interface-{uid}")),
                 uid,
@@ -181,7 +202,7 @@ impl TmuxServer {
     }
 
     /// Starts a private server as [`Self::start`] does, without first sweeping
-    /// stale fixture servers in `/tmp`, so benchmarks never touch servers they
+    /// stale fixture servers in [`short_temp_dir`], so benchmarks never touch servers they
     /// did not create.
     pub fn start_unswept() -> io::Result<Self> {
         Self::start_by(false, |tmpdir, socket_name| {
@@ -204,14 +225,14 @@ impl TmuxServer {
         })
     }
 
-    /// Whether this process has swept stale fixture servers in `/tmp`: the
+    /// Whether this process has swept stale fixture servers in [`short_temp_dir`]: the
     /// first start that sweeps does so, once per process.
     pub fn swept() -> bool {
         SWEPT.is_completed()
     }
 
     /// Let product startup create the first session on this fixture's socket,
-    /// without first stopping stale fixture servers in `/tmp`: for a
+    /// without first stopping stale fixture servers in [`short_temp_dir`]: for a
     /// long-running harness that must touch no server it did not start itself.
     /// The private parent exists before `start` runs; the callback must use this
     /// exact socket and must not start any other server. Normal cleanup and
@@ -238,7 +259,7 @@ impl TmuxServer {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // Outside the lock, so that an interrupt does not wait for it.
         if sweep {
-            SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
+            SWEPT.call_once(|| remove_stale(short_temp_dir()));
         }
         // The list stays locked until the server runs, so an interrupt
         // either finds the server in it or stops it from starting.
@@ -248,12 +269,10 @@ impl TmuxServer {
                 "an interrupt is stopping this process's tmux servers",
             ));
         }
-        // macOS limits socket paths to 104 bytes and its default temporary
-        // directory is long, so the private directory goes in /tmp.
         let tmpdir = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
             .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
+            .tempdir_in(short_temp_dir())?;
         let owned = std::fs::File::open(tmpdir.path())?;
         owned.lock_shared()?;
         let socket_name = format!(
@@ -740,7 +759,7 @@ impl ServerRef {
             .zip(canonical.file_name().and_then(|name| name.to_str()))
             .is_some_and(|(parent, name)| {
                 name.starts_with(TMPDIR_PREFIX)
-                    && Path::new("/tmp").canonicalize().ok().as_deref() == Some(parent)
+                    && short_temp_dir().canonicalize().ok().as_deref() == Some(parent)
             });
         if !private {
             return Err(io::Error::other(format!(
@@ -1027,7 +1046,7 @@ mod tests {
     fn a_server_ref_refuses_other_directories() {
         let other = tempfile::Builder::new()
             .prefix("not-ai-")
-            .tempdir_in("/tmp")
+            .tempdir_in(short_temp_dir())
             .unwrap();
         assert!(ServerRef::new(other.path(), "ai-1-0").is_err());
         let nested = tempfile::Builder::new()

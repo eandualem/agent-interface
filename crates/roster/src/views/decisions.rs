@@ -527,12 +527,19 @@ pub fn submit(
     // does: a repeat under the same key reads it again.
     let submitted: Submitted =
         serde_json::from_slice(&response.body).map_err(|_| SubmitError::Unknown)?;
-    // An acceptance must bring the decision it closed.
+    // An acceptance must bring the decision it closed, in its answer's place.
     if submitted.results.len() != answers.len()
         || submitted
             .results
             .iter()
-            .any(|result| result.result == "accepted" && result.decision.is_none())
+            .zip(answers)
+            .any(|(result, answer)| {
+                result.result == "accepted"
+                    && result
+                        .decision
+                        .as_ref()
+                        .is_none_or(|decision| decision.decision_id != answer.decision_id)
+            })
     {
         return Err(SubmitError::Unknown);
     }
@@ -664,7 +671,7 @@ mod tests {
                 200,
                 serde_json::json!({
                     "results": [
-                        {"result": "accepted", "decision": sample_decision},
+                        {"result": "accepted", "decision": sample_decision.clone()},
                         {"result": "refused", "reason": "revised", "decision": null}
                     ]
                 }),
@@ -673,6 +680,11 @@ mod tests {
             reply(
                 200,
                 serde_json::json!({"results": [{"result": "accepted", "decision": null}]}),
+            ),
+            // Nor does another decision's acceptance settle this answer.
+            reply(
+                200,
+                serde_json::json!({"results": [{"result": "accepted", "decision": sample_decision}]}),
             ),
             // 3. 413 with no detail message -> Refused("These answers are too long...")
             reply(413, serde_json::json!({})),
@@ -746,6 +758,7 @@ mod tests {
 
         let one = [draft("d-1", None)];
         assert_eq!(submit(&conn, &one, "req-2"), Err(SubmitError::Unknown));
+        assert_eq!(submit(&conn, &one, "req-2b"), Err(SubmitError::Unknown));
         assert_eq!(
             submit(&conn, &one, "req-3"),
             Err(SubmitError::Refused(
@@ -759,8 +772,8 @@ mod tests {
         assert_eq!(submit(&conn, &one, "req-5"), Err(SubmitError::Unknown));
 
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 5);
-        for (idx, req_id) in ["req-1", "req-2", "req-3", "req-4", "req-5"]
+        assert_eq!(requests.len(), 6);
+        for (idx, req_id) in ["req-1", "req-2", "req-2b", "req-3", "req-4", "req-5"]
             .iter()
             .enumerate()
         {

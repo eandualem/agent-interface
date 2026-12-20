@@ -9,5 +9,6 @@ owner's token on the home, with neither set, and as another machine reads them, 
 token (`github-identity-set-{default,author,pat}.json`), one agent's `github` field and the reply
 to setting or clearing it (`agent-github.json`) with the body that sets it
 (`agent-github-set.json`), and the two `github.identity.changed` frames
-(`stream-*.json`). The secrets list with the gate's problems is under `../secrets/fixtures`
+(`stream-*.json`). `github-identity-signin-{available,unavailable}.json` say whether GitHub
+sign-in can be offered. The secrets list with the gate's problems is under `../secrets/fixtures`
 (`secrets-gate-identity*.json`).

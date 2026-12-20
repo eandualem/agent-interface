@@ -1,0 +1,41 @@
+{
+  "machines": [
+    {
+      "machine": "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a",
+      "name": "laptop",
+      "state": {
+        "id": "019a8c7e5f2b7c3d9e1f2a3b4c5d6e7f",
+        "from_version": "0.1.0",
+        "to_version": "0.2.0",
+        "phase": "holding",
+        "reason": null,
+        "started_at": "2026-11-24T12:00:00Z",
+        "ended_at": null
+      },
+      "version": "0.1.0",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "machine": "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a",
+      "name": "desktop",
+      "state": {
+        "id": "019a8c7e5f2b7c3d9e1f2a3b4c5d6e80",
+        "from_version": "0.1.0",
+        "to_version": "0.2.0",
+        "phase": "failed",
+        "reason": "it runs on x86_64-unknown-linux-gnu and the home's program is for aarch64-apple-darwin; upgrade it on that machine",
+        "started_at": "2026-11-24T12:00:00Z",
+        "ended_at": "2026-11-24T12:00:00Z"
+      },
+      "version": "0.1.0",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    {
+      "machine": "2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b",
+      "name": "studio",
+      "state": null,
+      "version": null,
+      "target": null
+    }
+  ]
+}

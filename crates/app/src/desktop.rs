@@ -14,6 +14,7 @@ mod chooser;
 mod chooser_source;
 mod creation_origin;
 mod draft;
+mod drafts;
 mod layout_edit;
 mod name;
 mod new_pane;
@@ -38,6 +39,7 @@ mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
 mod peer_panel;
+mod plan_peek;
 mod pro;
 mod profile_join;
 mod profile_management;
@@ -47,6 +49,7 @@ mod quick;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
+mod command_requests;
 mod settings_pro;
 mod settings_profiles;
 mod settings_window;
@@ -576,6 +579,15 @@ struct Browser {
             gpui::Subscription,
         ),
     >,
+    /// Requests for commands outside the sandbox, shared by profile.
+    command_requests: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<command_requests::CommandRequests>,
+            gpui::Subscription,
+        ),
+    >,
     /// Each bound workspace's agents asking the owner for a site.
     site_requests: HashMap<
         String,
@@ -607,6 +619,8 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The card of the agent under the pointer.
+    peek: plan_peek::PlanPeek,
     /// The presence picker: the workspace it was opened in and the
     /// connection of the profile it sets.
     presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,

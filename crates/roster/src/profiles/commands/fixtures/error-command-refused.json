@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "command_refused",
+    "message": "GitHub is reached through repository access, not brokered git.",
+    "reason": "github_target"
+  }
+}

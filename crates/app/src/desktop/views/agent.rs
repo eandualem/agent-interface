@@ -603,6 +603,57 @@ pub(super) struct RunActions<'a, V> {
     pub sent: &'a HashSet<String>,
 }
 
+/// What the box over a waiting or blocked agent's facts says.
+#[derive(Debug, PartialEq)]
+struct Attention {
+    title: &'static str,
+    note: String,
+    said: Option<String>,
+    source: &'static str,
+}
+
+/// Only an agent waiting for a person asked something. A blocked one was
+/// stopped by its CLI or provider, so its box gives that reason instead.
+fn attention(agent: &Agent, state: AgentState, age: Option<f64>) -> Option<Attention> {
+    let given = |text: &Option<String>| {
+        text.as_deref()
+            .map(line)
+            .filter(|text| !text.trim().is_empty())
+    };
+    match state {
+        AgentState::NeedsYou => Some(Attention {
+            title: "It asked you a question",
+            note: match age {
+                Some(age) => format!(
+                    "{} ago · it does nothing more until someone answers in its terminal",
+                    ago_now(age)
+                ),
+                // An unknown age says nothing of when.
+                None => "It does nothing more until someone answers in its terminal".into(),
+            },
+            said: agent.last_message.clone(),
+            source: "From its last reply, as its hook reported it.",
+        }),
+        AgentState::Blocked => {
+            let said = given(&agent.detail)
+                .or_else(|| given(&agent.reason).map(|reason| reason.replace('_', " ")));
+            Some(Attention {
+                title: "It is blocked",
+                note: age
+                    .map(|age| format!("for {}", ago_now(age)))
+                    .unwrap_or_default(),
+                source: if said.is_some() {
+                    "The reason its CLI reported."
+                } else {
+                    "No reason was reported. Its terminal may show more."
+                },
+                said,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// `state` is the agent's state as the pane's header shows it: the card's
 /// details apply only while it is the state they were read with. `runs` are
 /// the agent's from its profile's roster.
@@ -641,7 +692,7 @@ pub(super) fn overview<V: Selectable>(
             )),
         );
     }
-    if state.needs_you() && matching {
+    if matching && let Some(attention) = attention(agent, state, age) {
         body = body.child(
             div()
                 .flex_shrink_0()
@@ -668,25 +719,15 @@ pub(super) fn overview<V: Selectable>(
                         div()
                             .text_color(c.attention_text)
                             .font_weight(t.text.label.weight())
-                            .child("It asked you a question"),
+                            .child(attention.title),
                     )
-                    .child(div().min_w_0().text_color(c.muted).child(match age {
-                        Some(age) => format!(
-                            "{} ago · it does nothing more until someone answers in its terminal",
-                            ago_now(age)
-                        ),
-                        // An unknown age says nothing of when.
-                        None => "It does nothing more until someone answers in its terminal".into(),
-                    })),
+                    .child(div().min_w_0().text_color(c.muted).child(attention.note)),
                 )
-                .children(agent.last_message.as_ref().map(|message| {
+                .children(attention.said.map(|said| {
                     ui::text(div().text_color(c.text), &t.text.doc_body)
-                        .child(selection::text(view, message, cx))
+                        .child(selection::text(view, &said, cx))
                 }))
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("From its last reply, as its hook reported it."),
-                ),
+                .child(ui::text(div().text_color(c.muted), &t.text.meta).child(attention.source)),
         );
     } else if matching && let Some(detail) = &agent.detail {
         body = body.child(
@@ -1370,6 +1411,35 @@ mod tests {
                 .result
                 .starts_with("failed · stop requested by builder · ran ")
         );
+    }
+
+    #[test]
+    fn a_blocked_agent_gives_its_reason_and_never_claims_a_question() {
+        let mut agent = Agent {
+            reason: Some("usage_limit".into()),
+            detail: Some("Usage limit reached. Resets at 15:00.".into()),
+            last_message: Some("Ready to run the tests.".into()),
+            ..Default::default()
+        };
+        let blocked = attention(&agent, AgentState::Blocked, Some(120.0)).unwrap();
+        assert_eq!(blocked.title, "It is blocked");
+        assert_eq!(
+            blocked.said.as_deref(),
+            Some("Usage limit reached. Resets at 15:00.")
+        );
+        assert!(!blocked.note.contains("answers"));
+
+        agent.detail = None;
+        let blocked = attention(&agent, AgentState::Blocked, None).unwrap();
+        assert_eq!(blocked.said.as_deref(), Some("usage limit"));
+        agent.reason = None;
+        let blocked = attention(&agent, AgentState::Blocked, None).unwrap();
+        assert_eq!(blocked.said, None);
+
+        let asking = attention(&agent, AgentState::NeedsYou, None).unwrap();
+        assert_eq!(asking.title, "It asked you a question");
+        assert_eq!(asking.said.as_deref(), Some("Ready to run the tests."));
+        assert_eq!(attention(&agent, AgentState::Working, None), None);
     }
 
     #[test]

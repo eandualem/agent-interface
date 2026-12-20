@@ -232,6 +232,9 @@ pub(super) fn show(bytes: &[u8]) -> Result<Profile, Error> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LocalMachine {
     pub name: Option<String>,
+    /// Whether the connected Core listed `document_streams_v1` in
+    /// `GET /api/profile`'s `capabilities`.
+    pub document_streams_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -248,6 +251,8 @@ pub(super) fn verify(
         profile_id: String,
         instance_id: String,
         machine: VerifiedMachine,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        capabilities: Option<Vec<String>>,
     }
     let reply: Reply = object(bytes)?;
     if reply.protocol_version != 2 {
@@ -264,7 +269,13 @@ pub(super) fn verify(
         .name
         .map(|name| crate::profiles::setup::one_line(&name))
         .filter(|name| !name.is_empty());
-    Ok(LocalMachine { name })
+    let document_streams_listed = reply
+        .capabilities
+        .is_some_and(|list| list.iter().any(|cap| cap == "document_streams_v1"));
+    Ok(LocalMachine {
+        name,
+        document_streams_listed,
+    })
 }
 
 /// Decode the JSON object `bytes`. Derived structs also accept a
@@ -553,5 +564,57 @@ mod tests {
             skill(&dir.path().join("too-deep")),
             Err(AddError::Refused(msg)) if msg.contains("nested too deeply")
         ));
+    }
+
+    #[test]
+    fn verify_records_document_streams_capability_only_for_exact_token() {
+        let fixture = include_bytes!("../views/fixtures/profile-capabilities.json");
+        let expected = Identity {
+            profile_id: "0190c3a2b4d87e1fa2b3c4d5e6f70812".into(),
+            installation_id: "5f2c9e0d1b7a4e38".into(),
+            lifecycle_id: "5f2c9e0d1b7a4e38".into(),
+        };
+        let local = verify(fixture, &expected, Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d")).unwrap();
+        assert!(local.document_streams_listed);
+        assert_eq!(local.name.as_deref(), Some("laptop"));
+        assert_eq!(
+            verify(fixture, &expected, Some("other-instance")),
+            Err(Error::BindingMismatch)
+        );
+
+        let base: serde_json::Value = serde_json::from_slice(fixture).unwrap();
+        let mut without = base.clone();
+        without.as_object_mut().unwrap().remove("capabilities");
+        assert!(
+            !verify(
+                &serde_json::to_vec(&without).unwrap(),
+                &expected,
+                Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
+            )
+            .unwrap()
+            .document_streams_listed
+        );
+
+        for value in [
+            json!([]),
+            json!(["conversation_body_refs_v1"]),
+            json!(["document_streams_v2"]),
+            json!(null),
+            json!("document_streams_v1"),
+            json!({"document_streams_v1": true}),
+            json!(["document_streams_v1", 7]),
+        ] {
+            let mut reply = base.clone();
+            reply["capabilities"] = value;
+            assert!(
+                !verify(
+                    &serde_json::to_vec(&reply).unwrap(),
+                    &expected,
+                    Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
+                )
+                .unwrap()
+                .document_streams_listed
+            );
+        }
     }
 }

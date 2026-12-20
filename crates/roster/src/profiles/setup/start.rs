@@ -2,13 +2,18 @@
 //! on the profile's socket, the request `agent-interface start` sends.
 
 use crate::profiles::{
-    AddError, Connection, Error, added, runtime_catalog::Catalog, successful, valid_id,
+    AddError, Connection, Error, added, no_such_route, runtime_catalog::Catalog, successful,
+    valid_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
 /// How long a start may take to answer: as long as the service's own CLI waits.
 const STARTING: Duration = Duration::from_secs(135);
+
+/// How much longer a start in a repository may take: Core allows its machine
+/// 15 minutes for the checkout.
+const CHECKOUT: Duration = Duration::from_secs(15 * 60);
 
 /// What to start: name, folder, CLI, model and an optional watched repository,
 /// on this machine or another of the profile.
@@ -110,6 +115,14 @@ impl Start {
     /// The agent this asks for.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// How long the service may take to answer this start.
+    fn answer_wait(&self) -> Duration {
+        match self.repo {
+            Some(_) => STARTING + CHECKOUT,
+            None => STARTING,
+        }
     }
 }
 
@@ -235,7 +248,7 @@ impl Connection {
             "/api/agents/start",
             Some(body),
             Some(request_id),
-            STARTING,
+            start.answer_wait(),
         )?;
         // The service sent the start on but doesn't know what came of it. As
         // after a lost reply, only the same request ID may ask again.
@@ -253,18 +266,6 @@ impl Connection {
         }
         Ok(started)
     }
-}
-
-/// Whether the service has no such route: one older than the route for
-/// another machine's tools. Agent Interface Core answers every unknown route with
-/// this refusal (`Failure::no_such_route` in its daemon), while that route's
-/// own 404 names the machine it doesn't know.
-fn no_such_route(response: &crate::transport::local::Response) -> bool {
-    response.status == 404
-        && serde_json::from_slice::<serde_json::Value>(&response.body).is_ok_and(|refusal| {
-            refusal["detail"]["code"] == "not_found"
-                && refusal["detail"]["message"] == "the API has no such route"
-        })
 }
 
 /// Core's reason when `machine` is reachable but runs a Core too old
@@ -429,6 +430,11 @@ mod tests {
         assert_eq!(remote.machine.as_deref(), Some("m1"));
         assert_eq!(remote.dir.as_deref(), Some("~/repo"));
         assert_eq!(remote.repo, None);
+
+        // Only a start that may clone a repository waits for the checkout.
+        assert_eq!(remote.answer_wait(), STARTING);
+        let cloned = Start::on_machine("alpha", "m1", "org/app", None, None, None).unwrap();
+        assert!(cloned.answer_wait() > Duration::from_secs(15 * 60));
     }
 
     #[test]

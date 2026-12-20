@@ -8,14 +8,37 @@ use std::fmt::Write as _;
 
 use super::{Until, render::escape_limited};
 
-pub(super) const BLOCK_LIMIT: usize = 16;
+/// Per-block JSON source byte limit (unmeasured legacy per-figure guard).
 pub(super) const SOURCE_LIMIT: usize = 1024 * 1024;
+/// Per-block rendered HTML byte limit (unmeasured per-figure guard; UI-thread
+/// insertion also encodes this HTML as a JSON string literal).
 pub(super) const VIEW_LIMIT: usize = 8 * 1024 * 1024;
+/// Maximum JSON nesting depth (unmeasured per-figure recursion guard).
 const MAX_DEPTH: usize = 64;
 
-pub(super) fn render(text: &str, limit: usize, until: &Until) -> Option<String> {
-    if limit == 0 || until.passed() || text.len() > SOURCE_LIMIT {
-        return None;
+/// Why rendering a tagged JSON block did not produce HTML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RenderError {
+    /// Leave the authored `<pre>` untouched (invalid JSON, depth > 64, or cancelled).
+    Invalid,
+    /// Per-figure deadline elapsed without cancellation.
+    TimedOut,
+    /// Rendered view HTML exceeded the per-figure byte limit.
+    ViewLimit,
+}
+
+pub(super) fn render(text: &str, limit: usize, until: &Until) -> Result<String, RenderError> {
+    if until.is_cancelled() {
+        return Err(RenderError::Invalid);
+    }
+    if until.passed() {
+        return Err(RenderError::TimedOut);
+    }
+    if limit == 0 {
+        return Err(RenderError::ViewLimit);
+    }
+    if text.len() > SOURCE_LIMIT {
+        return Err(RenderError::Invalid);
     }
     let mut parser = Parser {
         text,
@@ -33,14 +56,17 @@ pub(super) fn render(text: &str, limit: usize, until: &Until) -> Option<String> 
     parser.node(None, 0)?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
-        return None;
+        return Err(RenderError::Invalid);
     }
     parser.push("</div>")?;
+    if until.is_cancelled() {
+        return Err(RenderError::Invalid);
+    }
     if until.passed() {
-        return None;
+        return Err(RenderError::TimedOut);
     }
     if parser.patches.is_empty() {
-        return Some(parser.html);
+        return Ok(parser.html);
     }
     let mut out = String::with_capacity(parser.effective_len);
     let mut at = 0usize;
@@ -51,7 +77,7 @@ pub(super) fn render(text: &str, limit: usize, until: &Until) -> Option<String> 
     }
     out.push_str(&parser.html[at..]);
     debug_assert_eq!(out.len(), parser.effective_len);
-    Some(out)
+    Ok(out)
 }
 
 fn decimal_len(mut n: usize) -> usize {
@@ -107,22 +133,24 @@ impl<'a> Parser<'a> {
     }
 
     #[inline]
-    fn push(&mut self, markup: &str) -> Option<()> {
+    fn push(&mut self, markup: &str) -> Result<(), RenderError> {
         if markup.len() > self.limit - self.effective_len {
-            return None;
+            return Err(RenderError::ViewLimit);
         }
         self.html.push_str(markup);
         self.effective_len += markup.len();
-        Some(())
+        Ok(())
     }
 
-    fn token(&mut self, class: &str, raw: &str) -> Option<()> {
+    fn token(&mut self, class: &str, raw: &str) -> Result<(), RenderError> {
         self.push(r#"<span class=""#)?;
         self.push(class)?;
         self.push(r#"">"#)?;
         let before = self.html.len();
         let room = self.limit - self.effective_len;
-        escape_limited(raw, &mut self.html, before + room).then_some(())?;
+        if !escape_limited(raw, &mut self.html, before + room) {
+            return Err(RenderError::ViewLimit);
+        }
         self.effective_len += self.html.len() - before;
         self.push("</span>")
     }
@@ -203,12 +231,20 @@ impl<'a> Parser<'a> {
         Some(&self.text[start..self.pos])
     }
 
-    fn node(&mut self, key: Option<&'a str>, depth: usize) -> Option<()> {
+    fn node(&mut self, key: Option<&'a str>, depth: usize) -> Result<(), RenderError> {
         self.nodes += 1;
-        if (self.nodes & 255 == 0 && self.until.passed()) || depth > MAX_DEPTH {
-            return None;
+        if self.nodes & 255 == 0 {
+            if self.until.is_cancelled() {
+                return Err(RenderError::Invalid);
+            }
+            if self.until.passed() {
+                return Err(RenderError::TimedOut);
+            }
         }
-        let first = *self.bytes.get(self.pos)?;
+        if depth > MAX_DEPTH {
+            return Err(RenderError::Invalid);
+        }
+        let first = *self.bytes.get(self.pos).ok_or(RenderError::Invalid)?;
         let container = matches!(first, b'{' | b'[');
         self.push(match (container, depth < 2) {
             (true, true) => "<details open><summary>",
@@ -221,10 +257,13 @@ impl<'a> Parser<'a> {
         }
         if !container {
             let (class, raw) = match first {
-                b'"' => ("ai-json-string", self.scan_string()?),
+                b'"' => (
+                    "ai-json-string",
+                    self.scan_string().ok_or(RenderError::Invalid)?,
+                ),
                 b't' => {
                     if !self.bytes[self.pos..].starts_with(b"true") {
-                        return None;
+                        return Err(RenderError::Invalid);
                     }
                     let s = &self.text[self.pos..self.pos + 4];
                     self.pos += 4;
@@ -232,7 +271,7 @@ impl<'a> Parser<'a> {
                 }
                 b'f' => {
                     if !self.bytes[self.pos..].starts_with(b"false") {
-                        return None;
+                        return Err(RenderError::Invalid);
                     }
                     let s = &self.text[self.pos..self.pos + 5];
                     self.pos += 5;
@@ -240,14 +279,17 @@ impl<'a> Parser<'a> {
                 }
                 b'n' => {
                     if !self.bytes[self.pos..].starts_with(b"null") {
-                        return None;
+                        return Err(RenderError::Invalid);
                     }
                     let s = &self.text[self.pos..self.pos + 4];
                     self.pos += 4;
                     ("ai-json-null", s)
                 }
-                b'-' | b'0'..=b'9' => ("ai-json-number", self.scan_number()?),
-                _ => return None,
+                b'-' | b'0'..=b'9' => (
+                    "ai-json-number",
+                    self.scan_number().ok_or(RenderError::Invalid)?,
+                ),
+                _ => return Err(RenderError::Invalid),
             };
             self.token(class, raw)?;
             return self.push("</div>");
@@ -268,10 +310,10 @@ impl<'a> Parser<'a> {
         } else {
             loop {
                 if object {
-                    let member_key = self.scan_string()?;
+                    let member_key = self.scan_string().ok_or(RenderError::Invalid)?;
                     self.skip_ws();
-                    if *self.bytes.get(self.pos)? != b':' {
-                        return None;
+                    if *self.bytes.get(self.pos).ok_or(RenderError::Invalid)? != b':' {
+                        return Err(RenderError::Invalid);
                     }
                     self.pos += 1;
                     self.skip_ws();
@@ -281,7 +323,7 @@ impl<'a> Parser<'a> {
                 }
                 count += 1;
                 self.skip_ws();
-                match *self.bytes.get(self.pos)? {
+                match *self.bytes.get(self.pos).ok_or(RenderError::Invalid)? {
                     b',' => {
                         self.pos += 1;
                         self.skip_ws();
@@ -290,14 +332,14 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         break;
                     }
-                    _ => return None,
+                    _ => return Err(RenderError::Invalid),
                 }
             }
         }
 
         let digits = decimal_len(count);
         if digits > self.limit - self.effective_len {
-            return None;
+            return Err(RenderError::ViewLimit);
         }
         self.patches[patch_idx].1 = count;
         self.effective_len += digits;
@@ -330,15 +372,21 @@ mod tests {
         };
         let d64 = render(&make_nested(64), VIEW_LIMIT, &later()).expect("depth 64 must render");
         assert!(d64.ends_with("</div>"));
-        assert!(render(&make_nested(65), VIEW_LIMIT, &later()).is_none());
+        assert_eq!(
+            render(&make_nested(65), VIEW_LIMIT, &later()),
+            Err(RenderError::Invalid)
+        );
 
-        // Exact limit succeeds; 1 byte tighter fails.
+        // Exact limit succeeds; 1 byte tighter fails with ViewLimit.
         let sample = r#"{"a":[1,2,3]}"#;
         let full = render(sample, VIEW_LIMIT, &later()).unwrap();
         assert_eq!(
             render(sample, full.len(), &later()).as_deref(),
-            Some(full.as_str())
+            Ok(full.as_str())
         );
-        assert!(render(sample, full.len() - 1, &later()).is_none());
+        assert_eq!(
+            render(sample, full.len() - 1, &later()),
+            Err(RenderError::ViewLimit)
+        );
     }
 }

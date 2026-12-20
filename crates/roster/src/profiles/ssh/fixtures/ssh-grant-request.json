@@ -1,0 +1,25 @@
+{
+  "grant": {
+    "kind": "ssh_destination",
+    "machine": "5f2c9e0d1b7a4e38",
+    "host": "server.example.com",
+    "port": 22,
+    "user": "deploy",
+    "host_keys": [
+      {
+        "type": "ssh-ed25519",
+        "fingerprint": "SHA256:EXAMPLEHOSTKEY1"
+      },
+      {
+        "type": "ecdsa-sha2-nistp256",
+        "fingerprint": "SHA256:EXAMPLEHOSTKEY2"
+      }
+    ],
+    "identity": {
+      "fingerprint": "SHA256:EXAMPLEKEY1",
+      "type": "ssh-ed25519",
+      "label": "work-laptop"
+    }
+  },
+  "destination": "deploy@server.example.com"
+}

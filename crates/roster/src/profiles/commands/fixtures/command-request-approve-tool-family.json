@@ -1,0 +1,7 @@
+{
+  "scope": "tool_family",
+  "commands": [
+    1
+  ],
+  "run_remaining_once": true
+}

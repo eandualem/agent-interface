@@ -396,10 +396,7 @@ impl Restarts {
     /// cannot be attached is today's pane, with its buttons.
     /// Its error says nothing typed of whether the session is there, so it
     /// is no sign that the session ended.
-    pub(super) fn attach_failed(&mut self, switch: bool) {
-        if switch {
-            return;
-        }
+    pub(super) fn attach_failed(&mut self) {
         if matches!(self.left, Left::Ready { tried: true, .. }) {
             self.left = Left::Nothing;
         }

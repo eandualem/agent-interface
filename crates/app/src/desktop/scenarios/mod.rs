@@ -161,7 +161,10 @@ pub(super) fn test_shell_environment() -> Result<agent_interface_tmux::shells::E
     // later run, as the test shell registry is.
     static ROOT: std::sync::LazyLock<std::io::Result<agent_interface_test_support::ProcessDir>> =
         std::sync::LazyLock::new(|| {
-            agent_interface_test_support::process_dir(Path::new("/tmp"), "ai-home-")
+            agent_interface_test_support::process_dir(
+                agent_interface_test_support::short_temp_dir(),
+                "ai-home-",
+            )
         });
     let root = ROOT.as_ref().map_err(|error| error.to_string())?.path();
     let private = |name: &str| -> Result<PathBuf, String> {
@@ -274,6 +277,7 @@ pub(super) fn close_browser(window: WindowHandle<Browser>, vcx: &mut VisualTestC
         browser.peer_inboxes.clear();
         browser.join_requests.clear();
         browser.site_requests.clear();
+        browser.command_requests.clear();
         window.remove_window();
     });
     vcx.run_until_parked();
@@ -377,7 +381,7 @@ pub(super) fn reload_layout(dir: &Path) -> Layout {
 }
 
 /// Drop guard that stops the private test-only ordinary-shell tmux server
-/// created for `dir` (under `/tmp/ai-tests-*`) even if a test panics.
+/// created for `dir` (in a test process's registry folder) even if a test panics.
 pub(super) struct LibraryShellGuard(PathBuf);
 
 impl LibraryShellGuard {
@@ -393,7 +397,7 @@ impl Drop for LibraryShellGuard {
 }
 
 /// Stop the private test-only ordinary-shell tmux server created for `dir`
-/// (under `/tmp/ai-tests-*`), if any, without ever touching any non-test server.
+/// (in a test process's registry folder), if any, without ever touching any non-test server.
 pub(super) fn kill_library_shell_server(dir: &Path) {
     let Ok(resolved) = crate::library::library_directory(Some(dir)) else {
         return;
@@ -401,9 +405,14 @@ pub(super) fn kill_library_shell_server(dir: &Path) {
     let Ok(Some((socket, _))) = crate::library::existing_shell_sessions(&resolved) else {
         return;
     };
-    let socket_str = socket.to_string_lossy();
-    if !socket_str.starts_with("/tmp/ai-tests-") {
-        eprintln!("refusing to stop non-test tmux socket {socket_str}");
+    let in_test_registry = socket
+        .strip_prefix(agent_interface_test_support::short_temp_dir())
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .and_then(|first| first.as_os_str().to_str())
+        .is_some_and(|first| first.starts_with(crate::library::TEST_REGISTRY));
+    if !in_test_registry {
+        eprintln!("refusing to stop non-test tmux socket {}", socket.display());
         return;
     }
     let Some(parent) = socket.parent() else {

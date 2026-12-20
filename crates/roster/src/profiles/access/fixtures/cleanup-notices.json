@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": "019c0000000070008000000000000041",
+      "kind": "program_secrets_file",
+      "machine": "5f2c9e0d1b7a4e38",
+      "machine_name": "laptop",
+      "path": "/home/user/.local/share/example/program-secrets.env",
+      "names": [
+        "API_KEY"
+      ],
+      "agents": [
+        "deployer"
+      ]
+    },
+    {
+      "id": "019c0000000070008000000000000042",
+      "kind": "aws_accounts_folder",
+      "machine": "5f2c9e0d1b7a4e38",
+      "machine_name": "laptop",
+      "path": "/home/user/.local/share/example/accounts/aws",
+      "names": [],
+      "agents": []
+    }
+  ]
+}
