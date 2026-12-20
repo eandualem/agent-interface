@@ -153,8 +153,8 @@ Tabs and workspaces are reordered by dragging their rows and switcher slots in
 slot under the pointer shows where a release lands, and Escape ends the drag
 with nothing changed. A drop saves through the same save worker. A drop made
 while another save runs is kept by id and applied to the layout that save
-leaves, or discarded if that save fails or conflicts, so the notice that the
-edit was not saved stays shown.
+leaves. After a failed save it waits: Retry applies it and Discard drops it. A
+conflict drops it, so the notice that the edit was not saved stays shown.
 
 ## Output, drawing and input
 
@@ -919,7 +919,8 @@ an unsupported schema version, has an unknown confinement mode or omits a
 required capability key, while locking only the affected control, row or
 section read-only for an unrecognized role, scope, reach, extra capability key,
 grant, folder entry, status, access level or malformed GitHub identity (never sending unknown
-values back). Role and placement are offered
+values back). A readable grant whose status is unknown can still be revoked,
+which only narrows access. Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
@@ -1323,8 +1324,8 @@ their knowing. In a dark theme it is the window colour a step toward the text
 light theme keeps its colours. A press in the panel's header moves it and its
 edges and corners size it, kept inside the space above the status row; the
 views share one place and Notes has its own, held for the session only.
-The status row's counts (open decisions and join requests waiting, unread
-responses) come from two view reads every 30 seconds, made only while the
+The status row's counts (open decisions, machine join requests, and agents'
+site sign-in and command requests waiting; unread responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
 Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
 window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520, then sized by its edges),

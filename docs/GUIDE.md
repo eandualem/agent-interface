@@ -207,8 +207,8 @@ choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
 whether the row shows your presence. A view taken out of the row closes if
 you opened it from there; a link or decision that needs it still opens it.
-Beside **Decisions** is how many decisions, machine join requests and agents'
-site sign-in requests wait on you, and beside **Responses** how many responses you have not read; both are
+Beside **Decisions** is how many decisions, machine join requests, and agents'
+site sign-in and command requests wait on you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
 again, the down arrow in its corner or Escape to close it. It stays open while
 you work beside it: click a pane, the sidebar or a note and that takes your
@@ -655,8 +655,8 @@ when opened or refreshed. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access is read every three seconds while shown.
 While a window is hidden, minimised or fully covered, its views stop reading.
-When it shows, they read again at once, and an open Document rereads its
-revision; the Sheets list checks again within three seconds, and an open
+When it shows, they read again at once, and an open Document checks for a newer
+revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
@@ -1938,8 +1938,10 @@ the chat box beside Documents, Responses, Sheets, Skills, Policies, and
 Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
-join codes, account and Git identities, connection IDs, one-line fields,
-terminals, and browser pages do not opt in and are never saved as drafts.
+join codes, account and Git identities, one-line fields, terminals, and browser
+pages do not opt in and are never saved as drafts. An **Ask to revise** note is
+saved with the ID of the connection it belongs to, so it can be restored; what
+you type in the Connect field is not saved.
 
 Drafts are kept only on this computer, in one private (`0600`) file per profile
 beside the app settings, and are never synced or sent to Agent Interface Core.
@@ -1951,7 +1953,9 @@ app keep each other's drafts, and if you edit the same one in both, the last
 edit saved is kept. Only the
 current text and minimal recovery details are stored, with no edit history. A
 draft clears only when Agent Interface Core confirms your message was stored
-for that edit (newer edits are kept) or when you clear or discard it.
+for that edit (newer edits are kept), when you clear or discard it, or when what
+it was for is settled: a Decision that closed without your answer, or a message
+you passed through or declined after writing an **Ask to revise** note.
 
 Reopening an item on a newer revision shows which revision your draft was
 written against instead of silently switching it. Attached images are never

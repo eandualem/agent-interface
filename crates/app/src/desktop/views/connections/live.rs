@@ -1517,6 +1517,21 @@ impl Pane {
             _ => None,
         };
         let is_revise = revise_ctx.is_some();
+        // A note saved for the author goes once its message is decided
+        // another way, unless it was edited since.
+        let dropped_note = match &change {
+            Change::Review(message, DecisionKind::Pass | DecisionKind::Decline) => {
+                let profile_id = self.live.connection.identity().profile_id.clone();
+                let key = DraftKey::ConnectionRevise {
+                    generation: message.connection.generation.clone(),
+                    message_id: message.message_id.clone(),
+                };
+                drafts::get(&profile_id, &key)
+                    .filter(|record| record.outgoing.is_none())
+                    .map(|record| (profile_id, key, record.edit_gen))
+            }
+            _ => None,
+        };
         self.live.sending = true;
         // The connect popover stays open to show the request going.
         if invite.is_none() {
@@ -1570,6 +1585,11 @@ impl Pane {
         });
         cx.spawn(async move |this, cx| {
             let result = operation.await;
+            if result.is_ok()
+                && let Some((profile_id, key, edit_gen)) = dropped_note
+            {
+                cx.update(|cx| drafts::clear_draft_if_gen(&profile_id, &key, edit_gen, cx));
+            }
             let _ = this.update(cx, |pane, cx| {
                 pane.live.sending = false;
                 match result {

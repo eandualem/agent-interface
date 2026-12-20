@@ -491,7 +491,12 @@ fn state_tone(status: &Status) -> Rgba {
 /// What happens next, as far as the plan and the roster say.
 fn follows(plan: &Plan, direction: &Node, status: &Status) -> String {
     if status.state.needs_you() && !status.stale {
-        return "Waiting for you in its terminal.".into();
+        let words = if status.state == AgentState::Blocked {
+            "Blocked. Its terminal may show why."
+        } else {
+            "Waiting for you in its terminal."
+        };
+        return words.into();
     }
     let work = plan_words::current(direction.below());
     let on = work

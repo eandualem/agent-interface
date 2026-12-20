@@ -104,7 +104,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
     An unrecognized role, scope, repository reach, extra capability key, grant,
     folder entry, status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
-    schema-2 record writable.
+    schema-2 record writable. A readable grant whose status is unknown keeps
+    its level locked but can still be revoked, which only narrows access.
   - **Commands outside the sandbox.** An owner can authorize Core to run
     commands for an agent using the target machine's sign-ins. The agent
     receives the output. A tool can also execute code from an agent-writable

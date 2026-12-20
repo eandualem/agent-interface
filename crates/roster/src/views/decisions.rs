@@ -527,12 +527,19 @@ pub fn submit(
     // does: a repeat under the same key reads it again.
     let submitted: Submitted =
         serde_json::from_slice(&response.body).map_err(|_| SubmitError::Unknown)?;
-    // An acceptance must bring the decision it closed.
+    // An acceptance must bring the decision it closed, in its answer's place.
     if submitted.results.len() != answers.len()
         || submitted
             .results
             .iter()
-            .any(|result| result.result == "accepted" && result.decision.is_none())
+            .zip(answers)
+            .any(|(result, answer)| {
+                result.result == "accepted"
+                    && result
+                        .decision
+                        .as_ref()
+                        .is_none_or(|decision| decision.decision_id != answer.decision_id)
+            })
     {
         return Err(SubmitError::Unknown);
     }
