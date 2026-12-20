@@ -1447,8 +1447,10 @@ passphrase or key path.
    has a sign-in at this address under another key. In both cases, find out
    why before you continue. To replace the old sign-in, switch it off first.
 3. If the server is another machine in this profile, read the separate
-   warning. Signing in as the user who runs Core there gives the agent
-   control of Core on that machine. Confirm only if you accept that access.
+   warning. What the agent runs there has the full authority of the account
+   it signs in to, which may include control of Core and this profile. The
+   sandbox limits of a sandboxed agent still apply to what it does directly
+   on its own machine. Confirm only if you accept that access.
 4. Choose one loaded key and click **Let AGENT sign in**. Changing the
    server text requires a new check. You can switch between the listed
    keys without repeating the check.
