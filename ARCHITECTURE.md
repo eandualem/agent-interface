@@ -754,7 +754,8 @@ reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
 a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
 or added after launch started, `PathMissing`, `RevocationPending`,
-`RecordedOnly`, `Active`, `ExecutableChanged` or `Unknown` — its repository reach, target scope and
+`RecordedOnly`, `Active`, `ExecutableChanged`, `KeyNotLoaded`,
+`SshAgentUnavailable`, `ClientUnsupported` or `Unknown` — its repository reach, target scope and
 capabilities, at schema version 2 and a revision) from the agents endpoint. A
 folder grant's `entry` says whether it names a folder or one file, which is
 only ever read; a grant whose entry is unknown or missing, or a file to write,
@@ -771,6 +772,28 @@ list omits: Core's sentence for each capability, the mode's warning, and
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
 not on each poll, and never touches the file itself.
+
+`roster::profiles::ssh` uses the existing owner connection. Core alone
+resolves SSH settings, contacts the server and talks to the owner's SSH
+agent. **Add a server** probes `GET /api/ssh-identities?machine=ID` on
+first use. A missing route disables the form for that connection. Opening
+the row can also read identities to learn the platform for a missing key.
+Neither read supplies the choice of key. After
+`POST /api/ssh-destinations/check`, the form requests identities with the
+original destination because an alias can select another SSH agent.
+The check and single grant POST allow 60 seconds for server contact.
+
+`views/access/ssh` keeps the draft in the pane. A sequence number rejects
+late replies even if the owner edits back to the same text. Registration,
+machine and input must still match the review at submission. The grant
+carries the original destination, resolved account, host, port, complete
+server key list and one selected identity. Only a separate confirmation
+for another profile machine adds `confirm_profile_machine`. Generic grant
+and bulk writes exclude SSH. After an uncertain write, the client reads
+the access record and looks for the same grant. Further recovery reads
+never repeat the POST. The list associates `ssh_last_refusal` with its
+grant ID, or with the whole list when the ID is null.
+
 `RestartContext` keeps the exact raw `serde_json::Value` received from Core,
 including unknown `pending_changes` kinds and extra fields.
 One shared guard check validates known fields (`registration_id`,
@@ -792,12 +815,13 @@ verbatim `expected_restart_context`, `resume: false`, `start: true`,
 Confirmation drafts clear on selection, tab, or registration change, while
 in-flight requests, accepted jobs, and outcomes stay pinned per registration so
 switching agents never unlocks a duplicate restart or drops a job ID.
-Core blocks guarded restarts during any pending revocation. Either
-`restart_context.revocation_pending` or a grant with `RevocationPending`
-outranks refresh holds and hides all three choices. The card says Core is
-stopping a command only when at least one grant is pending and every pending
-grant is a command. A mixed set, an unreadable pending grant or the flag
-alone keeps the launch card. A fresh detail read clears the context hold.
+`AgentAccess::pending_revocation` classifies the grants for the UI and
+guarded POST. A restart can finish one or more pending SSH revocations
+even when `pending_changes` is empty and `revocation_pending` is true.
+The card names those servers and the pane keeps polling. A stopping command,
+any other pending grant or an unexplained flag hides the choices. Only a
+fresh detail read can release a retained hold. A command-only stop leaves
+the agent running.
 `409 stale_restart_context`, lost or job-ID-less replies, and terminal job
 outcomes clear the stale cached context and hold actionable choices until a
 fresh post-result detail read succeeds for that agent, never resending or
@@ -815,9 +839,9 @@ The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
 polls every three seconds for the agents/swarms overview and browsers (plus the
-selected browser's detail when the Browsers tab is open), reading the selected
-agent's own record after a poll only while its consequence sentences are still
-missing. Switching mode first reads
+selected browser's detail when the Browsers tab is open). It refreshes
+the selected record for missing consequences, uncertain grant or launch
+status, pending changes and revocations. Switching mode first reads
 its preflight, and choosing a role first reads that role's defaults. Access-record
 writes return the agent's record, which the pane applies unless the one it
 shows has a newer revision; at the same revision, a record without sentences

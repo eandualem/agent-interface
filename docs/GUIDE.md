@@ -1273,7 +1273,7 @@ a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders and files**, **Browsers**, **Docker**, **Approved commands**,
+**GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
 **Other** (only when it holds grants this version can't change),
 **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
@@ -1308,14 +1308,15 @@ The rows from **Runs** through **Approved commands** show the agent's own access
   another level in one click. When the agent reaches more on it through its
   role, as its own repository or through profile-wide reach, the row says so
   beside the grant's level.
-- **Browsers**, **Folders and files** and **Docker**: a folder is granted
+- Under **Folders and files**, a folder is granted
   **Read**, **Write**, or **External, read-only** (root-owner-only) for one
   outside the profile's Dedicated Workspace Root; no agent has authority
   outside a Dedicated Workspace Root. A grant of a single file is listed with
   the folders, marked **File, read-only** or **External file, read-only**: a
   file is only ever read, so it has no level to change, and is revoked the same
-  way. **Add a folder** grants folders only. **Docker** has the switch for
-  Docker access.
+  way. **Add a folder** grants folders only.
+- **Docker and SSH** has the Docker switch and lists each
+  [SSH sign-in](#give-an-agent-ssh-access) separately.
 - **Approved commands** lists the commands you let this agent run outside its
   sandbox. Each grant shows the tool, resolved path, folder, machine and
   status. An **Active** grant takes effect immediately. If you see
@@ -1332,9 +1333,8 @@ prevents future use and stops commands running under it. Both actions target
 the command's process group. A child that left the group may continue running.
 If the machine is offline, a stop may remain pending. When only command
 grants are being revoked, **Stopping a revoked command** appears above the
-agent's rows. The agent keeps running. Core blocks restarts during any
-pending revocation, so restart choices for other changes return once the
-command has stopped and the revocation clears.
+agent's rows. The agent keeps running. Core blocks restarts until the command
+has stopped and the revocation clears.
 
 When Agent Interface Core reports an old program secrets file or AWS accounts
 folder it no longer uses, a line above the agents says where it still is, the
@@ -1350,10 +1350,10 @@ Repository changes and browser holds apply live. Revoking launch-carried access
 excludes it from future launches and immediately starts stopping affected
 running launches. While a launch is stopping, **Access** shows a
 **Revocation pending** card above the agent's rows and hides restart choices
-until Agent Interface Core confirms the launch has cleared. Revocations never
-appear in the pending changes list and never offer **Apply on next restart**. A
-revocation Agent Interface Core hasn't said is done shows **Revocation not
-confirmed yet**.
+until Agent Interface Core confirms the launch has cleared. If the only
+pending revocations are SSH sign-ins, restart choices stay available so you
+can end open connections. The card names each affected server. If Core
+cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
 **Skip prompts**, account selection, or launch-carried grants), **Access**
@@ -1417,6 +1417,45 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Give an agent SSH access
+
+Only the profile owner can add a sign-in. Both the agent's machine and the
+server need OpenSSH 8.9 or later. Load the key in your SSH agent on the
+machine where the agent runs. Interface never asks for a private key,
+passphrase or key path.
+
+1. In **Access → Agents**, choose the agent and open **Docker and SSH**.
+   Click **Add a server**. If Core is too old, the row tells you here.
+2. Enter `user@host`, `user@host:port` or a name from your SSH settings
+   and click **Check**. Check the resolved account, host and port. For a
+   new server, compare each fingerprint with the server's own key through
+   a trusted channel before ticking the box. A changed host key stops the
+   form. Find out why before trying again.
+3. If the server is another machine in this profile, read the separate
+   warning. Signing in as the user who runs Core there gives the agent
+   control of Core on that machine. Confirm only if you accept that access.
+4. Choose one loaded key and click **Let AGENT sign in**. Changing the
+   server text requires a new check. You can switch between the listed
+   keys without repeating the check.
+
+The agent can do anything the remote user can do, including reaching other
+systems. Core checks the server key and remote user. A different name or
+port can reach a server with the same key. The signing key stays in your
+SSH agent. On an unsandboxed agent the grant is only recorded.
+
+**Ready** works immediately. **Configured (next launch)** takes effect
+when the agent next starts. If the key is missing, follow the instructions
+on the agent's machine and check again. A refused sign-in shows Core's
+message and the time. An older server or a client that cannot prove which
+server it reached can cause this refusal. If the reply to an add is lost,
+Interface reads the agent's access. If that read fails too, **Read again**
+checks access without resending the grant.
+
+Switch off a sign-in to revoke it. New sign-ins are blocked immediately.
+An existing connection may last until the agent stops. Restart the agent
+to finish a pending SSH revocation. To change a sign-in, revoke it and add
+a new one. Bulk edits leave SSH sign-ins alone.
 
 ### The machine's signed-in browser
 

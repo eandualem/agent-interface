@@ -78,11 +78,12 @@ capabilities. It opens no network listener and runs no daemon of its own.
   Agent Interface Core enforces OS confinement and credential custody, while
   Interface renders the `GrantStatus` badge Agent Interface Core returns (`Active in
   launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`,
-  `Active`, `Executable changed`, or `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
+  `Active`, `Executable changed`, `Ready`, `Key not loaded`, `SSH agent unavailable`,
+  `Client unsupported` or `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
   local actions under your OS account; Interface renders Agent Interface Core's
   reported grant statuses—normally `Recorded only (unsandboxed)` for
-  unsandboxed folder, file and Docker grants (with `Revocation pending`
+  unsandboxed folder, file, Docker and SSH grants (with `Revocation pending`
   and `Path missing` taking precedence when applicable), while repository and
   browser grants report `Active in launch`.
 - **Interface owns accurate access UX and fail-closed client behavior:**
@@ -122,9 +123,23 @@ capabilities. It opens no network listener and runs no daemon of its own.
     executable requires a fresh request.
     Stop and revocation target the command's process group. A child that left
     the group can survive. Pending stops and unknown outcomes remain explicit.
-    Revoking command access leaves the agent running. Core blocks guarded
-    restarts during any pending revocation, including a command revocation.
-    Interface hides restart choices until the revocation clears.
+    Revoking command access leaves the agent running. A pending command
+    revocation blocks guarded restarts.
+  - **SSH sign-in.** Only the owner can grant one agent use of one loaded
+    identity for a remote user and server keys. Core checks the binding
+    between the sign-in and the server's key. Host names and ports are
+    connection details. Another server sharing a key can satisfy the same
+    check. The agent gains the remote user's authority, including access
+    to other systems and potentially control of Core on another profile
+    machine. Interface requires separate confirmation of that risk and of
+    unfamiliar server keys. It offers no override for changed keys.
+    Interface shows escaped values and sends only the reviewed sign-in.
+    It never runs SSH tools, reads SSH configuration or handles private keys,
+    passphrases or key paths. Destinations, public keys and labels stay out
+    of diagnostics, notifications and saved layouts. Core blocks new sign-ins
+    on revoke. Existing connections may last until the agent stops. Restart
+    choices remain available when every pending revocation is SSH and at
+    least one such grant explains the pending state.
   - *Cleanup notices:* Interface shows the path and variable names Agent
     Interface Core reports for old secret storage left on disk, never a value,
     and neither opens nor deletes the file; dismissing a notice only hides it.
