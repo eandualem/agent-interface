@@ -231,6 +231,10 @@ impl Operation {
             .spawn()
             .map_err(|_| Error::Unavailable)?;
         let mut running = Invocation(child);
+        #[cfg(test)]
+        if let Some(after_spawn) = AFTER_SPAWN.with_borrow_mut(Option::take) {
+            after_spawn();
+        }
         let deadline = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
@@ -307,6 +311,13 @@ pub const OTHER_ROOT_REQUIRED: &str = "profile_root_required";
 pub const ROOT_INVALID: &str = "workspace_root_invalid";
 /// A receipt's category: the root sent is inside Core's own storage.
 pub const ROOT_INTERNAL: &str = "core_internal_path";
+
+#[cfg(test)]
+thread_local! {
+    /// Lets lifecycle tests wait for a stub script to start before the run deadline begins.
+    static AFTER_SPAWN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 #[cfg(test)]
 mod tests;
