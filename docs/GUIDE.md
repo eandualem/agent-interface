@@ -945,20 +945,26 @@ agent's environment, start or resume the agent.
 ### After a missed handoff
 
 If an agent stopped before leaving notes, choose **Resume** to continue
-its saved conversation when available. If you've already started a fresh
-session, ask the agent to run `agent-interface output --previous`. You can
-also run `agent-interface output --previous NAME` yourself.
+its saved session when available. If you've started a fresh session, ask
+the agent to run `agent-interface output --previous`. Only the agent, its
+managing agents and the profile owner can read the record. As owner, run
+`agent-interface output --previous NAME` to read it yourself.
 
-Core reads just the session immediately before the current one, or the
-last session if the agent is stopped. It looks on the machine that holds
-the record, using the same profile and agent registration. Reading the
-record leaves the current conversation in place. If Core can't read it,
-it explains why.
+Core reads only the immediately preceding session for the same profile
+and agent registration, or the last session if the agent is stopped.
+Resuming or using `/clear` alone keeps the current session and leaves
+the previous one unchanged.
+
+For all four CLIs, Core reads the record from the machine that holds it.
+A plain `output` transcript shows replies. With `--previous`, Core also
+includes tool entries and never falls back to the terminal screen. If it
+can't read the record, it explains why.
 
 - `previous_session_none` means this agent has no previous session.
 - `previous_session_machine_offline` means the machine holding the record
   is offline. Try again when it reconnects.
-- `previous_session_pruned` means the record is gone.
+- `previous_session_pruned` means the record is missing, was pruned, was
+  never written or can't be read.
 
 ## Agents on other machines
 
