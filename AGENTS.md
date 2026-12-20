@@ -1,6 +1,6 @@
 # Agent Interface
 
-Native desktop app in Rust reimplementing [tmux-workspaces](https://github.com/eandualem/tmux-workspaces). Binary and packages are named `agent-interface` (the earlier name stays only in upstream attribution).
+Native desktop app in Rust reimplementing [tmux-workspaces](https://github.com/eandualem/tmux-workspaces). The Cargo package `agent-interface-app` builds `agent-interface-desktop`. Release archives are named `agent-interface-<target>.tar.gz` (the earlier name stays only in upstream attribution).
 
 ## Architecture & documentation
 
