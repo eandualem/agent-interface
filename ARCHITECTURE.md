@@ -716,7 +716,13 @@ storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
 dropped-image labels, with no edit history, decision question text, or image
 bytes or paths). Typing debounces at 400ms with flushes on pane, tab, and
-window close and `on_app_quit` (waiting for the serialized write lock). Before
+window close and `on_app_quit` (waiting for the serialized write lock). Each
+save joins this copy's changes with those another copy of the app has saved
+since, per entry and under the folder lock: a submission either copy settled is
+never brought back, a second submission for the same item is refused before it
+is sent, and when both edited one draft the later save wins. An unreadable file
+is never overwritten, and quitting or closing the last window asks first when
+drafts could not be saved. Before
 dispatching any allow-listed send, the worker durably flushes the exact
 outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the

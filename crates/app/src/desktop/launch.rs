@@ -74,7 +74,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 super::views::seen::finish_saves(std::time::Duration::from_secs(2));
                 notes::flush();
-                drafts::flush_all();
+                let _ = drafts::flush_all();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
                 drop(quit_logging.borrow_mut().take());
@@ -670,8 +670,8 @@ fn should_close_window(
     true
 }
 
-/// Flush pending Notes edits off the UI thread before quitting or closing the
-/// last window. If saving fails, prompt to Retry, Discard, or Cancel; then
+/// Flush unsent drafts and pending Notes edits off the UI thread before
+/// quitting or closing the last window. If saving fails, prompt to Retry, Discard, or Cancel; then
 /// check Settings once before committing discard and exit so a cancelled Notes
 /// prompt never tears down open Settings state and a Settings veto never
 /// discards dirty Notes.
@@ -697,6 +697,46 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
     };
     cx.spawn(async move |cx| {
         let _guard = NotesExitGuard;
+        while !another_window_open(cx) {
+            let saved = cx
+                .background_executor()
+                .spawn(async { drafts::flush_all() });
+            let Err(error) = saved.await else {
+                break;
+            };
+            let detail = format!(
+                "{error}\n\nRetry saving, or cancel to copy your unsent text before you leave."
+            );
+            let leave_label = match action {
+                NotesExit::Quit => "Quit without saving",
+                NotesExit::CloseWindow(_) => "Close without saving",
+            };
+            let Some(answer) = cx.update(|cx| {
+                host_of(cx)?
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Unsent drafts could not be saved",
+                            Some(&detail),
+                            &[
+                                gpui::PromptButton::ok("Retry save"),
+                                gpui::PromptButton::new(leave_label),
+                                gpui::PromptButton::cancel("Cancel"),
+                            ],
+                            cx,
+                        )
+                    })
+                    .ok()
+            }) else {
+                return;
+            };
+            match answer.await {
+                Ok(0) => {}
+                Ok(1) => break,
+                _ => return,
+            }
+        }
         let mut discard = false;
         let mut generation = 0;
         loop {

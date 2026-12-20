@@ -3216,7 +3216,7 @@ mod tests {
                 });
             });
             harness.draw();
-            crate::desktop::drafts::flush_all();
+            crate::desktop::drafts::flush_all().expect("drafts saved");
             let draft_path = crate::desktop::drafts::profile_file_path_for_test(&profile_id)
                 .expect("profile draft path");
             assert!(

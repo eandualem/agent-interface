@@ -1944,7 +1944,10 @@ Drafts are kept only on this computer, in one private (`0600`) file per profile
 beside the app settings, and are never synced or sent to Agent Interface Core.
 They save shortly after you pause typing (about 400 ms) and when you close a
 pane, tab, or window, or quit the app. Characters typed in the split second
-before a sudden crash or power loss may not have been written yet. Only the
+before a sudden crash or power loss may not have been written yet. If the drafts
+can't be saved when you quit, the app asks before it closes. Two copies of the
+app keep each other's drafts, and if you edit the same one in both, the last
+edit saved is kept. Only the
 current text and minimal recovery details are stored, with no edit history. A
 draft clears only when Agent Interface Core confirms your message was stored
 for that edit (newer edits are kept) or when you clear or discard it.
