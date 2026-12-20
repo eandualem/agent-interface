@@ -395,6 +395,8 @@ pub(in crate::desktop) struct Pane {
     /// machine, the agent and the restart's ID: held, with no second
     /// Restart now, until it ends.
     restarts: HashMap<(String, String), (String, String, i64)>,
+    /// Whether tracked restarts on offline machines are being polled now.
+    polling_offline_restarts: bool,
     /// The sign-in dialog, while open.
     sign_in: Option<(gpui::Entity<sign_in::Dialog>, [gpui::Subscription; 3])>,
     /// Changes to an account just added, sent one after another once its
@@ -468,6 +470,7 @@ impl Pane {
             removing: None,
             renaming: None,
             restarts: HashMap::new(),
+            polling_offline_restarts: false,
             sign_in: None,
             pinning: None,
             showing: None,
@@ -740,6 +743,59 @@ impl Pane {
         for machine in owed {
             self.read(machine, cx);
         }
+        self.poll_offline_restarts(cx);
+    }
+
+    /// Poll tracked restarts whose machine is currently offline directly from
+    /// Core's profile home so restart outcomes settle without polling
+    /// `runtime_accounts` for offline machines.
+    fn poll_offline_restarts(&mut self, cx: &mut Context<Self>) {
+        if self.polling_offline_restarts {
+            return;
+        }
+        let restarts: Vec<_> = self
+            .restarts
+            .iter()
+            .filter(|(_, (on, ..))| self.offline(on))
+            .map(|(key, (machine, agent, id))| {
+                let agent = self
+                    .binding(machine, &key.0, &key.1)
+                    .map_or_else(|| agent.clone(), |binding| binding.agent.clone());
+                (machine.clone(), key.clone(), agent, *id)
+            })
+            .collect();
+        if restarts.is_empty() {
+            return;
+        }
+        self.polling_offline_restarts = true;
+        let connection = self.connection.clone();
+        let executor = cx.background_executor().clone();
+        let histories: Vec<_> = restarts
+            .into_iter()
+            .map(|(machine, key, agent, id)| {
+                let connection = connection.clone();
+                executor.spawn(async move {
+                    let restarted = connection.agent_restart(&agent, id);
+                    (machine, key, agent, restarted)
+                })
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let restarts = futures::future::join_all(histories).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.polling_offline_restarts = false;
+                for (machine, key, agent, restarted) in restarts {
+                    if let Some(failed) =
+                        pane.follow_restart(&machine, key, &agent, restarted, false)
+                    {
+                        pane.failures.push(failed);
+                        pane.unseen = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Read which CLIs still need a sign-in on the profile's machines: as
