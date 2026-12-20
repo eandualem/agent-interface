@@ -876,6 +876,7 @@ impl Pane {
                     }
                 }
                 pane.sync_commands(cx);
+                pane.sync_ssh();
                 pane.poll_restart_jobs(cx);
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);
@@ -2339,6 +2340,7 @@ impl Pane {
         .into_iter()
         .chain(self.bulk.as_ref().map(|bulk| &bulk.target))
         .chain(self.restart.confirming.as_ref().map(|c| &c.reason))
+        .chain(self.ssh_field())
         .any(|field| field.read(cx).focus.is_focused(window))
     }
 
@@ -2418,6 +2420,10 @@ impl Pane {
         if key.key == "escape" {
             if self.menu.take().is_some() {
                 cx.notify();
+                return true;
+            }
+            if self.shown == Shown::Agents && self.fold == Some(agents::Fold::Docker) && self.ssh_field().is_some() {
+                self.close_ssh(window, cx);
                 return true;
             }
             if self.shown == Shown::Agents && self.restart.confirming.is_some() {

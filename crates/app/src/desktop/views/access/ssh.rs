@@ -13,6 +13,8 @@ use agent_interface_roster::profiles::{
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 use std::collections::HashMap;
 
+mod form;
+
 pub(super) fn address(server: &Server) -> String {
     let mut address = format!("{}@{}", token(&server.user), token(&server.host));
     if server.port != 22 {
@@ -31,6 +33,8 @@ pub(super) fn pending_message(agent: &str) -> String {
 #[derive(Default)]
 pub(super) struct State {
     platforms: HashMap<String, String>,
+    supported: Option<bool>,
+    form: Option<form::Form>,
 }
 
 fn key_help(machine: &str, platform: Option<&str>) -> Option<String> {
@@ -145,12 +149,6 @@ impl Pane {
                     .child(status)
                     .child(switch),
             );
-            if let Some(detail) = &entry.status_detail {
-                row = row.child(line(core_text(detail)));
-            }
-            if pending {
-                row = row.child(line(pending_message(&agent.name)));
-            }
             if entry.status == GrantStatus::KeyNotLoaded
                 && let Some(help) = key_help(
                     server.machine_name.as_deref().unwrap_or(&server.machine),
@@ -158,6 +156,11 @@ impl Pane {
                 )
             {
                 row = row.child(line(help));
+            } else if let Some(detail) = &entry.status_detail {
+                row = row.child(line(core_text(detail)));
+            }
+            if pending {
+                row = row.child(line(pending_message(&agent.name)));
             }
             if let Some(last) = refusal.filter(|last| last.grant_id.as_ref() == Some(&entry.id)) {
                 row = row.child(line(refusal_line(last)));
@@ -167,7 +170,7 @@ impl Pane {
         if let Some(last) = refusal.filter(|last| last.grant_id.is_none()) {
             section = section.child(line(refusal_line(last)));
         }
-        section
+        section.child(self.ssh_form(agent, cx))
     }
 }
 

@@ -384,6 +384,7 @@ impl Pane {
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
             self.sync_commands(cx);
+            self.sync_ssh();
             self.leave_field(window, cx);
         }
         cx.notify();

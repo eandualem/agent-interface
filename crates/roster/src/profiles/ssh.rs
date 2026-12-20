@@ -259,9 +259,6 @@ impl Connection {
             path.push_str(&encode(destination));
         }
         let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Refused(404).into());
-        }
         let keys: Identities = decode(response)?;
         if keys.machine != machine || keys.identities.iter().any(|i| !i.key.readable()) {
             return Err(Error::Invalid.into());
