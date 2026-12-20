@@ -1,12 +1,13 @@
 //! Skills: every skill an agent can load, team-wide, by where it lives: the
 //! shared store by the tags it is shared with, repositories and user-level
-//! directories.
-//! Rows never name an agent; they say how a skill is delivered. Choosing a
-//! skill reads its SKILL.md in this pane.
+//! directories. Runtime skills are read-only, without a reader target.
+//! Rows never name an agent; they say how a skill is delivered.
 
 use std::collections::HashSet;
 
-use agent_interface_roster::views::{LocalSkill, PREVIEW_LIMIT, Place, Skill, SkillLibrary};
+use agent_interface_roster::views::{
+    LocalSkill, PREVIEW_LIMIT, Place, RuntimeLibrary, RuntimeOrigin, Skill, SkillLibrary,
+};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::{Open, Target, ViewPane, additions::Kind, home, line, mono, reader};
@@ -15,24 +16,25 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
-/// Where the skills a quick Skills view lists live: one of its three
-/// sections at a time.
+/// A quick Skills view lists one shelf at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Shelf {
     #[default]
     Shared,
     Repository,
     User,
+    Runtime,
 }
 
 impl Shelf {
-    const ALL: [Self; 3] = [Self::Shared, Self::Repository, Self::User];
+    const OPENABLE: [Self; 3] = [Self::Shared, Self::Repository, Self::User];
 
     fn label(self) -> &'static str {
         match self {
             Self::Shared => "Shared",
             Self::Repository => "Repository",
             Self::User => "User-level",
+            Self::Runtime => "Runtime",
         }
     }
 
@@ -42,6 +44,7 @@ impl Shelf {
             Self::Shared => 0,
             Self::Repository => 1,
             Self::User => 2,
+            Self::Runtime => 3,
         }
     }
 
@@ -51,6 +54,7 @@ impl Shelf {
             Self::Shared => "shared skill",
             Self::Repository => "repository skill",
             Self::User => "user-level skill",
+            Self::Runtime => "runtime skill",
         }
     }
 }
@@ -272,7 +276,7 @@ pub(super) fn shelf_of(pane: &ViewPane, library: &SkillLibrary, path: &str) -> O
         })
     };
     std::iter::once(pane.shelf)
-        .chain(Shelf::ALL)
+        .chain(Shelf::OPENABLE)
         .find(|shelf| lists(*shelf))
 }
 
@@ -311,13 +315,17 @@ pub(super) fn body(
 fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let mut shelves = ui::segments();
-    for shelf in Shelf::ALL {
+    for shelf in Shelf::OPENABLE
+        .into_iter()
+        .chain(library.runtime.as_ref().map(|_| Shelf::Runtime))
+    {
         shelves = shelves.child(
             ui::segment(
                 SharedString::from(format!("skills-shelf-{}", shelf.label())),
                 shelf.label(),
                 pane.shelf == shelf,
             )
+            .debug_selector(move || format!("skills-shelf-{}", shelf.label()))
             .on_click(cx.listener(move |pane, _, _, cx| pane.choose_shelf(shelf, cx))),
         );
     }
@@ -332,6 +340,12 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .child(div().flex_1())
         .child(shelves)
         .children(super::additions::button(pane, Kind::Skill, cx));
+    if pane.shelf == Shelf::Runtime
+        && let Some(runtime) = &library.runtime
+    {
+        let (column, shown) = runtime_column(pane, library, runtime);
+        return index_page(pane, header, column, shown);
+    }
     let open = pane.open.as_ref().and_then(|open| match &open.target {
         Target::Skill(path) => Some(path.as_str()),
         Target::Policy(_) => None,
@@ -401,9 +415,10 @@ fn quick(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     if pane.open.is_none()
         && let Some(first) = first
     {
+        let shelf = pane.shelf;
         cx.spawn(async move |pane, cx| {
             let _ = pane.update(cx, |pane, cx| {
-                if pane.open.is_none() {
+                if pane.open.is_none() && pane.shelf == shelf {
                     pane.open(first, cx);
                 }
             });
@@ -546,11 +561,103 @@ fn found<'a>(
     (store, local)
 }
 
-fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn runtime_source(origin: RuntimeOrigin) -> &'static str {
+    match origin {
+        RuntimeOrigin::Builtin => "Built into the CLI",
+        RuntimeOrigin::AccountSynced => "Synced from the account",
+        RuntimeOrigin::Plugin => "Plugin skills",
+        RuntimeOrigin::Unknown => "Source not known",
+    }
+}
+
+pub(super) fn runtime_row(
+    name: &str,
+    description: &str,
+    state: Option<&'static str>,
+    first: bool,
+) -> Div {
     let (t, c) = (tokens(), colors());
-    let header = ui::quick_header("Skills")
-        .child("every skill an agent can load, by where it lives")
-        .children(super::additions::button(pane, Kind::Skill, cx));
+    let name = line(name);
+    div()
+        .px(px(t.space.s14))
+        .py(px(t.space.s8))
+        .when(!first, |row| {
+            row.border_t(px(t.size.hairline)).border_color(c.line)
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .child(ui::text(
+                    mono(name.clone()).flex_1().min_w_0().text_color(c.text),
+                    &t.text.row,
+                ))
+                .children(state.map(|label| ui::tag(label, Tone::Plain))),
+        )
+        .when(!description.is_empty(), |row| {
+            row.child(ui::text(div().text_color(c.muted), &t.text.meta).child(line(description)))
+        })
+        .debug_selector(move || format!("runtime-skill-{name}-{}", state.unwrap_or("team")))
+}
+
+pub(super) fn preview_notice(note: &str) -> Div {
+    ui::group_note(note.to_owned()).debug_selector(|| "skill-preview-notice".into())
+}
+
+fn runtime_column(
+    pane: &ViewPane,
+    library: &SkillLibrary,
+    runtime: &RuntimeLibrary,
+) -> (Div, usize) {
+    let query = pane.query.trim().to_lowercase();
+    let mut column = div().child(ui::group_title(
+        "Runtime skills",
+        "Open an agent’s Skills section to see what will load at its next start.",
+    ));
+    if library.previewed < library.agents.len() {
+        column = column.child(
+            ui::group_note(format!(
+                "Skills sampled from {} of {} agents’ previews (at most {PREVIEW_LIMIT}).",
+                library.previewed,
+                library.agents.len()
+            ))
+            .debug_selector(|| "runtime-coverage".into()),
+        );
+    }
+    if runtime.incomplete {
+        column = column.child(
+            ui::group_note("Runtime skills are not known for one or more previews.")
+                .debug_selector(|| "runtime-unknown".into()),
+        );
+    }
+    for notice in &runtime.notices {
+        column = column.child(preview_notice(notice));
+    }
+    let mut shown = 0;
+    for ((origin, cli), skills) in &runtime.groups {
+        let source = runtime_source(*origin);
+        let group_match = matches(&query, source, cli);
+        let mut card = ui::group_card();
+        let mut first = true;
+        for (name, description) in skills {
+            if group_match || matches(&query, name, description) {
+                card = card.child(runtime_row(name, description, None, first));
+                shown += 1;
+                first = false;
+            }
+        }
+        if !first {
+            column = column
+                .child(ui::group_label(ui::tag(source, Tone::Plain), line(cli)))
+                .child(card);
+        }
+    }
+    (column, shown)
+}
+
+fn index_page(pane: &ViewPane, header: Div, mut column: Div, shown: usize) -> AnyElement {
+    let t = tokens();
     let search = div()
         .flex_shrink_0()
         .px(px(t.space.s20))
@@ -564,6 +671,25 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
                 .h(px(t.size.jump_field))
                 .child(div().flex_1().min_w_0().child(field))
         }));
+    if shown == 0 && !pane.query.trim().is_empty() {
+        column = column.child(ui::group_note("No skill matches this search."));
+    }
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(search)
+        .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
+        .child(ui::grouped_page("skill-rows", column))
+        .into_any_element()
+}
+
+fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
+    let c = colors();
+    let header = ui::quick_header("Skills")
+        .child("every skill an agent can load, by where it lives")
+        .children(super::additions::button(pane, Kind::Skill, cx));
     let candidates: std::sync::Arc<[String]> = library
         .agents
         .iter()
@@ -624,11 +750,13 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
             column = column.child(card);
         }
     }
-    column = column.child(ui::group_title(
-        "Plugin skills",
-        "Come with each CLI's plugins; Agent Interface Core does not list them.",
-    ));
-    if library.previewed < library.agents.len() {
+    if library.runtime.is_none() {
+        column = column.child(ui::group_title(
+            "Plugin skills",
+            "Come with each CLI's plugins; Agent Interface Core does not list them.",
+        ));
+    }
+    if library.runtime.is_none() && library.previewed < library.agents.len() {
         column = column.child(ui::group_note(format!(
             "Repository and user-level skills from {} of {} agents' previews (at most {PREVIEW_LIMIT}).",
             library.previewed,
@@ -636,17 +764,14 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         )));
     }
     if shown == 0 && !pane.query.trim().is_empty() {
-        column = div().child(ui::group_note("No skill matches this search."));
+        column = div();
     }
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(header)
-        .child(search)
-        .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
-        .child(ui::grouped_page("skill-rows", column))
-        .into_any_element()
+    if let Some(runtime) = &library.runtime {
+        let (entries, count) = runtime_column(pane, library, runtime);
+        column = column.child(entries);
+        shown += count;
+    }
+    index_page(pane, header, column, shown)
 }
 
 /// A skill being read: its summary, and its SKILL.md.
@@ -744,6 +869,144 @@ mod tests {
     use agent_interface_model::{View, ViewKind};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn runtime_skills_shelf_is_searchable_and_read_only_in_both_layouts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = BoundViewHarness::open_skills(
+            View::of(ViewKind::Skills),
+            true,
+            |core, _| {
+                core.route(
+                    "GET",
+                    "/api/agents",
+                    FakeReply::ok(
+                        json!({"items":[{"name":"builder","runtime":"claude"},{"name":"other"}]}),
+                    ),
+                );
+                core.route(
+                    "GET",
+                    "/api/skills/preview/other",
+                    FakeReply::refused(404, "not_found", "No preview"),
+                );
+            },
+            cx,
+        );
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(1400.), px(1200.)));
+        harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+        harness.draw();
+        harness.draw();
+        let shelf = harness.visual.debug_bounds("skills-shelf-Runtime").unwrap();
+        harness
+            .visual
+            .simulate_click(shelf.center(), gpui::Modifiers::none());
+        harness.draw();
+        assert!(harness.read(|pane, _| pane.split_shown()
+            && pane.shelf == Shelf::Runtime
+            && pane.targets().is_empty()
+            && pane.open.is_none()));
+        for selector in [
+            "runtime-skill-cli-help-team",
+            "runtime-skill-team-style-guide-team",
+            "runtime-skill-diagram-helper-team",
+            "skill-preview-notice",
+            "runtime-coverage",
+        ] {
+            assert!(
+                harness.visual.debug_bounds(selector).is_some(),
+                "{selector}"
+            );
+        }
+        harness.update(|pane, _, cx| {
+            pane.query = "architecture".into();
+            cx.notify();
+        });
+        harness.draw();
+        assert!(
+            harness
+                .visual
+                .debug_bounds("runtime-skill-cli-help-team")
+                .is_none()
+        );
+        let row = harness
+            .visual
+            .debug_bounds("runtime-skill-diagram-helper-team")
+            .unwrap();
+        harness
+            .visual
+            .simulate_click(row.center(), gpui::Modifiers::none());
+        assert!(harness.read(|pane, _| pane.open.is_none()));
+        harness.update(|pane, _, _| pane.query.clear());
+        harness
+            .visual
+            .simulate_resize(gpui::size(px(480.), px(1600.)));
+        harness.draw();
+        harness.draw();
+        assert!(harness.visual.debug_bounds("runtime-coverage").is_some());
+        assert!(
+            harness
+                .visual
+                .debug_bounds("runtime-skill-diagram-helper-team")
+                .is_some()
+        );
+        assert!(harness.read(|pane, _| !pane.split_shown() && pane.targets().len() == 2));
+        harness.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn runtime_skills_keep_notices_for_empty_and_missing_lists(cx: &mut gpui::TestAppContext) {
+        for (modern, missing) in [(true, false), (true, true), (false, false)] {
+            let mut harness = BoundViewHarness::open_skills(
+                View::of(ViewKind::Skills),
+                modern,
+                |core, preview| {
+                    core.route(
+                        "GET",
+                        "/api/agents",
+                        FakeReply::ok(json!({"items":[{"name":"builder"}]})),
+                    );
+                    if missing {
+                        preview.as_object_mut().unwrap().remove("runtime_skills");
+                    } else if modern {
+                        preview["runtime_skills"] = json!([]);
+                    }
+                },
+                cx,
+            );
+            harness.wait_until(|pane, _| matches!(pane.data, Some(Data::Skills(_))));
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(1400.), px(900.)));
+            harness.draw();
+            harness.draw();
+            let shelf = harness.visual.debug_bounds("skills-shelf-Runtime");
+            assert_eq!(shelf.is_some(), modern);
+            if !modern {
+                assert!(harness.read(|pane, _| pane.split_shown() && pane.shelf == Shelf::Shared));
+                harness.finish();
+                continue;
+            }
+            harness.update(|pane, _, cx| pane.choose_shelf(Shelf::Runtime, cx));
+            harness.draw();
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("skill-preview-notice")
+                    .is_some()
+            );
+            assert_eq!(
+                harness.visual.debug_bounds("runtime-unknown").is_some(),
+                missing
+            );
+            assert!(harness.read(|pane, _| pane.open.is_none() && pane.targets().is_empty()));
+            harness.finish();
+        }
+    }
 
     #[gpui::test]
     fn skills_view_opens_store_skill_snapshot_in_reader(cx: &mut gpui::TestAppContext) {

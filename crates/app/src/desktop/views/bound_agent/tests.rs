@@ -153,6 +153,70 @@ mod view_tests {
         })
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn runtime_skills_on_agent_card_show_next_start_only_when_advertised(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for modern in [true, false] {
+            let mut view = bound_agent_view();
+            view.section = Some(AgentSection::Skills);
+            let mut harness = BoundViewHarness::open_skills(
+                view,
+                modern,
+                |core, preview| {
+                    core.route(
+                        "GET",
+                        &format!("/api/agents/builder/inspect?expected_registration_id={REG}"),
+                        FakeReply::ok(inspect_builder()),
+                    );
+                    preview["runtime_skills"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"new-source", "origin":"future", "suppressed":false}));
+                },
+                cx,
+            );
+            harness
+                .visual
+                .simulate_resize(gpui::size(px(900.), px(1600.)));
+            harness.wait_until(|pane, cx| {
+                pane.bound_agent
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|agent| matches!(agent.skills, Some(Ok(_))))
+            });
+            harness.draw();
+            for selector in [
+                "runtime-skill-cli-help-Suppressed",
+                "runtime-skill-team-style-guide-Will load",
+                "runtime-skill-diagram-helper-Not known",
+                "runtime-skill-new-source-Not known",
+            ] {
+                assert_eq!(
+                    harness.visual.debug_bounds(selector).is_some(),
+                    modern,
+                    "{selector}"
+                );
+            }
+            assert_eq!(
+                harness.visual.debug_bounds("legacy-plugin-note").is_some(),
+                !modern
+            );
+            assert!(
+                harness
+                    .visual
+                    .debug_bounds("skill-preview-notice")
+                    .is_some()
+            );
+            assert!(harness.read(|pane, _| pane.open.is_none()));
+            harness.finish();
+        }
+    }
+
     #[gpui::test]
     fn bound_agent_card_switches_section_to_policies_fetching_instructions(
         cx: &mut gpui::TestAppContext,

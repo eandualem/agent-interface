@@ -239,6 +239,7 @@ pub(super) struct LocalMachine {
     pub reviews_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
+    pub runtime_skills_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -280,6 +281,7 @@ pub(super) fn verify(
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
+        runtime_skills_listed: listed("runtime_skills_v1"),
     })
 }
 
@@ -572,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn verify_records_document_streams_capability_only_for_exact_token() {
+    fn verify_records_capabilities_only_for_exact_tokens() {
         let fixture = include_bytes!("../views/fixtures/profile-capabilities.json");
         let expected = Identity {
             profile_id: "0190c3a2b4d87e1fa2b3c4d5e6f70812".into(),
@@ -581,6 +583,10 @@ mod tests {
         };
         let local = verify(fixture, &expected, Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d")).unwrap();
         assert!(local.document_streams_listed);
+        assert!(!local.runtime_skills_listed);
+        let current = include_bytes!("../views/fixtures/profile-capabilities-sprint-b.json");
+        let current = verify(current, &expected, Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d")).unwrap();
+        assert!(current.document_streams_listed && current.runtime_skills_listed);
         assert_eq!(local.name.as_deref(), Some("laptop"));
         assert_eq!(
             verify(fixture, &expected, Some("other-instance")),
@@ -603,23 +609,21 @@ mod tests {
         for value in [
             json!([]),
             json!(["conversation_body_refs_v1"]),
-            json!(["document_streams_v2"]),
+            json!(["document_streams_v2", "runtime_skills_v2"]),
             json!(null),
             json!("document_streams_v1"),
             json!({"document_streams_v1": true}),
-            json!(["document_streams_v1", 7]),
+            json!(["document_streams_v1", "runtime_skills_v1", 7]),
         ] {
             let mut reply = base.clone();
             reply["capabilities"] = value;
-            assert!(
-                !verify(
-                    &serde_json::to_vec(&reply).unwrap(),
-                    &expected,
-                    Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
-                )
-                .unwrap()
-                .document_streams_listed
-            );
+            let local = verify(
+                &serde_json::to_vec(&reply).unwrap(),
+                &expected,
+                Some("0190c3a2c1107a3b8c9d0e1f2a3b4c5d"),
+            )
+            .unwrap();
+            assert!(!local.document_streams_listed && !local.runtime_skills_listed);
         }
     }
 
