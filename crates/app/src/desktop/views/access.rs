@@ -33,6 +33,7 @@ mod github;
 mod model;
 mod restart;
 mod scope;
+mod ssh;
 #[cfg(test)]
 mod tests;
 

@@ -7,7 +7,7 @@ use agent_interface_roster::{
     profiles::{
         access::{
             Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -43,9 +43,9 @@ pub(super) struct Model {
     /// Agents where a detail read reported `restart_context.revocation_pending`,
     /// pinned to their registration ID. Held across overviews that omit
     /// `restart_context` and failed detail reads until a fresh detail read
-    /// explicitly confirms `revocation_pending == Some(false)` with no
-    /// `RevocationPending` grant.
-    pending_revocations: std::collections::HashMap<String, Option<String>>,
+    /// confirms clearance. Retain whether SSH alone explained the flag at
+    /// that read so a transient overview cannot release a blocking hold.
+    pending_revocations: std::collections::HashMap<String, (Option<String>, bool)>,
     /// Agents whose detail read returned a newer registration while overview
     /// still held an obsolete one; keeps that obsolete registration read-only
     /// until overview delivers a different registration.
@@ -890,7 +890,8 @@ impl Model {
     pub fn has_pending_revocation(&self, agent: &Agent) -> bool {
         self.pending_revocations
             .get(&agent.name)
-            .is_some_and(|reg| *reg == agent.registration_id)
+            .is_some_and(|(reg, ssh_only)| *reg == agent.registration_id
+                && (!ssh_only || agent.access.pending_revocation() != PendingRevocation::Ssh))
     }
 
     /// Lock `name`'s obsolete registration read-only and drop its cached
@@ -973,8 +974,10 @@ impl Model {
         let complete = agent.access.complete();
         match agent.access.restart_context.as_deref() {
             Some(ctx) if ctx.is_revocation_pending() => {
+                let ssh_only = complete && ctx.is_valid_for(&agent.access, agent.registration_id.as_deref())
+                    && agent.access.pending_revocation() == PendingRevocation::Ssh;
                 self.pending_revocations
-                    .insert(name, agent.registration_id.clone());
+                    .insert(name, (agent.registration_id.clone(), ssh_only));
             }
             Some(ctx)
                 if complete

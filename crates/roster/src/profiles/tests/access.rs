@@ -630,7 +630,6 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
     ))
     .unwrap();
     let access: AgentAccess = serde_json::from_value(access_val.clone()).unwrap();
-    let access_ctx = access.restart_context.as_deref().unwrap();
 
     // Separate guarded-request fixture (pairing it with the access fixture is the stale case).
     let guarded_req_fixture: Value = serde_json::from_str(include_str!(
@@ -640,7 +639,6 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
     let mut guarded_access_val = access_val.clone();
     guarded_access_val["restart_context"] = guarded_req_fixture["expected_restart_context"].clone();
     let guarded_access: AgentAccess = serde_json::from_value(guarded_access_val).unwrap();
-    let guarded_ctx = guarded_access.restart_context.as_deref().unwrap();
     let fixture_reason = guarded_req_fixture["reason"].as_str().unwrap();
 
     let recovery_body = include_str!("../access/fixtures/agent-restart-guarded-recovery.json");
@@ -663,7 +661,6 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
         .push(json!({"kind": "future_kind", "detail": 7}));
     let extra_expected = extra_val["restart_context"].clone();
     let extra_access: AgentAccess = serde_json::from_value(extra_val).unwrap();
-    let extra_ctx = extra_access.restart_context.as_deref().unwrap();
 
     let (_dir, c, listener) = served_connection();
     let server = serve_requests(
@@ -693,28 +690,24 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
 
     // Client-side checks reject empty/too-long reason and revocation_pending before I/O.
     assert!(matches!(
-        c.restart_with_context("ops", guarded_ctx, "   "),
+        c.restart_with_context(&guarded_access, "   "),
         Err(RestartFailure::Refused(_))
     ));
     assert!(matches!(
-        c.restart_with_context("ops", guarded_ctx, &"é".repeat(501)),
+        c.restart_with_context(&guarded_access, &"é".repeat(501)),
         Err(RestartFailure::Refused(_))
     ));
     let mut revoking_val = access_val.clone();
     revoking_val["restart_context"]["revocation_pending"] = json!(true);
     let revoking: AgentAccess = serde_json::from_value(revoking_val).unwrap();
     assert!(matches!(
-        c.restart_with_context(
-            "ops",
-            revoking.restart_context.as_deref().unwrap(),
-            "reason"
-        ),
+        c.restart_with_context(&revoking, "reason"),
         Err(RestartFailure::Refused(_))
     ));
 
     // 1. Accepted job matches recovery fixture.
     let job = c
-        .restart_with_context("ops", guarded_ctx, fixture_reason)
+        .restart_with_context(&guarded_access, fixture_reason)
         .unwrap();
     assert_eq!(job.id, 12);
     assert_eq!(job.session, "ops");
@@ -723,30 +716,30 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
 
     // 2. Pairing access fixture with stale 409 surfaces StaleRestartContext.
     assert!(matches!(
-        c.restart_with_context("ops", access_ctx, "Apply pending changes"),
+        c.restart_with_context(&access, "Apply pending changes"),
         Err(RestartFailure::StaleRestartContext(r)) if r.code == "stale_restart_context"
     ));
 
     // 3. 422 stays Refused with no second/fallback request.
     assert!(matches!(
-        c.restart_with_context("ops", access_ctx, "Apply pending changes"),
+        c.restart_with_context(&access, "Apply pending changes"),
         Err(RestartFailure::Refused(r)) if r.message.contains("1..500")
     ));
 
     // 4. 200 missing job id returns Unknown.
     assert!(matches!(
-        c.restart_with_context("ops", access_ctx, "Apply pending changes"),
+        c.restart_with_context(&access, "Apply pending changes"),
         Err(RestartFailure::Unknown(Error::Invalid))
     ));
 
     // 5. 500 returns Unknown.
     assert!(matches!(
-        c.restart_with_context("ops", access_ctx, "Apply pending changes"),
+        c.restart_with_context(&access, "Apply pending changes"),
         Err(RestartFailure::Unknown(Error::Refused(500)))
     ));
 
     // 6. Extra fields & unknown pending_changes kind preserved verbatim on wire.
-    c.restart_with_context("ops", extra_ctx, "Apply all pending")
+    c.restart_with_context(&extra_access, "Apply all pending")
         .unwrap();
 
     let requests = server.join().unwrap();
@@ -762,4 +755,38 @@ fn guarded_restart_sends_exact_context_handles_stale_409_422_and_lost_reply_with
     assert_eq!(body5["expected_restart_context"], extra_expected);
     assert_eq!(body5["resume"], json!(false));
     assert_eq!(body5["start"], json!(true));
+}
+
+#[test]
+fn guarded_restart_posts_unchanged_context_only_for_ssh_revocation() {
+    use crate::profiles::access::{AgentAccess, RestartFailure};
+    let mut record: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-restart-context.json"
+    )).unwrap();
+    let context = &mut record["restart_context"];
+    context["revocation_pending"] = json!(true);
+    context["pending_changes"] = json!([]);
+    context["future_field"] = json!({"keep": true});
+    let expected = context.clone();
+    let mut access: AgentAccess = serde_json::from_value(record).unwrap();
+    let ssh: AgentAccess = serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
+    let commands: AgentAccess = serde_json::from_str(include_str!("../access/fixtures/agent-access-commands.json")).unwrap();
+    let (_dir, c, listener) = crate::transport::tests::served_connection();
+    let server = crate::views::tests::serve_requests(listener, vec![
+        (200, include_str!("../access/fixtures/agent-restart-guarded-recovery.json").into()),
+    ]);
+    let restart = |record: &AgentAccess| c.restart_with_context(record, "Finish revocation");
+    assert!(matches!(restart(&access), Err(RestartFailure::Refused(_))));
+    access.execution_access.grants.extend(ssh.execution_access.grants);
+    for mut blocking in [access.execution_access.grants[0].clone(), commands.execution_access.grants[0].clone()] {
+        blocking.status = GrantStatus::RevocationPending;
+        let mut mixed = access.clone();
+        mixed.execution_access.grants.push(blocking);
+        assert!(matches!(restart(&mixed), Err(RestartFailure::Refused(_))));
+    }
+    restart(&access).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].0, "POST /api/agents/ops/restart HTTP/1.1");
+    let body: Value = serde_json::from_slice(&requests[0].2).unwrap();
+    assert_eq!(body["expected_restart_context"], expected);
 }

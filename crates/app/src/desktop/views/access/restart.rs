@@ -3,8 +3,8 @@
 //!
 //! Shown above the folds whenever Core's `restart_context` reports pending
 //! changes, an unknown launch state, or a pending revocation. Live changes
-//! leave `pending_changes` empty and offer no restart; revocations hide all
-//! three restart choices until `revocation_pending` clears.
+//! need no restart. A restart finishes SSH revocation, but Core blocks it
+//! while any other revocation is pending.
 use super::super::selection;
 use super::{Pane, Shown, inline_error};
 use crate::desktop::{
@@ -17,7 +17,7 @@ use agent_interface_roster::{
     feedback::{self, RegistrationTell},
     profiles::{
         access::{
-            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange,
+            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange, PendingRevocation,
             RESTART_REASON_MAX_CHARS, RestartContext, RestartFailure, valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
@@ -151,24 +151,10 @@ pub(super) enum CardKind {
     /// changes take effect on next start, no Restart now.
     StoppedWithPending,
     /// Identifiable running launch with pending changes, writable access, and
-    /// no pending revocation: offers the three explicit choices.
+    /// no blocking revocation.
     Choices,
     /// No pending changes/revocation, showing an active status until dismissed.
     StatusOnly,
-}
-
-fn pending_grants(agent: &Agent) -> impl Iterator<Item = &Grant> {
-    agent
-        .access
-        .execution_access
-        .grants
-        .iter()
-        .filter(|g| g.status == GrantStatus::RevocationPending)
-        .map(|g| &g.grant)
-}
-
-fn has_revocation_pending_grant(agent: &Agent) -> bool {
-    pending_grants(agent).next().is_some()
 }
 
 impl State {
@@ -252,12 +238,7 @@ impl State {
     /// POST, accepted job, or failed/uncertain/stale outcome.
     pub fn sync_with_agent(&mut self, agent: &Agent, pending_revocation: bool) {
         let revoking = pending_revocation
-            || has_revocation_pending_grant(agent)
-            || agent
-                .access
-                .restart_context
-                .as_deref()
-                .is_some_and(RestartContext::is_revocation_pending);
+            || matches!(agent.access.pending_revocation(), PendingRevocation::Commands | PendingRevocation::Other);
         if let Some(op) = self.operations.get(&agent.name) {
             let reg_mismatch = agent
                 .registration_id
@@ -338,21 +319,11 @@ pub(super) fn classify(
     refreshing: bool,
     pending_revocation: bool,
 ) -> CardKind {
-    let mut pending = pending_grants(agent).peekable();
-    if pending.peek().is_some() {
-        return if pending.all(Grant::is_command) {
-            CardKind::StoppingCommand
-        } else {
-            CardKind::RevocationPending
-        };
+    let pending = agent.access.pending_revocation();
+    if pending == PendingRevocation::Commands {
+        return CardKind::StoppingCommand;
     }
-    if pending_revocation
-        || agent
-            .access
-            .restart_context
-            .as_deref()
-            .is_some_and(RestartContext::is_revocation_pending)
-    {
+    if pending_revocation || pending == PendingRevocation::Other {
         return CardKind::RevocationPending;
     }
     if refreshing {
@@ -381,9 +352,9 @@ pub(super) fn classify(
             }
         }
         LaunchState::Running => {
-            if !ctx.pending_changes.is_empty() && agent.access.writable() {
+            if ctx.offers_restart_choices(&agent.access, agent.registration_id.as_deref()) && agent.access.writable() {
                 CardKind::Choices
-            } else if !ctx.pending_changes.is_empty() {
+            } else if !ctx.pending_changes.is_empty() || pending == PendingRevocation::Ssh {
                 CardKind::ContextInvalid
             } else if status.is_some() {
                 CardKind::StatusOnly
@@ -460,14 +431,13 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
 /// overview poll so revocation clearing, launch changes, or missing context at
 /// the same access revision are picked up promptly.
 pub(super) fn needs_detail_refresh(agent: &Agent, pending_revocation: bool) -> bool {
-    if pending_revocation || has_revocation_pending_grant(agent) {
+    if pending_revocation || agent.access.pending_revocation() != PendingRevocation::None {
         return true;
     }
     match agent.access.restart_context.as_deref() {
         None => false,
         Some(ctx) => {
-            ctx.is_revocation_pending()
-                || !ctx.pending_changes.is_empty()
+            !ctx.pending_changes.is_empty()
                 || ctx.launch_state == LaunchState::Unknown
                 || (ctx.launch_state == LaunchState::Running
                     && !ctx.has_identifiable_running_launch())
@@ -540,7 +510,6 @@ impl Pane {
         let agent = model.agent(name)?;
         if !agent.access.writable()
             || model.has_pending_revocation(agent)
-            || has_revocation_pending_grant(agent)
             || self.restart.is_refreshing(agent)
         {
             return None;
@@ -605,8 +574,8 @@ impl Pane {
                 } else {
                     (
                         "Revocation pending",
-                        "Stopping launch",
-                        "Agent Interface Core is stopping this agent because a permission was revoked. It stays pending until Core confirms the launch has cleared.",
+                        "Waiting for Core",
+                        "Restart choices are unavailable until Core confirms that the blocking revocation has cleared.",
                     )
                 };
                 let detail = ui::text(div().text_color(c.attention_text), &t.text.meta);
@@ -768,8 +737,15 @@ impl Pane {
     ) -> Div {
         let (t, c) = (tokens(), colors());
         let mut list = div().flex().flex_col().gap(px(t.space.s2));
-        for change in changes {
-            let label = pending_change_label(change, access);
+        let revoked = access.execution_access.grants.iter().filter_map(|entry| {
+            if entry.status == GrantStatus::RevocationPending
+                && let Grant::SshDestination(destination) = &entry.grant {
+                Some(format!("{} · {}", super::ssh::address(&destination.server), super::ssh::pending_message(&access.name)))
+            } else {
+                None
+            }
+        });
+        for label in changes.iter().map(|change| pending_change_label(change, access)).chain(revoked) {
             list = list.child(
                 ui::text(div().text_color(c.text_2), &t.text.meta).child(selection::text(
                     self,
@@ -1123,11 +1099,11 @@ impl Pane {
             return;
         }
         let bound = confirming.bound.clone();
-        let expected = confirming.context.clone();
-        let still_current = self
+        let Some(access) = self
             .current_restartable(&bound.agent, Some(&bound.registration_id))
-            .is_some_and(|(_, ctx)| *ctx == expected);
-        if !still_current {
+            .filter(|(_, ctx)| **ctx == confirming.context)
+            .map(|(agent, _)| agent.access.clone())
+        else {
             self.restart.confirming = None;
             let generation = self.restart.bump_generation();
             self.restart.operations.insert(
@@ -1147,7 +1123,7 @@ impl Pane {
             self.invalidate_and_reread(bound, cx);
             cx.notify();
             return;
-        }
+        };
         if let Some(confirming) = self.restart.confirming.as_mut() {
             confirming.sending = true;
             confirming.error = None;
@@ -1167,10 +1143,9 @@ impl Pane {
         cx.notify();
 
         let connection = self.connection.clone();
-        let name = bound.agent.clone();
         let sent = cx
             .background_executor()
-            .spawn(async move { connection.restart_with_context(&name, &expected, &typed) });
+            .spawn(async move { connection.restart_with_context(&access, &typed) });
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {

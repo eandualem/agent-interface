@@ -160,18 +160,19 @@ impl RestartContext {
             && self.access_revision == Some(access.revision)
     }
 
-    /// Whether the three restart choices may be offered: valid guard,
-    /// `revocation_pending == Some(false)`, identifiable running launch, and
-    /// at least one pending change.
+    /// A restart can apply saved changes or finish an SSH-only revocation.
     pub fn offers_restart_choices(
         &self,
         access: &AgentAccess,
         agent_registration: Option<&str>,
     ) -> bool {
         self.is_valid_for(access, agent_registration)
-            && self.revocation_pending == Some(false)
             && self.has_identifiable_running_launch()
-            && !self.pending_changes.is_empty()
+            && match access.pending_revocation() {
+                PendingRevocation::Ssh => true,
+                PendingRevocation::None => !self.is_revocation_pending() && !self.pending_changes.is_empty(),
+                PendingRevocation::Commands | PendingRevocation::Other => false,
+            }
     }
 
     fn parse_raw(raw: Value) -> Self {
@@ -954,7 +955,40 @@ impl<'de> Deserialize<'de> for AgentAccess {
     }
 }
 
+/// What a restart would encounter while Core revokes access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingRevocation {
+    /// Nothing is being revoked.
+    None,
+    /// Only SSH connections remain. A restart finishes the revocation.
+    Ssh,
+    /// Only commands are stopping.
+    Commands,
+    /// Another grant, a mixture, or a pending flag without grant evidence.
+    Other,
+}
+
 impl AgentAccess {
+    /// Classify every pending grant, including those absent from pending_changes.
+    pub fn pending_revocation(&self) -> PendingRevocation {
+        let mut kind = PendingRevocation::None;
+        for entry in self.execution_access.grants.iter().filter(|g| g.status == GrantStatus::RevocationPending) {
+            let next = match &entry.grant {
+                Grant::SshDestination(_) if entry.grant.readable() => PendingRevocation::Ssh,
+                grant if grant.is_command() => PendingRevocation::Commands,
+                _ => return PendingRevocation::Other,
+            };
+            if kind != PendingRevocation::None && kind != next {
+                return PendingRevocation::Other;
+            }
+            kind = next;
+        }
+        if kind == PendingRevocation::None && self.restart_context.as_deref().is_some_and(RestartContext::is_revocation_pending) {
+            return PendingRevocation::Other;
+        }
+        kind
+    }
+
     /// Whether every part the record needs was read, of its own type.
     pub fn complete(&self) -> bool {
         self.complete
@@ -1457,13 +1491,12 @@ impl Connection {
 
     /// Restart the running agent `name` into a fresh session (`resume: false`,
     /// `start: true`) only while Core's `restart_context` still matches
-    /// `expected` verbatim. Uses `LIFECYCLE_WAIT`, never falls back to an
+    /// `access.restart_context` verbatim. Uses `LIFECYCLE_WAIT`, never falls back to an
     /// unguarded restart (including on 422), and never retries on its own.
     /// Runs on an I/O worker.
     pub fn restart_with_context(
         &self,
-        name: &str,
-        expected: &RestartContext,
+        access: &AgentAccess,
         reason: &str,
     ) -> Result<RestartJob, RestartFailure> {
         let local_refused = |code: &str, message: &str| {
@@ -1475,6 +1508,7 @@ impl Connection {
                 reasons: Vec::new(),
             })
         };
+        let name = &access.name;
         if !crate::valid_agent(name) {
             return Err(local_refused(
                 "invalid_request",
@@ -1483,16 +1517,12 @@ impl Connection {
         }
         let reason = valid_restart_reason(reason)
             .map_err(|message| local_refused("invalid_request", message))?;
-        if !expected.has_valid_guard()
-            || expected.revocation_pending != Some(false)
-            || !expected.has_identifiable_running_launch()
-            || expected.pending_changes.is_empty()
-        {
+        let Some(expected) = access.restart_context.as_deref().filter(|ctx| access.writable() && ctx.offers_restart_choices(access, None)) else {
             return Err(local_refused(
                 "invalid_request",
-                "Restart now requires an identifiable running launch with pending changes and no pending revocation.",
+                "Restart now requires a running launch with pending changes or an SSH revocation and no other revocation.",
             ));
-        }
+        };
         let body = serde_json::to_vec(&json!({
             "expected_restart_context": expected.raw,
             "reason": reason,
