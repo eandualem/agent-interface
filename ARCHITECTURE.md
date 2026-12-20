@@ -851,7 +851,8 @@ The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
 polls every three seconds for the agents/swarms overview and browsers (plus the
-selected browser's detail when the Browsers tab is open). It refreshes
+selected browser's detail when the Browsers tab is open). It skips a poll while
+an agent's own record is still being read, which the list would overtake. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
 with an SSH grant or a recent refusal, the same poll refreshes the agent's
@@ -1453,7 +1454,8 @@ registration while **Approved commands** is open. Older pages use Core's
 `next_before` cursor. Invalidation rereads visible pages because even an older
 run can still be running. Stop uses the run ID. Core accepts it with an empty
 `202`, so the row says the stop was requested until a read shows the run ended.
-Each unresolved stop keeps its own note by run ID.
+Each unresolved stop keeps its own note by run ID, also while the run's state is
+unknown, as when its machine is offline.
 
 Waiting on You reads Agent Interface Core's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):

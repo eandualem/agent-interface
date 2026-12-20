@@ -30,7 +30,8 @@ pub(super) struct History {
     failed: bool,
     stopping: Option<String>,
     /// What each unresolved stop came to, by run. One stays until a read
-    /// shows its run ended, also while that run is on a page not shown.
+    /// shows its run ended, also while that run is on a page not shown or
+    /// its state is unknown, as when its machine is offline.
     stop_notes: HashMap<String, String>,
     stops: u64,
 }
@@ -116,7 +117,7 @@ impl History {
                     history.pages = if older { history.pages + 1 } else { pages };
                     history.next = next;
                     for run in history.runs.iter().flatten() {
-                        if run.state != RunState::Running {
+                        if !matches!(run.state, RunState::Running | RunState::Unknown) {
                             history.stop_notes.remove(&run.id);
                         }
                     }
@@ -492,6 +493,20 @@ mod tests {
         );
         history.update(cx, |h, cx| h.stop("other", cx));
         wait(cx, &history, |h| h.stop_notes.len() == 2);
+        // An offline machine's run is unknown, which is not ended.
+        let mut unknown = running.clone();
+        unknown["state"] = json!("unknown");
+        core.route(
+            "GET",
+            &older,
+            FakeReply::ok(json!({"items":[unknown], "next_before":null})),
+        );
+        history.update(cx, |h, cx| h.read(false, cx));
+        wait(cx, &history, |h| {
+            let shown = h.runs.get(1).and_then(Option::as_ref);
+            shown.is_some_and(|run| run.id == id && run.state == RunState::Unknown)
+        });
+        history.read_with(cx, |h, _| assert!(noted(h, "Stop requested")));
         let mut finished = running.clone();
         finished["state"] = json!("cancelled");
         core.route(

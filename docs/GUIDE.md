@@ -626,8 +626,9 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Closing the window also cancels one this dialog started that is still waiting
-for you. A renewal that was already under way when you opened the dialog keeps
-waiting: choose **Close** in the dialog to cancel it.
+for you. A renewal that was already under way when you opened the dialog, or
+that the app found again after losing the reply that started it, keeps waiting:
+choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
@@ -653,7 +654,8 @@ seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type. Access is read every three seconds while shown.
+find them as you type. Access is read every three seconds while shown,
+except while an agent's own record is still being read.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document checks for a newer
 revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open

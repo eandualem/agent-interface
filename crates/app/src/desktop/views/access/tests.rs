@@ -2489,25 +2489,37 @@ fn a_change_core_never_answered_leaves_its_agents_read_only(cx: &mut gpui::TestA
 #[gpui::test]
 fn a_record_overtaken_by_a_list_read_is_read_again(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open(cx, "record-overtaken", r#"{"items":[]}"#);
-    h.window
-        .update(&mut h.visual, |pane, _, cx| {
-            // As a list read leaves it: the record is there, its sentences not.
-            let mut listed = pane.model.as_ref().unwrap().overview.clone();
-            for agent in &mut listed.agents {
-                agent.access.consequences.clear();
-            }
-            pane.model.as_mut().unwrap().overview = listed.clone();
-            pane.read_record("worker".into(), cx);
-            // A list read that began after the record's lands before it.
-            let later = pane.next_fetch_seq();
-            let model = pane.model.as_mut().unwrap();
-            let _ = model.read_overview_seq(listed, later);
-        })
-        .unwrap();
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        let agent = pane.model.as_ref().and_then(|model| model.agent("worker"));
-        agent.is_some_and(|agent| !agent.access.consequences.is_empty())
-    });
+    // With its sentences never read, and with those of an earlier read kept.
+    for unread in [true, false] {
+        let cursor = h.core.request_cursor();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                // As a list read leaves it: the record is there, its sentences not.
+                let mut listed = pane.model.as_ref().unwrap().overview.clone();
+                for agent in &mut listed.agents {
+                    agent.access.consequences.clear();
+                }
+                if unread {
+                    pane.model.as_mut().unwrap().overview = listed.clone();
+                }
+                pane.read_record("worker".into(), cx);
+                // A list read that began after the record's lands before it.
+                let later = pane.next_fetch_seq();
+                let model = pane.model.as_mut().unwrap();
+                let _ = model.read_overview_seq(listed, later);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            let agent = pane.model.as_ref().and_then(|model| model.agent("worker"));
+            pane.records_reading.is_empty()
+                && agent.is_some_and(|agent| !agent.access.consequences.is_empty())
+        });
+        let reads = h.core.requests()[cursor..]
+            .iter()
+            .filter(|request| request.path == "/api/agents/worker/access")
+            .count();
+        assert_eq!(reads, 2);
+    }
     h.finish();
 }
 

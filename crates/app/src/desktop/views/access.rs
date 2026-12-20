@@ -1171,15 +1171,17 @@ impl Pane {
                     _ => false,
                 };
                 // A list read that began later landed first, without what only
-                // this record carries: read it again now, not at the next poll.
+                // this record carries, such as its launch: read it again now,
+                // as nothing else may ask for it.
                 if answered
                     && !applied
+                    && pane.selected.as_deref() == Some(name.as_str())
                     && pane
                         .model
                         .as_ref()
                         .is_some_and(|model| model.applied_after(&name, started_seq))
                 {
-                    pane.read_unread_record(cx);
+                    pane.read_record(name.clone(), cx);
                 }
                 if applied {
                     pane.sync_revoking();
