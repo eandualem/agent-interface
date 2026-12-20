@@ -2041,9 +2041,10 @@ on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
 Images, audio and video published as named assets show in place. When Agent
 Interface Core can stream Documents, they open at any size. The exceptions are
-a Document kept from a peer's share and every Document on an older Core: those
-open up to 32 MiB of HTML, inline assets included, and 56 MiB with named
-assets. A larger one is still listed, and opening it says to update the app.
+a Document kept from a peer's share and every Document on a Core that does not
+stream Documents: those open up to 32 MiB of HTML, inline assets included, and
+56 MiB with named assets. A larger one is still listed, and opening it says to
+update the app.
 A file you add with **Add document…** can be up to 32 MiB.
 
 A streamed Document can also name large files that stay on an agent's machine,

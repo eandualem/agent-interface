@@ -129,8 +129,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
   - **SSH sign-in.** Only the owner can grant one agent use of one loaded
     identity for a remote user and server keys. Core checks the binding
     between the sign-in and the server's key, which OpenSSH 8.9 and later
-    send to the SSH agent (`session-bind`), before the key signs. The private
-    key never enters the agent's sandbox. Host names and ports are
+    send to the SSH agent (`session-bind@openssh.com`), before the key signs.
+    The private key never enters the agent's sandbox. Host names and ports are
     connection details. Another server sharing a key can satisfy the same
     check. The agent gains the remote user's authority, including access
     to other systems and potentially control of Core on another profile
