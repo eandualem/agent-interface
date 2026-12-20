@@ -383,6 +383,7 @@ impl Pane {
             self.notice = None;
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
+            self.sync_commands(cx);
             self.leave_field(window, cx);
         }
         cx.notify();
@@ -463,6 +464,7 @@ impl Pane {
                 Fold::Folders => self.folders(agent, cx),
                 Fold::Browsers => self.browsers_section(agent, model, cx),
                 Fold::Docker => self.docker(agent, cx),
+                Fold::Commands => self.approved_commands(agent, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
                     .flex()
@@ -582,6 +584,7 @@ impl Pane {
                 Some(fold)
             };
             pane.menu = None;
+            pane.sync_commands(cx);
             // A field in the row that closed is no longer drawn.
             pane.leave_field(window, cx);
         }))
@@ -2009,7 +2012,7 @@ pub(super) fn dropdown(id: SharedString, value: String, mono: bool) -> Stateful<
 }
 
 /// A grant's status badge.
-fn status_tag(entry: &GrantEntry) -> Div {
+pub(super) fn status_tag(entry: &GrantEntry) -> Div {
     let tone = match entry.status {
         GrantStatus::Active | GrantStatus::ActiveInLaunch => Tone::Done,
         GrantStatus::PathMissing
@@ -2177,6 +2180,7 @@ pub(super) enum Fold {
     Folders,
     Browsers,
     Docker,
+    Commands,
     /// Grants this version does not change, shown only when there are any.
     Other,
     Manages,
@@ -2184,12 +2188,13 @@ pub(super) enum Fold {
 }
 
 impl Fold {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Runs,
         Self::GitHub,
         Self::Folders,
         Self::Browsers,
         Self::Docker,
+        Self::Commands,
         Self::Other,
         Self::Manages,
         Self::Role,
@@ -2202,6 +2207,7 @@ impl Fold {
             Self::Folders => "Folders and files",
             Self::Browsers => "Browsers",
             Self::Docker => "Docker",
+            Self::Commands => "Approved commands",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
@@ -2373,6 +2379,13 @@ pub(super) fn fold_summary(
                 ("Granted".into(), Summary::Warm)
             } else {
                 ("None".into(), Summary::Quiet)
+            }
+        }
+        Fold::Commands => {
+            match grants.iter().filter(|g| g.grant.is_command()).count() {
+                0 => ("Recent runs".into(), Summary::Quiet),
+                1 => ("1 grant · Recent runs".into(), Summary::Warm),
+                count => (format!("{count} grants · Recent runs"), Summary::Warm),
             }
         }
         Fold::Other => {

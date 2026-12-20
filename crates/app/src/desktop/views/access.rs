@@ -28,6 +28,7 @@ use std::{
 mod agents;
 mod browsers;
 mod bulk;
+mod commands;
 mod github;
 mod model;
 mod restart;
@@ -241,6 +242,7 @@ pub(super) struct Pane {
     all_main: bool,
     /// The chosen agent's row opened in place, if any.
     fold: Option<agents::Fold>,
+    commands: Option<(Entity<commands::History>, Subscription)>,
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
@@ -610,6 +612,7 @@ impl Pane {
             width: Default::default(),
             all_main: false,
             fold: None,
+            commands: None,
             menu: None,
             adding: None,
             add_field,
@@ -869,6 +872,7 @@ impl Pane {
                         }
                     }
                 }
+                pane.sync_commands(cx);
                 pane.poll_restart_jobs(cx);
                 if std::mem::take(&mut pane.again) {
                     pane.read(cx);

@@ -136,7 +136,7 @@ pub(super) enum CardKind {
     /// Absent `restart_context` (older Core) and no status/revocation, or no
     /// pending changes / unknown launch state.
     Hidden,
-    /// `revocation_pending` or any `RevocationPending` grant: hides all three
+    /// `revocation_pending` or a launch grant pending revocation: hides all three
     /// restart choices even if other `pending_changes` exist.
     RevocationPending,
     /// `restart_context` failed registration/revision/guard validation.
@@ -162,7 +162,8 @@ fn has_revocation_pending_grant(agent: &Agent) -> bool {
         .execution_access
         .grants
         .iter()
-        .any(|g| g.status == GrantStatus::RevocationPending)
+        // Command revocation stops the command independently of the launch.
+        .any(|g| g.status == GrantStatus::RevocationPending && !g.grant.is_command())
 }
 
 impl State {
