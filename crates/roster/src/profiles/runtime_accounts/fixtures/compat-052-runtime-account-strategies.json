@@ -5,7 +5,6 @@
       "agent": "guide",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a17",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "default",
       "strategy": {
         "kind": "notify_only"
       },
@@ -42,7 +41,6 @@
       "agent": "builder",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a18",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "agent",
       "strategy": {
         "kind": "switch_cli",
         "runtime": "claude",
@@ -91,7 +89,6 @@
       "agent": "reviewer",
       "registration_id": "019a7b201f007a528b136c4d2e9f0a19",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "origin": "cli",
       "strategy": {
         "kind": "switch_account",
         "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8"
@@ -132,83 +129,46 @@
         "state": "failed",
         "reason": "target_unavailable"
       }
-    }
-  ],
-  "cli_strategies": [
-    {
-      "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "source_runtime": "claude",
-      "strategy": {
-        "kind": "switch_account",
-        "target_account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8"
-      },
-      "trigger": {
-        "used_pct": null,
-        "exhausted": true,
-        "expired_login": false
-      },
-      "grace_seconds": 300,
-      "target": {
-        "runtime": "claude",
-        "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c8",
-        "label": "Team",
-        "model": null
-      },
-      "target_unavailable": "signed_out",
-      "valid_targets": [
-        {
-          "runtime": "claude",
-          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
-          "label": "Personal",
-          "models": [
-            "opus",
-            "sonnet"
-          ]
-        },
-        {
-          "runtime": "codex",
-          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
-          "label": "Default",
-          "models": [
-            "gpt-example"
-          ]
-        }
-      ]
     },
     {
+      "agent": "writer",
+      "registration_id": "019a7b201f007a528b136c4d2e9f0a1a",
       "machine_id": "0101010101010101010101010101010101010101010101010101010101010101",
-      "source_runtime": "codex",
       "strategy": {
-        "kind": "notify_only"
+        "kind": "stop_and_wait"
       },
       "trigger": {
-        "used_pct": null,
+        "used_pct": 95,
         "exhausted": false,
-        "expired_login": false
+        "expired_login": true
       },
-      "grace_seconds": 300,
+      "grace_seconds": 0,
       "target": null,
       "target_unavailable": null,
       "valid_targets": [
         {
           "runtime": "claude",
-          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
-          "label": "Personal",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c3",
+          "label": "Work",
           "models": [
             "opus",
             "sonnet"
           ]
         },
         {
-          "runtime": "codex",
-          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c5",
-          "label": "Default",
+          "runtime": "claude",
+          "account_id": "019b1c2d3e4f7a5b8c6d7e8f90a1b2c4",
+          "label": "Personal",
           "models": [
-            "gpt-example"
+            "opus",
+            "sonnet"
           ]
         }
-      ]
+      ],
+      "handoff": {
+        "state": "done",
+        "reason": null
+      }
     }
-  ],
-  "migration_notices": []
+  ]
 }

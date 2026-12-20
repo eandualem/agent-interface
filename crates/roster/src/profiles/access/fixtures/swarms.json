@@ -1,23 +1,71 @@
 {
- "items": [
-  {
-   "name": "app-squad",
-   "status": "active",
-   "repo": "example/app",
-   "issue": 12,
-   "initiator": "builder",
-   "coordinator": "app-squad-coordinator",
-   "members": [
+  "items": [
     {
-     "name": "app-squad-coordinator"
+      "name": "research",
+      "repo": "example/app",
+      "issue_number": 42,
+      "initiator": "builder",
+      "coordinator": "research-coordinator",
+      "branch": "swarm/research",
+      "base": "main",
+      "worktree": "/home/alice/work/app/.agent-interface/swarms/research",
+      "status": "active",
+      "created_at": "2026-11-12T09:30:00Z",
+      "completed_at": null,
+      "not_ended_at": "2026-11-14T09:40:00Z",
+      "members": [
+        {
+          "name": "research-coder",
+          "role": "coder",
+          "runtime": "codex",
+          "model": "gpt-6-astra:high",
+          "state": "blocked",
+          "reason": "provider",
+          "detail": "The model is at capacity; try again in a few minutes.",
+          "evidence": ["hook: provider error 529"]
+        },
+        {
+          "name": "research-coordinator",
+          "role": "coordinator",
+          "runtime": "claude",
+          "model": null,
+          "state": "busy",
+          "reason": null,
+          "detail": null,
+          "evidence": ["hook: working"]
+        }
+      ]
     },
     {
-     "name": "app-squad-coder"
+      "name": "docs",
+      "repo": "example/app",
+      "issue_number": 17,
+      "initiator": "",
+      "coordinator": "docs-coordinator",
+      "branch": "swarm/docs",
+      "base": "main",
+      "worktree": "/home/alice/work/app/.agent-interface/swarms/docs",
+      "status": "done",
+      "created_at": "2026-11-10T14:00:00Z",
+      "completed_at": "2026-11-11T08:15:00Z",
+      "not_ended_at": null,
+      "members": []
     },
     {
-     "name": "app-squad-reviewer"
+      "name": "sketch",
+      "repo": null,
+      "issue_number": null,
+      "initiator": "builder",
+      "coordinator": "sketch-coordinator",
+      "branch": "swarm/sketch",
+      "base": "experiment",
+      "worktree": "/home/alice/work/notes/.agent-interface/swarms/sketch",
+      "status": "disbanded",
+      "created_at": "2026-11-09T10:00:00Z",
+      "completed_at": "2026-11-09T16:20:00Z",
+      "not_ended_at": null,
+      "members": []
     }
-   ]
-  }
- ]
+  ],
+  "total": 3
 }

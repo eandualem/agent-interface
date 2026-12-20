@@ -932,12 +932,12 @@ fn alerts_show_until_dismissed_or_ended(cx: &mut gpui::TestAppContext) {
     harness.finish();
 }
 
-const STRATEGIES: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategies.json"
+const COMPAT_052_STRATEGIES: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-runtime-account-strategies.json"
 );
 
-const STRATEGY_REQUESTS: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategy-requests.json"
+const COMPAT_052_STRATEGY_REQUESTS: &str = include_str!(
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-runtime-account-strategy-requests.json"
 );
 
 /// Core's own strategies, as each agent's row says them: what it does,
@@ -945,7 +945,7 @@ const STRATEGY_REQUESTS: &str = include_str!(
 #[test]
 fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
     let page: agent_interface_roster::profiles::runtime_accounts::Strategies =
-        serde_json::from_str(STRATEGIES).unwrap();
+        serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     let said: Vec<_> = page.strategies.iter().map(words::strategy_line).collect();
     assert_eq!(
         said,
@@ -1045,7 +1045,7 @@ fn an_agents_row_says_what_it_does_when_its_account_gives_out() {
 #[test]
 fn a_refused_strategy_says_what_core_said_of_it() {
     use agent_interface_roster::profiles::runtime_accounts::{Failure, Refusal, Strategy};
-    let requests: serde_json::Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let requests: serde_json::Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let said_as = |name: &str, asked: Strategy, moved: bool| {
         let refusal: Refusal =
             serde_json::from_value(requests[name]["reply"]["detail"].clone()).unwrap();
@@ -1112,8 +1112,8 @@ fn a_strategy_choice_is_saved_against_the_revision_drawn(cx: &mut gpui::TestAppC
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
@@ -1206,8 +1206,8 @@ fn a_typed_model_is_saved_for_a_move_to_another_cli(cx: &mut gpui::TestAppContex
     use serde_json::{Value, json};
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut snapshot: Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/runtime_accounts/fixtures/desktop-accounts.json"
     ))
@@ -1335,8 +1335,8 @@ fn a_strategy_answer_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestApp
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
-    let requests: Value = serde_json::from_str(STRATEGY_REQUESTS).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
+    let requests: Value = serde_json::from_str(COMPAT_052_STRATEGY_REQUESTS).unwrap();
     let mut harness = BoundViewHarness::open(
         "work",
         View::of(ViewKind::Usage),
@@ -1735,9 +1735,9 @@ fn a_strategy_event_shows_one_row_and_waits_for_the_list(cx: &mut gpui::TestAppC
     const ROUTE: &str = "/api/runtime-accounts/strategies";
     const GUIDE: &str = "019a7b201f007a528b136c4d2e9f0a17";
     const BUILDER: &str = "019a7b201f007a528b136c4d2e9f0a18";
-    let strategies: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let strategies: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     let frames: Value = serde_json::from_str(include_str!(
-        "../../../../../roster/src/profiles/runtime_accounts/fixtures/stream-account-strategy.json"
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/compat-052-stream-account-strategy.json"
     ))
     .unwrap();
     // A frame as the stream's reader hands it on.
@@ -4258,15 +4258,15 @@ fn missing_optional_login_hint_uses_neutral_fallback() {
 }
 
 const CLI_STRATEGIES_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategies.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategies.json"
 );
 
 const CLI_AGENT_REQUESTS_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-strategy-requests.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-strategy-requests.json"
 );
 
 const CLI_STRATEGY_REQUESTS_FIXTURE: &str = include_str!(
-    "../../../../../roster/src/profiles/runtime_accounts/fixtures/d2/runtime-account-cli-strategy-requests.json"
+    "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-cli-strategy-requests.json"
 );
 
 fn has_strategy_write(requests: &[crate::desktop::tests::RecordedRequest]) -> bool {
@@ -4536,7 +4536,7 @@ fn agent_override_semantics_legacy_fallback_and_migration_notices(cx: &mut gpui:
 
     // Legacy Core (`cli_strategies` field absent): Plan::Clear is guarded,
     // and NotifyOnly on a non-notify agent sends DELETE.
-    let mut legacy: Value = serde_json::from_str(STRATEGIES).unwrap();
+    let mut legacy: Value = serde_json::from_str(COMPAT_052_STRATEGIES).unwrap();
     legacy["revision"] = json!(8);
     harness.core.route("GET", ROUTE, FakeReply::ok(&legacy));
     harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
