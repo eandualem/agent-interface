@@ -1,14 +1,10 @@
-//! Unit tests and headless `--release` microbenchmarks for Performance Parity PR 2:
+//! Unit tests for Performance Parity PR 2:
 //! - Off-screen culling & inline canvas rendering for `script_symbol`, `review_symbol`
 //! - Cached `status_bar()` text widths (`MeasureCache`)
 //! - Device-pixel-snapped canvas `pane_cards::cli_mark` (1 layout node vs 45–100 nested divs)
 //! - `window_hidden` propagation to `LiveTerminal` without `ignore-size` reflows +
 //!   guarded `LiveTerminal::render` appearance/quiet_end diffs
-//!
-//! Run microbenchmarks on a quiet host with:
-//! `cargo test --release -p agent-interface-app --lib -- --ignored --nocapture --test-threads=1 desktop::perf_pr2`
 
-use std::hint::black_box;
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -24,19 +20,6 @@ use super::pane_cards::{cli_mark, cli_mark_spec};
 use super::tests::BrowserHarness;
 use crate::panes::{PaneLayout, Update};
 use crate::view::{InputReservation, TerminalView, backend::Backend};
-
-fn report(name: &str, samples_ns: &mut [u64]) {
-    samples_ns.sort_unstable();
-    let n = samples_ns.len();
-    let p50 = samples_ns[n / 2] as f64 / 1_000.0;
-    let p95 = samples_ns[(n * 95) / 100] as f64 / 1_000.0;
-    let min = samples_ns[0] as f64 / 1_000.0;
-    let max = samples_ns[n - 1] as f64 / 1_000.0;
-    let total_ms = samples_ns.iter().sum::<u64>() as f64 / 1_000_000.0;
-    eprintln!(
-        "[perf_pr2] {name}: n={n} total={total_ms:.2}ms min={min:.1}us p50={p50:.1}us p95={p95:.1}us max={max:.1}us"
-    );
-}
 
 fn draw_frame(vcx: &mut gpui::VisualTestContext, force_refresh: bool) {
     vcx.update(|window, cx| {
@@ -72,23 +55,8 @@ fn snapshot_with_agents(needs_you: usize, working: usize, idle: usize) -> Snapsh
     snapshot
 }
 
-struct CliMarksCanvasView;
-
-impl Render for CliMarksCanvasView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = window.scale_factor();
-        let mut row = div().flex().items_center().gap(px(8.0));
-        for runtime in ["claude", "antigravity", "opencode", "codex"] {
-            if let Some(mark) = cli_mark(runtime, scale) {
-                row = row.child(mark);
-            }
-        }
-        row
-    }
-}
-
 /// Reference of the previous nested-div `cli_mark` implementation sharing
-/// [`cli_mark_spec`] so A/B benchmarks cannot drift from production logos.
+/// [`cli_mark_spec`] so layout bounds parity cannot drift from production logos.
 fn cli_mark_div_grid_reference(runtime: &str) -> Option<gpui::Div> {
     let (rows, colour) = cli_mark_spec(runtime)?;
     let cell = px(super::design::tokens().size.icon / 10.0);
@@ -102,20 +70,6 @@ fn cli_mark_div_grid_reference(runtime: &str) -> Option<gpui::Div> {
             }
         }))
     })))
-}
-
-struct CliMarksDivGridView;
-
-impl Render for CliMarksDivGridView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = div().flex().items_center().gap(px(8.0));
-        for runtime in ["claude", "antigravity", "opencode", "codex"] {
-            if let Some(mark) = cli_mark_div_grid_reference(runtime) {
-                row = row.child(mark);
-            }
-        }
-        row
-    }
 }
 
 struct MockTerminalBackend {
@@ -479,129 +433,4 @@ fn cli_mark_canvas_matches_div_grid_layout_bounds() {
     w1.update(&mut vcx1, |_, w, _| w.remove_window()).unwrap();
     w2.update(&mut vcx2, |_, w, _| w.remove_window()).unwrap();
     vcx1.run_until_parked();
-}
-
-#[test]
-#[ignore = "microbenchmark; run explicitly with --release -- --ignored --nocapture --test-threads=1"]
-fn perf_pr2_status_bar() {
-    let mut cx = TestAppContext::single();
-    let snapshot = snapshot_with_agents(0, 2, 4);
-    let (harness, mut vcx) = BrowserHarness::start(Some("bench"), true, snapshot, &mut cx);
-
-    for (label, width) in [("wide_1280", 1280.0_f32), ("narrow_520", 520.0_f32)] {
-        harness
-            .window
-            .update(&mut vcx, |browser, _window, _cx| {
-                browser.row_width.set(Some(px(width)));
-            })
-            .unwrap();
-        for _ in 0..5 {
-            harness
-                .window
-                .update(&mut vcx, |browser, window, cx| {
-                    black_box(browser.status_bar(window, cx));
-                })
-                .unwrap();
-        }
-        let mut samples = Vec::with_capacity(200);
-        for _ in 0..200 {
-            let t0 = Instant::now();
-            harness
-                .window
-                .update(&mut vcx, |browser, window, cx| {
-                    black_box(browser.status_bar(window, cx));
-                })
-                .unwrap();
-            samples.push(t0.elapsed().as_nanos() as u64);
-        }
-        report(&format!("status_bar/{label}"), &mut samples);
-    }
-
-    harness.close(&mut vcx);
-}
-
-#[test]
-#[ignore = "microbenchmark; run explicitly with --release -- --ignored --nocapture --test-threads=1"]
-fn perf_pr2_cli_mark() {
-    // Baseline reference: old 45-100 nested div grid per logo.
-    {
-        let mut cx = TestAppContext::single();
-        let window = cx.add_window(|_, _| CliMarksDivGridView);
-        let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
-        for _ in 0..5 {
-            draw_frame(&mut vcx, true);
-        }
-        let mut samples = Vec::with_capacity(200);
-        for _ in 0..200 {
-            let t0 = Instant::now();
-            draw_frame(&mut vcx, true);
-            samples.push(t0.elapsed().as_nanos() as u64);
-        }
-        report("cli_mark/div_grid_before_4_logos", &mut samples);
-        window
-            .update(&mut vcx, |_, window, _| window.remove_window())
-            .unwrap();
-        vcx.run_until_parked();
-    }
-
-    // New canvas implementation: 1 canvas node per logo with coalesced horizontal quads.
-    {
-        let mut cx = TestAppContext::single();
-        let window = cx.add_window(|_, _| CliMarksCanvasView);
-        let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
-        for _ in 0..5 {
-            draw_frame(&mut vcx, true);
-        }
-        let mut samples = Vec::with_capacity(200);
-        for _ in 0..200 {
-            let t0 = Instant::now();
-            draw_frame(&mut vcx, true);
-            samples.push(t0.elapsed().as_nanos() as u64);
-        }
-        report("cli_mark/canvas_after_4_logos", &mut samples);
-        window
-            .update(&mut vcx, |_, window, _| window.remove_window())
-            .unwrap();
-        vcx.run_until_parked();
-    }
-}
-
-#[test]
-#[ignore = "microbenchmark; run explicitly with --release -- --ignored --nocapture --test-threads=1"]
-fn perf_pr2_live_terminal_render() {
-    let mut cx = TestAppContext::single();
-    let (backend, layout, pane) = make_terminal_fixture();
-    let (_tx, rx) = futures::channel::mpsc::unbounded();
-    let window = cx.add_window(|_window, cx| {
-        let view = cx.new(|cx| {
-            TerminalView::embedded(
-                backend.clone(),
-                layout,
-                pane,
-                super::terminal::appearance(),
-                rx,
-                cx,
-            )
-        });
-        super::terminal::LiveTerminal::bench_attached(view)
-    });
-    let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
-    for _ in 0..5 {
-        draw_frame(&mut vcx, true);
-    }
-    let mut samples = Vec::with_capacity(200);
-    for _ in 0..200 {
-        let t0 = Instant::now();
-        window
-            .update(&mut vcx, |live, window, cx| {
-                black_box(live.render(window, cx));
-            })
-            .unwrap();
-        samples.push(t0.elapsed().as_nanos() as u64);
-    }
-    report("live_terminal_render/steady_state", &mut samples);
-    window
-        .update(&mut vcx, |_, window, _| window.remove_window())
-        .unwrap();
-    vcx.run_until_parked();
 }

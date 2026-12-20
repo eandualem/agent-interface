@@ -677,9 +677,6 @@ else:
     if os.environ.get('TEST_INTERRUPT'):
         os.kill(os.getppid(), signal.SIGINT)
         sys.exit(22)
-    if os.environ.get('TEST_CHANGE') and name.endswith('.tar.gz'):
-        with open(os.environ['TEST_CHANGE'], 'a') as changed:
-            changed.write('changed\\n')
     served = Path(os.environ['TEST_RELEASES'], tag, name)
     once = served.with_name(name + '.once')
     gone = served.with_name(name + '.gone')

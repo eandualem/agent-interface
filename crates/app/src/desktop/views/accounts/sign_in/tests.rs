@@ -2269,28 +2269,19 @@ fn ambiguous_5xx_with_message_stays_uncertain_on_start_and_code_while_keeping_me
 }
 
 #[gpui::test]
-fn uncertain_remote_start_never_replays_or_adopts_another_sign_in(cx: &mut gpui::TestAppContext) {
-    check_uncertain_start(cx, FakeReply::raw(502, ""));
-}
-
-#[gpui::test]
-fn unavailable_without_a_definitive_reason_keeps_the_start_uncertain(
-    cx: &mut gpui::TestAppContext,
-) {
-    check_uncertain_start(cx, FakeReply::refused(503, "unavailable", "No reply"));
-}
-
-#[gpui::test]
-fn a_body_alone_cannot_prove_a_start_was_refused(cx: &mut gpui::TestAppContext) {
-    check_uncertain_start(
-        cx,
+fn uncertain_start_replies_keep_the_start_uncertain(cx: &mut gpui::TestAppContext) {
+    for reply in [
+        FakeReply::raw(502, ""),
+        FakeReply::refused(503, "unavailable", "No reply"),
         FakeReply::json(
             422,
             json!({"detail":{
                 "status": 503, "code": "unavailable", "reason": "runtime_unsupported", "message": "No reply"
             }}),
         ),
-    );
+    ] {
+        check_uncertain_start(cx, reply);
+    }
 }
 
 fn check_uncertain_start(cx: &mut gpui::TestAppContext, reply: FakeReply) {
