@@ -445,8 +445,8 @@ model, and its row says which; set one with `agent-interface templates amend`.
 Open **Policies** → **Core roles** → **role-reviewer** to read the built-in
 review policy. It goes only to reviewers, including independent reviews and
 persistent agents with the reviewer role. Choose **reviewer** under **given to**
-to see what reviewers receive. Edits apply to reviews and reviewer sessions
-started afterwards.
+to see what reviewers receive. Edits apply to independent reviews requested
+afterwards and to reviewer sessions started afterwards.
 
 Opening a policy or an amendment reads its text. To change a policy, choose
 **Edit**, change its text and choose **Save**. If someone else changed it,
@@ -754,7 +754,8 @@ left over one listing. Enter alone opens a terminal, the
 first row, which shows the folder it starts in and that folder's branch.
 Type to search everything the pane can open at once: an agent, a
 connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
-the best match first and at most five rows of a kind (the heading says so,
+the best match first and at most five matches of a kind — five top-level
+agents, with their matching nested rows, for **AGENTS** (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
 (Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
@@ -870,21 +871,23 @@ swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
 shows a run's read-only output when the service provides a view. A review
 without a view cannot be chosen. Connections and the tmux sessions that
-belong to no agent are answers to a search: type a connection's name, or
-`connections`, for a row per connection of the profile and **All
-connections**, each opening Connections in the pane. The number keys choose
-top-level rows only.
+belong to no agent are answers to a search: type a connection's name to find
+it, or type `connections` for **all connections** and matching connections (up
+to five rows in all), each opening Connections in the pane. The number keys
+choose top-level rows only.
 
-Once their lists are read, **Documents** and **Sheets** show how many they
+Once their lists are read, **documents** and **sheets** show how many they
 hold. The letters of a row's name that match what you typed are drawn in the
 accent colour. Typing also finds documents and sheets, by title or by their author's name,
-under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for the newest
-five of that kind, the heading counting them all. Choosing one opens the Workspace view in the pane with that
-document or workbook open. Press Tab on **Documents** or **Sheets**, or click
-its chevron, to search inside it: the prompt shows the group as a chip, the
-list shows its newest 50, text filters them by title or author, and the last
-row, **Open the Documents view** or **Open the Sheets view**, opens the whole
-table. Escape, or Backspace in an empty prompt, goes back to everything.
+under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for up to five
+matches of that kind (title matches come first, newest first among equally
+ranked matches; if more than five match, the heading shows the total). Choosing
+one opens the Workspace view in the pane with that document or workbook open.
+Press Tab on **documents** or **sheets** to search inside it: the prompt shows
+the group as a chip, the list shows its newest 50, text filters them by title
+or author, and the last row, **all documents** or **all sheets**, opens the
+whole table. Escape clears typed text first; with an empty prompt, Escape or
+Backspace goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it
@@ -923,9 +926,10 @@ scales to fit when the shared grid is larger. An agent tile reflows at its own w
 **Start new** opens a fresh CLI conversation. **Resume** asks the CLI to
 continue the saved one. By default, Core supplies a fresh session with the
 agent's current brief, including applicable policies and any saved swarm
-handoff. Core leaves earlier conversations out of the brief. Core now
-sends the brief through a startup hook in Codex and an instructions file
-in OpenCode. Live verification of these changes is still pending.
+handoff. Core leaves earlier conversations out of the brief. Core passes the
+brief via a system-prompt file in Claude Code, a startup hook in Codex and
+Antigravity CLI, and an instructions file in OpenCode (working-session
+verification of the Codex and OpenCode paths is still pending).
 
 The agent can still read workspace files, including notes left there.
 Core links shared skills for all four CLIs. Claude Code, Codex and OpenCode
@@ -1253,7 +1257,7 @@ when a new picture arrives. When the browser closes the view says
 
 **Connections** shows a profile's links with other Agent Interface Core profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
-by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
+by typing `connections` and choosing **all connections**; a workspace has one Connections pane. The
 section lists connections and requests by name with what waits on you.
 When a profile is connected, earlier ended requests and connections for
 the same ID stay in the pane under **Ended**. Pending requests and reviews
@@ -1594,15 +1598,22 @@ them:
 | CLI | Hosted connectors | Account-synced skills | Built-in skills | Plugin tools |
 |---|---|---|---|---|
 | Codex 0.177.1 | No badge | No badge, with the exception below | No badge | No badge |
-| Claude Code 2.1.353 | No badge | No badge | No badge | Partly supported |
+| Claude Code 2.1.353 | Not verified | Not verified | Not verified | Partly supported |
 | Antigravity 1.6.1 | None | None | Not supported | Not supported |
 | OpenCode 2.5.1 | None | None | No badge | No badge |
 
 - **Codex**: its account-synced skills come through its plugins feature, so
   they stay off while **Plugin tools** is off, and allowing them then shows
   **Partly supported**; **Plugin tools** can be on without them.
-- **Claude Code**: no single user setting stops the hooks and scripts of local
-  third-party plugins, while their MCP servers are stopped.
+- **Claude Code**: Claude accepts the settings for hosted connectors,
+  account-synced skills and built-in skills, but their effect in a signed-in
+  session is unverified, so they show **Not verified**. For **Plugin tools**,
+  Core targets plugin sync, plugin MCP servers, artifacts and selected bundled
+  plugins while keeping project instructions; project settings may override it,
+  and third-party hooks and scripts may still run.
+- **OpenCode**: skill rules match by name, so suppressing **Built-in skills**
+  also hides Core or repository skills named `opencode`, `report`, `browser`
+  or `codemode-agents`.
 
 Limits change with CLI versions. The badge and note in the app are what holds
 for the agent you are looking at.
@@ -2434,13 +2445,14 @@ number of findings if it has any. The others say what they are:
 | **Queued**, **Running** | It has not ended |
 | **Failed** | It ended with an error, which the open review gives |
 | **Stopped** | Someone stopped it |
-| **Lost** | It ended without Agent Interface Core recording how |
+| **Lost, its end was not recorded** | It ended without Agent Interface Core recording how |
 
 Open a review to read its summary, each finding with its severity and place
 in the code, the instructions, the review policy version and token usage.
-For a static review, **Tests and types** says **Told not to run them**.
-Core instructs the reviewer to skip tests and type checks but doesn't
-enforce that instruction.
+**Tests and types** says **Told not to run them** for a static review
+(Core instructs the reviewer to skip tests and type checks, though it
+doesn't enforce that) and **Allowed** for a review started with
+Development Access.
 
 If the reviewer left a final message but submitted no result or an invalid
 one, Core uses that message as the summary. Read the summary for any

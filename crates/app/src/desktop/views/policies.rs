@@ -844,7 +844,7 @@ fn actions(source: &Source, open: &super::Open, cx: &mut Context<ViewPane>) -> O
         .children(removal(source, &open.removal, cx));
     let mut column = div().flex().flex_col().gap(px(tokens().space.s8));
     if source.scope.as_ref() == "role:reviewer" {
-        column = column.child("Reviewers only. Changes apply to independent reviews and reviewer sessions started after you save.");
+        column = column.child("Reviewers only. Changes apply to independent reviews requested after you save, and to reviewer sessions started after you save.");
     }
     Some(column.child(actions))
 }

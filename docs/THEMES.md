@@ -114,8 +114,8 @@ built-in settings that a theme file cannot override.
 
 | Token | Role |
 | --- | --- |
-| `chrome` | The window, behind the navigation panel, the panes and the status row. A theme that changes `ground`, `surface` or `text` without setting it gets one made from its own colours: `ground` for a light theme whose ground stands apart from `surface` (a contrast of at least 1.1), otherwise `surface` mixed 9% toward `text`. A window colour a parent theme sets itself is kept |
-| `ground` | The setup screens' window, veils over the window and recessed wells inside views |
+| `chrome` | The window, behind the navigation panel, the panes, the status row and the setup screens. A theme that changes `ground`, `surface` or `text` without setting it gets one made from its own colours: `ground` for a light theme whose ground stands apart from `surface` (a contrast of at least 1.1), otherwise `surface` mixed 9% toward `text`. A window colour a parent theme sets itself is kept |
+| `ground` | Veils over the window and recessed wells inside views |
 | `panel` | Settings navigation, bars and cards inside views, and a conversation's message box |
 | `surface` | Panes and Settings pages |
 | `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
@@ -130,7 +130,7 @@ built-in settings that a theme file cannot override.
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Active presence dot, connected, done |
-| `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Agent Interface Core views) |
+| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor) |
 | `code` | Inline code in a document |
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
