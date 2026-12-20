@@ -762,23 +762,38 @@ fn guarded_restart_posts_unchanged_context_only_for_ssh_revocation() {
     use crate::profiles::access::{AgentAccess, RestartFailure};
     let mut record: Value = serde_json::from_str(include_str!(
         "../access/fixtures/agent-access-restart-context.json"
-    )).unwrap();
+    ))
+    .unwrap();
     let context = &mut record["restart_context"];
     context["revocation_pending"] = json!(true);
     context["pending_changes"] = json!([]);
     context["future_field"] = json!({"keep": true});
     let expected = context.clone();
     let mut access: AgentAccess = serde_json::from_value(record).unwrap();
-    let ssh: AgentAccess = serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
-    let commands: AgentAccess = serde_json::from_str(include_str!("../access/fixtures/agent-access-commands.json")).unwrap();
+    let ssh: AgentAccess =
+        serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
+    let commands: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-commands.json"
+    ))
+    .unwrap();
     let (_dir, c, listener) = crate::transport::tests::served_connection();
-    let server = crate::views::tests::serve_requests(listener, vec![
-        (200, include_str!("../access/fixtures/agent-restart-guarded-recovery.json").into()),
-    ]);
+    let server = crate::views::tests::serve_requests(
+        listener,
+        vec![(
+            200,
+            include_str!("../access/fixtures/agent-restart-guarded-recovery.json").into(),
+        )],
+    );
     let restart = |record: &AgentAccess| c.restart_with_context(record, "Finish revocation");
     assert!(matches!(restart(&access), Err(RestartFailure::Refused(_))));
-    access.execution_access.grants.extend(ssh.execution_access.grants);
-    for mut blocking in [access.execution_access.grants[0].clone(), commands.execution_access.grants[0].clone()] {
+    access
+        .execution_access
+        .grants
+        .extend(ssh.execution_access.grants);
+    for mut blocking in [
+        access.execution_access.grants[0].clone(),
+        commands.execution_access.grants[0].clone(),
+    ] {
         blocking.status = GrantStatus::RevocationPending;
         let mut mixed = access.clone();
         mixed.execution_access.grants.push(blocking);

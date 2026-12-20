@@ -5480,12 +5480,16 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     use agent_interface_roster::profiles::access::Agent;
     let mut record: Value = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
-    )).unwrap();
+    ))
+    .unwrap();
     record["restart_context"]["revocation_pending"] = json!(true);
     record["restart_context"]["pending_changes"] = json!([]);
     let mut access: AgentAccess = serde_json::from_value(record).unwrap();
     let mut model = model::Model::default();
-    model.overview.agents.push(Agent { name: access.name.clone(), ..Default::default() });
+    model.overview.agents.push(Agent {
+        name: access.name.clone(),
+        ..Default::default()
+    });
     let card = |model: &model::Model| {
         let agent = &model.overview.agents[0];
         let retained = model.has_pending_revocation(agent);
@@ -5496,8 +5500,12 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     assert_eq!(card(&model), restart::CardKind::RevocationPending);
     let ssh: AgentAccess = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
-    )).unwrap();
-    access.execution_access.grants.extend(ssh.execution_access.grants);
+    ))
+    .unwrap();
+    access
+        .execution_access
+        .grants
+        .extend(ssh.execution_access.grants);
     let mut transient = model.overview.clone();
     transient.agents[0].access = access.clone();
     transient.agents[0].access.restart_context = None;
@@ -5510,7 +5518,8 @@ fn ssh_revocation_keeps_choices_and_polling_until_another_grant_is_stopping() {
     assert_eq!(card(&model), restart::CardKind::RevocationPending);
     let commands: AgentAccess = serde_json::from_str(include_str!(
         "../../../../../roster/src/profiles/access/fixtures/agent-access-commands.json"
-    )).unwrap();
+    ))
+    .unwrap();
     access.execution_access.grants[0].grant = commands.execution_access.grants[0].grant.clone();
     assert!(model.apply_access(access));
     assert_eq!(card(&model), restart::CardKind::RevocationPending);

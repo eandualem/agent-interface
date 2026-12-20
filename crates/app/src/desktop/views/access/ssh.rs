@@ -11,5 +11,8 @@ pub(super) fn address(server: &Server) -> String {
 }
 
 pub(super) fn pending_message(agent: &str) -> String {
-    format!("New sign-ins are blocked. A connection that is already open may last until {} stops.", core_text(agent))
+    format!(
+        "New sign-ins are blocked. A connection that is already open may last until {} stops.",
+        core_text(agent)
+    )
 }

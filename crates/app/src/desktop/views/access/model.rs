@@ -7,7 +7,8 @@ use agent_interface_roster::{
     profiles::{
         access::{
             Agent, AgentAccess, BulkResult, Capability, Entry, Grant, GrantEntry, GrantStatus,
-            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role, ScopeKind, Source,
+            Mode, Overview, PendingRevocation, Placed, Reach, Refusal, RepositoryAccess, Role,
+            ScopeKind, Source,
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -890,8 +891,10 @@ impl Model {
     pub fn has_pending_revocation(&self, agent: &Agent) -> bool {
         self.pending_revocations
             .get(&agent.name)
-            .is_some_and(|(reg, ssh_only)| *reg == agent.registration_id
-                && (!ssh_only || agent.access.pending_revocation() != PendingRevocation::Ssh))
+            .is_some_and(|(reg, ssh_only)| {
+                *reg == agent.registration_id
+                    && (!ssh_only || agent.access.pending_revocation() != PendingRevocation::Ssh)
+            })
     }
 
     /// Lock `name`'s obsolete registration read-only and drop its cached
@@ -974,7 +977,8 @@ impl Model {
         let complete = agent.access.complete();
         match agent.access.restart_context.as_deref() {
             Some(ctx) if ctx.is_revocation_pending() => {
-                let ssh_only = complete && ctx.is_valid_for(&agent.access, agent.registration_id.as_deref())
+                let ssh_only = complete
+                    && ctx.is_valid_for(&agent.access, agent.registration_id.as_deref())
                     && agent.access.pending_revocation() == PendingRevocation::Ssh;
                 self.pending_revocations
                     .insert(name, (agent.registration_id.clone(), ssh_only));

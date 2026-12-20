@@ -17,8 +17,9 @@ use agent_interface_roster::{
     feedback::{self, RegistrationTell},
     profiles::{
         access::{
-            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange, PendingRevocation,
-            RESTART_REASON_MAX_CHARS, RestartContext, RestartFailure, valid_restart_reason,
+            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange,
+            PendingRevocation, RESTART_REASON_MAX_CHARS, RestartContext, RestartFailure,
+            valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
     },
@@ -238,7 +239,10 @@ impl State {
     /// POST, accepted job, or failed/uncertain/stale outcome.
     pub fn sync_with_agent(&mut self, agent: &Agent, pending_revocation: bool) {
         let revoking = pending_revocation
-            || matches!(agent.access.pending_revocation(), PendingRevocation::Commands | PendingRevocation::Other);
+            || matches!(
+                agent.access.pending_revocation(),
+                PendingRevocation::Commands | PendingRevocation::Other
+            );
         if let Some(op) = self.operations.get(&agent.name) {
             let reg_mismatch = agent
                 .registration_id
@@ -352,7 +356,9 @@ pub(super) fn classify(
             }
         }
         LaunchState::Running => {
-            if ctx.offers_restart_choices(&agent.access, agent.registration_id.as_deref()) && agent.access.writable() {
+            if ctx.offers_restart_choices(&agent.access, agent.registration_id.as_deref())
+                && agent.access.writable()
+            {
                 CardKind::Choices
             } else if !ctx.pending_changes.is_empty() || pending == PendingRevocation::Ssh {
                 CardKind::ContextInvalid
@@ -739,13 +745,22 @@ impl Pane {
         let mut list = div().flex().flex_col().gap(px(t.space.s2));
         let revoked = access.execution_access.grants.iter().filter_map(|entry| {
             if entry.status == GrantStatus::RevocationPending
-                && let Grant::SshDestination(destination) = &entry.grant {
-                Some(format!("{} · {}", super::ssh::address(&destination.server), super::ssh::pending_message(&access.name)))
+                && let Grant::SshDestination(destination) = &entry.grant
+            {
+                Some(format!(
+                    "{} · {}",
+                    super::ssh::address(&destination.server),
+                    super::ssh::pending_message(&access.name)
+                ))
             } else {
                 None
             }
         });
-        for label in changes.iter().map(|change| pending_change_label(change, access)).chain(revoked) {
+        for label in changes
+            .iter()
+            .map(|change| pending_change_label(change, access))
+            .chain(revoked)
+        {
             list = list.child(
                 ui::text(div().text_color(c.text_2), &t.text.meta).child(selection::text(
                     self,

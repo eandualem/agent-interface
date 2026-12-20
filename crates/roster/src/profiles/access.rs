@@ -170,7 +170,9 @@ impl RestartContext {
             && self.has_identifiable_running_launch()
             && match access.pending_revocation() {
                 PendingRevocation::Ssh => true,
-                PendingRevocation::None => !self.is_revocation_pending() && !self.pending_changes.is_empty(),
+                PendingRevocation::None => {
+                    !self.is_revocation_pending() && !self.pending_changes.is_empty()
+                }
                 PendingRevocation::Commands | PendingRevocation::Other => false,
             }
     }
@@ -972,7 +974,12 @@ impl AgentAccess {
     /// Classify every pending grant, including those absent from pending_changes.
     pub fn pending_revocation(&self) -> PendingRevocation {
         let mut kind = PendingRevocation::None;
-        for entry in self.execution_access.grants.iter().filter(|g| g.status == GrantStatus::RevocationPending) {
+        for entry in self
+            .execution_access
+            .grants
+            .iter()
+            .filter(|g| g.status == GrantStatus::RevocationPending)
+        {
             let next = match &entry.grant {
                 Grant::SshDestination(_) if entry.grant.readable() => PendingRevocation::Ssh,
                 grant if grant.is_command() => PendingRevocation::Commands,
@@ -983,7 +990,12 @@ impl AgentAccess {
             }
             kind = next;
         }
-        if kind == PendingRevocation::None && self.restart_context.as_deref().is_some_and(RestartContext::is_revocation_pending) {
+        if kind == PendingRevocation::None
+            && self
+                .restart_context
+                .as_deref()
+                .is_some_and(RestartContext::is_revocation_pending)
+        {
             return PendingRevocation::Other;
         }
         kind
@@ -1517,7 +1529,11 @@ impl Connection {
         }
         let reason = valid_restart_reason(reason)
             .map_err(|message| local_refused("invalid_request", message))?;
-        let Some(expected) = access.restart_context.as_deref().filter(|ctx| access.writable() && ctx.offers_restart_choices(access, None)) else {
+        let Some(expected) = access
+            .restart_context
+            .as_deref()
+            .filter(|ctx| access.writable() && ctx.offers_restart_choices(access, None))
+        else {
             return Err(local_refused(
                 "invalid_request",
                 "Restart now requires a running launch with pending changes or an SSH revocation and no other revocation.",
