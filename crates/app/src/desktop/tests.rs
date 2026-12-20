@@ -133,6 +133,13 @@ struct ServerState {
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
 }
 
+/// What the held peer streams send after their hello, and whether they end.
+#[derive(Default)]
+struct PeerStreams {
+    frames: Vec<String>,
+    stopped: bool,
+}
+
 /// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
 ///
 /// Automatically serves `GET /health`, `GET /api/profile`, and default 404
@@ -148,7 +155,7 @@ pub(in crate::desktop) struct FakeCore {
     connection: agent_interface_roster::profiles::Connection,
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     server: Option<std::thread::JoinHandle<()>>,
@@ -163,7 +170,16 @@ impl FakeCore {
         Self::start_with_tmux(label, None)
     }
 
+    /// One whose `GET /api/profile` lists `capabilities`.
+    pub fn start_listing(label: &str, capabilities: &[&str]) -> Self {
+        Self::start_with(label, None, capabilities)
+    }
+
     pub fn start_with_tmux(label: &str, tmux_socket: Option<PathBuf>) -> Self {
+        Self::start_with(label, tmux_socket, &[])
+    }
+
+    fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
@@ -185,6 +201,7 @@ impl FakeCore {
             "instance_id": format!("instance-{label}"),
             "machine": {"id": format!("machine-{label}"), "name": "laptop"},
             "home": true,
+            "capabilities": capabilities,
         });
         let tmux_socket = tmux_socket.unwrap_or_else(|| dir.path().join("tmux.sock"));
         let entry = json!({
@@ -205,13 +222,13 @@ impl FakeCore {
 
         let shared = Arc::new((Mutex::new(ServerState::default()), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let sse_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let peer_streams = Arc::new((Mutex::new(PeerStreams::default()), Condvar::new()));
         let sse_threads = Arc::new(Mutex::new(Vec::new()));
         let upgraded_sockets = Arc::new(Mutex::new(Vec::new()));
         let ctx = ServeContext {
             shared: Arc::clone(&shared),
             stop: Arc::clone(&stop),
-            sse_stop: Arc::clone(&sse_stop),
+            peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
             identity_body: identity.to_string(),
@@ -255,7 +272,7 @@ impl FakeCore {
             connection,
             shared,
             stop,
-            sse_stop,
+            peer_streams,
             sse_threads,
             upgraded_sockets,
             server,
@@ -370,6 +387,16 @@ impl FakeCore {
         state.peer_stream = true;
     }
 
+    /// Send an event on the held peer streams; one opened later sends it
+    /// after its hello.
+    pub fn push_event(&self, kind: &str, data: &serde_json::Value) {
+        let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
+        streams
+            .frames
+            .push(format!("event: {kind}\ndata: {data}\n\n"));
+        self.peer_streams.1.notify_all();
+    }
+
     /// One-shot reply consumed in FIFO order before any standing route for the
     /// same `(method, path)` key.
     pub fn enqueue(&self, method: &str, path: &str, reply: FakeReply) {
@@ -442,9 +469,9 @@ impl Drop for FakeCore {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         {
-            let mut stopped = self.sse_stop.0.lock().expect("lock fake core sse stop");
-            *stopped = true;
-            self.sse_stop.1.notify_all();
+            let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
+            streams.stopped = true;
+            self.peer_streams.1.notify_all();
         }
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
         if let Some(handle) = self.server.take() {
@@ -469,7 +496,7 @@ impl Drop for FakeCore {
 struct ServeContext {
     shared: std::sync::Arc<(std::sync::Mutex<ServerState>, std::sync::Condvar)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    sse_stop: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
     identity_body: String,
@@ -512,7 +539,7 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
 
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
     let shared = &ctx.shared;
-    let sse_stop = &ctx.sse_stop;
+    let peer_streams = &ctx.peer_streams;
     let sse_threads = &ctx.sse_threads;
     let upgraded_sockets = &ctx.upgraded_sockets;
     let identity_body = ctx.identity_body.as_str();
@@ -690,7 +717,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             }
         }
         Action::HoldPeerStream => {
-            let stop_sse = std::sync::Arc::clone(sse_stop);
+            let streams = std::sync::Arc::clone(peer_streams);
             if let Ok(handle) = std::thread::Builder::new()
                 .name("fake-peer-sse".into())
                 .spawn(move || {
@@ -698,12 +725,14 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
                     );
                     let _ = stream.flush();
-                    let mut guard = stop_sse.0.lock().expect("lock fake core sse stop");
-                    while !*guard {
-                        guard = stop_sse
-                            .1
-                            .wait(guard)
-                            .expect("wait on fake core sse stop");
+                    let mut sent = 0;
+                    let mut held = streams.0.lock().expect("lock fake core streams");
+                    while !held.stopped {
+                        for frame in &held.frames[sent..] {
+                            let _ = stream.write_all(frame.as_bytes());
+                        }
+                        sent = held.frames.len();
+                        held = streams.1.wait(held).expect("wait on fake core streams");
                     }
                 })
             {

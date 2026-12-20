@@ -805,3 +805,180 @@ fn guarded_restart_posts_unchanged_context_only_for_ssh_revocation() {
     let body: Value = serde_json::from_slice(&requests[0].2).unwrap();
     assert_eq!(body["expected_restart_context"], expected);
 }
+
+#[test]
+fn extras_are_read_each_on_its_own_and_never_make_a_record_incomplete() {
+    use crate::profiles::access::{
+        AgentAccess, Extra, ExtraControl, ExtraState, LaunchState, PendingChange,
+    };
+
+    let text = include_str!("../access/fixtures/agent-access-extras-controls.json");
+    let controls: AgentAccess = serde_json::from_str(text).unwrap();
+    assert!(controls.writable());
+    let read = |access: &AgentAccess| {
+        access
+            .extras
+            .iter()
+            .map(|(extra, state)| (*extra, state.enabled, state.live, state.control))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read(&controls),
+        [
+            (
+                Extra::HostedConnectors,
+                true,
+                Some(false),
+                ExtraControl::Enforced
+            ),
+            (
+                Extra::SyncedSkills,
+                false,
+                Some(false),
+                ExtraControl::Partial
+            ),
+            (Extra::BuiltinSkills, false, None, ExtraControl::Unsupported),
+            (Extra::PluginTools, false, None, ExtraControl::Unverified),
+        ]
+    );
+    assert_eq!(
+        controls.extras[&Extra::PluginTools].note.as_deref(),
+        Some("Enforcement for this CLI version has not been verified on this machine.")
+    );
+    assert_eq!(
+        controls.restart_context.as_deref().unwrap().pending_changes,
+        [
+            PendingChange::RuntimeExtra(Extra::HostedConnectors),
+            PendingChange::Unknown {
+                kind: "development_access".into(),
+                grant_id: None,
+            },
+        ]
+    );
+
+    let default: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-extras-default.json"
+    ))
+    .unwrap();
+    assert_eq!(default.extras.len(), 4);
+    assert!(default.extras.values().all(|state| *state
+        == ExtraState {
+            enabled: false,
+            live: Some(false),
+            control: ExtraControl::Enforced,
+            note: None,
+        }));
+    let absent: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-extras-not-present.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        absent.extras[&Extra::HostedConnectors].control,
+        ExtraControl::NotPresent
+    );
+    let offline: AgentAccess = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-machine-offline.json"
+    ))
+    .unwrap();
+    assert!(
+        offline
+            .extras
+            .values()
+            .all(|state| state.control == ExtraControl::Unverified && state.live.is_none())
+    );
+    assert_eq!(
+        offline.restart_context.as_deref().unwrap().launch_state,
+        LaunchState::Stopped
+    );
+
+    // A category missing or unreadable is not known, and the others are.
+    let mut partly: Value = serde_json::from_str(text).unwrap();
+    partly["extras"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hosted_connectors");
+    partly["extras"]["synced_skills"]["enabled"] = json!("yes");
+    partly["extras"]["builtin_skills"]["control"] = json!("advisory");
+    partly["restart_context"]["pending_changes"] =
+        json!([{"kind": "runtime_extra", "category": "themes"}]);
+    let partly: AgentAccess = serde_json::from_value(partly).unwrap();
+    assert!(partly.writable());
+    assert_eq!(
+        read(&partly),
+        [
+            (Extra::BuiltinSkills, false, None, ExtraControl::Unknown),
+            (Extra::PluginTools, false, None, ExtraControl::Unverified),
+        ]
+    );
+    assert_eq!(
+        partly.restart_context.as_deref().unwrap().pending_changes,
+        [PendingChange::Unknown {
+            kind: "runtime_extra".into(),
+            grant_id: None,
+        }]
+    );
+
+    for extras in [None, Some(json!(null)), Some(json!([true]))] {
+        let mut record: Value = serde_json::from_str(text).unwrap();
+        match extras {
+            Some(extras) => record["extras"] = extras,
+            None => drop(record.as_object_mut().unwrap().remove("extras")),
+        }
+        let record: AgentAccess = serde_json::from_value(record).unwrap();
+        assert!(record.writable() && record.extras.is_empty());
+    }
+}
+
+#[test]
+fn changing_an_extra_puts_its_category_alone_and_keeps_the_refusal() {
+    use crate::profiles::access::{AuthorityReason, Extra, Failure};
+
+    let set: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-runtime-extra-set.json"
+    ))
+    .unwrap();
+    let reply: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/agent-access-extras-controls.json"
+    ))
+    .unwrap();
+    let refused: Value = serde_json::from_str(include_str!(
+        "../access/fixtures/error-outside-authority-runtime-extra.json"
+    ))
+    .unwrap();
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, reply), (403, refused)],
+    );
+    let c = profile.connect().unwrap();
+    let changed = c
+        .set_runtime_extra("builder", Extra::HostedConnectors, true)
+        .unwrap();
+    assert_eq!(changed.revision, 6);
+    assert!(changed.extras[&Extra::HostedConnectors].enabled);
+    match c
+        .set_runtime_extra("builder", Extra::PluginTools, true)
+        .unwrap_err()
+    {
+        Failure::Refused(refusal) => {
+            assert_eq!(refusal.reason, Some(AuthorityReason::RootOwnerOnly));
+            assert_eq!(
+                refusal.message,
+                "enabling runtime extras is reserved to the root owner"
+            );
+        }
+        other => panic!("expected refused, got {other:?}"),
+    }
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, category) in requests[1..]
+        .iter()
+        .zip(["hosted_connectors", "plugin_tools"])
+    {
+        assert!(request.starts_with(&format!("put /api/agents/builder/extras/{category} ")));
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, set);
+    }
+}

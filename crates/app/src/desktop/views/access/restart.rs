@@ -6,7 +6,7 @@
 //! need no restart. A restart finishes SSH revocation, but Core blocks it
 //! while any other revocation is pending.
 use super::super::selection;
-use super::{Pane, Shown, inline_error};
+use super::{Pane, Shown, inline_error, model};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -17,9 +17,9 @@ use agent_interface_roster::{
     feedback::{self, RegistrationTell},
     profiles::{
         access::{
-            Agent, AgentAccess, Entry, Grant, GrantStatus, LaunchState, Mode, PendingChange,
-            PendingRevocation, RESTART_REASON_MAX_CHARS, RestartContext, RestartFailure,
-            valid_restart_reason,
+            Agent, AgentAccess, Entry, ExtraControl, Grant, GrantStatus, LaunchState, Mode,
+            PendingChange, PendingRevocation, RESTART_REASON_MAX_CHARS, RestartContext,
+            RestartFailure, valid_restart_reason,
         },
         runtime_accounts::RestartStatus,
     },
@@ -417,6 +417,21 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
             None => "Folder or file grant".into(),
         },
         PendingChange::Docker { .. } => "Docker access".into(),
+        // Only an enforced choice is sure to hold once it restarts.
+        PendingChange::RuntimeExtra(extra) => {
+            let label = model::extra_label(*extra);
+            match access.extras.get(extra) {
+                Some(state) => {
+                    let choice = if state.enabled { "on" } else { "off" };
+                    if state.control == ExtraControl::Enforced {
+                        format!("{label} will turn {choice}")
+                    } else {
+                        format!("{label} (saved choice: {choice})")
+                    }
+                }
+                None => label.into(),
+            }
+        }
         PendingChange::Unknown { kind, .. } => {
             let clean: String = kind
                 .chars()
