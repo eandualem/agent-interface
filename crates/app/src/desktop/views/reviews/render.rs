@@ -54,7 +54,7 @@ pub(super) fn outcome(review: &Review) -> Outcome {
             "Completed with a verdict this version doesn't know".into(),
             Tone::Attention,
         ),
-        (State::Completed, None) => ("Completed without a verdict".into(), Tone::Attention),
+        (State::Completed, None) => ("Completed, no verdict".into(), Tone::Attention),
         (State::Queued, _) => ("Queued".into(), Tone::Quiet),
         (State::Running, _) => ("Running".into(), Tone::Tag),
         (State::Failed, _) => ("Failed".into(), Tone::Attention),
@@ -446,25 +446,18 @@ fn found(view: &Reviews, detail: &Detail, mut column: Div, cx: &mut Context<Revi
             .child(selectable(view, words, cx))
             .into_any_element()
     };
-    let result =
-        detail.review.verdict.is_some() || detail.summary.is_some() || !detail.findings.is_empty();
-    if detail.captured && result {
-        column = column.child(ui::notice_with(
-            "info",
-            selectable(
-                view,
-                "Taken from the reviewer's last message, not submitted as a result.",
-                cx,
-            ),
-            None,
-        ));
-    }
     let summary = match &detail.summary {
         Some(summary) => prose(summary, cx),
         None => quiet("None recorded.", cx),
     };
     column = column.child(section("SUMMARY", summary));
-    let findings = if detail.findings.is_empty() {
+    let findings = if detail.captured {
+        // Nothing was submitted, so an empty list is not a lack of findings.
+        quiet(
+            "This result was taken from the reviewer's last message. Findings were not recorded separately, so read the summary for them.",
+            cx,
+        )
+    } else if detail.findings.is_empty() {
         quiet("None recorded.", cx)
     } else {
         let mut cards = div().flex().flex_col().gap(px(t.space.s10));

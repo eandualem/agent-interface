@@ -150,12 +150,7 @@ fn only_a_completed_approval_reads_as_one(cx: &mut gpui::TestAppContext) {
             "Completed with a verdict this version doesn't know",
             false,
         ),
-        (
-            "completed",
-            Value::Null,
-            "Completed without a verdict",
-            false,
-        ),
+        ("completed", Value::Null, "Completed, no verdict", false),
         ("queued", Value::Null, "Queued", false),
         ("running", Value::Null, "Running", false),
         ("failed", approve(), "Failed", false),
@@ -255,6 +250,47 @@ fn a_review_shows_its_findings_and_one_that_failed_says_why(cx: &mut gpui::TestA
         assert!(text.contains(part), "{part} is not in {text}");
     }
     assert!(!text.contains("Approved"));
+    harness.finish();
+}
+
+/// The service took this result from the reviewer's last message: its summary
+/// names a problem, and the empty findings do not say there was none.
+#[gpui::test]
+fn a_result_nobody_submitted_says_so(cx: &mut gpui::TestAppContext) {
+    let captured: Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/reviews/fixtures/review-captured.json"
+    ))
+    .expect("review fixture");
+    let path = captured["review_id"].as_str().expect("an ID").to_owned();
+    let mut harness = open(
+        "reviews-captured",
+        |core| {
+            core.route("GET", LIST, page(std::slice::from_ref(&captured), None));
+            core.route(
+                "GET",
+                &format!("/api/reviews/{path}"),
+                FakeReply::ok(&captured),
+            );
+        },
+        cx,
+    );
+    let row = drawn(&mut harness);
+    assert!(row.contains("Completed, no verdict"), "{row}");
+    assert!(!row.contains("finding"), "{row}");
+
+    press(&mut harness, &format!("review-{path}"));
+    settle(&mut harness);
+    let text = drawn(&mut harness);
+    for part in [
+        "Completed, no verdict",
+        "taken from the reviewer's last message",
+        "Findings were not recorded separately",
+    ] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+    for part in ["Approved", "None recorded."] {
+        assert!(!text.contains(part), "{part} is in {text}");
+    }
     harness.finish();
 }
 

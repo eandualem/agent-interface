@@ -1,0 +1,39 @@
+{
+  "review_id": "019b8bc209e07a238d6e7f8a9b0c1d40",
+  "run_id": "019b8bc209e17a238d6e7f8a9b0c1d41",
+  "requester": {
+    "name": "operator",
+    "agent_id": null
+  },
+  "repository": "example/web-app",
+  "base": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "head": "ffffffffffffffffffffffffffffffffffffffff",
+  "base_ref": "develop",
+  "head_ref": "feat/export-worker",
+  "runtime": "opencode",
+  "model": "gpt-5.4",
+  "effort": "medium",
+  "policy": {
+    "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+    "version_id": "4"
+  },
+  "verification": "development",
+  "state": "completed",
+  "failure": null,
+  "verdict": null,
+  "finding_count": 0,
+  "requested_at": "2026-12-20T12:05:00Z",
+  "started_at": "2026-12-20T12:05:06Z",
+  "finished_at": "2026-12-20T12:07:30Z",
+  "usage": {
+    "input_tokens": 5100,
+    "cache_read_tokens": 12000,
+    "cache_write_tokens": 1500,
+    "output_tokens": 900,
+    "total_tokens": 19500
+  },
+  "instructions": "Check cancellation handling in the export queue.",
+  "summary": "Reviewed export queue cancellation handling: drain loops respect shutdown signals, though retry backoff still sleeps without checking cancellation.",
+  "findings": [],
+  "captured": true
+}
