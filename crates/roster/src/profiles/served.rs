@@ -237,6 +237,8 @@ pub(super) struct LocalMachine {
     pub document_streams_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
+    /// Whether it listed `development_access_v1` there.
+    pub development_access_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -277,6 +279,7 @@ pub(super) fn verify(
         name,
         document_streams_listed: listed("document_streams_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
+        development_access_listed: listed("development_access_v1"),
     })
 }
 

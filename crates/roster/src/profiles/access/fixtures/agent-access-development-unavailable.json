@@ -1,0 +1,81 @@
+{
+  "schema_version": 2,
+  "name": "ops",
+  "revision": 10,
+  "mode": "unsandboxed",
+  "live_mode": "unsandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": false,
+  "restart_context": {
+    "registration_id": "019c0000000070008000000000000102",
+    "access_revision": 10,
+    "launch_id": "019c0000000070008000000000000203",
+    "runtime": "claude",
+    "mode": "unsandboxed",
+    "next_account_id": "00000000000000000000000000000001",
+    "pending_changes": [],
+    "revocation_pending": false,
+    "launch_state": "running"
+  },
+  "execution_access": {
+    "grants": [],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {},
+  "warning": null,
+  "extras": {
+    "hosted_connectors": {
+      "enabled": false,
+      "live": false,
+      "control": "enforced",
+      "note": null
+    },
+    "synced_skills": {
+      "enabled": false,
+      "live": false,
+      "control": "enforced",
+      "note": null
+    },
+    "builtin_skills": {
+      "enabled": false,
+      "live": false,
+      "control": "enforced",
+      "note": null
+    },
+    "plugin_tools": {
+      "enabled": false,
+      "live": false,
+      "control": "enforced",
+      "note": null
+    }
+  },
+  "development_access": {
+    "enabled": false,
+    "live": null,
+    "available": false,
+    "note": "Development Access applies only to sandboxed launches; unsandboxed agents already run natively on the host.",
+    "read_only": [],
+    "writable": []
+  }
+}

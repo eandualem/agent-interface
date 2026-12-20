@@ -3,7 +3,7 @@ use super::*;
 use crate::desktop::agent_status::LiveAgents;
 use agent_interface_roster::{ProfileMachine, Snapshot};
 
-const RECORD: &str = "/api/agents/worker/access";
+pub(super) const RECORD: &str = "/api/agents/worker/access";
 const MACHINE: &str = "5f2c9e0d1b7a4e38";
 const LACKS: &str = "The running session does not have them.";
 const HAS: &str = "The running session has them.";
@@ -21,7 +21,7 @@ macro_rules! extras_fixture {
 }
 
 /// A fixture's record as the worker's own.
-fn own_record(fixture: &str) -> Value {
+pub(super) fn own_record(fixture: &str) -> Value {
     let mut record: Value = serde_json::from_str(fixture).unwrap();
     record["name"] = json!("worker");
     record["consequences"] = Value::Object(all_consequences());
@@ -50,7 +50,7 @@ fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHar
 }
 
 /// Every request but reads since `cursor`: its method, path and body.
-fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, String, Value)> {
+pub(super) fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, String, Value)> {
     h.core.requests()[cursor..]
         .iter()
         .filter(|request| request.method != "GET")
@@ -59,7 +59,7 @@ fn changes_sent(h: &AccessHarness, cursor: usize) -> Vec<(String, String, Value)
 }
 
 /// Make the list's `row` say what it would beside the agent's own `record`.
-fn list_as(row: &mut Value, record: &Value) {
+pub(super) fn list_as(row: &mut Value, record: &Value) {
     row["registration_id"] = record["restart_context"]["registration_id"].clone();
     row["access_revision"] = record["revision"].clone();
     row["live_mode"] = record["live_mode"].clone();
@@ -89,7 +89,7 @@ fn agents_on(h: &AccessHarness, state: Option<MachineState>) -> LiveAgents {
 }
 
 impl AccessHarness {
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
             !pane.reading
                 && !pane.again
@@ -120,7 +120,7 @@ impl AccessHarness {
         });
     }
 
-    fn read_worker(&mut self) {
+    pub(super) fn read_worker(&mut self) {
         self.window
             .update(&mut self.visual, |pane, _, cx| {
                 pane.read_record_again("worker".into(), cx);
@@ -130,31 +130,31 @@ impl AccessHarness {
     }
 
     /// One read of the agents list, as the poll makes it.
-    fn read_list(&mut self) {
+    pub(super) fn read_list(&mut self) {
         self.window
             .update(&mut self.visual, |pane, _, cx| pane.read(cx))
             .unwrap();
         self.settle();
     }
 
-    fn reads_of_worker(&self, since: usize) -> usize {
+    pub(super) fn reads_of_worker(&self, since: usize) -> usize {
         self.core.requests()[since..]
             .iter()
             .filter(|request| request.method == "GET" && request.path == RECORD)
             .count()
     }
 
-    fn click(&mut self, selector: &'static str) {
+    pub(super) fn click(&mut self, selector: &'static str) {
         let at = self.visual.debug_bounds(selector).expect(selector).center();
         self.visual.simulate_click(at, gpui::Modifiers::none());
     }
 
-    fn drawn(&mut self, selector: &'static str) -> bool {
+    pub(super) fn drawn(&mut self, selector: &'static str) -> bool {
         self.visual.debug_bounds(selector).is_some()
     }
 
     /// How often `text` is drawn as a whole line.
-    fn lines(&self, text: &str) -> usize {
+    pub(super) fn lines(&self, text: &str) -> usize {
         self.window
             .read_with(&self.visual, |pane, _| {
                 let texts = pane.selection.borrow().texts();
@@ -282,6 +282,9 @@ fn each_limit_is_named_and_only_an_enforced_choice_says_the_session_lacks_them(
     assert!(h.drawn("access-extra-builtin_skills-Not supported"));
     assert!(h.drawn("access-extra-plugin_tools-Not verified"));
     assert_eq!(h.lines("• Hosted connectors will turn on"), 1);
+    // Only the extras token was advertised, even though the fixture carries both.
+    assert_eq!(h.lines("• Pending change: development_access"), 1);
+    assert!(!h.drawn("access-fold-Development access"));
 
     // Stopped, with two that this CLI does not have.
     h.finish();
@@ -433,7 +436,10 @@ fn a_failed_read_leaves_no_switch_until_the_next_good_one(cx: &mut gpui::TestApp
     // Not known yet, with no read that failed before this one.
     h.window
         .update(&mut h.visual, |pane, _, _| {
-            pane.model.as_mut().unwrap().forget_extras("worker");
+            pane.model
+                .as_mut()
+                .unwrap()
+                .forget_launch_settings("worker");
         })
         .unwrap();
     reading(&mut h, true);

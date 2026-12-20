@@ -285,9 +285,10 @@ fn merge_overview(
     if !stale && record.ssh_last_refusal.is_none() {
         record.ssh_last_refusal = shown.ssh_last_refusal.take();
     }
-    // The list never carries the CLI's extras, at any revision.
+    // The list never carries these launch settings, at any revision.
     if !stale {
         record.extras = std::mem::take(&mut shown.extras);
+        record.development_access = shown.development_access.take();
     }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.
@@ -568,6 +569,13 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
                     .is_some_and(|new| new.enabled != old.enabled)
             }),
             "its CLI extras",
+        ),
+        (
+            old.development_access
+                .as_ref()
+                .zip(new.development_access.as_ref())
+                .is_some_and(|(old, new)| old.enabled != new.enabled),
+            "its development access",
         ),
     ]
     .into_iter()
@@ -958,6 +966,7 @@ impl Model {
         if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
             agent.access.restart_context = None;
             agent.access.extras.clear();
+            agent.access.development_access = None;
             agent.access.mark_incomplete();
             let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
             *entry = (*entry).max(seq);
@@ -966,11 +975,12 @@ impl Model {
         }
     }
 
-    /// Drop what is known of the agent `name`'s CLI extras, which only its
+    /// Drop the machine-dependent launch settings, which only the agent's
     /// own record says: after a read of it failed, or before its first.
-    pub fn forget_extras(&mut self, name: &str) {
+    pub fn forget_launch_settings(&mut self, name: &str) {
         if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
             agent.access.extras.clear();
+            agent.access.development_access = None;
         }
     }
 
@@ -1090,6 +1100,7 @@ impl Model {
                 };
                 agent.access.mark_incomplete();
                 agent.access.extras.clear();
+                agent.access.development_access = None;
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);
                 true

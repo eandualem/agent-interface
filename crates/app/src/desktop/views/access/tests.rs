@@ -1,6 +1,8 @@
 //! Behavioural GPUI tests for the Access and Named Browsers pane.
 
 #[cfg(debug_assertions)]
+mod development;
+#[cfg(debug_assertions)]
 mod extras;
 
 use super::*;

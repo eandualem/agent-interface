@@ -399,6 +399,11 @@ impl Connection {
         self.local_machine.runtime_extras_listed
     }
 
+    /// Whether Core advertised per-agent development access on connection.
+    pub fn development_access_listed(&self) -> bool {
+        self.local_machine.development_access_listed
+    }
+
     /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path
