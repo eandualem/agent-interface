@@ -851,3 +851,105 @@ mod tests {
         harness.finish();
     }
 }
+
+#[cfg(test)]
+pub(super) fn bench_warm_draw_ms(
+    n_agents: usize,
+    by_swarm: bool,
+    warmups: usize,
+    frames: usize,
+) -> Vec<f64> {
+    use std::time::Instant;
+
+    use agent_interface_model::ViewKind;
+    use agent_interface_roster::{
+        Snapshot,
+        views::{Data, Swarm},
+    };
+    use gpui::{TestAppContext, VisualTestContext, size};
+
+    use super::test_core::{FakeCore, close_window, test_folders};
+    use crate::desktop::agent_status::LiveAgents;
+
+    let mut cx = TestAppContext::single();
+    cx.executor().allow_parking();
+    let core = FakeCore::start("team-draw");
+    let connection = core.connection();
+    let swarm_count = n_agents / 6;
+    let mut members = Vec::with_capacity(n_agents);
+    let mut snapshot = Snapshot::default();
+    for i in 0..n_agents {
+        let name = format!("agent-{i:04}");
+        let state = match i % 4 {
+            0 => "waiting_for_human",
+            1 => "busy",
+            2 => "idle",
+            _ => "offline",
+        };
+        let runtime = if i.is_multiple_of(2) { "codex" } else { "claude" };
+        snapshot.states.insert(name.clone(), state.into());
+        members.push(Member {
+            machine: None,
+            name,
+            registration_id: Some(format!("{:032x}", i + 1)),
+            runtime: runtime.into(),
+            repo: format!("repo-{:02}", i % 5),
+            dir: format!("/work/repo-{:02}", i % 5),
+            tags: vec![format!("team-{}", i % 4), "prod".into()],
+            state: state.into(),
+            reason: None,
+            state_source: Some("push".into()),
+            evidence: Vec::new(),
+            current_issue: Some(i as u64 + 1),
+            state_since: Some(1_700_000_000.0),
+            configured: Some(true),
+        });
+    }
+    snapshot.observed_at = Some(Instant::now());
+    let swarms: Vec<Swarm> = (0..swarm_count)
+        .map(|s| Swarm {
+            name: format!("swarm-{s:03}"),
+            repo: format!("repo-{:02}", s % 5),
+            issue: Some(s as u64 + 100),
+            members: (0..6)
+                .map(|m| format!("agent-{:04}", s * 6 + m))
+                .collect(),
+        })
+        .collect();
+    let team = Team { members, swarms };
+    let agents = LiveAgents::for_identity(connection.identity().clone(), snapshot);
+    let window = cx.open_window(size(px(900.0), px(600.0)), move |window, cx| {
+        let mut pane = ViewPane::new_bound(
+            View::of(ViewKind::Team),
+            connection,
+            agents,
+            test_folders(),
+            window,
+            cx,
+        );
+        pane.make_quick(cx);
+        pane.grouping = if by_swarm {
+            Grouping::Swarm
+        } else {
+            Grouping::Folder
+        };
+        pane.data = Some(Data::Team(team));
+        pane
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), &cx);
+    let mut samples = Vec::with_capacity(frames);
+    for iter in 0..(warmups + frames) {
+        let t0 = Instant::now();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if iter >= warmups {
+            samples.push(ms);
+        }
+    }
+    close_window(&mut vcx, window);
+    drop(core);
+    samples
+}

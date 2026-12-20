@@ -354,3 +354,215 @@ fn perf_r2_load2_doc_decode() {
         );
     }
 }
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_roster_decode_and_poll() {
+    use std::collections::BTreeMap;
+    use std::hint::black_box;
+
+    // Part 1: Snapshot::update decoding 50, 200, 500 agents (/api/agents).
+    for n in [50usize, 200, 500] {
+        let items: Vec<serde_json::Value> = (0..n)
+            .map(|i| {
+                let state = match i % 3 {
+                    0 => "idle",
+                    1 => "busy",
+                    _ => "waiting_for_human",
+                };
+                json!({
+                    "name": format!("agent-{i:04}"),
+                    "configured": true,
+                    "state": state,
+                    "registration_id": format!("{i:032x}"),
+                    "machine": { "id": "5f2c9e0d1b7a4e38", "name": "laptop" },
+                    "online": true,
+                    "runtime": "codex",
+                    "mode": "sandboxed",
+                    "live_mode": "sandboxed",
+                    "mode_pending_until_restart": false,
+                    "model": "gpt-5",
+                    "model_source": "runtime",
+                    "reason": if state == "waiting_for_human" { Some("approval") } else { None },
+                    "state_source": "push",
+                    "evidence": ["heartbeat ok"],
+                    "current_issue": i + 1,
+                    "state_since": 1_700_000_000.0 + i as f64,
+                    "waiting": null,
+                    "background": { "running": 1, "queued": 0, "processes": 2 },
+                    "dir": format!("/work/repo-{:02}", i % 10),
+                    "held_queue": null,
+                    "queued": 0,
+                    "restart": null,
+                    "browser": null,
+                })
+            })
+            .collect();
+        let payload = serde_json::to_vec(&json!({ "items": items })).unwrap();
+        let warmups = 3;
+        let runs = 15;
+        let iters_per_run = 10;
+        let mut samples = Vec::with_capacity(runs);
+        let mut snapshot = crate::Snapshot::default();
+        for iter in 0..(warmups + runs) {
+            let t0 = Instant::now();
+            for _ in 0..iters_per_run {
+                snapshot.update(&payload);
+                black_box(&snapshot.states);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(snapshot.states.len(), n);
+            assert_eq!(snapshot.details.len(), n);
+            assert!(snapshot.error.is_none());
+            if iter >= warmups {
+                samples.push(ms);
+            }
+        }
+        emit_report(
+            &format!("perf_r2_roster_decode_and_poll/snapshot_update_{n}_agents"),
+            warmups,
+            &samples,
+            json!({
+                "agents": n,
+                "payload_bytes": payload.len(),
+                "iters_per_run": iters_per_run,
+            }),
+        );
+    }
+
+    // Part 2: reports::read_knowing on an unchanged 500-item ReportPage (100 ticks).
+    let answer_text = "a".repeat(512);
+    let items: Vec<crate::views::ReportItem> = (1..=500u64)
+        .rev()
+        .map(|id| crate::views::ReportItem {
+            id,
+            author: format!("agent-{:02}", id % 20),
+            author_id: Some(format!("{id:032x}")),
+            registered: true,
+            created_at: "2026-12-04T09:00:00Z".into(),
+            conversation_id: Some(id.to_string()),
+            content: crate::views::ReportContent::Response {
+                question: format!("Status update for task {id}?"),
+                answer: answer_text.clone(),
+                action: "Review next step".into(),
+                superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
+                began: Some("2026-12-04T09:00:00Z".into()),
+            },
+        })
+        .collect();
+    let agents: Vec<String> = (0..20).map(|i| format!("agent-{i:02}")).collect();
+    let runtimes: BTreeMap<String, String> = agents
+        .iter()
+        .map(|name| (name.clone(), "codex".into()))
+        .collect();
+    let known = crate::views::content::Data::Reports(crate::views::ReportPage {
+        items,
+        next: None,
+        agents,
+        runtimes,
+    });
+
+    let head_body = serde_json::to_vec(&json!({
+        "items": [{
+            "id": 500,
+            "author_name": "agent-00",
+            "agent_name": "agent-00",
+            "author_id": format!("{:032x}", 500u64),
+            "created_at": "2026-12-04T09:00:00Z",
+            "conversation_id": 500,
+            "response": {
+                "question": "Status update for task 500?",
+                "answer": answer_text,
+                "action": "Review next step",
+            },
+            "superseded_by": null,
+        }],
+        "has_more": false,
+        "next_before_id": null,
+    }))
+    .unwrap();
+    let mut head_reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        head_body.len()
+    )
+    .into_bytes();
+    head_reply.extend_from_slice(&head_body);
+
+    let (_dir, conn, listener) = crate::transport::tests::served_connection();
+    listener.set_nonblocking(false).unwrap();
+    let sock_path = listener
+        .local_addr()
+        .unwrap()
+        .as_pathname()
+        .unwrap()
+        .to_path_buf();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let served = Arc::new(AtomicUsize::new(0));
+    let served_srv = Arc::clone(&served);
+    let srv = thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(clone) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(clone);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let _ = stream.write_all(&head_reply);
+            let _ = stream.flush();
+            served_srv.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    let request = crate::views::Request::Reports(crate::views::ReportQuery::Responses(None), None);
+    let warmups = 1;
+    let runs = 5;
+    let ticks_per_run = 100;
+    let mut samples = Vec::with_capacity(runs);
+    for iter in 0..(warmups + runs) {
+        let t0 = Instant::now();
+        for _ in 0..ticks_per_run {
+            let read = crate::views::content::read_knowing(
+                &conn,
+                &request,
+                Some(&known),
+                None,
+                &|| true,
+            );
+            let Ok(crate::views::content::Data::Reports(page)) = read.result else {
+                panic!("unexpected read_knowing result: {:?}", read.result);
+            };
+            assert_eq!(page.items.len(), 500);
+            black_box(page);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if iter >= warmups {
+            samples.push(ms);
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    let _ = UnixStream::connect(&sock_path);
+    srv.join().unwrap();
+    let served_total = served.load(Ordering::Relaxed);
+    assert_eq!(served_total, (warmups + runs) * ticks_per_run);
+    emit_report(
+        "perf_r2_roster_decode_and_poll/reports_read_knowing_500_unchanged_100_ticks",
+        warmups,
+        &samples,
+        json!({
+            "items": 500,
+            "ticks_per_run": ticks_per_run,
+            "server_handled": served_total,
+        }),
+    );
+}

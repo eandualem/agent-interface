@@ -769,4 +769,6 @@ struct Browser {
     pro_code: Option<gpui::Entity<name::NameField>>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
+    #[cfg(test)]
+    render_count: std::sync::atomic::AtomicUsize,
 }

@@ -3703,3 +3703,160 @@ fn interaction_recipient(
         .or_else(|| (candidates.len() == 1).then(|| &candidates[0]))
         .cloned()
 }
+
+#[cfg(test)]
+pub(super) mod bench {
+    use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
+
+    use agent_interface_roster::conversations::{self as stored, Kind};
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+
+    use super::{Conversation, ReferenceTarget, Stored};
+    use crate::desktop::views::test_core::{FakeCore, close_window};
+
+    const ARTIFACT_ID: &str = "019a7b201f007a528b136c4d2e9f0a99";
+    const AGENT_ID: &str = "019a7b201f007a528b136c4d2e9f0a17";
+
+    fn make_entry(id: u64, owner: bool, text: &str) -> stored::Entry {
+        stored::Entry {
+            id,
+            body: stored::Body::Message {
+                text: text.to_owned(),
+                recipient: None,
+                in_reply_to: None,
+                resulting_revision_id: None,
+                delivery: owner.then_some(stored::Delivery::Delivered),
+                attachments: Vec::new(),
+            },
+            created_at: "2026-11-10T10:00:00Z".into(),
+            author: if owner {
+                stored::Author::Owner
+            } else {
+                stored::Author::Agent {
+                    agent_id: AGENT_ID.into(),
+                    name: "builder".into(),
+                }
+            },
+            anchor: None,
+        }
+    }
+
+    fn make_history(earlier_count: usize) -> (Vec<stored::Entry>, stored::Conversation) {
+        let text = "x".repeat(512);
+        let earlier: Vec<stored::Entry> = (1..=earlier_count as u64)
+            .map(|id| make_entry(id, !id.is_multiple_of(2), &text))
+            .collect();
+        let newest_start = earlier_count as u64 + 1;
+        let newest_entries: Vec<stored::Entry> = (newest_start..newest_start + 50)
+            .map(|id| make_entry(id, !id.is_multiple_of(2), &text))
+            .collect();
+        let responsible = stored::Participant {
+            agent_id: AGENT_ID.into(),
+            name: "builder".into(),
+            status: "active".into(),
+            responsible: true,
+        };
+        let newest = stored::Conversation {
+            kind: Kind::Document,
+            artifact_id: ARTIFACT_ID.into(),
+            responsible: responsible.clone(),
+            participants: vec![responsible],
+            total: (earlier_count + 50) as u64,
+            unread: 0,
+            read_through: newest_entries.last().map(|entry| entry.id),
+            entries: newest_entries,
+            older: (earlier_count > 0).then(|| format!("before-{newest_start}")),
+        };
+        (earlier, newest)
+    }
+
+    pub(in crate::desktop) fn warm_open_redraw_ms(
+        earlier_count: usize,
+        warmups: usize,
+        frames: usize,
+    ) -> Vec<f64> {
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let core = FakeCore::start("conv-draw");
+        let connection = core.connection();
+        let (earlier, newest) = make_history(earlier_count);
+        let window = cx.open_window(size(px(900.0), px(600.0)), move |window, cx| {
+            let visible = Rc::new(Cell::new(true));
+            let mut conv = Conversation::about_reference(
+                ReferenceTarget {
+                    connection,
+                    kind: Kind::Document,
+                    id: ARTIFACT_ID.into(),
+                },
+                visible,
+                window,
+                cx,
+            );
+            conv.open = true;
+            if let Some(stored) = &mut conv.stored {
+                stored.supported = Some(true);
+                stored.fetched = newest.entries.iter().map(|entry| entry.id).collect();
+                stored.page = Some(newest);
+                stored.earlier = earlier;
+            }
+            conv
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), &cx);
+        let mut samples = Vec::with_capacity(frames);
+        for iter in 0..(warmups + frames) {
+            let t0 = Instant::now();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if iter >= warmups {
+                samples.push(ms);
+            }
+        }
+        close_window(&mut vcx, window);
+        drop(core);
+        samples
+    }
+
+    pub(in crate::desktop) fn poll_receive_unsettled_ms(
+        earlier_count: usize,
+        warmups: usize,
+        runs: usize,
+        iters_per_run: usize,
+    ) -> Vec<f64> {
+        let core = FakeCore::start("conv-poll");
+        let connection = core.connection();
+        let client = stored::Client::new(
+            connection.clone(),
+            connection.identity(),
+            Kind::Document,
+            ARTIFACT_ID.into(),
+        )
+        .unwrap();
+        let (earlier, newest) = make_history(earlier_count);
+        let mut stored = Stored::new(client, Kind::Document);
+        stored.supported = Some(true);
+        stored.earlier = earlier;
+        let _ = stored.receive(newest.clone());
+
+        let mut samples = Vec::with_capacity(runs);
+        for iter in 0..(warmups + runs) {
+            let pages: Vec<stored::Conversation> =
+                (0..iters_per_run).map(|_| newest.clone()).collect();
+            let t0 = Instant::now();
+            for page in pages {
+                let outcome = stored.receive(page);
+                assert!(!outcome.changed);
+                let unsettled = stored.unsettled();
+                black_box(unsettled.len());
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if iter >= warmups {
+                samples.push(ms);
+            }
+        }
+        drop(core);
+        samples
+    }
+}

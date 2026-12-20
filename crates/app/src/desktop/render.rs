@@ -14,6 +14,9 @@ use super::{
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        self.render_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);

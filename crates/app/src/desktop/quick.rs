@@ -1320,6 +1320,14 @@ impl Browser {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn set_quick_responses_page(&mut self, page: ReportPage) {
+        if let Some(counts) = &mut self.quick.counts {
+            counts.set_active(false);
+            counts.responses_page = Some(page);
+        }
+    }
+
     /// Whether any of `kinds` may count more than [`Self::quick_count`]
     /// says: only the newest responses are read.
     pub(super) fn quick_more(&self, kinds: &[Quick]) -> bool {
