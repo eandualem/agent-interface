@@ -32,21 +32,27 @@ unless you request otherwise. Only the latest release receives security fixes.
 **Your agents are your tools.** How an agent is confined depends on its
 execution mode:
 
-- **Sandboxed:** Agent Interface Core enforces OS-level confinement to the agent's
-  workspace and grants, and handles credential custody (see
-  `assets/docs/security.md` and `contributing/security.md` in the Agent
-  Interface Core repository). No agent—regardless of role or access level—has
-  authority outside the profile's Dedicated Workspace Root; widening it or
-  granting read access to any external host folder (including owner-approved
-  **External, read-only** folders and `agents.toolchains`) is strictly
-  root-owner-only.
+- **Sandboxed** is the default for new agents. Agent Interface Core enforces
+  OS confinement for the launch and its children, protects credentials and
+  requests that the CLI skip permission prompts. Core refuses to start if it
+  cannot apply the sandbox. The agent can still reach the internet and local
+  network and can send data it can read.
 - **Unsandboxed:** The native CLI harness (such as Claude Code, Codex, OpenCode
   or Antigravity) mediates local actions under your OS account through its own
   permission prompts—answered by you, or by a managing agent granted the
   **Unsandboxed prompts** capability (explicit delegated trust, not an OS
   boundary)—unless the profile's owner enables the unsandboxed **Skip prompts**
-  switch (shown only on unsandboxed agents with an upfront warning, never on
-  sandboxed agents and never assignable to an agent as a capability).
+  switch. Interface shows that switch with a warning only when the saved mode
+  is unsandboxed. Only the root owner can change it.
+
+Core checks management authority separately from personal access. To change
+another agent's access, a manager needs the relevant capability and a
+subordinate in scope. With a Dedicated Workspace Root, Core keeps all writable
+workspaces inside that root and grants no agent of any role authority to
+write outside it. Only the root owner can widen the root or authorize external
+read access such as **External, read-only** folders or `agents.toolchains`.
+These rules govern Core's grants. Unsandboxed processes retain your OS access.
+Code you run yourself from an agent-writable folder runs with your privileges.
 
 Interface itself does not provide a general containment boundary for an agent
 running under your account. Other programs with the same account permissions
@@ -66,26 +72,32 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
 | Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
+| Agent browsers | The browser pane shows a live Chrome screencast over a loopback DevTools connection. Keyboard, pointer and text input in the pane goes to the actual page. The HTML document restrictions above do not apply. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
 | Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
 
 ## Threat model
 
-- **Agent confinement belongs to Agent Interface Core (sandboxed), while unsandboxed
-  agents rely on native CLI permission prompts:** Agent Interface is a native
-  desktop client for your tmux sessions and Agent Interface Core—it runs no daemon of
-  its own and opens no network listener. When an agent runs **Sandboxed**,
-  Agent Interface Core enforces OS confinement and credential custody, while
-  Interface renders the `GrantStatus` badge Agent Interface Core returns (`Active in
-  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`,
-  `Active`, `Executable changed`, `Ready`, `Key not loaded`, `SSH agent unavailable`,
-  `Client unsupported` or `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
-  confinement. When an agent runs **Unsandboxed**, the native CLI mediates
-  local actions under your OS account; Interface renders Agent Interface Core's
-  reported grant statuses—normally `Recorded only (unsandboxed)` for
-  unsandboxed folder, file, Docker and SSH grants (with `Revocation pending`
-  and `Path missing` taking precedence when applicable), while repository and
-  browser grants report `Active in launch`.
+- **Standalone reviews.** Only the owner and the requesting agent's
+  registration can read or stop a review. The Reviews quick view reads the
+  list, details and findings and can request a stop for a queued or running
+  review. It cannot start one. A stop request can remain unconfirmed.
+  Core runs the reviewer under mandatory OS confinement with a read-only
+  checkout of the selected commits, a private writable home and temporary
+  folder, and no agent registration, Core socket or inherited caller grants.
+  The reviewer has a managed sign-in and network access. Repository content
+  may reach the provider. Static review, the default, omits Development access
+  and instructs the reviewer to skip builds and tests. System utilities can
+  still execute code. Development verification adds read-only tool access
+  and keeps build output private. An agent requesting it needs owner-enabled
+  Development access.
+- **Grant status.** Interface distinguishes active grants from those configured
+  for the next launch, missing paths, pending revocations and unknown status.
+  Docker daemon access can weaken or bypass OS confinement. Unsandboxed folder,
+  file, Docker and SSH grants normally show `Recorded only (unsandboxed)`.
+  Repository and browser grants remain effective through Core. An active SSH
+  grant shown as `Ready` means Core can offer the identity. Only a login
+  attempt establishes whether the server supports it.
 - **Interface owns accurate access UX and fail-closed client behavior:**
   - *Access record and fail-closed display:* Interface displays each agent's
     single authoritative access record from Agent Interface Core (separating what
@@ -97,40 +109,60 @@ capabilities. It opens no network listener and runs no daemon of its own.
     has an unknown confinement mode, or omits a required capability key, and
     also marks targeted agents incomplete and read-only when an access-record
     read or access-record/bulk mutation returns an unreadable success reply or
-    wrong-agent reply, when an access-record or bulk mutation returns an
-    `outcome_unknown` or `internal` refusal, or when a bulk-edit reply omits a
-    targeted agent (an HTTP refusal with an unreadable error body falls back to
-    its HTTP status without marking the record incomplete).
+    wrong-agent reply, when an access-record or bulk mutation loses its
+    connection or returns an `outcome_unknown` or `internal` refusal, or when
+    a bulk-edit reply omits a targeted agent. An HTTP refusal with an unreadable
+    error body falls back to its HTTP status without marking the record incomplete.
     An unrecognized role, scope, repository reach, extra capability key, grant,
     folder entry, status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
     schema-2 record writable. A readable grant whose status is unknown keeps
     its level locked but can still be revoked, which only narrows access.
-  - **Commands outside the sandbox.** An owner can authorize Core to run
+  - **Changes at the next start.** Only the root owner can enable a CLI extra or
+    Development access. The owner or a manager with revocation authority over
+    the agent can disable either. Both default off. Changing a saved choice
+    leaves the running session unchanged until restart.
+  - **CLI extras.** Hosted connectors, account-synced skills, built-in skills
+    and plugin tools have separate switches. Core reports what the CLI can
+    enforce. **Partly supported**, **Not supported** and **Not verified** mean
+    a saved off choice may still leave an extra available. Interface reports
+    suppression in a running session only when Core confirms the launch is
+    running, control is enforced and the live value is off. A category the CLI
+    lacks is identified separately. Unknown controls have no switch.
+  - **Development access.** Core refuses to enable this for unsandboxed
+    agents and clears the choice on switching to unsandboxed mode. The
+    sandbox can read and run everything in the listed tool folders, including
+    packages added later. A writable folder overlapping an installation can
+    block launch. Interface lists any extra writable folders separately.
+    Core 0.5.2 adds none. Tools can use existing access, including the private
+    home and temporary folder. This setting grants no approval to run outside
+    the sandbox.
+  - **Commands outside the sandbox.** Only the root owner can authorize Core to run
     commands for an agent using the target machine's sign-ins. The agent
     receives the output. A tool can also execute code from an agent-writable
     folder. The card marks the agent's description of its task, sign-in and
     target as unverified. The decision covers the displayed commands and any
     standing scope you choose. A command set allows arbitrary arguments after
-    each approved prefix. A tool approval covers the resolved executable.
-    Both are specific to an agent, machine and working directory.
+    each approved prefix. A tool approval covers the resolved executable path.
+    Both are specific to an agent registration, machine and working directory.
+    Pinning the path cannot detect a replacement at the same location.
   - **Approval integrity.** Interface shows every command in order, with
     resolved paths, separate quoted arguments and visible escapes for control,
     directional formatting and zero-width characters. It also escapes
     right-to-left letters and Arabic numbers that can reorder arguments or
     path components on screen. Each approval button is grouped with its
     scope. Incomplete requests and unknown states offer no approval.
-    The app never automatically resends an uncertain answer. Changing the
-    executable requires a fresh request: Core refuses to approve the old one,
+    The app never automatically resends an uncertain answer. A change in the
+    resolved path requires a fresh request. Core refuses to approve the old one,
     which stays open with that message until it is denied or withdrawn.
     Stop and revocation target the command's process group. A child that left
     the group can survive. Pending stops and unknown outcomes remain explicit.
     Revoking command access leaves the agent running. A pending command
     revocation blocks guarded restarts.
   - **SSH sign-in.** Only the owner can grant one agent use of one loaded
-    identity for a remote user and server keys. Core checks the binding
-    between the sign-in and the server's key, which OpenSSH 8.9 and later
-    send to the SSH agent (`session-bind@openssh.com`), before the key signs.
+    identity for a remote user and server keys. Both client and server need
+    the OpenSSH 8.9 extensions. Core checks the session binding and requires
+    host-bound authentication for that user, server key and identity.
     The private key never enters the agent's sandbox. Host names and ports are
     connection details. Another server sharing a key can satisfy the same
     check. The agent gains the remote user's authority, including access
@@ -141,7 +173,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
     It never runs SSH tools, reads SSH configuration or handles private keys,
     passphrases or key paths. Destinations, public keys and labels stay out
     of diagnostics, notifications and saved layouts. Core blocks new sign-ins
-    on revoke. Existing connections may last until the agent stops. Restart
+    on revoke. Existing connections can persist, and a connection handed to
+    another process can outlive the original client. Restart
     choices remain available when every pending revocation is SSH and at
     least one such grant explains the pending state.
   - *Cleanup notices:* Interface shows the path and variable names Agent
@@ -276,9 +309,8 @@ Every change goes through the same checks before it reaches a release:
   exact versions. The terminal engine is pinned to a reviewed commit with a
   checksummed patch. Every GitHub Action is pinned to a full commit SHA, and
   workflows have read-only access unless a step needs more.
-- **Independent review:** each change is reviewed by a second AI model in a
-  separate, read-only context, and pull requests also get an automated
-  CodeRabbit review. Valid findings are fixed before merging.
+- **Independent review.** Pull requests receive independent review. CodeRabbit
+  may also review them. Valid findings are fixed before merging.
 
 Security reviews so far:
 

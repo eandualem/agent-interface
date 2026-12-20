@@ -96,8 +96,12 @@ extending an existing component to drawing a similar one in a view.
 - **Status row** (`status.rs`): under the panes only, with no fill or line.
   On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three with a line on
-  each, then the For you group (Decisions, Responses, Notes); the Fleet and
-  Setup groups, a hairline and the edit control (a sliders icon) on the right. A
+  each, then the For you group (Decisions, Responses, Notes). On the right
+  are Fleet (Plans, Activity, Interactions, Reviews, Usage, Team), Setup
+  (Access, Skills, Policies), a hairline and the edit control (a sliders icon).
+  Decisions counts open decisions, machine joins, site sign-ins and command
+  requests. Responses counts unread answers on the newest page. Usage shows
+  a dot when an account needs attention. Only Notes works without a profile. A
   group starts at its divider (`row-grip`), which folds it to its name, its
   counts summed, on a click or a drag toward it, and unfolds it on a click or
   a drag away; a folded group with its view open reads "Fleet · Interactions"
@@ -116,8 +120,8 @@ extending an existing component to drawing a similar one in a view.
   item once the frame is `quick_split` wide, the first item open; narrower,
   list and reader take turns. Plans groups the agents by what they need, one
   row each, and opens an agent in its place. Interactions is three
-  columns (below). Reviews opens one in place of its list (below). These views open nowhere else: a link chosen in one opens
-  an answer in Responses and a plan item in Plans, each a quick view, and a
+  columns (below). Reviews opens one in place of its list (below). A link
+  chosen in a quick view opens an answer in Responses, a plan item in Plans or a
   document or sheet in a pane; Decide always opens Decisions. A view switched
   off in Settings closes if it was opened from the row, and stays open if a
   link or decision opened it.
@@ -144,7 +148,9 @@ plain references to its tokens; applying the same theme again reuses it.
 
 ## Components
 
-All re-exported from `components.rs` (core chrome in `components.rs`, with view, card, conversation, interaction and reveal primitives in `components/{views,cards,conversation,interactions,reveal}.rs`); each takes its look from the tokens.
+`components.rs` defines the core chrome and re-exports shared pieces from
+`components/{views,cards,conversation,interactions,reveal}.rs`. Individual
+views also compose these pieces locally. Both use the design tokens.
 
 | Component | Anatomy and states |
 | --- | --- |
@@ -167,7 +173,7 @@ All re-exported from `components.rs` (core chrome in `components.rs`, with view,
 | `rule`, `rule_strong` | Edges and rules inside a reading surface, made from the text colour at low strength so they stay quiet on any theme's ground |
 | `over_picture` | The ground of a note laid over a picture, such as **Picture of the version you last opened** on a pinned document's card: the ground colour, nearly solid, so the note reads on any page |
 | `pill_group`, `choice_pill` | Pills choosing among a few, the chosen one on the `selected` ground: the workspace views' tabs standing alone, and inside a rounded group where the choice is a view's own, such as Open and History, or Unread, All and Archived |
-| `meter`, `stacked_meter`, `legend` | A bar filled to a share; a bar split by shares; a swatch, label and value |
+| `stacked_meter`, `legend` | A bar split by shares and a swatch with label and value. Usage draws a single share with its own `bar` in `views/accounts/render.rs` |
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
@@ -261,13 +267,19 @@ Views follow five rules:
   the quick view is `quick_split` wide the list stays beside the reader instead.
 - **One agent's things live in the agent view.** Its Skills, Policies and
   Usage are sections of the Agent view. The team-wide Skills and Policies
-  views never name agents in their rows; they say how a thing is delivered
-  (layer, tag, `all`) and how many agents that reaches.
+  views group entries by source or audience. The read-only **Runtime**
+  shelf groups skills by origin and CLI and flags incomplete previews.
+  These rows have no reader. The agent card shows **Will load**,
+  **Suppressed** or **Not known** for the next start.
 - **Read only, except where acting is the view's job.** Views only read unless
   acting is their job: Waiting on You submits answers; reader conversations and
   Sheets feedback send messages; Team and the Agent card
   start, resume, restart and stop agents, and the Agent card also removes them;
-  Skills and Documents add the person's own skill folder or HTML file;
+  Skills and Documents add the person's own skill folder or HTML file.
+  Policies supports editing shared policies and browsing earlier versions.
+  Reviews can stop a queued or running review. In Plans, **Resume** appears
+  only for offline agents in **STOPPED**. **Decide** opens an outstanding
+  decision linked to the agent's work.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
   Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
@@ -332,13 +344,31 @@ No view-specific colours or new font families are added. Native accessibility
 exposes rows as named buttons with selected state, the rail as an image description,
 and the window, direction and recipient controls as radio groups.
 
+## Policies and Access
+
+In Policies, **Edit** and **Versions** use the whole reader. A conflicting
+save keeps the draft and requires comparison with the current text before
+another save. A custom policy offers **Delete**, an edited built-in policy
+offers **Restore default**, and both ask for confirmation. The
+`role:reviewer` notice explains that changes apply to new independent
+reviews and reviewer sessions.
+
+Access groups registered reviewers under **REVIEWERS**. For the selected
+agent, **Manages** separates authority over other agents from the agent's
+own access. **CLI extras** and **Development access** appear independently
+when Core advertises them. Switches show saved choices. The text below each
+extra describes the running session, with a badge for limited or unverified
+support. Development access lists read-only tool folders separately from
+any added writable folders. The restart summary names pending changes.
+
 ## Independent reviews
 
-Reviews opens from the status row as a quick view, and only there. The list is
+Reviews appears in Fleet when the profile advertises `review_runs_v1`. The list is
 one `group_card` of two-line rows: the repository, the outcome and its age, then
 the commits, who asked and the reviewer in `muted`. A review opens in place of
-the list, with a way back and, while it has not ended, **Stop**, whose confirm
-takes its place.
+the list, with a way back. Only queued and running reviews show **Stop**.
+Choosing it replaces it with **Stop review** and **Keep**. A refusal, a
+request still in progress and an unconfirmed stop each have distinct wording.
 
 The outcome is a tag (`tag_with`) and always in words. `Tone::Done` is kept for
 a review that completed and approves. `Attention` marks one that asks for
@@ -431,7 +461,7 @@ shows the same screens across the content area.
 
 A curated subset of [Lucide](https://lucide.dev) 0.460.0 (ISC licence,
 `crates/app/assets/icons/LICENSE-lucide`), plus this project's `agent-arc`,
-`agent-play` and `step-check` shapes. To add one, copy its SVG from the same Lucide release into
+`agent-play`, `eye` and `step-check` shapes. To add one, copy its SVG from the same Lucide release into
 `crates/app/assets/icons/` and add its name to `icons!` in `desktop/icons.rs`
 (and to `WORKSPACE` if workspaces may choose it).
 
