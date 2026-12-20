@@ -481,11 +481,12 @@ impl Pane {
         let mut form = self.ssh.form.as_mut().filter(|form| form.seq == seq);
         let explanation = match outcome {
             Outcome::Record(record) => {
+                // The record itself says whether Core has the sign-in. A list
+                // read that landed first can keep it from being shown, and
+                // carries no sign-ins to look for; the next read shows it.
+                let confirmed = recorded(&record, &request);
                 model.apply_for_seq(agent, Some(*record), started);
-                if model
-                    .agent(agent)
-                    .is_some_and(|a| recorded(&a.access, &request))
-                {
+                if confirmed {
                     if form.is_some() {
                         self.ssh.form = None;
                     }
@@ -804,7 +805,8 @@ impl Review {
                 "Couldn't read the keys for this server. Check again.".into(),
             ));
         };
-        let machine = token(&keys.machine_name);
+        let name = keys.machine_name.as_deref().unwrap_or(&keys.machine);
+        let machine = token(name);
         if !keys.client_supported {
             let version = keys
                 .client_version
@@ -822,7 +824,7 @@ impl Review {
             )),
             AgentState::Ready if !keys.identities.is_empty() => None,
             _ => Some(
-                key_help(&keys.machine_name, keys.platform.as_deref())
+                key_help(name, keys.platform.as_deref())
                     .unwrap_or_else(|| format!("Your key is not loaded on {machine}.")),
             ),
         };
@@ -1118,6 +1120,36 @@ mod tests {
                 .count(),
             1
         );
+        close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn a_grant_reply_overtaken_by_a_list_read_still_confirms_the_sign_in(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let core = FakeCore::start("ssh-overtaken");
+        let (window, mut visual) = open(cx, &core);
+        window
+            .update(&mut visual, |pane, _, cx| {
+                let mut reviewed = review(KNOWN);
+                reviewed.selected = Some(0);
+                let request = reviewed
+                    .request("deploy@server.example.com", MACHINE, false)
+                    .unwrap();
+                let record: AgentAccess = serde_json::from_str(ACCESS).unwrap();
+                let seq = pane.ssh.form.as_ref().unwrap().seq;
+                let started = pane.next_fetch_seq();
+                // The list read began later and landed first.
+                let later = pane.next_fetch_seq();
+                let model = pane.model.as_mut().unwrap();
+                let mut listed = model.overview.clone();
+                listed.agents[0].access.revision = record.revision;
+                let _ = model.read_overview_seq(listed, later);
+                let record = Outcome::Record(Box::new(record));
+                pane.settle_ssh("deployer", seq, started, request, record, cx);
+                assert!(pane.ssh.form.is_none() && pane.notice.is_none());
+            })
+            .unwrap();
         close_window(&mut visual, window);
     }
 }

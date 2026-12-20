@@ -1011,7 +1011,6 @@ impl Sheets {
                 let identity = self.source.identity().clone();
                 let sheet_id = open.record.sheet_id.to_string();
                 let observed_revision_id = open.record.revision_id.to_string();
-                let rev_label = short_revision_label(&observed_revision_id);
                 let key = DraftKey::Discussion(DiscussionKey::Artifact {
                     kind: ConversationKind::Sheet,
                     id: sheet_id.clone(),
@@ -1032,13 +1031,6 @@ impl Sheets {
                             anchor: anchor.as_ref().map(PersistedSheetAnchor::from_anchor),
                             anchor_label,
                         },
-                    },
-                    restore_draft: DraftData::Discussion {
-                        text,
-                        revision_id: Some(observed_revision_id),
-                        revision_label: Some(rev_label),
-                        recipient: None,
-                        dropped_images: Vec::new(),
                     },
                     captured_draft_gen,
                 });

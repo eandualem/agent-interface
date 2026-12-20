@@ -207,8 +207,8 @@ choose **Done** or press Escape. **Settings → Status row** shows the same
 choices by group, reorders a view by dragging it within its group, and chooses
 whether the row shows your presence. A view taken out of the row closes if
 you opened it from there; a link or decision that needs it still opens it.
-Beside **Decisions** is how many decisions, machine join requests and agents'
-site sign-in requests wait on you, and beside **Responses** how many responses you have not read; both are
+Beside **Decisions** is how many decisions, machine join requests, and agents'
+site sign-in and command requests wait on you, and beside **Responses** how many responses you have not read; both are
 read about every half minute while the window shows. Click one to open it and
 again, the down arrow in its corner or Escape to close it. It stays open while
 you work beside it: click a pane, the sidebar or a note and that takes your
@@ -625,7 +625,10 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
-Closing the window cancels one still waiting for you too.
+Closing the window also cancels one this dialog started that is still waiting
+for you. A renewal that was already under way when you opened the dialog, or
+that the app found again after losing the reply that started it, keeps waiting:
+choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
 A dot beside **Usage** in the status row means accounts on connected
 machines need you, as Agent Interface Core counts them. Another account
@@ -651,10 +654,11 @@ seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
-find them as you type. Access is read every three seconds while shown.
+find them as you type. Access is read every three seconds while shown,
+except while an agent's own record is still being read.
 While a window is hidden, minimised or fully covered, its views stop reading.
-When it shows, they read again at once, and an open Document rereads its
-revision; the Sheets list checks again within three seconds, and an open
+When it shows, they read again at once, and an open Document checks for a newer
+revision, rereading only if there is one or its last read failed; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
@@ -1391,7 +1395,9 @@ only once that sentence has been read.
 
 **Bulk edit**, in the agent list's toolbar beside the filter chips, makes one change to several agents:
 choose them in the list, then add a repository, folder or Docker grant, revoke
-one grant or, chosen as such, every grant of a kind, or set a capability.
+one grant or, chosen as such, every grant of a kind, or set a capability. To
+revoke access to a single file, open its agent, or revoke every folder and file
+grant.
 **Apply** shows each agent's result, and lists any chosen agent it was not
 sent to, with why. Agents this version can't change can't be chosen.
 
@@ -1887,7 +1893,8 @@ active responsible agent is named (for example, after an author retires), the
 composer lets you pick an active recipient; one-way feedback checks that the
 author is still registered before sending. A message shows **Sending…** until Agent
 Interface Core answers, then the time it was sent; **Not sent** offers **Retry**,
-and **Edit** to move the text back into an empty message field.
+and **Edit** to move the text back into an empty message field. It is kept until
+you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with an **N new** divider before what arrived since you last
@@ -1933,17 +1940,24 @@ the chat box beside Documents, Responses, Sheets, Skills, Policies, and
 Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
-join codes, account and Git identities, connection IDs, one-line fields,
-terminals, and browser pages do not opt in and are never saved as drafts.
+join codes, account and Git identities, one-line fields, terminals, and browser
+pages do not opt in and are never saved as drafts. An **Ask to revise** note is
+saved with the ID of the connection it belongs to, so it can be restored; what
+you type in the Connect field is not saved.
 
 Drafts are kept only on this computer, in one private (`0600`) file per profile
 beside the app settings, and are never synced or sent to Agent Interface Core.
 They save shortly after you pause typing (about 400 ms) and when you close a
 pane, tab, or window, or quit the app. Characters typed in the split second
-before a sudden crash or power loss may not have been written yet. Only the
+before a sudden crash or power loss may not have been written yet. If the drafts
+can't be saved when you quit, the app asks before it closes. Two copies of the
+app keep each other's drafts, and if you edit the same one in both, the last
+edit saved is kept. Only the
 current text and minimal recovery details are stored, with no edit history. A
 draft clears only when Agent Interface Core confirms your message was stored
-for that edit (newer edits are kept) or when you clear or discard it.
+for that edit (newer edits are kept), when you clear or discard it, or when what
+it was for is settled: a Decision that closed without your answer, or a message
+you passed through or declined after writing an **Ask to revise** note.
 
 Reopening an item on a newer revision shows which revision your draft was
 written against instead of silently switching it. Attached images are never

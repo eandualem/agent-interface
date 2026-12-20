@@ -1,7 +1,7 @@
 use super::*;
 use crate::profiles::{
     access::{BulkEdit, Failure as AccessFailure, Grant, GrantStatus},
-    commands::{Approval, Change, Failure, Reason, RequestState, RunFilter, RunState},
+    commands::{Approval, Change, Failure, Reason, RequestState, RunState},
 };
 
 macro_rules! fixture {
@@ -95,20 +95,20 @@ fn runs_keep_their_cursor_and_a_pending_stop_is_not_a_cancellation() {
     let (profile, identity) = profile_at(dir.path(), &socket);
     let mut runs = fixture!("command-runs");
     runs["next_before"] = json!("older");
-    let running = runs["items"][0].clone();
+    runs["items"][1]["request_id"] = json!("another");
     let server = serve(
         listener,
         vec![
             (200, identity),
+            (200, runs.clone()),
+            (202, Value::Null),
+            (404, Value::Null),
             (200, runs),
-            (202, running),
             (404, Value::Null),
         ],
     );
     let c = profile.connect().unwrap();
-    let page = c
-        .command_runs(RunFilter::Agent("deployer"), None, 6)
-        .unwrap();
+    let page = c.command_runs("deployer", None, 6).unwrap();
     assert_eq!(
         page.items
             .iter()
@@ -125,17 +125,21 @@ fn runs_keep_their_cursor_and_a_pending_stop_is_not_a_cancellation() {
         ]
     );
     let id = &page.items[0].as_ref().unwrap().id;
-    let stop = c.cancel_command(id).unwrap();
-    assert!(stop.pending && stop.run.state == RunState::Running);
+    assert_eq!(c.cancel_command(id), Ok(()));
     assert!(
-        c.command_runs(RunFilter::Agent("deployer"), page.next_before.as_deref(), 6)
+        c.command_runs("deployer", page.next_before.as_deref(), 6)
             .unwrap()
             .items
             .is_empty()
     );
+    let request = page.items[0].as_ref().unwrap().request_id.clone().unwrap();
+    let matching = c.request_runs("deployer", &request).unwrap();
+    assert_eq!(matching.len(), page.items.len() - 1);
+    assert!(c.request_runs("deployer", &request).is_err());
     let sent = server.join().unwrap();
     assert!(sent[2].starts_with(&format!("post /api/command-runs/{id}/cancel ")));
     assert!(sent[3].starts_with("get /api/command-runs?agent=deployer&before=older&limit=6 "));
+    assert!(sent[4].starts_with("get /api/command-runs?agent=deployer&limit=50 "));
 }
 
 #[test]
@@ -221,9 +225,7 @@ fn missing_machine_labels_and_null_prefixes_keep_commands_readable() {
     let requests = c.command_requests().unwrap();
     let request = requests[0].as_ref().unwrap();
     assert!(request.commands[0].subcommand.is_empty());
-    let page = c
-        .command_runs(RunFilter::Agent("deployer"), None, 6)
-        .unwrap();
+    let page = c.command_runs("deployer", None, 6).unwrap();
     assert_eq!(page.items[0].as_ref().unwrap().machine, request.machine);
     let grants = c.agent_access("deployer").unwrap().execution_access.grants;
     assert!(

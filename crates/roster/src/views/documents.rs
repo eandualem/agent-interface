@@ -290,8 +290,14 @@ impl StagedDocument {
 
     /// Stream raw bytes of staged asset `asset_index` and append their
     /// standard Base64 encoding to `out` in bounded chunks without holding a
-    /// second full copy of the asset.
-    pub fn read_asset_base64(&self, asset_index: usize, out: &mut Vec<u8>) -> io::Result<()> {
+    /// second full copy of the asset. Returns `Ok(false)` when `live()` turns
+    /// false between chunks.
+    pub fn read_asset_base64(
+        &self,
+        asset_index: usize,
+        out: &mut Vec<u8>,
+        live: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
         use base64::Engine as _;
         const RAW_CHUNK: usize = 48 * 1024;
         const ENC_CHUNK: usize = (RAW_CHUNK / 3) * 4 + 4;
@@ -304,6 +310,9 @@ impl StagedDocument {
         let mut remaining = asset.len;
         let mut offset = asset.offset;
         while remaining > 0 {
+            if !live() {
+                return Ok(false);
+            }
             let take = remaining.min(RAW_CHUNK as u64) as usize;
             self.read_exact_at(offset, &mut raw[..take])?;
             let written = base64::engine::general_purpose::STANDARD
@@ -313,7 +322,7 @@ impl StagedDocument {
             offset = offset.saturating_add(take as u64);
             remaining -= take as u64;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

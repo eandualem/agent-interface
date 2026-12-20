@@ -32,9 +32,13 @@ pub(super) fn queue(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let identity = pane.connection.as_ref().map(|c| c.identity().clone());
-    pane.reports
+    if pane
+        .reports
         .waiting
-        .ensure_restored(identity.as_ref(), page);
+        .ensure_restored(identity.as_ref(), page)
+    {
+        lock(&pane.reports.waiting, cx);
+    }
     let (t, c) = (tokens(), colors());
     let open: Vec<&Decision> = page
         .iter()
@@ -96,7 +100,7 @@ pub(super) fn queue(
             if !open.iter().any(|d| d.decision_id == pending.decision_id) {
                 list = list.child(ui::notice_with(
                     "triangle-alert",
-                    selectable(pane, &submitted_summary(pending, None), cx),
+                    selectable(pane, &submitted_summary(pending, None, page.is_some()), cx),
                     None,
                 ));
             }
@@ -521,7 +525,7 @@ fn card(
         );
     }
     if let Some(submitted) = submitted {
-        let mut line = submitted_summary(submitted, Some(decision));
+        let mut line = submitted_summary(submitted, Some(decision), true);
         if waiting.written.contains(&id)
             && note_text(waiting, &id, cx)
                 .as_deref()

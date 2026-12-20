@@ -74,7 +74,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 super::views::seen::finish_saves(std::time::Duration::from_secs(2));
                 notes::flush();
-                drafts::flush_all();
+                let _ = drafts::flush_all();
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
                 drop(quit_logging.borrow_mut().take());
@@ -670,8 +670,8 @@ fn should_close_window(
     true
 }
 
-/// Flush pending Notes edits off the UI thread before quitting or closing the
-/// last window. If saving fails, prompt to Retry, Discard, or Cancel; then
+/// Flush unsent drafts and pending Notes edits off the UI thread before
+/// quitting or closing the last window. If saving fails, prompt to Retry, Discard, or Cancel; then
 /// check Settings once before committing discard and exit so a cancelled Notes
 /// prompt never tears down open Settings state and a Settings veto never
 /// discards dirty Notes.
@@ -697,85 +697,188 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
     };
     cx.spawn(async move |cx| {
         let _guard = NotesExitGuard;
-        let mut discard = false;
-        let mut generation = 0;
+        // Typing goes on while these save or ask, so a change made after its own
+        // save starts them again. Leaving without saving covers only what failed.
         loop {
-            if another_window_open(cx) {
-                break;
+            let mut drafted = cx.update(|_| drafts::edit_generation());
+            while !another_window_open(cx) {
+                drafted = cx.update(|_| drafts::edit_generation());
+                let saved = cx
+                    .background_executor()
+                    .spawn(async { drafts::flush_all() });
+                let Err(error) = saved.await else {
+                    break;
+                };
+                let detail = format!(
+                    "{error}\n\nRetry saving, or cancel to copy your unsent text before you leave."
+                );
+                let leave_label = match action {
+                    NotesExit::Quit => "Quit without saving",
+                    NotesExit::CloseWindow(_) => "Close without saving",
+                };
+                let Some(answer) = cx.update(|cx| {
+                    host_of(cx)?
+                        .update(cx, |_, window, cx| {
+                            window.activate_window();
+                            window.prompt(
+                                gpui::PromptLevel::Warning,
+                                "Unsent drafts could not be saved",
+                                Some(&detail),
+                                &[
+                                    gpui::PromptButton::ok("Retry save"),
+                                    gpui::PromptButton::new(leave_label),
+                                    gpui::PromptButton::cancel("Cancel"),
+                                ],
+                                cx,
+                            )
+                        })
+                        .ok()
+                }) else {
+                    return;
+                };
+                match answer.await {
+                    Ok(0) => {}
+                    Ok(1) => break,
+                    _ => return,
+                }
             }
-            generation = cx.update(|cx| notes::edit_generation(cx));
-            let failed = cx
-                .background_executor()
-                .spawn(async { notes::flush_for_quit() })
-                .await;
-            cx.update(|cx| cx.refresh_windows());
-            if cx.update(|cx| notes::edit_generation(cx)) != generation {
-                continue;
-            }
-            let Some(reason) = failed else {
-                break;
-            };
-            if another_window_open(cx) {
-                break;
-            }
-            let detail = format!("{reason}\n\nRetry saving, or discard the unsaved note changes.");
-            let Some(answer) = cx.update(|cx| {
-                host_of(cx)?
-                    .update(cx, |_, window, cx| {
-                        window.activate_window();
-                        window.prompt(
-                            gpui::PromptLevel::Warning,
-                            "Notes could not be saved",
-                            Some(&detail),
-                            &[
-                                gpui::PromptButton::ok("Retry save"),
-                                gpui::PromptButton::new(discard_label),
-                                gpui::PromptButton::cancel("Cancel"),
-                            ],
-                            cx,
-                        )
-                    })
-                    .ok()
-            }) else {
-                // Could not show the prompt: cancel rather than silently dropping edits.
-                return;
-            };
-            match answer.await {
-                Ok(0) => continue,
-                Ok(1) => {
-                    if cx.update(|cx| notes::edit_generation(cx)) != generation {
-                        continue;
-                    }
-                    discard = true;
+            let mut discard = false;
+            let mut generation = 0;
+            loop {
+                if another_window_open(cx) {
                     break;
                 }
-                _ => return,
+                generation = cx.update(|cx| notes::edit_generation(cx));
+                let failed = cx
+                    .background_executor()
+                    .spawn(async { notes::flush_for_quit() })
+                    .await;
+                cx.update(|cx| cx.refresh_windows());
+                if cx.update(|cx| notes::edit_generation(cx)) != generation {
+                    continue;
+                }
+                let Some(reason) = failed else {
+                    break;
+                };
+                if another_window_open(cx) {
+                    break;
+                }
+                let detail =
+                    format!("{reason}\n\nRetry saving, or discard the unsaved note changes.");
+                let Some(answer) = cx.update(|cx| {
+                    host_of(cx)?
+                        .update(cx, |_, window, cx| {
+                            window.activate_window();
+                            window.prompt(
+                                gpui::PromptLevel::Warning,
+                                "Notes could not be saved",
+                                Some(&detail),
+                                &[
+                                    gpui::PromptButton::ok("Retry save"),
+                                    gpui::PromptButton::new(discard_label),
+                                    gpui::PromptButton::cancel("Cancel"),
+                                ],
+                                cx,
+                            )
+                        })
+                        .ok()
+                }) else {
+                    // Could not show the prompt: cancel rather than silently dropping edits.
+                    return;
+                };
+                match answer.await {
+                    Ok(0) => continue,
+                    Ok(1) => {
+                        if cx.update(|cx| notes::edit_generation(cx)) != generation {
+                            continue;
+                        }
+                        discard = true;
+                        break;
+                    }
+                    _ => return,
+                }
+            }
+            // Final generation check, Settings gate, discard, and exit run together
+            // on the UI thread with no await gap.
+            let settled = cx.update(|cx| {
+                let another_open =
+                    matches!(action, NotesExit::CloseWindow(_)) && cx.windows().len() > 1;
+                if !another_open
+                    && (notes::edit_generation(cx) != generation
+                        || drafts::edit_generation() != drafted)
+                {
+                    return false;
+                }
+                let may_exit = match action {
+                    NotesExit::Quit => settings_window::may_quit(cx),
+                    NotesExit::CloseWindow(window) => settings_window::may_close_window(window, cx),
+                };
+                if !may_exit {
+                    return true;
+                }
+                if discard && !another_open {
+                    notes::discard_unsaved();
+                    cx.refresh_windows();
+                }
+                match action {
+                    NotesExit::Quit => cx.quit(),
+                    NotesExit::CloseWindow(window) => finish_close_window(window, cx),
+                }
+                true
+            });
+            if settled {
+                break;
             }
         }
-        // Final generation check, Settings gate, discard, and exit run together
-        // on the UI thread with no await gap.
-        cx.update(|cx| {
-            let another_open =
-                matches!(action, NotesExit::CloseWindow(_)) && cx.windows().len() > 1;
-            if !another_open && notes::edit_generation(cx) != generation {
-                return;
-            }
-            let may_exit = match action {
-                NotesExit::Quit => settings_window::may_quit(cx),
-                NotesExit::CloseWindow(window) => settings_window::may_close_window(window, cx),
-            };
-            if !may_exit {
-                return;
-            }
-            if discard && !another_open {
-                notes::discard_unsaved();
-                cx.refresh_windows();
-            }
-            match action {
-                NotesExit::Quit => cx.quit(),
-                NotesExit::CloseWindow(window) => finish_close_window(window, cx),
-            }
-        });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wherever a draft is typed while the last window closes, closing asks
+    /// when that draft cannot be saved.
+    #[gpui::test]
+    fn closing_asks_about_a_draft_typed_while_it_saves(cx: &mut gpui::TestAppContext) {
+        let key = drafts::DraftKey::DecisionNote {
+            decision_id: "d1".into(),
+        };
+        let path = drafts::profile_file_path_for_test("p1").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not drafts").unwrap();
+        let mut asked = 0;
+        for steps in 0.. {
+            cx.add_empty_window();
+            let window = cx.windows()[0];
+            cx.update(|cx| confirm_notes_exit(NotesExit::CloseWindow(window), cx));
+            for _ in 0..steps {
+                cx.executor().tick();
+            }
+            if cx.windows().is_empty() {
+                break;
+            }
+            let note = drafts::DraftData::DecisionNote {
+                note: format!("typed after {steps} steps"),
+                wording_revision: 1,
+                option_id: None,
+            };
+            cx.update(|cx| drafts::save_draft("p1", &key, Some(note), cx));
+            cx.run_until_parked();
+            assert!(
+                cx.has_pending_prompt(),
+                "closed unasked after {steps} steps"
+            );
+            // Typed as the save began, it is asked about once more.
+            while cx.has_pending_prompt() {
+                cx.simulate_prompt_answer("Close without saving");
+                cx.run_until_parked();
+            }
+            assert!(cx.windows().is_empty(), "asked, then closed");
+            drafts::reload_profile_for_test("p1");
+            asked += 1;
+        }
+        assert!(asked > 2, "typed between the steps of closing");
+    }
 }

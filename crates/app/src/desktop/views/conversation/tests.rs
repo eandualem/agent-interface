@@ -78,8 +78,13 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     .unwrap();
     let mut states = HashMap::new();
     let attempt = |states: &mut HashMap<_, _>, entry| {
-        let (id, previously_unconfirmed) = Redelivery::begin(states, entry).unwrap();
-        assert!(Redelivery::begin(states, entry).is_none());
+        let outstanding = match states.get(&entry) {
+            Some(Redelivery::Unconfirmed { request, .. }) => Some(request.clone()),
+            _ => None,
+        };
+        let (id, previously_unconfirmed) =
+            Redelivery::begin(states, entry, outstanding.clone()).unwrap();
+        assert!(Redelivery::begin(states, entry, outstanding).is_none());
         let (state, _) = Redelivery::send(&client, entry, id, previously_unconfirmed);
         states.insert(entry, state);
         requests.try_recv().unwrap()
@@ -101,6 +106,86 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     assert_ne!(attempt(&mut states, 1).0, original.0);
     assert!(matches!(states[&1], Redelivery::Queued(_)));
     server.join().unwrap();
+}
+
+#[test]
+fn a_redelivery_settled_in_another_pane_is_not_repeated() {
+    let stale = || {
+        let state = Redelivery::Unconfirmed {
+            request: "first".into(),
+            since: std::time::Instant::now(),
+            refusal: None,
+        };
+        HashMap::from([(1, state)])
+    };
+    // Another pane settled this pane's request, then lost the reply to a newer one.
+    let newer = Redelivery::begin(&mut stale(), 1, Some("second".into()));
+    assert_eq!(newer, Some(("second".into(), true)));
+    // Or every request so far is settled.
+    let (request, uncertain) = Redelivery::begin(&mut stale(), 1, None).unwrap();
+    assert_ne!(request, "first");
+    assert!(!uncertain);
+}
+
+#[test]
+fn panes_share_a_redelivery_until_it_is_settled() {
+    let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
+    let origin = connection.identity().clone();
+    let client = stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap();
+    let mut pane = Stored::new(client, Kind::Response);
+    let key = pane.entry_key(1);
+    let note = Redelivery::Note("Try again later.".into());
+    let unconfirmed = |refusal: Option<&str>| Redelivery::Unconfirmed {
+        request: "first".into(),
+        since: std::time::Instant::now(),
+        refusal: refusal.map(Into::into),
+    };
+    let open = || REDELIVERIES.with_borrow(|requests| requests.contains_key(&key));
+
+    // Core refused every attempt, so nothing is left to repeat.
+    open_redelivery(&key, "first");
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", false, &note);
+    assert!(open(), "the other pane has no answer yet");
+    close_redelivery(&key, "first", true, &unconfirmed(Some("Try again later.")));
+    assert!(!open());
+
+    // The other pane's reply was lost, so its request is repeated.
+    open_redelivery(&key, "first");
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", false, &note);
+    close_redelivery(&key, "first", true, &unconfirmed(None));
+    open_redelivery(&key, "first");
+    close_redelivery(&key, "first", true, &unconfirmed(Some("Try again later.")));
+    assert!(open());
+
+    // That pane closes. A pane with only the refusal sees the entry recover.
+    let show = |pane: &mut Stored, delivery: &str| {
+        let mut shown = page(&[], None);
+        shown.entries = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": "Again",
+                "delivery": delivery,
+            }))
+            .unwrap(),
+        ];
+        pane.page = Some(shown);
+    };
+    let before = std::time::Instant::now() - Duration::from_secs(10);
+    let after = std::time::Instant::now() + Duration::from_secs(10);
+    pane.redelivery.insert(1, note);
+    show(&mut pane, "failed");
+    pane.settle(after, &[1]);
+    assert!(open());
+    show(&mut pane, "pending");
+    pane.settle(before, &[1]);
+    assert!(open(), "read before the retry was sent");
+    pane.settle(after, &[1]);
+    assert!(!open());
 }
 
 #[test]
@@ -688,11 +773,82 @@ mod view_tests {
         });
         draw_window(&mut harness.visual);
 
+        // Another text typed now doesn't take the refused one's place.
+        let profile_id = harness.core.profile_id().to_owned();
+        let key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
         harness
             .window
-            .update(&mut harness.visual, |c, window, cx| c.edit(0, window, cx))
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("Another note", cx);
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        let saved = drafts::get(&profile_id, &key).expect("both kept");
+        assert!(matches!(
+            saved.draft,
+            Some(DraftData::Discussion { ref text, .. }) if text == "Another note"
+        ));
+        assert!(matches!(
+            saved.outgoing.expect("refused message kept").payload,
+            OutgoingPayload::StoredConversation { ref text, .. } if text == "Oversized note"
+        ));
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.set_draft_for_test("", cx))
+            .unwrap();
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                // Sent to one of two agents, whose ID the message keeps.
+                c.candidates = vec!["ada".into(), "ben".into()];
+                for (name, id) in [("ada", "id-a"), ("ben", "id-b")] {
+                    c.interaction_roles
+                        .insert(name.into(), (id.into(), "received it".into()));
+                }
+                c.recipient = Some("ada".into());
+                c.messages[0].recipient = Some("id-b".into());
+                c.edit(0, window, cx);
+                assert_eq!(c.recipient.as_deref(), Some("ben"));
+            })
+            .unwrap();
+        let saved_for = |id: &str| {
+            let record = drafts::get(&profile_id, &key).expect("kept draft");
+            matches!(
+                record.draft,
+                Some(DraftData::Discussion { recipient: Some(ref saved), .. }) if saved == id
+            )
+        };
+        assert!(saved_for("id-b"));
+
+        // One who can't be chosen stays saved through an edit, so the agent a
+        // reopened page starts with doesn't take its place.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.restore_recipient(Some("id-gone".into()));
+                assert_eq!(c.recipient, None);
+                c.set_draft_for_test("Oversized note, edited", cx);
+            })
+            .unwrap();
+        assert!(saved_for("id-gone"));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.recipient = Some("ada".into());
+                c.restore_draft(cx);
+                assert_eq!(c.recipient, None);
+                c.set_draft_for_test("Oversized note", cx);
+            })
             .unwrap();
         draw_window(&mut harness.visual);
+        assert!(
+            drafts::get(&profile_id, &key)
+                .is_some_and(|record| record.draft.is_some() && record.outgoing.is_none())
+        );
         let (draft, delivery) = harness
             .window
             .read_with(&harness.visual, |c, cx| {
@@ -1038,7 +1194,7 @@ mod view_tests {
             Outgoing {
                 request_id: req_id,
                 origin: Origin::from_identity(core.connection().identity()),
-                was_uncertain: true,
+                was_uncertain: false,
                 replay_conflicted: false,
                 refused_reason: None,
                 payload: OutgoingPayload::StoredConversation {
@@ -1257,6 +1413,14 @@ mod view_tests {
             cx,
         );
 
+        // A pane that closed left a retry of an older message open.
+        let key = harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_ref().unwrap().entry_key(8)
+            })
+            .unwrap();
+        open_redelivery(&key, "first");
         let since = harness.core.requests().len();
         harness
             .window
@@ -1289,6 +1453,7 @@ mod view_tests {
             })
             .unwrap();
         assert_eq!(ids, vec![8, 9]);
+        assert!(!REDELIVERIES.with_borrow(|requests| requests.contains_key(&key)));
         harness.finish();
     }
 
@@ -1482,6 +1647,15 @@ mod view_tests {
             cx,
         );
 
+        // Another pane asked already and got no answer: its request repeats.
+        let unanswered = uuid::Uuid::now_v7().simple().to_string();
+        let key = harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_ref().unwrap().entry_key(42)
+            })
+            .unwrap();
+        open_redelivery(&key, &unanswered);
         let since = harness.core.requests().len();
         harness
             .window
@@ -1495,7 +1669,10 @@ mod view_tests {
             &expected_redeliver,
             TEST_TIMEOUT,
         );
-        assert!(req.header("x-agent-interface-request-id").is_some());
+        assert_eq!(
+            req.header("x-agent-interface-request-id"),
+            Some(unanswered.as_str())
+        );
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(|s| {
                 matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
@@ -1513,6 +1690,7 @@ mod view_tests {
                     })
             })
         });
+        assert!(!REDELIVERIES.with_borrow(|requests| requests.contains_key(&key)));
         draw_window(&mut harness.visual);
         harness.finish();
     }
@@ -1555,6 +1733,36 @@ mod view_tests {
                 .unwrap(),
             ("image/png", None)
         );
+        // A discarded message keeps neither the bytes nor the pixels.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                let mut message = Message::local(
+                    "r".into(),
+                    Some(Via::Stored),
+                    "With a picture".into(),
+                    None,
+                    0.0,
+                    Delivery::NotSent("Refused.".into()),
+                );
+                message.images = std::mem::take(&mut c.draft_images);
+                c.messages.push(message);
+                c.discard_not_sent(c.messages.len() - 1, cx);
+                assert!(c.messages.last().unwrap().images.is_empty());
+                assert_eq!(c.retired.len(), 1);
+
+                // What is written on the shown content names the part chosen.
+                c.anchor = Some("Runs!C4".into());
+                let shown = c.draft_binding.as_ref().unwrap().revision_id.clone();
+                c.draft_revision = Some((shown, "rev 1".into()));
+                c.set_draft_for_test("About this cell", cx);
+                c.send(cx);
+                assert_eq!(
+                    c.messages.last().unwrap().anchor.as_deref(),
+                    Some("Runs!C4")
+                );
+            })
+            .unwrap();
         harness.finish();
     }
 

@@ -326,6 +326,8 @@ pub(super) struct Conversation {
     /// Who the person chose to ask when no agent is responsible, and whom
     /// they may choose from besides the conversation's participants.
     recipient: Option<String>,
+    /// Whom a kept text was written to, while that agent can't be chosen.
+    missing_recipient: Option<String>,
     candidates: Vec<String>,
     /// Message participants: captured registration ID and their role.
     interaction_roles: HashMap<String, (String, String)>,
@@ -592,6 +594,11 @@ impl Stored {
         self.supported == Some(true)
     }
 
+    fn entry_key(&self, entry: u64) -> EntryKey {
+        let (origin, kind, id) = self.bound.thread();
+        (super::seen::origin_key(&origin), kind, id, entry)
+    }
+
     /// Reserve a read if idle, or record a follow-up refresh if one is already
     /// in flight. Returns `true` when the caller should launch a new request.
     fn begin_refresh(&mut self) -> bool {
@@ -636,11 +643,20 @@ enum Redelivery {
 }
 
 impl Redelivery {
-    fn begin(states: &mut HashMap<u64, Self>, entry: u64) -> Option<(String, bool)> {
-        let request = match states.get(&entry) {
-            Some(Self::Asking | Self::Queued(_)) => return None,
-            Some(Self::Unconfirmed { request, .. }) => (request.clone(), true),
-            _ => (uuid::Uuid::now_v7().simple().to_string(), false),
+    /// The request to send for `entry`, and whether an earlier attempt with it
+    /// may have reached Core. `outstanding` is the one any pane still waits on;
+    /// without it, this pane's own was settled in another.
+    fn begin(
+        states: &mut HashMap<u64, Self>,
+        entry: u64,
+        outstanding: Option<String>,
+    ) -> Option<(String, bool)> {
+        if let Some(Self::Asking | Self::Queued(_)) = states.get(&entry) {
+            return None;
+        }
+        let request = match outstanding {
+            Some(request) => (request, true),
+            None => (uuid::Uuid::now_v7().simple().to_string(), false),
         };
         states.insert(entry, Self::Asking);
         Some(request)
@@ -681,9 +697,61 @@ impl Redelivery {
     }
 }
 
+/// A stored entry on its origin: the same one in every pane that shows it.
+type EntryKey = (String, Kind, String, u64);
+
+/// One request for a redelivery, and what its attempts from all panes came to.
+struct OpenRedelivery {
+    request: String,
+    /// When it was first sent.
+    since: std::time::Instant,
+    /// The attempts still without a reply.
+    waiting: usize,
+    /// Whether the reply to one was lost.
+    lost: bool,
+}
+
 thread_local! {
+    /// The request of each redelivery without a confirmed answer, so a retry
+    /// from any pane repeats it.
+    static REDELIVERIES: RefCell<HashMap<EntryKey, OpenRedelivery>> = RefCell::default();
     /// The documents whose conversation panel was last left open, by origin.
     static PANELS: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// Record an attempt with `request` as begun.
+fn open_redelivery(key: &EntryKey, request: &str) {
+    REDELIVERIES.with_borrow_mut(|open| {
+        let redelivery = open.entry(key.clone()).or_insert_with(|| OpenRedelivery {
+            request: request.to_owned(),
+            since: std::time::Instant::now(),
+            waiting: 0,
+            lost: false,
+        });
+        redelivery.waiting += 1;
+    });
+}
+
+/// Record that an attempt with `request` ended as `state`, and forget the
+/// request once that settles it, unless a newer one took its place. A refusal
+/// settles only its own attempt; Core's conflict over a `repeated` request
+/// comes back as a note and settles it.
+fn close_redelivery(key: &EntryKey, request: &str, repeated: bool, state: &Redelivery) {
+    REDELIVERIES.with_borrow_mut(|open| {
+        let Some(redelivery) = open.get_mut(key).filter(|open| open.request == request) else {
+            return;
+        };
+        redelivery.waiting = redelivery.waiting.saturating_sub(1);
+        redelivery.lost |= matches!(state, Redelivery::Unconfirmed { refusal: None, .. });
+        let settled = match state {
+            Redelivery::Queued(_) => true,
+            Redelivery::Note(_) if repeated => true,
+            _ => redelivery.waiting == 0 && !redelivery.lost,
+        };
+        if settled {
+            open.remove(key);
+        }
+    });
 }
 
 /// A document on its origin, whatever the revision.
@@ -1193,6 +1261,7 @@ impl Conversation {
             stored: None,
             active: false,
             recipient: None,
+            missing_recipient: None,
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
             read_error: None,
@@ -1402,11 +1471,7 @@ impl Conversation {
                 self.field
                     .update(cx, |field, cx| field.set_value(&text, cx));
             }
-            if let Some(saved) = recipient
-                && (self.candidates.is_empty() || self.candidates.contains(&saved))
-            {
-                self.recipient = Some(saved);
-            }
+            self.restore_recipient(recipient);
             self.draft_revision = revision_label
                 .or_else(|| revision_id.clone())
                 .map(|label| (revision_id, label));
@@ -1528,6 +1593,48 @@ impl Conversation {
         }
     }
 
+    /// Choose again whom a kept text was written to, saved as the agent's
+    /// name or ID. One who can't be chosen any more leaves the choice open.
+    fn restore_recipient(&mut self, saved: Option<String>) {
+        let Some(saved) = saved else {
+            return;
+        };
+        let interaction = self
+            .stored
+            .as_ref()
+            .is_some_and(|s| s.kind == Kind::Interaction);
+        self.recipient = if self.candidates.is_empty() && !interaction {
+            Some(saved.clone())
+        } else {
+            self.candidates
+                .iter()
+                .find(|name| {
+                    **name == saved
+                        || self
+                            .interaction_roles
+                            .get(*name)
+                            .is_some_and(|(id, _)| *id == saved)
+                })
+                .cloned()
+        };
+        self.missing_recipient = self.recipient.is_none().then_some(saved);
+    }
+
+    /// The chosen agent as it is saved and sent: its ID where one is known. One
+    /// who can't be chosen any more stays named, so nobody else takes its place.
+    fn saved_recipient(&self) -> Option<String> {
+        match &self.recipient {
+            Some(name) => Some(self.recipient_id(name)),
+            None => self.missing_recipient.clone(),
+        }
+    }
+
+    fn recipient_id(&self, name: &str) -> String {
+        self.interaction_roles
+            .get(name)
+            .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
+    }
+
     fn persisted_dropped_images(&self) -> Vec<String> {
         let mut labels = self.restored_dropped_images.clone();
         for picked in &self.draft_images {
@@ -1555,7 +1662,7 @@ impl Conversation {
             text,
             revision_id,
             revision_label,
-            recipient: self.recipient.clone(),
+            recipient: self.saved_recipient(),
             dropped_images: self.persisted_dropped_images(),
         }
     }
@@ -1757,22 +1864,15 @@ impl Conversation {
     }
 
     /// Apply a worker refusal settlement to local message `index` so Edit and
-    /// Discard operate against the exact restored draft generation or persisted
-    /// refused slot.
+    /// Discard operate against the persisted refused slot.
     pub(super) fn apply_refusal_settlement(
         &mut self,
         index: usize,
         settlement: RefusalSettlement,
         sent_request_id: &str,
     ) {
-        match settlement {
-            RefusalSettlement::RestoredDraft(g) => {
-                self.messages[index].captured_draft_gen = Some(g);
-            }
-            RefusalSettlement::KeptRefusedOutgoing => {
-                self.messages[index].persisted_refused_id = Some(sent_request_id.to_owned());
-            }
-            RefusalSettlement::Cleared => {}
+        if settlement == RefusalSettlement::KeptRefusedOutgoing {
+            self.messages[index].persisted_refused_id = Some(sent_request_id.to_owned());
         }
     }
 
@@ -2141,6 +2241,7 @@ impl Conversation {
             return;
         };
         stored.reading = true;
+        let started = std::time::Instant::now();
         let worker = cx
             .background_executor()
             .spawn(async move { target.show(&stored::Page::Before(cursor)) });
@@ -2162,6 +2263,7 @@ impl Conversation {
                     entries.dedup_by_key(|entry| entry.id);
                     stored.earlier = entries;
                     stored.earlier_cursor = page.older;
+                    stored.settle(started, &loaded_ids);
                 }
                 let follow_up = stored.finish_refresh(shown);
                 if !loaded_ids.is_empty() {
@@ -2264,16 +2366,16 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
-        let chosen = self.recipient.clone().filter(|_| self.needs_recipient());
+        let chosen = self
+            .recipient
+            .as_deref()
+            .filter(|_| self.needs_recipient())
+            .map(|name| self.recipient_id(name));
         let binding = self.draft_binding.clone();
         let message = &mut self.messages[index];
         // A retry reuses the request, so it keeps the first recipient too.
         if message.via != Some(Via::Stored) {
-            message.recipient = chosen.map(|name| {
-                self.interaction_roles
-                    .get(&name)
-                    .map_or(name.clone(), |(id, _)| id.clone())
-            });
+            message.recipient = chosen;
         }
         let recipient = message.recipient.clone();
         message.via = Some(Via::Stored);
@@ -2350,17 +2452,6 @@ impl Conversation {
                 uploaded_image_labels: initial_uploaded_labels,
                 dropped_images: unuploaded_labels,
             };
-            let restore_draft = DraftData::Discussion {
-                text: request.text.clone(),
-                revision_id: request
-                    .anchor
-                    .as_ref()
-                    .and_then(|a| a.revision_id.clone())
-                    .or_else(|| b.revision_id.clone()),
-                revision_label: anchor_label.clone().or_else(|| b.revision_label.clone()),
-                recipient: recipient.clone(),
-                dropped_images: all_image_labels.clone(),
-            };
             (
                 b.profile_id.clone(),
                 b.key.clone(),
@@ -2372,11 +2463,10 @@ impl Conversation {
                     refused_reason: None,
                     payload,
                 },
-                restore_draft,
                 message.captured_draft_gen,
             )
         });
-        if let Some((profile_id, key, outgoing, _, clear_gen)) = &persist_ctx {
+        if let Some((profile_id, key, outgoing, clear_gen)) = &persist_ctx {
             message.origin = Some(outgoing.origin.clone());
             if let Err(why) = drafts::mark_outgoing_replacing_refused(
                 profile_id,
@@ -2408,12 +2498,12 @@ impl Conversation {
                     stored::Upload::Refused(why) => {
                         let settlement = persist_ctx.as_ref().map_or(
                             RefusalSettlement::Cleared,
-                            |(profile_id, key, _, restore_draft, _)| {
+                            |(profile_id, key, _, _)| {
                                 drafts::settle_refused_on_worker(
                                     profile_id,
                                     key,
                                     &request.request_id,
-                                    Some(restore_draft.clone()),
+                                    None,
                                     Some(why.as_str()),
                                 )
                             },
@@ -2424,12 +2514,12 @@ impl Conversation {
                         let why = "An image did not finish uploading. Nothing was sent.";
                         let settlement = persist_ctx.as_ref().map_or(
                             RefusalSettlement::Cleared,
-                            |(profile_id, key, _, restore_draft, _)| {
+                            |(profile_id, key, _, _)| {
                                 drafts::settle_refused_on_worker(
                                     profile_id,
                                     key,
                                     &request.request_id,
-                                    Some(restore_draft.clone()),
+                                    None,
                                     Some(why),
                                 )
                             },
@@ -2443,7 +2533,7 @@ impl Conversation {
                 .chain(kept.iter().flatten().cloned())
                 .collect();
             // Durably persist and verify the exact outgoing payload and request ID before POST.
-            if let Some((profile_id, key, _, restore_draft, _)) = &persist_ctx {
+            if let Some((profile_id, key, _, _)) = &persist_ctx {
                 let final_payload = OutgoingPayload::StoredConversation {
                     artifact_kind,
                     artifact_id: artifact_id.clone(),
@@ -2469,7 +2559,7 @@ impl Conversation {
                         profile_id,
                         key,
                         &request.request_id,
-                        Some(restore_draft.clone()),
+                        None,
                         Some(why),
                     );
                     return (kept, Err(why.into()), settlement);
@@ -2478,7 +2568,7 @@ impl Conversation {
             let outcome = target.send(&request);
             // Settle directly against the shared store regardless of whether the pane stayed open.
             let mut settlement = RefusalSettlement::Cleared;
-            if let Some((profile_id, key, _, restore_draft, _)) = &persist_ctx {
+            if let Some((profile_id, key, _, _)) = &persist_ctx {
                 match &outcome {
                     stored::Outcome::Accepted(_) => {
                         drafts::settle_accepted_on_worker(
@@ -2503,7 +2593,7 @@ impl Conversation {
                             profile_id,
                             key,
                             &request.request_id,
-                            Some(restore_draft.clone()),
+                            None,
                             Some("Agent Interface Core did not take it. Nothing was sent."),
                         );
                     }
@@ -2533,7 +2623,7 @@ impl Conversation {
                             profile_id,
                             key,
                             &request.request_id,
-                            Some(restore_draft.clone()),
+                            None,
                             Some(message.as_str()),
                         );
                     }
@@ -2638,16 +2728,22 @@ impl Conversation {
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
+        let key = stored.entry_key(entry);
+        let outstanding = REDELIVERIES
+            .with_borrow(|open| open.get(&key).map(|redelivery| redelivery.request.clone()));
         let Some((request, previously_unconfirmed)) =
-            Redelivery::begin(&mut stored.redelivery, entry)
+            Redelivery::begin(&mut stored.redelivery, entry, outstanding)
         else {
             return;
         };
+        open_redelivery(&key, &request);
+        let sent = request.clone();
         let worker = cx.background_executor().spawn(async move {
             Redelivery::send(&target, entry, request, previously_unconfirmed)
         });
         cx.spawn(async move |this, cx| {
             let (state, accepted) = worker.await;
+            close_redelivery(&key, &sent, previously_unconfirmed, &state);
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
                     conversation.add_entry(*accepted);
@@ -2840,10 +2936,17 @@ impl Conversation {
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |now| now.as_secs_f64());
-        let anchor_label = preserved_rev
+        // Written on what is shown now, it names that, such as a Sheet's
+        // cells; only an older draft names its own revision.
+        let current = self
+            .draft_binding
             .as_ref()
-            .map(|(_, label)| label.clone())
-            .or_else(|| self.anchor.clone());
+            .and_then(|binding| binding.revision_id.clone());
+        let kept = preserved_rev.as_ref().map(|(_, label)| label.clone());
+        let anchor_label = match &preserved_rev {
+            Some((id, _)) if *id != current => kept,
+            _ => self.anchor.clone().or(kept),
+        };
         let stored_anchor = if let Some((orig_id, orig_label)) = preserved_rev {
             Some(stored::Anchor {
                 revision_id: orig_id
@@ -2990,6 +3093,7 @@ impl Conversation {
         if let Some(g) = self.messages[index].captured_draft_gen {
             self.draft_edit_gen = g;
         }
+        self.restore_recipient(self.messages[index].recipient.clone());
         let text = self.messages[index].text.clone();
         if self.messages[index].was_uncertain || self.messages[index].prior_may_have_arrived {
             self.prior_may_have_arrived = true;
@@ -3030,6 +3134,13 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Let go of a discarded message's images; its place in the list stays.
+    fn drop_message_images(&mut self, index: usize) {
+        let images = std::mem::take(&mut self.messages[index].images);
+        self.retired
+            .extend(images.into_iter().map(|picked| picked.thumbnail));
+    }
+
     /// Explicitly discard a message that was not sent, removing any persisted
     /// refused outgoing record without touching a newer draft in the composer.
     pub(super) fn discard_not_sent(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -3037,6 +3148,7 @@ impl Conversation {
             return;
         }
         self.messages[index].delivery = Delivery::Moved;
+        self.drop_message_images(index);
         self.parsed_bodies
             .borrow_mut()
             .remove(&BodyKey::Local(index));
@@ -3085,6 +3197,8 @@ impl Conversation {
             .chain(self.messages[index].uploaded_image_labels.iter())
             .cloned()
             .collect();
+        let chosen = (self.recipient.clone(), self.missing_recipient.clone());
+        self.restore_recipient(self.messages[index].recipient.clone());
         if let Some(binding) = &self.draft_binding {
             let draft_data = DraftData::Discussion {
                 text: text.clone(),
@@ -3092,7 +3206,7 @@ impl Conversation {
                 revision_label: orig_label
                     .clone()
                     .or_else(|| binding.revision_label.clone()),
-                recipient: self.recipient.clone(),
+                recipient: self.saved_recipient(),
                 dropped_images: dropped
                     .iter()
                     .cloned()
@@ -3108,6 +3222,7 @@ impl Conversation {
             ) {
                 Ok(edit_gen) => self.draft_edit_gen = edit_gen,
                 Err(why) => {
+                    (self.recipient, self.missing_recipient) = chosen;
                     self.messages[index].delivery = Delivery::Unconfirmed(why.into());
                     cx.notify();
                     return;
@@ -3148,6 +3263,7 @@ impl Conversation {
         let via = self.messages[index].via;
         let request_id = self.messages[index].request_id.clone();
         self.messages[index].delivery = Delivery::Moved;
+        self.drop_message_images(index);
         self.parsed_bodies
             .borrow_mut()
             .remove(&BodyKey::Local(index));
@@ -3241,13 +3357,6 @@ impl Conversation {
                 text: text.clone(),
                 anchor_label: anchor_label.clone(),
             };
-            let restore_draft = DraftData::Discussion {
-                text: text.clone(),
-                revision_id: Some(item_id.to_string()),
-                revision_label: anchor_label.clone().or_else(|| b.revision_label.clone()),
-                recipient: None,
-                dropped_images: Vec::new(),
-            };
             (
                 b.profile_id.clone(),
                 b.key.clone(),
@@ -3259,11 +3368,10 @@ impl Conversation {
                     refused_reason: None,
                     payload,
                 },
-                restore_draft,
                 message.captured_draft_gen,
             )
         });
-        if let Some((profile_id, key, outgoing, _, clear_gen)) = &persist_ctx {
+        if let Some((profile_id, key, outgoing, clear_gen)) = &persist_ctx {
             message.origin = Some(outgoing.origin.clone());
             message.feedback_item = Some((item_id, is_document, author_id.clone()));
             if let Err(why) = drafts::mark_outgoing_replacing_refused(
@@ -3286,7 +3394,7 @@ impl Conversation {
         message.delivery = Delivery::Sending;
         let fallback_settle = persist_ctx
             .as_ref()
-            .map(|(p, k, _, r, _)| (p.clone(), k.clone(), request_id.clone(), r.clone()));
+            .map(|(p, k, _, _)| (p.clone(), k.clone(), request_id.clone()));
         let (sender, worker) = futures::channel::oneshot::channel();
         let queued = feedback_worker().is_some_and(|queue| {
             queue
@@ -3308,7 +3416,7 @@ impl Conversation {
                                 );
                             }
                             verified = Some((verified_target.to_owned(), exact_message.to_owned()));
-                            if let Some((profile_id, key, _, _, _)) = &persist_ctx {
+                            if let Some((profile_id, key, _, _)) = &persist_ctx {
                                 let final_payload = OutgoingPayload::FeedbackFallback {
                                     item_id,
                                     is_document,
@@ -3338,7 +3446,7 @@ impl Conversation {
                         },
                     );
                     let mut settlement = RefusalSettlement::Cleared;
-                    if let Some((profile_id, key, _, restore_draft, _)) = &persist_ctx {
+                    if let Some((profile_id, key, _, _)) = &persist_ctx {
                         match &outcome {
                             Outcome::Accepted(_) => {
                                 drafts::settle_accepted_on_worker(
@@ -3359,7 +3467,7 @@ impl Conversation {
                                     profile_id,
                                     key,
                                     &request_id,
-                                    Some(restore_draft.clone()),
+                                    None,
                                     Some(why.as_str()),
                                 );
                             }
@@ -3384,15 +3492,13 @@ impl Conversation {
         let unqueued = (!queued).then(|| {
             cx.background_executor().spawn(async move {
                 match fallback_settle {
-                    Some((profile_id, key, req_id, restore_draft)) => {
-                        drafts::settle_refused_on_worker(
-                            &profile_id,
-                            &key,
-                            &req_id,
-                            Some(restore_draft),
-                            Some("Could not start sending. Try again."),
-                        )
-                    }
+                    Some((profile_id, key, req_id)) => drafts::settle_refused_on_worker(
+                        &profile_id,
+                        &key,
+                        &req_id,
+                        None,
+                        Some("Could not start sending. Try again."),
+                    ),
                     None => RefusalSettlement::Cleared,
                 }
             })

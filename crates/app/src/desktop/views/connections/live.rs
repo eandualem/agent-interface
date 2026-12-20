@@ -142,19 +142,12 @@ impl Change {
                     .connections
                     .iter()
                     .any(|p| p.connection == m.connection && p.state == "connected");
-                if !connected || snapshot.summary.count(&m.connection.generation) == 0 {
-                    return false;
-                }
-                if snapshot.selection.as_ref() == Some(&Selection::Peer(m.connection.clone()))
-                    && let Some(history) = &snapshot.history
-                    && let Some(item) = history
-                        .items
-                        .iter()
-                        .find(|item| item.message_id == m.message_id)
-                {
-                    return item.state == "pending_review";
-                }
-                true
+                // The thread is newer than the count, and says which message.
+                connected
+                    && match snapshot.shown(m) {
+                        Some(item) => item.state == "pending_review",
+                        None => snapshot.summary.count(&m.connection.generation) != 0,
+                    }
             }
             Self::Share(share, action) => {
                 let shown = Self::listed(snapshot, share);
@@ -434,6 +427,15 @@ impl Snapshot {
         })
     }
 
+    /// `message` as the thread read here shows it, if it does.
+    fn shown(&self, message: &api::Message) -> Option<&api::Message> {
+        if self.selection.as_ref() != Some(&Selection::Peer(message.connection.clone())) {
+            return None;
+        }
+        let items = &self.history.as_ref()?.items;
+        items.iter().find(|m| m.message_id == message.message_id)
+    }
+
     fn read(
         c: &Connection,
         summary: Arc<Summary>,
@@ -615,6 +617,13 @@ impl Notice {
     }
 }
 
+fn revise_key(message: &api::Message) -> DraftKey {
+    DraftKey::ConnectionRevise {
+        generation: message.connection.generation.clone(),
+        message_id: message.message_id.clone(),
+    }
+}
+
 struct PendingRetry {
     action: Change,
     key: String,
@@ -622,10 +631,24 @@ struct PendingRetry {
     origin: Option<Origin>,
     was_uncertain: bool,
     replay_conflicted: bool,
+    /// The saved note's `edit_gen` when the decision was made.
     captured_edit_gen: Option<u64>,
+    /// The newest inbox read begun when its last attempt ended. Only a later
+    /// one can say what that attempt came to.
+    after_read: u64,
 }
 
 impl PendingRetry {
+    /// The note a Pass or a Decline leaves without its message.
+    fn dropped_note(&self) -> Option<(DraftKey, u64)> {
+        match &self.action {
+            Change::Review(message, DecisionKind::Pass | DecisionKind::Decline) => {
+                Some((revise_key(message), self.captured_edit_gen?))
+            }
+            _ => None,
+        }
+    }
+
     fn new(
         action: Change,
         key: String,
@@ -640,6 +663,7 @@ impl PendingRetry {
             was_uncertain: false,
             replay_conflicted: false,
             captured_edit_gen,
+            after_read: 0,
         }
     }
 }
@@ -983,11 +1007,23 @@ impl Pane {
                             {
                                 live.form = None;
                             }
-                            if live.retry.as_ref().is_some_and(|pending| {
+                            if !live.sending && live.retry.as_ref().is_some_and(|pending| {
                                 !matches!(pending.action, Change::Review(_, DecisionKind::Revise(_)))
+                                    && summary_read > pending.after_read
                                     && !pending.action.still_pending(&snapshot)
                             }) {
-                                live.retry = None;
+                                // Its reply was lost. The note goes only once
+                                // the thread shows the decision.
+                                if let Some(pending) = live.retry.take()
+                                    && let Change::Review(message, _) = &pending.action
+                                    && snapshot
+                                        .shown(message)
+                                        .is_some_and(|m| m.state != "pending_review")
+                                    && let Some((key, edit_gen)) = pending.dropped_note()
+                                {
+                                    let profile_id = &live.connection.identity().profile_id;
+                                    drafts::clear_draft_if_gen(profile_id, &key, edit_gen, cx);
+                                }
                             }
                             // Restore any uncertain persisted Revise for a message in the shown thread.
                             if live.retry.is_none()
@@ -1030,6 +1066,7 @@ impl Pane {
                                             was_uncertain: true,
                                             replay_conflicted: outgoing.replay_conflicted,
                                             captured_edit_gen: note_edit_gen,
+                                            after_read: 0,
                                         });
                                         break;
                                     }
@@ -1185,6 +1222,12 @@ impl Pane {
                 Some(Origin::from_identity(self.live.connection.identity())),
                 Some(self.live.revise_edit_gen),
             ),
+            Change::Review(message, _) => {
+                let profile_id = &self.live.connection.identity().profile_id;
+                let note = drafts::get(profile_id, &revise_key(message))
+                    .filter(|record| record.outgoing.is_none());
+                (None, note.map(|record| record.edit_gen))
+            }
             _ => (None, None),
         };
         self.live.retry = Some(PendingRetry::new(
@@ -1517,6 +1560,14 @@ impl Pane {
             _ => None,
         };
         let is_revise = revise_ctx.is_some();
+        // A note saved for the author goes once its message is decided
+        // another way, unless it was edited since.
+        let dropped_note = self
+            .live
+            .retry
+            .as_ref()
+            .and_then(PendingRetry::dropped_note);
+        let note_profile = self.live.connection.identity().profile_id.clone();
         self.live.sending = true;
         // The connect popover stays open to show the request going.
         if invite.is_none() {
@@ -1535,9 +1586,7 @@ impl Pane {
                     Some(restore_draft.clone()),
                     None,
                 );
-                return Err(AddError::Refused(
-                    "Could not save recovery state before sending. Nothing was sent.".into(),
-                ));
+                return Err(AddError::Refused(drafts::not_saved(was_uncertain).into()));
             }
             let result = change.send(&service, &key);
             if let Some((profile_id, draft_key, _, restore_draft, edit_gen)) = &revise_ctx {
@@ -1572,6 +1621,11 @@ impl Pane {
         });
         cx.spawn(async move |this, cx| {
             let result = operation.await;
+            if result.is_ok()
+                && let Some((key, edit_gen)) = dropped_note
+            {
+                cx.update(|cx| drafts::clear_draft_if_gen(&note_profile, &key, edit_gen, cx));
+            }
             let _ = this.update(cx, |pane, cx| {
                 pane.live.sending = false;
                 match result {
@@ -1649,8 +1703,10 @@ impl Pane {
                             Error::Invalid | Error::Unavailable | Error::Refused(500..=599)
                         ) || (is_revise && was_uncertain)
                         {
+                            let after_read = pane.live.inbox.read(cx).read_started;
                             if let Some(pending) = &mut pane.live.retry {
                                 pending.was_uncertain = true;
+                                pending.after_read = after_read;
                                 pending.error = Some(if invite.is_some() {
                                     failure(error)
                                 } else if is_revise {
@@ -2564,11 +2620,16 @@ mod tests {
         }
 
         #[gpui::test]
-        fn passing_or_declining_sends_only_the_verdict(cx: &mut gpui::TestAppContext) {
+        fn passing_or_declining_sends_only_the_verdict_and_drops_its_note(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let actions = peer_actions();
-            for (verdict, fixture) in [
-                (DecisionKind::Pass, "pass_outgoing"),
-                (DecisionKind::Decline, "decline_outgoing"),
+            // The reply to the last two is lost after Core took the decision.
+            for (verdict, fixture, lost) in [
+                (DecisionKind::Pass, "pass_outgoing", false),
+                (DecisionKind::Decline, "decline_outgoing", false),
+                (DecisionKind::Pass, "pass_outgoing", true),
+                (DecisionKind::Decline, "decline_outgoing", true),
             ] {
                 let reply = actions[fixture]["response"].clone();
                 let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
@@ -2579,7 +2640,12 @@ mod tests {
                 let mut harness = open_connections(
                     fixture,
                     move |core| {
-                        core.route("POST", &review_path, FakeReply::ok(reply));
+                        let reply = if lost {
+                            FakeReply::raw(503, "")
+                        } else {
+                            FakeReply::ok(reply)
+                        };
+                        core.route("POST", &review_path, reply);
                     },
                     cx,
                 );
@@ -2601,10 +2667,35 @@ mod tests {
                         .clone()
                 });
 
+                let profile_id = harness.core.profile_id().to_owned();
+                let key = DraftKey::ConnectionRevise {
+                    generation: pending_msg.connection.generation.clone(),
+                    message_id: pending_msg.message_id.clone(),
+                };
                 let since = harness.core.requests().len();
                 harness.update(|pane, window, cx| {
                     let conn = pane.connections.clone().unwrap();
                     conn.update(cx, |p, cx| {
+                        p.show_form(Form::Revise(pending_msg.clone()), window, cx);
+                        p.input
+                            .update(cx, |f, cx| f.set_value("Say which version.", cx));
+                    });
+                });
+                harness.draw();
+                assert!(drafts::get(&profile_id, &key).is_some());
+                if lost {
+                    let mut decided = peer_history();
+                    decided["items"][0]["state"] = json!("declined");
+                    harness.core.route(
+                        "GET",
+                        &format!("/api/peer-connections/{GEN_ID}/history"),
+                        FakeReply::ok(decided),
+                    );
+                }
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.cancel_form(window, cx);
                         p.decide(Change::Review(Box::new(pending_msg), verdict), window, cx);
                     });
                 });
@@ -2615,7 +2706,106 @@ mod tests {
                     let c = pane.connections.as_ref().unwrap().read(cx);
                     !c.live.sending && c.live.notice.is_none() && c.live.retry.is_none()
                 });
+                assert!(drafts::get(&profile_id, &key).is_none());
                 harness.draw();
+                harness.finish();
+            }
+        }
+
+        #[gpui::test]
+        fn an_older_count_never_drops_a_failed_decision_or_its_note(cx: &mut gpui::TestAppContext) {
+            let msg_id = "0190c3a2c1107a3b8c9d0e1f2a3b4c60";
+            for back in [true, false] {
+                let mut harness = open_connections(
+                    if back {
+                        "conn-pass-back"
+                    } else {
+                        "conn-pass-stay"
+                    },
+                    move |core| {
+                        // Counted before the message came; its thread shows it.
+                        let mut overview = peer_overview();
+                        overview["pending_reviews"] = json!(0);
+                        overview["pending_share_reviews"] = json!(0);
+                        core.route("GET", "/api/peer-connections", FakeReply::ok(overview));
+                        core.route(
+                            "POST",
+                            &format!("/api/peer-connections/{GEN_ID}/messages/{msg_id}/review"),
+                            FakeReply::raw(503, ""),
+                        );
+                    },
+                    cx,
+                );
+                select_example_peer(&mut harness);
+                let profile_id = harness.core.profile_id().to_owned();
+                let message = harness.read(|pane, cx| {
+                    let p = pane.connections.as_ref().unwrap().read(cx);
+                    assert_eq!(
+                        p.live
+                            .inbox
+                            .read(cx)
+                            .summary
+                            .as_ref()
+                            .unwrap()
+                            .count(GEN_ID),
+                        0
+                    );
+                    let history = p.live.snapshot.as_ref().unwrap().history.as_ref();
+                    history.unwrap().items[0].clone()
+                });
+                assert_eq!(message.state, "pending_review");
+                let key = revise_key(&message);
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.show_form(Form::Revise(message.clone()), window, cx);
+                        p.input
+                            .update(cx, |f, cx| f.set_value("Say which version.", cx));
+                    });
+                });
+                harness.draw();
+                assert!(drafts::get(&profile_id, &key).is_some());
+                if back {
+                    // The next count, read after the failure, has the message.
+                    harness.core.route(
+                        "GET",
+                        "/api/peer-connections",
+                        FakeReply::ok(peer_overview()),
+                    );
+                }
+                harness.update(|pane, window, cx| {
+                    let conn = pane.connections.clone().unwrap();
+                    conn.update(cx, |p, cx| {
+                        p.cancel_form(window, cx);
+                        let pass = Change::Review(Box::new(message), DecisionKind::Pass);
+                        p.decide(pass, window, cx);
+                        assert!(p.live.sending);
+                        if back {
+                            p.back_to_list(window, cx);
+                        } else {
+                            p.refresh_live(cx);
+                        }
+                    });
+                });
+                harness.wait_until(|pane, cx| {
+                    let live = &pane.connections.as_ref().unwrap().read(cx).live;
+                    let inbox = live.inbox.read(cx);
+                    let ended = live.retry.as_ref().is_none_or(|r| r.after_read > 0);
+                    !live.sending
+                        && ended
+                        && !live.reading
+                        && live
+                            .retry
+                            .as_ref()
+                            .is_none_or(|r| inbox.summary_read > r.after_read)
+                });
+                harness.draw();
+                harness.read(|pane, cx| {
+                    let live = &pane.connections.as_ref().unwrap().read(cx).live;
+                    let retry = live.retry.as_ref().expect("the failure is still shown");
+                    assert!(retry.error.is_some());
+                });
+                assert!(drafts::get(&profile_id, &key).is_some());
                 harness.finish();
             }
         }
@@ -3216,7 +3406,7 @@ mod tests {
                 });
             });
             harness.draw();
-            crate::desktop::drafts::flush_all();
+            crate::desktop::drafts::flush_all().expect("drafts saved");
             let draft_path = crate::desktop::drafts::profile_file_path_for_test(&profile_id)
                 .expect("profile draft path");
             assert!(
@@ -3266,7 +3456,7 @@ mod tests {
                 Outgoing {
                     request_id: expired_id,
                     origin: Origin::from_identity(&identity),
-                    was_uncertain: true,
+                    was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
                     payload: OutgoingPayload::ConnectionRevise {

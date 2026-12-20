@@ -22,6 +22,7 @@ use crate::desktop::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SourceAgent {
     pub(super) name: String,
+    pub(super) registration_id: Option<String>,
     pub(super) machine_id: Option<String>,
     pub(super) machine_name: Option<String>,
 }
@@ -47,8 +48,13 @@ pub(super) struct PendingReplace {
     pub(super) in_flight: bool,
 }
 
+/// By profile: the executes still unanswered or uncertain, and the answers
+/// no open page could show, kept for the next page of that profile that can.
 #[derive(Default)]
-pub(super) struct UnansweredReplaces(pub(super) HashMap<String, PendingReplace>);
+pub(super) struct UnansweredReplaces(
+    pub(super) HashMap<String, PendingReplace>,
+    HashMap<String, (PendingReplace, Result<ReplaceReply, ActionError>)>,
+);
 impl gpui::Global for UnansweredReplaces {}
 
 #[derive(Default)]
@@ -58,6 +64,9 @@ pub(super) struct ReplaceFlow {
     pub(super) agents_loaded: bool,
     pub(super) agents_error: Option<String>,
     pub(super) selected_agent: Option<String>,
+    /// The selected agent as it was when chosen: a check that answers for
+    /// another registration or machine needs a new choice.
+    pub(super) selected_source: Option<SourceAgent>,
     pub(super) selected_destination: Option<String>,
     /// Destination folder input, shown ONLY after `409 destination_dir_required`
     /// (or reconstructed from a pending replace that required an explicit folder).
@@ -97,6 +106,28 @@ impl ReplaceFlow {
         self.overlap_acknowledged = false;
         self.completed = None;
         self.changed_warning = None;
+    }
+
+    /// The machine the selected agent runs on, as last read.
+    fn source_machine(&self) -> Option<&str> {
+        let name = self.selected_agent.as_deref()?;
+        self.agents
+            .iter()
+            .find(|agent| agent.name == name)?
+            .machine_id
+            .as_deref()
+    }
+
+    /// Whether a check answered for the agent that was chosen, as far as the
+    /// roster told the two apart.
+    fn is_selected(&self, reply: &ReplaceReply) -> bool {
+        let same = |chosen: &Option<String>, replied: &str| {
+            chosen.as_deref().is_none_or(|chosen| chosen == replied)
+        };
+        self.selected_source.as_ref().is_none_or(|source| {
+            same(&source.registration_id, &reply.registration_id)
+                && same(&source.machine_id, &reply.from.machine_id)
+        })
     }
 
     pub(super) fn close_dir_field(&mut self) {
@@ -139,6 +170,12 @@ impl Section {
     fn restore_from_pending(&mut self, pending: &PendingReplace, require_dir: bool) {
         self.replace.open = true;
         self.replace.selected_agent = Some(pending.agent.clone());
+        self.replace.selected_source = Some(SourceAgent {
+            name: pending.agent.clone(),
+            registration_id: Some(pending.execute.expected_registration_id.clone()),
+            machine_id: None,
+            machine_name: None,
+        });
         self.replace.selected_destination = Some(pending.execute.to_machine.clone());
         if let Some(dir) = &pending.explicit_dir {
             self.replace.dir_required = true;
@@ -172,10 +209,12 @@ impl Section {
                             .states
                             .keys()
                             .map(|name| {
-                                let machine =
-                                    snapshot.details.get(name).and_then(|d| d.machine.as_ref());
+                                let details = snapshot.details.get(name);
+                                let machine = details.and_then(|d| d.machine.as_ref());
                                 SourceAgent {
                                     name: name.clone(),
+                                    registration_id: details
+                                        .and_then(|d| d.registration_id.clone()),
                                     machine_id: machine.map(|m| m.id.clone()),
                                     machine_name: machine.map(|m| {
                                         crate::desktop::agent_groups::machine_display_name(
@@ -228,7 +267,19 @@ impl Section {
             return;
         }
         if self.replace.selected_agent.as_deref() != Some(agent.as_str()) {
+            self.replace.selected_source = self
+                .replace
+                .agents
+                .iter()
+                .find(|source| source.name == agent)
+                .cloned();
             self.replace.selected_agent = Some(agent);
+            // Its own machine isn't offered as a destination.
+            if self.replace.selected_destination.is_some()
+                && self.replace.selected_destination.as_deref() == self.replace.source_machine()
+            {
+                self.replace.selected_destination = None;
+            }
             self.replace.close_dir_field();
             self.replace.note = None;
             cx.notify();
@@ -369,6 +420,16 @@ impl Section {
                 }
                 section.replace.checking = false;
                 match outcome {
+                    Ok(reply) if !section.replace.is_selected(&reply) => {
+                        section.replace.selected_agent = None;
+                        section.replace.selected_source = None;
+                        section.replace.close_dir_field();
+                        section.replace.note = Some(format!(
+                            "{} was registered again or moved since you chose it. Choose the agent again.",
+                            reply.agent
+                        ));
+                        section.read_replace_agents(cx);
+                    }
                     Ok(reply) => {
                         if !destination_generation_matches(
                             &destination_entry,
@@ -528,86 +589,142 @@ impl Section {
         });
         cx.spawn(async move |this, cx| {
             let outcome = work.await;
-            // Settle or mark prior_unknown in app globals BEFORE weak view update
-            // so dropping the Machines view in flight never loses uncertainty.
-            cx.update(|cx| apply_replace_global_settlement(cx, &profile_id, &pending, &outcome));
-            let _ = this.update(cx, |section, cx| {
-                section.replace.executing = false;
-                match outcome {
-                    Ok(reply) => {
-                        section.replace.preview = None;
-                        section.replace.overlap_acknowledged = false;
-                        section.replace.changed_warning = None;
-                        section.replace.completed = Some(reply);
-                        section.replace.note = None;
-                        section.read_replace_agents(cx);
+            // Settled in app globals first. A page that closed during the
+            // request, or can't show the answer now, leaves it there until a
+            // page of the profile can.
+            cx.update(|cx| {
+                apply_replace_global_settlement(cx, &profile_id, &pending, &outcome);
+                // One still unanswered shows its own card.
+                let unanswered = cx
+                    .try_global::<UnansweredReplaces>()
+                    .is_some_and(|replaces| replaces.0.contains_key(&profile_id));
+                let shown = this.update(cx, |section, cx| {
+                    section.replace.executing = false;
+                    cx.notify();
+                    let shown = unanswered || section.replace_availability() == Some(true);
+                    if !shown {
+                        // Another page may take the answer: this check is spent.
+                        section.replace.invalidate_preview();
                     }
-                    Err(
-                        error @ (ActionError::AffectedAgentsChanged(_)
-                        | ActionError::OverlapAcknowledgementRequired(_)),
-                    ) => {
-                        section.restore_from_pending(&pending, false);
-                        if !section.replace.agents_loaded {
-                            section.read_replace_agents(cx);
-                        }
-                        section.replace.preview = None;
-                        section.replace.overlap_acknowledged = false;
-                        let warning = copy::action_error(&error, "replacing");
-                        let recheck_dir = pending
-                            .explicit_dir
-                            .clone()
-                            .or_else(|| Some(pending.execute.dir.clone()));
-                        section.start_replace_check(Some(warning), recheck_dir, cx);
-                    }
-                    Err(ActionError::DestinationDirRequired(msg)) => {
-                        section.restore_from_pending(&pending, true);
-                        if !section.replace.agents_loaded {
-                            section.read_replace_agents(cx);
-                        }
-                        section.replace.preview = None;
-                        section.replace.overlap_acknowledged = false;
-                        section.replace.note = Some(copy::action_error(
-                            &ActionError::DestinationDirRequired(msg),
-                            "replacing",
-                        ));
-                    }
-                    Err(
-                        error @ (ActionError::HomeUnreachable(_)
-                        | ActionError::Binding(_)
-                        | ActionError::Forbidden(_)
-                        | ActionError::Unavailable),
-                    ) => {
-                        if pending.prior_unknown {
-                            section.replace.note = Some(format!(
-                                "Retry didn\u{2019}t reach Home ({}). The earlier replacement attempt is still unknown — retry with the same request once available.",
-                                copy::action_error(&error, "replacing")
-                            ));
-                        } else {
-                            section.restore_from_pending(&pending, false);
-                            section.replace.note = Some(copy::action_error(&error, "replacing"));
-                        }
-                    }
-                    Err(ActionError::Unknown) => {
-                        section.replace.note = Some(format!(
-                            "Replacement of {} to {} has an unknown outcome. Do not start a new check — retry with the same request.",
-                            pending.agent, pending.to_machine
-                        ));
-                    }
-                    Err(error) => {
-                        section.restore_from_pending(&pending, false);
-                        if !section.replace.agents_loaded {
-                            section.read_replace_agents(cx);
-                        }
-                        section.replace.preview = None;
-                        section.replace.overlap_acknowledged = false;
-                        section.replace.changed_warning = None;
-                        section.replace.note = Some(copy::action_error(&error, "replacing"));
-                    }
+                    shown
+                });
+                match this.upgrade() {
+                    Some(section) if shown.unwrap_or(false) => section.update(cx, |section, cx| {
+                        section.apply_replace_outcome(pending, outcome, true, cx);
+                    }),
+                    _ if !unanswered => mutate_replaces(cx, |replaces| {
+                        replaces.1.insert(profile_id, (pending, outcome));
+                    }),
+                    _ => {}
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Take the answer to a replacement that no page could show, once this
+    /// page can. What it asks for is shown; nothing is sent until the
+    /// person acts.
+    pub(super) fn take_undelivered_replace(&mut self, cx: &mut Context<Self>) {
+        if self.replace_availability() != Some(true)
+            || cx
+                .try_global::<UnansweredReplaces>()
+                .is_none_or(|replaces| !replaces.1.contains_key(&self.profile_id))
+        {
+            return;
+        }
+        let taken = mutate_replaces(cx, |replaces| replaces.1.remove(&self.profile_id));
+        if let Some((pending, outcome)) = taken {
+            self.replace.invalidate_preview();
+            self.apply_replace_outcome(pending, outcome, false, cx);
+        }
+    }
+
+    /// Show what an execute came to. `recheck` runs the new check some
+    /// refusals ask for at once.
+    fn apply_replace_outcome(
+        &mut self,
+        pending: PendingReplace,
+        outcome: Result<ReplaceReply, ActionError>,
+        recheck: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(reply) => {
+                self.replace.preview = None;
+                self.replace.overlap_acknowledged = false;
+                self.replace.changed_warning = None;
+                self.replace.completed = Some(reply);
+                self.replace.note = None;
+                self.read_replace_agents(cx);
+            }
+            Err(
+                error @ (ActionError::AffectedAgentsChanged(_)
+                | ActionError::OverlapAcknowledgementRequired(_)),
+            ) => {
+                self.restore_from_pending(&pending, false);
+                if !self.replace.agents_loaded {
+                    self.read_replace_agents(cx);
+                }
+                self.replace.preview = None;
+                self.replace.overlap_acknowledged = false;
+                let warning = copy::action_error(&error, "replacing");
+                if recheck {
+                    let dir = pending
+                        .explicit_dir
+                        .clone()
+                        .or_else(|| Some(pending.execute.dir.clone()));
+                    self.start_replace_check(Some(warning), dir, cx);
+                } else {
+                    self.replace.changed_warning = Some(warning);
+                }
+            }
+            Err(ActionError::DestinationDirRequired(msg)) => {
+                self.restore_from_pending(&pending, true);
+                if !self.replace.agents_loaded {
+                    self.read_replace_agents(cx);
+                }
+                self.replace.preview = None;
+                self.replace.overlap_acknowledged = false;
+                self.replace.note = Some(copy::action_error(
+                    &ActionError::DestinationDirRequired(msg),
+                    "replacing",
+                ));
+            }
+            Err(
+                error @ (ActionError::HomeUnreachable(_)
+                | ActionError::Binding(_)
+                | ActionError::Forbidden(_)
+                | ActionError::Unavailable),
+            ) => {
+                if pending.prior_unknown {
+                    self.replace.note = Some(format!(
+                        "Retry didn\u{2019}t reach Home ({}). The earlier replacement attempt is still unknown — retry with the same request once available.",
+                        copy::action_error(&error, "replacing")
+                    ));
+                } else {
+                    self.restore_from_pending(&pending, false);
+                    self.replace.note = Some(copy::action_error(&error, "replacing"));
+                }
+            }
+            Err(ActionError::Unknown) => {
+                self.replace.note = Some(format!(
+                    "Replacement of {} to {} has an unknown outcome. Do not start a new check — retry with the same request.",
+                    pending.agent, pending.to_machine
+                ));
+            }
+            Err(error) => {
+                self.restore_from_pending(&pending, false);
+                if !self.replace.agents_loaded {
+                    self.read_replace_agents(cx);
+                }
+                self.replace.preview = None;
+                self.replace.overlap_acknowledged = false;
+                self.replace.changed_warning = None;
+                self.replace.note = Some(copy::action_error(&error, "replacing"));
+            }
+        }
+        cx.notify();
     }
 
     /// Whether Replace can be offered on this machine right now:
@@ -873,13 +990,7 @@ impl Section {
         }
 
         // Destination machine picker (only machines with known role `home.is_some()`)
-        let source_machine_id = self.replace.selected_agent.as_deref().and_then(|name| {
-            self.replace
-                .agents
-                .iter()
-                .find(|a| a.name == name)
-                .and_then(|a| a.machine_id.as_deref())
-        });
+        let source_machine_id = self.replace.source_machine();
         card = card.child(meta("2. Choose destination machine:".into()));
         let mut dest_row = div().flex().flex_wrap().gap(px(t.space.s6));
         for (i, entry) in self.machine_entries().iter().enumerate() {

@@ -268,31 +268,44 @@ impl Connection {
             .map(drop)
     }
 
-    /// Newest runs first for one agent or one request.
+    /// Newest runs first for one agent. An older service without this route has no runs.
     pub fn command_runs(
         &self,
-        filter: RunFilter<'_>,
+        agent: &str,
         before: Option<&str>,
         limit: usize,
     ) -> Result<Page<Run>, Error> {
-        let mut path = match filter {
-            RunFilter::Agent(name) => format!("/api/command-runs?agent={}", encode(name)),
-            RunFilter::Request(id) => format!("/api/command-runs?request_id={}", encode(id)),
-        };
+        self.agent_runs(agent, before, limit, true)
+    }
+
+    /// Runs of one request among the agent's newest, to settle a lost reply.
+    /// Here an absent route is an error, because it cannot establish an outcome.
+    pub fn request_runs(&self, agent: &str, id: &str) -> Result<Vec<Run>, Error> {
+        let page = self.agent_runs(agent, None, 50, false)?;
+        Ok(page
+            .items
+            .into_iter()
+            .flatten()
+            .filter(|run| run.request_id.as_deref() == Some(id))
+            .collect())
+    }
+
+    fn agent_runs(
+        &self,
+        agent: &str,
+        before: Option<&str>,
+        limit: usize,
+        missing_is_empty: bool,
+    ) -> Result<Page<Run>, Error> {
+        let mut path = format!("/api/command-runs?agent={}", encode(agent));
         if let Some(cursor) = before {
             path.push_str(&format!("&before={}", encode(cursor)));
         }
         path.push_str(&format!("&limit={limit}"));
-        // An absent route means no history on older services, but cannot
-        // establish the outcome of a specific request after a lost reply.
-        let mut page = self.command_page::<Run>(&path, matches!(filter, RunFilter::Agent(_)))?;
+        let mut page = self.command_page::<Run>(&path, missing_is_empty)?;
         for item in &mut page.items {
             if let Some(run) = item
-                && (run.id.is_empty()
-                    || !match filter {
-                        RunFilter::Agent(name) => run.agent == name,
-                        RunFilter::Request(id) => run.request_id.as_deref() == Some(id),
-                    })
+                && (run.id.is_empty() || run.agent != agent)
             {
                 *item = None;
             }
@@ -300,17 +313,11 @@ impl Connection {
         Ok(page)
     }
 
-    /// Stop one run. A pending stop (202) is not confirmation of cancellation.
-    pub fn cancel_command(&self, id: &str) -> Result<Stop, Failure> {
-        let response = self.command_change("POST", "command-runs", id, "/cancel", None)?;
-        let run: Run = serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
-        if run.id != id {
-            return Err(Failure::Unconfirmed);
-        }
-        Ok(Stop {
-            run,
-            pending: response.status == 202,
-        })
+    /// Ask Core to stop one run. Core accepts with an empty 202, which is not
+    /// confirmation of cancellation: the run's own state says when it ended.
+    pub fn cancel_command(&self, id: &str) -> Result<(), Failure> {
+        self.command_change("POST", "command-runs", id, "/cancel", None)
+            .map(drop)
     }
 
     /// Follow command changes separately so older services keep serving other streams.
@@ -406,21 +413,4 @@ impl Connection {
             _ => Failure::Unconfirmed,
         })
     }
-}
-
-/// Which runs to read.
-#[derive(Clone, Copy)]
-pub enum RunFilter<'a> {
-    /// Agent name.
-    Agent(&'a str),
-    /// Request ID after a lost reply.
-    Request(&'a str),
-}
-
-/// Response to Stop, including the current run when the machine is offline.
-pub struct Stop {
-    /// Run as it stands now.
-    pub run: Run,
-    /// Whether Core is still waiting for the machine.
-    pub pending: bool,
 }

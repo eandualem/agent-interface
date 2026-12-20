@@ -19,7 +19,10 @@ use agent_interface_roster::profiles::machines::{
 use gpui::{App, Context, div, prelude::*, px};
 
 use super::{Section, copy, ui};
-use crate::desktop::design::{colors, tokens};
+use crate::desktop::{
+    design::{colors, tokens},
+    workspace_profiles::Route,
+};
 
 /// How often to poll `GET /api/machine/leaves/{operation_id}` while an
 /// uncertain leave has not yet resolved. Never expires by age.
@@ -70,7 +73,10 @@ pub(super) fn count_open_panes(profile_id: &str, cx: &App) -> usize {
             continue;
         };
         for space in &layout.model().workspaces {
-            if space.profile_id.as_deref() == Some(profile_id) {
+            // One whose profile couldn't be opened shows no panes.
+            if space.profile_id.as_deref() == Some(profile_id)
+                && matches!(browser.workspace_profiles.route(space), Route::Bound(_))
+            {
                 for tab in &space.tabs {
                     tab.tree.for_each_leaf(&mut |leaf| {
                         panes.insert((&browser.directory, &space.id, &leaf.id));
@@ -80,13 +86,6 @@ pub(super) fn count_open_panes(profile_id: &str, cx: &App) -> usize {
         }
     }
     panes.len()
-}
-
-pub(super) fn local_profile_impact(profile_id: &str, cx: &App) -> LocalProfileImpact {
-    LocalProfileImpact {
-        open_panes: count_open_panes(profile_id, cx),
-        unsent_drafts: crate::desktop::drafts::unsent_count(profile_id),
-    }
 }
 
 #[derive(Default)]
@@ -232,18 +231,20 @@ impl Section {
             return;
         };
         let profile_id = self.profile_id.clone();
-        let impact = local_profile_impact(&profile_id, cx);
+        let open_panes = count_open_panes(&profile_id, cx);
         self.leave.loading_preflight = true;
         self.leave.preflight = None;
         self.leave.result = None;
         self.leave.not_known = None;
         self.leave.note = None;
         cx.notify();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.leave_preflight(&profile_id) });
+        let work = cx.background_executor().spawn(async move {
+            // Reads the draft file, so beside the request.
+            let unsent_drafts = crate::desktop::drafts::unsent_count(&profile_id);
+            (service.leave_preflight(&profile_id), unsent_drafts)
+        });
         cx.spawn(async move |this, cx| {
-            let preflight = work.await;
+            let (preflight, unsent_drafts) = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.leave.loading_preflight = false;
                 match preflight {
@@ -258,6 +259,10 @@ impl Section {
                                     .into(),
                             );
                         } else {
+                            let impact = LocalProfileImpact {
+                                open_panes,
+                                unsent_drafts,
+                            };
                             section.leave.preflight = Some((preflight, machine_name, impact));
                         }
                     }

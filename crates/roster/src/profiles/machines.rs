@@ -621,7 +621,8 @@ pub struct ProfileUpgradeMachine {
     pub state: Option<UpgradeState>,
     /// Version it last reported.
     pub version: Option<String>,
-    /// Version the plan wants it on.
+    /// The machine's platform, such as `aarch64-apple-darwin`; the version it
+    /// moves to is in `state`.
     pub target: Option<String>,
 }
 

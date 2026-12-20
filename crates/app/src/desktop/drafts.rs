@@ -304,6 +304,37 @@ pub(in crate::desktop) enum OutgoingPayload {
     },
 }
 
+impl OutgoingPayload {
+    /// Each note this carries, with the `edit_gen` it was sent at.
+    fn note_gens(&mut self) -> Vec<(DraftKey, &mut Option<u64>)> {
+        match self {
+            Self::DecisionBatch { answers } => answers
+                .iter_mut()
+                .map(|answer| {
+                    let decision_id = answer.decision_id.clone();
+                    (
+                        DraftKey::DecisionNote { decision_id },
+                        &mut answer.note_edit_gen,
+                    )
+                })
+                .collect(),
+            Self::ConnectionRevise {
+                generation,
+                message_id,
+                note_edit_gen,
+                ..
+            } => vec![(
+                DraftKey::ConnectionRevise {
+                    generation: generation.clone(),
+                    message_id: message_id.clone(),
+                },
+                note_edit_gen,
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// An outgoing submission durably recorded before dispatch.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(in crate::desktop) struct Outgoing {
@@ -319,9 +350,8 @@ pub(in crate::desktop) struct Outgoing {
     /// sent" across restart for explicit Edit as new / Discard.
     #[serde(default)]
     pub replay_conflicted: bool,
-    /// Set when a submission was definitively refused while a newer editable
-    /// draft already existed at the same key, preserving the refused message
-    /// alongside the newer draft without ever marking it uncertain.
+    /// Set when a submission was definitively refused, preserving the refused
+    /// message apart from the editable draft without ever marking it uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_reason: Option<String>,
     pub payload: OutgoingPayload,
@@ -334,8 +364,8 @@ pub(in crate::desktop) enum RefusalSettlement {
     Cleared,
     /// Outgoing slot cleared and the refused text restored as current draft.
     RestoredDraft(u64),
-    /// A newer draft already existed, so the refused submission stays in the
-    /// single outgoing slot with `refused_reason` until retried or discarded.
+    /// The refused submission stays in the single outgoing slot with
+    /// `refused_reason` until retried, edited or discarded.
     KeptRefusedOutgoing,
 }
 
@@ -488,15 +518,25 @@ struct ProfileState {
     /// True when an existing file on disk could not be read/parsed or had an
     /// unknown schema version/profile ID. Refuses overwrites while set.
     corrupt_on_disk: bool,
-    /// SHA-256 of the raw bytes last loaded from or written to disk (`None`
-    /// when the file did not exist). Used to detect concurrent modification.
-    disk_fingerprint: Option<[u8; 32]>,
+    /// The entries as the file last held them, so a save can tell this copy's
+    /// changes from those another copy of the app has saved since.
+    base: BTreeMap<String, Record>,
     /// Strictly monotonic per-profile generation counter so clearing and
     /// retyping a key never reuses an earlier `edit_gen`.
     next_gen: u64,
-    debounce_gen: u64,
+    /// Counts changes, so a debounced save waits for a pause and quitting
+    /// notices a change made after its last save.
+    changes: u64,
     timer_scheduled: bool,
     entries: BTreeMap<String, Record>,
+}
+
+impl ProfileState {
+    /// Note a change that still has to be saved.
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.changes = self.changes.saturating_add(1);
+    }
 }
 
 struct Store {
@@ -542,40 +582,11 @@ impl Store {
         }
         state.loaded = true;
         if let Some(path) = path {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    match serde_json::from_slice::<ProfileFile>(&bytes) {
-                        Ok(mut file)
-                            if file.version == SCHEMA_VERSION && file.profile_id == profile_id =>
-                        {
-                            let mut max_gen = 0u64;
-                            // Any outgoing send found on disk after a restart that was not
-                            // definitively refused had no confirmed outcome before exit and
-                            // must be treated as "may have been sent".
-                            for record in file.entries.values_mut() {
-                                max_gen = max_gen.max(record.edit_gen);
-                                if let Some(outgoing) = &mut record.outgoing
-                                    && outgoing.refused_reason.is_none()
-                                {
-                                    outgoing.was_uncertain = true;
-                                }
-                            }
-                            file.entries.retain(|_, record| !record.is_empty());
-                            state.next_gen = max_gen;
-                            state.entries = file.entries;
-                            state.disk_fingerprint = Some(sha256_bytes(&bytes));
-                        }
-                        _ => {
-                            tracing::warn!(
-                                event = "drafts_unreadable_or_unknown_schema",
-                                "Existing drafts file is unreadable or uses an unsupported schema; refusing to overwrite"
-                            );
-                            state.corrupt_on_disk = true;
-                        }
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    state.disk_fingerprint = None;
+            match read_profile_file(&path, profile_id) {
+                Ok(entries) => {
+                    state.next_gen = highest_gen(&entries);
+                    state.base.clone_from(&entries);
+                    state.entries = entries;
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -694,8 +705,7 @@ impl Store {
         if !changed {
             return (edit_gen, false);
         }
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         (edit_gen, needs_timer)
@@ -731,8 +741,7 @@ impl Store {
         let record = state.entries.get_mut(&storage_key)?;
         record.edit_gen = next_gen;
         record.draft = Some(draft);
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Some((next_gen, needs_timer))
@@ -771,8 +780,7 @@ impl Store {
         if record.is_empty() {
             state.entries.remove(&storage_key);
         }
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Some((next_gen, needs_timer))
@@ -814,8 +822,7 @@ impl Store {
         record.outgoing = None;
         record.prior_may_have_arrived = true;
         record.draft = draft.is_persistable().then_some(draft);
-        state.dirty = true;
-        state.debounce_gen = state.debounce_gen.saturating_add(1);
+        state.touch();
         let needs_timer = !state.timer_scheduled;
         state.timer_scheduled = true;
         Ok((next_gen, needs_timer))
@@ -824,6 +831,8 @@ impl Store {
     /// Record an outgoing submission before network dispatch. Refuses to
     /// overwrite an existing in-flight, uncertain, or unresolved refused
     /// submission with a different request ID (including from another window).
+    /// An uncertain retry requires its own entry to still be there, so one
+    /// settled or released elsewhere is never sent again.
     /// Allows an exact retry of the same `request_id`, or — when
     /// `replace_refused_id` is `Some(id)` — atomically replacing ONLY an
     /// existing refused outgoing slot whose `request_id == id` (rejecting
@@ -873,6 +882,8 @@ impl Store {
                 );
             }
             outgoing.was_uncertain |= existing.was_uncertain;
+        } else if outgoing.was_uncertain {
+            return Err("That unconfirmed submission was already settled in another window.");
         }
         let record = state.entries.entry(storage_key).or_default();
         outgoing.refused_reason = None;
@@ -880,7 +891,7 @@ impl Store {
             record.draft = None;
         }
         record.outgoing = Some(outgoing);
-        state.dirty = true;
+        state.touch();
         Ok(())
     }
 
@@ -902,7 +913,7 @@ impl Store {
             && outgoing.request_id == request_id
         {
             outgoing.payload = payload;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -948,17 +959,17 @@ impl Store {
                 }
             }
         }
-        state.dirty = true;
+        state.touch();
     }
 
     /// Settle an explicit refusal (`Refused` / fresh `Conflict` / upload or
     /// pre-send persist error). If the outgoing request was already uncertain
     /// (`was_uncertain == true`), the refusal cannot prove the earlier attempt
-    /// failed and the uncertain record is preserved unchanged. When a newer
-    /// editable draft already exists and `refused_reason` is provided, keeps
-    /// the single refused submission in the outgoing slot alongside that newer
-    /// draft (never marked uncertain). Otherwise restores `restore_draft_if_empty`
-    /// into the empty draft slot and returns its new `edit_gen`.
+    /// failed and the uncertain record is preserved unchanged. When
+    /// `refused_reason` is provided, keeps the refused submission in the
+    /// outgoing slot (never marked uncertain), so a draft typed next cannot
+    /// replace it. Otherwise restores `restore_draft_if_empty` into an empty
+    /// draft slot and returns its new `edit_gen`.
     fn settle_refused(
         &mut self,
         profile_id: &str,
@@ -984,13 +995,13 @@ impl Store {
             .entries
             .get(&storage_key)
             .is_some_and(|record| record.draft.is_some());
-        if has_newer_draft && let Some(reason) = refused_reason {
+        if let Some(reason) = refused_reason {
             if let Some(record) = state.entries.get_mut(&storage_key)
                 && let Some(outgoing) = &mut record.outgoing
             {
                 outgoing.was_uncertain = false;
                 outgoing.refused_reason = Some(reason.to_owned());
-                state.dirty = true;
+                state.touch();
                 return RefusalSettlement::KeptRefusedOutgoing;
             }
             return RefusalSettlement::Cleared;
@@ -1015,7 +1026,7 @@ impl Store {
             if record.is_empty() {
                 state.entries.remove(&storage_key);
             }
-            state.dirty = true;
+            state.touch();
         }
         outcome
     }
@@ -1039,7 +1050,7 @@ impl Store {
         {
             outgoing.was_uncertain = true;
             outgoing.replay_conflicted = true;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -1054,7 +1065,7 @@ impl Store {
             && outgoing.request_id == request_id
         {
             outgoing.was_uncertain = true;
-            state.dirty = true;
+            state.touch();
         }
     }
 
@@ -1092,25 +1103,23 @@ impl Store {
                 record.prior_may_have_arrived = true;
             }
         }
-        state.dirty = true;
+        state.touch();
     }
 
-    /// Prepare an atomic write snapshot for `profile_id` if dirty (or if
-    /// `force` is true and a pre-send flush must confirm durability). When
-    /// `verify_outgoing` is set, fails closed if the matching outgoing record
-    /// is absent or changed. Refuses to overwrite a corrupt/unknown-schema file.
+    /// Prepare a write snapshot for `profile_id` if dirty (or if `force` is
+    /// true and a pre-send flush must confirm durability). Refuses to
+    /// overwrite a corrupt/unknown-schema file.
     fn take_write_snapshot(
         &mut self,
         profile_id: &str,
         clear_timer: bool,
         force: bool,
-        verify_outgoing: Option<(&DraftKey, &str, &OutgoingPayload)>,
     ) -> Result<Option<WriteSnapshot>, std::io::Error> {
         let Some(path) = self.file_path(profile_id) else {
             return Err(std::io::Error::other("no drafts path for profile"));
         };
         let Some(state) = self.profiles.get_mut(profile_id) else {
-            return if verify_outgoing.is_some() {
+            return if force {
                 Err(std::io::Error::other("profile drafts state not loaded"))
             } else {
                 Ok(None)
@@ -1125,55 +1134,59 @@ impl Store {
                 "existing drafts file is unreadable or unsupported schema",
             ));
         }
-        if let Some((key, expected_id, expected_payload)) = verify_outgoing {
-            let valid = state
-                .entries
-                .get(&key.storage_key())
-                .and_then(|r| r.outgoing.as_ref())
-                .is_some_and(|o| {
-                    o.request_id == expected_id
-                        && o.refused_reason.is_none()
-                        && &o.payload == expected_payload
-                });
-            if !valid {
-                return Err(std::io::Error::other(
-                    "outgoing submission changed or was cleared before send",
-                ));
-            }
-        }
         if !state.dirty && !force {
             return Ok(None);
         }
         state.dirty = false;
-        let expected_fp = state.disk_fingerprint;
-        let payload = if state.entries.is_empty() {
-            None
-        } else {
-            let file = ProfileFile {
-                version: SCHEMA_VERSION,
-                profile_id: profile_id.to_owned(),
-                entries: state.entries.clone(),
-            };
-            match serde_json::to_vec(&file) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    state.dirty = true;
-                    tracing::warn!(event = "drafts_serialize_failed", %error, "Could not serialize drafts");
-                    return Err(std::io::Error::other(error));
-                }
-            }
-        };
         Ok(Some(WriteSnapshot {
             path,
-            expected_fp,
-            payload,
+            base: state.base.clone(),
+            ours: state.entries.clone(),
+            next_gen: state.next_gen,
         }))
     }
 
-    fn set_disk_fingerprint(&mut self, profile_id: &str, fp: Option<[u8; 32]>) {
-        if let Some(state) = self.profiles.get_mut(profile_id) {
-            state.disk_fingerprint = fp;
+    /// Take over what was written: the other copy's changes join this copy's
+    /// entries, and edits made while the file was being written stay.
+    fn finish_write(
+        &mut self,
+        profile_id: &str,
+        before: &BTreeMap<String, Record>,
+        written: Merged,
+    ) {
+        let Some(state) = self.profiles.get_mut(profile_id) else {
+            return;
+        };
+        let Merged {
+            mut entries,
+            held,
+            next_gen,
+        } = written;
+        let mut base = entries.clone();
+        mark_unconfirmed(&mut base);
+        // A submission that could not be written stays here as it is, and
+        // keeps its old base so a later save still sees the conflict.
+        for key in &held {
+            set_outgoing(&mut entries, key, before);
+            set_outgoing(&mut base, key, &state.base);
         }
+        let joined = merge(
+            before,
+            &state.entries,
+            &entries,
+            state.next_gen.max(next_gen),
+        );
+        for key in &joined.held {
+            set_outgoing(&mut base, key, &state.base);
+        }
+        let mut current = joined.entries;
+        for key in &joined.held {
+            set_outgoing(&mut current, key, &state.entries);
+        }
+        state.dirty |= !held.is_empty() || !joined.held.is_empty();
+        state.next_gen = joined.next_gen;
+        state.entries = current;
+        state.base = base;
     }
 
     fn dirty_profiles(&self) -> Vec<String> {
@@ -1198,19 +1211,172 @@ impl Store {
 
 struct WriteSnapshot {
     path: PathBuf,
-    expected_fp: Option<[u8; 32]>,
-    payload: Option<Vec<u8>>,
+    base: BTreeMap<String, Record>,
+    ours: BTreeMap<String, Record>,
+    next_gen: u64,
 }
 
-fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+/// The outcome of [`merge`].
+struct Merged {
+    entries: BTreeMap<String, Record>,
+    /// Keys where both sides started a different submission. `entries` has
+    /// theirs, because it may already be on its way.
+    held: Vec<String>,
+    next_gen: u64,
+}
+
+/// Join this copy's entries (`ours`) with the file's (`theirs`), which another
+/// copy of the app may have saved, given what both started from (`base`). Each
+/// part of a record only one side changed keeps that change. When both changed
+/// the same draft, the text being saved now wins, and a cleared draft never
+/// removes the other side's newer text.
+fn merge(
+    base: &BTreeMap<String, Record>,
+    ours: &BTreeMap<String, Record>,
+    theirs: &BTreeMap<String, Record>,
+    next_gen: u64,
+) -> Merged {
+    let none = Record::default();
+    let mut merged = Merged {
+        entries: BTreeMap::new(),
+        held: Vec::new(),
+        next_gen: next_gen.max(highest_gen(theirs)),
+    };
+    let mut imported = Vec::new();
+    let added = theirs.keys().filter(|key| !ours.contains_key(*key));
+    for key in ours.keys().chain(added) {
+        let of = |entries: &BTreeMap<String, Record>| entries.get(key).unwrap_or(&none).clone();
+        let (base, ours, theirs) = (of(base), of(ours), of(theirs));
+        let draft = if ours.draft == base.draft {
+            theirs.draft
+        } else if theirs.draft == base.draft {
+            ours.draft.clone()
+        } else {
+            ours.draft.clone().or(theirs.draft)
+        };
+        let edit_gen = if draft == ours.draft {
+            ours.edit_gen
+        } else {
+            // Both copies count on their own, and a pane here may still hold
+            // any earlier number: the text gets one never used here.
+            merged.next_gen = merged.next_gen.saturating_add(1);
+            merged.next_gen
+        };
+        let ours_outgoing = ours.outgoing.clone();
+        let (outgoing, held) = merge_outgoing(base.outgoing, ours.outgoing, theirs.outgoing);
+        if held {
+            merged.held.push(key.clone());
+        }
+        if outgoing != ours_outgoing {
+            imported.push(key.clone());
+        }
+        let record = Record {
+            edit_gen,
+            draft,
+            outgoing,
+            prior_may_have_arrived: if ours.prior_may_have_arrived == base.prior_may_have_arrived {
+                theirs.prior_may_have_arrived
+            } else {
+                ours.prior_may_have_arrived
+            },
+        };
+        if !record.is_empty() {
+            merged.entries.insert(key.clone(), record);
+        }
+    }
+    // A submission taken from the file names its notes by the file's numbers.
+    for key in imported {
+        let Some(mut outgoing) = merged.entries.get(&key).and_then(|r| r.outgoing.clone()) else {
+            continue;
+        };
+        for (note, number) in outgoing.payload.note_gens() {
+            let there = theirs.get(&note.storage_key());
+            let here = merged.entries.get(&note.storage_key());
+            *number = match (there, here) {
+                (Some(there), Some(here))
+                    if there.draft == here.draft && *number == Some(there.edit_gen) =>
+                {
+                    Some(here.edit_gen)
+                }
+                _ => None,
+            };
+        }
+        if let Some(record) = merged.entries.get_mut(&key) {
+            record.outgoing = Some(outgoing);
+        }
+    }
+    merged
+}
+
+/// The submission to keep, and whether both sides started a different one. A
+/// submission either side settled or replaced is never brought back.
+fn merge_outgoing(
+    base: Option<Outgoing>,
+    ours: Option<Outgoing>,
+    theirs: Option<Outgoing>,
+) -> (Option<Outgoing>, bool) {
+    fn id(outgoing: &Option<Outgoing>) -> Option<&str> {
+        outgoing.as_ref().map(|o| o.request_id.as_str())
+    }
+    // Each copy numbers the notes on its own, so the numbers say no change.
+    fn same(a: &Option<Outgoing>, b: &Option<Outgoing>) -> bool {
+        let plain = |outgoing: &Option<Outgoing>| {
+            let mut outgoing = outgoing.clone();
+            if let Some(outgoing) = &mut outgoing {
+                for (_, number) in outgoing.payload.note_gens() {
+                    *number = None;
+                }
+            }
+            outgoing
+        };
+        plain(a) == plain(b)
+    }
+    if same(&ours, &theirs) {
+        (ours, false)
+    } else if same(&ours, &base) {
+        (theirs, false)
+    } else if same(&theirs, &base) || id(&ours) == id(&theirs) {
+        (ours, false)
+    } else if id(&ours) == id(&base) {
+        (theirs, false)
+    } else if id(&theirs) == id(&base) {
+        (ours, false)
+    } else {
+        let held = ours.is_some();
+        (theirs, held)
+    }
+}
+
+/// Give `key` the submission it has in `from`.
+fn set_outgoing(
+    entries: &mut BTreeMap<String, Record>,
+    key: &str,
+    from: &BTreeMap<String, Record>,
+) {
+    let outgoing = from.get(key).and_then(|record| record.outgoing.clone());
+    let record = entries.entry(key.to_owned()).or_default();
+    record.outgoing = outgoing;
+    if record.is_empty() {
+        entries.remove(key);
+    }
+}
+
+fn highest_gen(entries: &BTreeMap<String, Record>) -> u64 {
+    entries.values().map(|r| r.edit_gen).max().unwrap_or(0)
+}
+
+/// Any submission found on disk that was not definitively refused had no
+/// confirmed outcome there and must be treated as "may have been sent".
+fn mark_unconfirmed(entries: &mut BTreeMap<String, Record>) {
+    for outgoing in entries.values_mut().filter_map(|r| r.outgoing.as_mut()) {
+        outgoing.was_uncertain |= outgoing.refused_reason.is_none();
+    }
 }
 
 /// Acquire a brief advisory exclusive lock on `directory` using the OS file
 /// lock (automatically released by the kernel on crash, with no marker path).
 fn lock_directory(directory: &Path) -> std::io::Result<std::fs::File> {
-    ensure_private_dir(directory)?;
-    let file = std::fs::File::open(directory)?;
+    let file = ensure_private_dir(directory)?;
     let until = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         match file.try_lock() {
@@ -1226,12 +1392,31 @@ fn lock_directory(directory: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-fn read_disk_fingerprint(path: &Path) -> std::io::Result<Option<[u8; 32]>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(sha256_bytes(&bytes))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+/// Read a profile's drafts file; a missing file has no entries. Opens only a
+/// regular file, so a link or pipe in its place neither redirects nor blocks.
+fn read_profile_file(path: &Path, profile_id: &str) -> std::io::Result<BTreeMap<String, Record>> {
+    use std::{io::Read as _, os::unix::fs::OpenOptionsExt as _};
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("drafts file is not a regular file"));
     }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut file: ProfileFile = serde_json::from_slice(&bytes)?;
+    if file.version != SCHEMA_VERSION || file.profile_id != profile_id {
+        return Err(std::io::Error::other("unsupported drafts file schema"));
+    }
+    mark_unconfirmed(&mut file.entries);
+    file.entries.retain(|_, record| !record.is_empty());
+    Ok(file.entries)
 }
 
 /// Deterministic, path-safe per-profile filename (`<sha256-hex>.json`).
@@ -1268,30 +1453,24 @@ fn write_profile_file(path: &Path, payload: Option<&[u8]>) -> std::io::Result<()
     }
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| {
-        tracing::warn!(event = "drafts_save_failed", error = %error.error, "Could not save local drafts");
-        error.error
-    })?;
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
-fn ensure_private_dir(directory: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        if !directory.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(directory)?;
-        }
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(directory)
-    }
+/// Create `directory` if needed and make it private, through one handle that
+/// is never opened through a link.
+fn ensure_private_dir(directory: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(directory)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    Ok(file)
 }
 
 /// Lock ordering: ALWAYS acquire `WRITE_LOCK` before `STORE` (never `STORE`
@@ -1313,39 +1492,65 @@ fn flush_profile_under_write_lock(
     let snapshot = store
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .take_write_snapshot(profile_id, clear_timer, force, verify_outgoing)?;
+        .take_write_snapshot(profile_id, clear_timer, force)?;
     let Some(WriteSnapshot {
         path,
-        expected_fp,
-        payload,
+        base,
+        ours,
+        next_gen,
     }) = snapshot
     else {
         return Ok(());
     };
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<Merged> {
         let directory = path
             .parent()
             .ok_or_else(|| std::io::Error::other("no drafts directory"))?;
         let _dir_lock = lock_directory(directory)?;
-        let current_fp = read_disk_fingerprint(&path)?;
-        if current_fp != expected_fp {
-            tracing::warn!(
-                event = "drafts_concurrent_write_detected",
-                "Drafts file changed on disk by another instance; refusing to overwrite"
-            );
-            return Err(std::io::Error::other(
-                "drafts file changed on disk by another instance",
-            ));
+        let theirs = read_profile_file(&path, profile_id)?;
+        let merged = merge(&base, &ours, &theirs, next_gen);
+        if let Some((key, expected_id, expected_payload)) = verify_outgoing {
+            let valid = merged
+                .entries
+                .get(&key.storage_key())
+                .and_then(|r| r.outgoing.as_ref())
+                .is_some_and(|o| {
+                    o.request_id == expected_id
+                        && o.refused_reason.is_none()
+                        && &o.payload == expected_payload
+                });
+            if !valid {
+                return Err(std::io::Error::other(
+                    "outgoing submission changed or was cleared before send",
+                ));
+            }
         }
-        write_profile_file(&path, payload.as_deref())
+        let payload = if merged.entries.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_vec(&ProfileFile {
+                version: SCHEMA_VERSION,
+                profile_id: profile_id.to_owned(),
+                entries: merged.entries.clone(),
+            })?)
+        };
+        write_profile_file(&path, payload.as_deref())?;
+        Ok(merged)
     })();
     let mut guard = store.lock().unwrap_or_else(|poison| poison.into_inner());
     match result {
-        Ok(()) => {
-            guard.set_disk_fingerprint(profile_id, payload.as_deref().map(sha256_bytes));
+        Ok(merged) => {
+            let held = !merged.held.is_empty();
+            guard.finish_write(profile_id, &ours, merged);
+            if held {
+                return Err(std::io::Error::other(
+                    "another copy of the app has an unfinished message for the same item",
+                ));
+            }
             Ok(())
         }
         Err(error) => {
+            tracing::warn!(event = "drafts_save_failed", %error, "Could not save local drafts");
             guard.mark_dirty(profile_id);
             Err(error)
         }
@@ -1461,12 +1666,12 @@ fn schedule_debounced_flush(profile_id: String, cx: &mut gpui::App) {
                 let before = lock_store()
                     .profiles
                     .get(&profile_id)
-                    .map_or(0, |state| state.debounce_gen);
+                    .map_or(0, |state| state.changes);
                 timer.timer(SAVE_AFTER).await;
                 let still_typing = lock_store()
                     .profiles
                     .get(&profile_id)
-                    .is_some_and(|state| state.debounce_gen != before);
+                    .is_some_and(|state| state.changes != before);
                 if still_typing {
                     continue;
                 }
@@ -1560,9 +1765,8 @@ pub(in crate::desktop) fn settle_accepted_on_worker(
 }
 
 /// Settle a refusal directly against the shared store and flush synchronously
-/// on the worker. Never clears an already-uncertain entry. When a newer draft
-/// already exists and `refused_reason` is `Some`, keeps the single refused
-/// submission in the outgoing slot alongside the newer draft.
+/// on the worker. Never clears an already-uncertain entry. With a
+/// `refused_reason`, the refused submission stays in the outgoing slot.
 pub(in crate::desktop) fn settle_refused_on_worker(
     profile_id: &str,
     key: &DraftKey,
@@ -1647,16 +1851,27 @@ pub(in crate::desktop) fn flush_in_background(cx: &gpui::App) {
         .detach();
 }
 
+/// Counts changes to any profile's drafts, so quitting notices one made after
+/// its last save.
+pub(in crate::desktop) fn edit_generation() -> u64 {
+    let store = lock_store();
+    store.profiles.values().map(|state| state.changes).sum()
+}
+
 /// Synchronously flush every dirty profile on app quit and wait for any
-/// in-flight background write holding `WRITE_LOCK` to finish.
-pub(in crate::desktop) fn flush_all() {
+/// in-flight background write holding `WRITE_LOCK` to finish. Returns the
+/// error when a profile's drafts could not be saved.
+pub(in crate::desktop) fn flush_all() -> std::io::Result<()> {
     let _write = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let dirty = lock_store().dirty_profiles();
+    let mut result = Ok(());
     for profile_id in dirty {
-        let _ = flush_profile_under_write_lock(&STORE, &profile_id, false, false, None);
+        let saved = flush_profile_under_write_lock(&STORE, &profile_id, false, false, None);
+        result = result.and(saved);
     }
+    result
 }
 
 #[cfg(test)]
@@ -1733,18 +1948,9 @@ mod tests {
     }
 
     fn flush_store(store: &mut Store, profile_id: &str) {
-        if let Some(WriteSnapshot {
-            path,
-            expected_fp,
-            payload,
-        }) = store
-            .take_write_snapshot(profile_id, true, false, None)
-            .unwrap()
-        {
-            assert_eq!(read_disk_fingerprint(&path).unwrap(), expected_fp);
-            write_profile_file(&path, payload.as_deref()).expect("write profile drafts");
-            store.set_disk_fingerprint(profile_id, payload.as_deref().map(sha256_bytes));
-        }
+        let shared = Mutex::new(std::mem::replace(store, Store::new()));
+        flush_store_checked(&shared, profile_id, None).expect("write profile drafts");
+        *store = shared.into_inner().unwrap();
     }
 
     #[test]
@@ -1918,7 +2124,7 @@ mod tests {
                 Outgoing {
                     request_id: batch_req.clone(),
                     origin: Origin::from_identity(&origin),
-                    was_uncertain: true,
+                    was_uncertain: false,
                     replay_conflicted: false,
                     refused_reason: None,
                     payload: OutgoingPayload::DecisionBatch {
@@ -1970,7 +2176,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_unknown_schema_and_concurrent_store_writes_refuse_overwrite() {
+    fn unknown_schema_is_never_overwritten_and_two_copies_keep_each_others_work() {
         let dir = tempfile::tempdir().expect("tempdir");
         let drafts_dir = dir.path().join("drafts");
         let key = doc_key("doc-lock");
@@ -1990,7 +2196,7 @@ mod tests {
         assert_eq!(std::fs::read(&corrupt_path).unwrap(), future_bytes);
         assert!(corrupt_store.lock().unwrap().profiles["p-corrupt"].dirty);
 
-        // 2. Two Store instances (two app copies): A writes; stale B refuses overwrite & send.
+        // 2. Two Store instances (two app copies): B's send keeps the draft A saved.
         let store_a = Mutex::new(Store::with_dir(drafts_dir.clone()));
         let store_b = Mutex::new(Store::with_dir(drafts_dir));
         let origin = identity("p-two", "inst-1", "life-1");
@@ -2008,20 +2214,17 @@ mod tests {
             Some(doc_draft("from A", "1", Vec::new())),
         );
         flush_store_checked(&store_a, "p-two", None).expect("A flush succeeds");
-        let path_two = store_a.lock().unwrap().file_path("p-two").unwrap();
-        let after_a = std::fs::read(&path_two).unwrap();
 
-        // Stale B attempts pre-send persist: rejected without overwriting A's file.
         store_b
             .lock()
             .unwrap()
             .mark_outgoing("p-two", &key, out_b.clone(), None, None)
             .unwrap();
-        assert!(
-            flush_store_checked(&store_b, "p-two", Some((&key, &req_b, &out_b.payload))).is_err()
-        );
-        assert_eq!(std::fs::read(&path_two).unwrap(), after_a);
-        assert!(store_b.lock().unwrap().profiles["p-two"].dirty);
+        flush_store_checked(&store_b, "p-two", Some((&key, &req_b, &out_b.payload)))
+            .expect("B's send is recorded");
+        let both = store_b.lock().unwrap().get("p-two", &key).unwrap();
+        assert_eq!(both.draft, Some(doc_draft("from A", "1", Vec::new())));
+        assert_eq!(both.outgoing, Some(out_b));
 
         // edit_uncertain refuses when outgoing is absent or when a newer draft exists.
         let mut guard_a = store_a.lock().unwrap();
@@ -2086,5 +2289,223 @@ mod tests {
                 .is_err()
         );
         assert!(guard_a.get("p-two", &ref_key).unwrap().outgoing.is_none());
+    }
+
+    /// Two copies of the app on one drafts folder, both past their first load.
+    fn two_copies(dir: &Path) -> [Mutex<Store>; 2] {
+        let copy = || {
+            let mut store = Store::with_dir(dir.join("drafts"));
+            store.ensure_loaded("p1");
+            Mutex::new(store)
+        };
+        [copy(), copy()]
+    }
+
+    fn draft_of(store: &Mutex<Store>, key: &DraftKey) -> Option<DraftData> {
+        store.lock().unwrap().get("p1", key).and_then(|r| r.draft)
+    }
+
+    #[test]
+    fn two_copies_of_the_app_keep_each_others_drafts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let (one, two) = (doc_key("one"), doc_key("two"));
+        let text = |text: &str| Some(doc_draft(text, "1", Vec::new()));
+        let set = |store: &Mutex<Store>, key: &DraftKey, draft| {
+            store.lock().unwrap().set_draft("p1", key, draft).0
+        };
+        let save = |store: &Mutex<Store>| flush_store_checked(store, "p1", None).expect("saved");
+
+        set(&a, &one, text("from A"));
+        save(&a);
+        set(&b, &two, text("from B"));
+        save(&b);
+        let reopened = Mutex::new(Store::with_dir(dir.path().join("drafts")));
+        assert_eq!(draft_of(&reopened, &one), text("from A"));
+        assert_eq!(draft_of(&reopened, &two), text("from B"));
+
+        // A draft one copy removes stays removed when the other saves.
+        set(&b, &one, None);
+        save(&b);
+        set(&a, &two, text("A goes on"));
+        save(&a);
+        assert_eq!(draft_of(&a, &one), None);
+
+        // Both copies edit one draft: the later save wins, and the number the
+        // first copy's field holds no longer names the stored text.
+        let held = set(&b, &two, text("B again"));
+        set(&a, &two, text("A again"));
+        save(&b);
+        save(&a);
+        assert_eq!(draft_of(&a, &two), text("A again"));
+        set(&b, &one, text("unrelated"));
+        save(&b);
+        assert_eq!(draft_of(&b, &two), text("A again"));
+        assert!(
+            b.lock()
+                .unwrap()
+                .clear_draft_if_gen("p1", &two, held)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_draft_from_another_copy_never_takes_a_number_used_here() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let one = doc_key("one");
+        let text = |text: &str| Some(doc_draft(text, "1", Vec::new()));
+        let set = |store: &Mutex<Store>, key: &DraftKey, draft| {
+            store.lock().unwrap().set_draft("p1", key, draft).0
+        };
+        let save = |store: &Mutex<Store>| flush_store_checked(store, "p1", None).expect("saved");
+
+        // A's first pane still holds the number of the text before the last.
+        let first_pane = set(&a, &one, text("first"));
+        set(&a, &one, text("second"));
+        save(&a);
+        assert_eq!(set(&b, &one, text("from B")), first_pane);
+        save(&b);
+        set(&a, &doc_key("other"), text("unrelated"));
+        save(&a);
+        assert_eq!(draft_of(&a, &one), text("from B"));
+        let cleared = a.lock().unwrap().clear_draft_if_gen("p1", &one, first_pane);
+        assert!(cleared.is_none());
+    }
+
+    #[test]
+    fn a_batch_from_another_copy_still_names_its_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let note = DraftKey::DecisionNote {
+            decision_id: "d1".into(),
+        };
+        let set = |store: &Mutex<Store>, key: &DraftKey, draft| {
+            store.lock().unwrap().set_draft("p1", key, draft).0
+        };
+        // B counted further, so the note gets another number there.
+        for n in 0..3 {
+            set(
+                &b,
+                &doc_key("b"),
+                Some(doc_draft(&n.to_string(), "1", Vec::new())),
+            );
+        }
+        let written = DraftData::DecisionNote {
+            note: "because".into(),
+            wording_revision: 1,
+            option_id: None,
+        };
+        let sent_at = set(&a, &note, Some(written));
+        let request = make_v7(1_800_000_000_000);
+        let batch = Outgoing {
+            payload: OutgoingPayload::DecisionBatch {
+                answers: vec![PersistedAnswerDraft {
+                    decision_id: "d1".into(),
+                    revision: 1,
+                    option_id: None,
+                    note: Some("because".into()),
+                    note_edit_gen: Some(sent_at),
+                }],
+            },
+            ..doc_outgoing(&request, &identity("p1", "inst-1", "life-1"), "doc", "")
+        };
+        a.lock()
+            .unwrap()
+            .mark_outgoing("p1", &DraftKey::DecisionBatch, batch.clone(), None, None)
+            .unwrap();
+        let verify = Some((&DraftKey::DecisionBatch, request.as_str(), &batch.payload));
+        flush_store_checked(&a, "p1", verify).expect("A sends");
+        let names_its_note = |store: &Mutex<Store>| {
+            let mut store = store.lock().unwrap();
+            let number = store.get("p1", &note).unwrap().edit_gen;
+            let sent = store.get("p1", &DraftKey::DecisionBatch).unwrap().outgoing;
+            let Some(OutgoingPayload::DecisionBatch { answers }) = sent.map(|o| o.payload) else {
+                panic!("no batch");
+            };
+            assert_eq!(answers[0].note_edit_gen, Some(number));
+            number
+        };
+        flush_store_checked(&b, "p1", None).unwrap();
+        assert_ne!(names_its_note(&b), sent_at);
+
+        // The file now has B's numbers. A keeps its own, and can send again.
+        set(
+            &a,
+            &doc_key("a"),
+            Some(doc_draft("unrelated", "1", Vec::new())),
+        );
+        flush_store_checked(&a, "p1", verify).expect("A sends again");
+        assert_eq!(names_its_note(&a), sent_at);
+    }
+
+    #[test]
+    fn another_copys_submission_is_neither_replaced_nor_brought_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let [a, b] = two_copies(dir.path());
+        let (key, note) = (doc_key("doc"), doc_key("note"));
+        let origin = identity("p1", "inst-1", "life-1");
+        let (req_a, req_b) = (make_v7(1_800_000_000_000), make_v7(1_800_000_010_000));
+        let out_a = doc_outgoing(&req_a, &origin, "doc", "from A");
+        let out_b = doc_outgoing(&req_b, &origin, "doc", "from B");
+        let send = |store: &Mutex<Store>, out: &Outgoing| {
+            store
+                .lock()
+                .unwrap()
+                .mark_outgoing("p1", &key, out.clone(), None, None)
+                .unwrap();
+            let verify = Some((&key, out.request_id.as_str(), &out.payload));
+            flush_store_checked(store, "p1", verify)
+        };
+        let outgoing = |store: &Mutex<Store>| {
+            let record = store.lock().unwrap().get("p1", &key);
+            record.and_then(|r| r.outgoing).map(|o| o.request_id)
+        };
+
+        // B does not send over A's submission, but its other drafts are saved.
+        send(&a, &out_a).expect("A sends");
+        assert!(send(&b, &out_b).is_err());
+        let text = Some(doc_draft("kept", "1", Vec::new()));
+        b.lock().unwrap().set_draft("p1", &note, text.clone());
+        // Saved, but B's own message still isn't, which quitting must say.
+        assert!(flush_store_checked(&b, "p1", None).is_err());
+        let reopened = Mutex::new(Store::with_dir(dir.path().join("drafts")));
+        assert_eq!(draft_of(&reopened, &note), text);
+        assert_eq!(outgoing(&reopened), Some(req_a.clone()));
+        assert_eq!(outgoing(&b), Some(req_b.clone()));
+
+        // B's refused text comes back as its draft, and A's submission shows.
+        let back = doc_draft("from B", "1", Vec::new());
+        let settled =
+            b.lock()
+                .unwrap()
+                .settle_refused("p1", &key, &req_b, Some(back.clone()), None);
+        assert!(matches!(settled, RefusalSettlement::RestoredDraft(_)));
+        flush_store_checked(&b, "p1", None).unwrap();
+        assert_eq!(draft_of(&b, &key), Some(back));
+        assert_eq!(outgoing(&b), Some(req_a.clone()));
+
+        // Once A settles it, B's old view of it cannot be sent again.
+        a.lock().unwrap().settle_accepted("p1", &key, &req_a, &[]);
+        flush_store_checked(&a, "p1", None).unwrap();
+        assert!(send(&b, &out_a).is_err());
+        flush_store_checked(&b, "p1", None).unwrap();
+        assert_eq!(outgoing(&b), None);
+    }
+
+    #[test]
+    fn a_link_or_pipe_in_place_of_the_file_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::with_dir(dir.path().join("drafts"));
+        let path = store.file_path("p1").unwrap();
+        ensure_private_dir(path.parent().unwrap()).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "{}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert!(read_profile_file(&path, "p1").is_err());
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        assert!(read_profile_file(&path, "p1").is_err());
     }
 }

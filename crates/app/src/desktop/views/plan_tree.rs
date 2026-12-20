@@ -673,7 +673,13 @@ fn word(
     };
     match group {
         Group::NeedsYou if status.is_some_and(|s| s.state.needs_you() && !s.stale) => {
-            Some(said("waiting in its terminal".into(), c.attention_text).into_any_element())
+            let blocked = status.is_some_and(|s| s.state == AgentState::Blocked);
+            let words = if blocked {
+                "blocked"
+            } else {
+                "waiting in its terminal"
+            };
+            Some(said(words.into(), c.attention_text).into_any_element())
         }
         Group::Stopped => Some(said(plan_words::stopped(status), c.muted).into_any_element()),
         Group::Waiting => {

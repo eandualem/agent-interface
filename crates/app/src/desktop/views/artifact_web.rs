@@ -74,15 +74,16 @@ impl PageSource {
         if !live() {
             return Ok(None);
         }
-        let patches = || {
-            self.patches.iter().filter(|patch| {
-                let range = patch.range();
-                range.end >= within.start && range.start <= within.end
-            })
-        };
+        // Sorted and apart, so the patches inside are one run of them.
+        let first = self
+            .patches
+            .partition_point(|patch| patch.range().end < within.start);
+        let patches = &self.patches[first..];
+        let count = patches.partition_point(|patch| patch.range().start <= within.end);
+        let patches = &patches[..count];
         let mut total = within.end - within.start;
         let mut prev_end = within.start;
-        for patch in patches() {
+        for patch in patches {
             let range = patch.range();
             if range.start > range.end || range.start < prev_end || range.end > within.end {
                 return Err(io::Error::other("invalid page patch range"));
@@ -154,7 +155,7 @@ impl PageSource {
             };
 
         let mut cursor = within.start;
-        for patch in patches() {
+        for patch in patches {
             if !live() {
                 return Ok(None);
             }
@@ -174,7 +175,9 @@ impl PageSource {
                     out.extend_from_slice(b"data:");
                     out.extend_from_slice(media_type.as_bytes());
                     out.extend_from_slice(b";base64,");
-                    staged.read_asset_base64(*asset_index, &mut out)?;
+                    if !staged.read_asset_base64(*asset_index, &mut out, live)? {
+                        return Ok(None);
+                    }
                 }
                 Patch::Text { text, .. } => {
                     out.extend_from_slice(text.as_bytes());

@@ -690,7 +690,11 @@ impl Pane {
                         pane._poll = None;
                         return false;
                     }
-                    pane.read(cx);
+                    // A list read begun now would overtake an agent's own
+                    // record still being read, each time it is this slow.
+                    if pane.records_reading.is_empty() {
+                        pane.read(cx);
+                    }
                     true
                 });
                 if !matches!(keep, Ok(true)) {
@@ -1167,15 +1171,17 @@ impl Pane {
                     _ => false,
                 };
                 // A list read that began later landed first, without what only
-                // this record carries: read it again now, not at the next poll.
+                // this record carries, such as its launch: read it again now,
+                // as nothing else may ask for it.
                 if answered
                     && !applied
+                    && pane.selected.as_deref() == Some(name.as_str())
                     && pane
                         .model
                         .as_ref()
                         .is_some_and(|model| model.applied_after(&name, started_seq))
                 {
-                    pane.read_unread_record(cx);
+                    pane.read_record(name.clone(), cx);
                 }
                 if applied {
                     pane.sync_revoking();
@@ -1238,9 +1244,6 @@ impl Pane {
             self.record_retry
                 .as_ref()
                 .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg)
-                && model::grants(agent)
-                    .iter()
-                    .any(|entry| entry.status == GrantStatus::Unknown)
         });
         if !retry_matches {
             self.record_retry = None;

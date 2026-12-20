@@ -153,8 +153,8 @@ Tabs and workspaces are reordered by dragging their rows and switcher slots in
 slot under the pointer shows where a release lands, and Escape ends the drag
 with nothing changed. A drop saves through the same save worker. A drop made
 while another save runs is kept by id and applied to the layout that save
-leaves, or discarded if that save fails or conflicts, so the notice that the
-edit was not saved stays shown.
+leaves. After a failed save it waits: Retry applies it and Discard drops it. A
+conflict drops it, so the notice that the edit was not saved stays shown.
 
 ## Output, drawing and input
 
@@ -716,7 +716,15 @@ storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
 dropped-image labels, with no edit history, decision question text, or image
 bytes or paths). Typing debounces at 400ms with flushes on pane, tab, and
-window close and `on_app_quit` (waiting for the serialized write lock). Before
+window close and `on_app_quit` (waiting for the serialized write lock). Each
+save joins this copy's changes with those another copy of the app has saved
+since, per entry and under the folder lock: a submission either copy settled is
+never brought back, a second submission for the same item is refused before it
+is sent, and when both edited one draft the later save wins. A refused message
+keeps the entry's submission slot, apart from the draft, until it is retried,
+edited or discarded. An unreadable file
+is never overwritten, and quitting or closing the last window asks first when
+drafts could not be saved. Before
 dispatching any allow-listed send, the worker durably flushes the exact
 outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
@@ -843,7 +851,8 @@ The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
 polls every three seconds for the agents/swarms overview and browsers (plus the
-selected browser's detail when the Browsers tab is open). It refreshes
+selected browser's detail when the Browsers tab is open). It skips a poll while
+an agent's own record is still being read, which the list would overtake. It refreshes
 the selected record for missing consequences, uncertain grant or launch
 status, pending changes and revocations. While **Docker and SSH** is open
 with an SSH grant or a recent refusal, the same poll refreshes the agent's
@@ -868,8 +877,8 @@ lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 likewise calls `AgentAccess::mark_incomplete()`, keeping targeted agents
 read-only at their highest seen revision until a fresh read replaces them (an
 HTTP refusal with an unreadable error body falls back to its HTTP status
-without marking the record incomplete, and a transport timeout reports that the
-change may not have been made without marking the record incomplete). A record that changed underneath
+without marking the record incomplete). A connection lost or timed out before
+the reply marks them incomplete too, since the change may have been made. A record that changed underneath
 a write comes back with the refusal and is shown as it is now, with what
 changed (or read-only if the stale reply lacks a complete record for that
 agent). One function turns Core's refusal codes (`outside_authority` with
@@ -911,7 +920,8 @@ an unsupported schema version, has an unknown confinement mode or omits a
 required capability key, while locking only the affected control, row or
 section read-only for an unrecognized role, scope, reach, extra capability key,
 grant, folder entry, status, access level or malformed GitHub identity (never sending unknown
-values back). Role and placement are offered
+values back). A readable grant whose status is unknown can still be revoked,
+which only narrows access. Role and placement are offered
 for change only while the agents read is fresh, as placing sends the
 superior from that read. Its agent list
 separates `Reviewer` agents into a dedicated `REVIEWERS` group, and its main
@@ -1315,8 +1325,8 @@ their knowing. In a dark theme it is the window colour a step toward the text
 light theme keeps its colours. A press in the panel's header moves it and its
 edges and corners size it, kept inside the space above the status row; the
 views share one place and Notes has its own, held for the session only.
-The status row's counts (open decisions and join requests waiting, unread
-responses) come from two view reads every 30 seconds, made only while the
+The status row's counts (open decisions, machine join requests, and agents'
+site sign-in and command requests waiting; unread responses) come from two view reads every 30 seconds, made only while the
 window is visible and read again at once when a quick view closes.
 Notes (`notes.rs`) is the one quick view that is not a `ViewPane`: each
 window keeps one `NotesPad` in the same lifted panel (opening at most 780 by 520, then sized by its edges),
@@ -1431,7 +1441,8 @@ invalidates the named agent's runs. Reconnection refreshes both. The source
 checks a click against the displayed request, locks that request across
 windows during submission and discards reads begun before an answer settled.
 An uncertain approval or denial triggers reads only, first of open requests
-and then of runs filtered by request ID if the request is no longer pending.
+and then, if the request is no longer pending, of the agent's newest runs,
+matched by request ID.
 A refusal keeps the request on its card with Core's message, whether it
 carries a known `Reason` (such as `GithubTarget`, where repository access
 applies) or only a code, as `command_executable_changed` does.
@@ -1441,8 +1452,10 @@ excludes them from direct grant and bulk writes while retaining revocation
 by ID. `views/access/commands.rs` binds a history entity to the selected
 registration while **Approved commands** is open. Older pages use Core's
 `next_before` cursor. Invalidation rereads visible pages because even an older
-run can still be running. Stop uses the run ID and displays the returned
-state, including a pending stop when the machine is offline.
+run can still be running. Stop uses the run ID. Core accepts it with an empty
+`202`, so the row says the stop was requested until a read shows the run ended.
+Each unresolved stop keeps its own note by run ID, also while the run's state is
+unknown, as when its machine is offline.
 
 Waiting on You reads Agent Interface Core's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):
@@ -4080,8 +4093,10 @@ generation pinning:
   (including explicit `null` generation for home), validates completed
   `affected_revision` and `will_start`, requires explicit overlap consent when
   `possible_overlap.may_overlap` is true, rechecks automatically on `409
-  affected_agents_changed` or `409 overlap_acknowledgement_required` (reopening
-  and reconstructing selections after a page close), and keeps the exact
+  affected_agents_changed` or `409 overlap_acknowledgement_required` while its
+  page is open (an answer that comes after the page closed waits until a page
+  can show it, which restores the selections and asks for a new Check), and
+  keeps the exact
   request ID and body across page close on `504 outcome_unknown` or lost
   replies (later `503 home_unreachable`, binding, or `403` retries never clear
   an earlier unknown outcome).

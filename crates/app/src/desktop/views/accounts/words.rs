@@ -270,6 +270,13 @@ fn counted(quota: &Quota, groups: &[Group]) -> Vec<usize> {
     if quota.state == QuotaState::Limited {
         return known.into_iter().map(|(at, _)| at).collect();
     }
+    // Its own allowance without a figure yet: no model's limit stands in.
+    if groups
+        .iter()
+        .any(|group| group.id == OWN_GROUP && group.windows.iter().any(|w| !w.disabled))
+    {
+        return Vec::new();
+    }
     known
         .iter()
         .find(|(_, left)| !quota.fresh || *left > LOW_LEFT)
@@ -294,16 +301,17 @@ fn least(group: &Group) -> Option<(&Window, f64)> {
 /// account still works, each said apart from what is left on the account:
 /// "Opus 0% left · week resets Sun 20 Dec".
 pub(super) fn scoped(quota: &Quota, now: DateTime<Utc>) -> Vec<String> {
-    let (Some(groups), Some(read)) = (&quota.groups, tightest(quota).at) else {
+    let Some(groups) = &quota.groups else {
         return Vec::new();
     };
+    let read = tightest(quota).at;
     if !quota.fresh || matches!(quota.state, QuotaState::SignedOut | QuotaState::Limited) {
         return Vec::new();
     }
     groups
         .iter()
         .enumerate()
-        .filter(|(at, _)| *at != read)
+        .filter(|(at, _)| Some(*at) != read)
         .filter_map(|(_, group)| {
             let (window, left) = least(group).filter(|(_, left)| *left <= LOW_LEFT)?;
             let name = group.label.as_deref().unwrap_or(&group.id);
@@ -899,10 +907,14 @@ pub(super) fn share_note(
 /// if measured.
 pub(super) fn agent_share(binding: &Binding, snapshot: &Snapshot) -> Option<f64> {
     let account = snapshot.account(binding.effective_account_id.as_deref()?)?;
-    shares(account)
-        .into_iter()
-        .find(|(share, _)| share.registration_id == binding.registration_id)?
-        .1
+    let mut own = account
+        .usage_by_agent
+        .iter()
+        .filter(|share| share.registration_id == binding.registration_id)
+        .map(|share| share.share_pct)
+        .peekable();
+    own.peek()?;
+    own.sum()
 }
 
 /// Why a CLI's accounts are limited on a machine, from Core's reason code
@@ -1312,6 +1324,11 @@ pub(super) const MODEL_LONG: &str = "That model name is too long. Check what was
 /// What the pane says while a model typed can't be saved yet.
 pub(super) const MODEL_WAITS: &str =
     "The strategies are updating. Save the model again in a moment.";
+
+/// What the pane says when the account a typed model is for can't take the
+/// move any more.
+pub(super) const MODEL_TARGET_GONE: &str =
+    "That account can't take the move now. The model you typed is still here.";
 
 fn strategy_target(strategy: &Strategy, target: Option<&Target>) -> String {
     target.map_or_else(

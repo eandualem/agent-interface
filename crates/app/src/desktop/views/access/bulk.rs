@@ -311,8 +311,9 @@ impl Pane {
                     (Kind::Repository, "Repository"),
                     (
                         Kind::Folder,
-                        // Core revokes a single file as a folder grant.
-                        if bulk.edit == Edit::Revoke {
+                        // Core takes a single file away with every folder
+                        // grant, but one path named here is always a folder.
+                        if bulk.edit == Edit::Revoke && bulk.every {
                             "Folder or file"
                         } else {
                             "Folder"

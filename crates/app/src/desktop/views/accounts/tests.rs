@@ -815,6 +815,13 @@ fn a_spent_model_limit_is_said_apart_from_the_account() {
         (None, Some("2026-12-20T16:00:00Z"))
     );
     assert!(words::scoped(&quota, now).is_empty());
+    // Its own figures not read yet, the model's limit still isn't the account's.
+    let mut quota = capped_model();
+    for window in &mut quota.groups.as_mut().unwrap()[0].windows {
+        window.used_pct = None;
+    }
+    assert_eq!(words::state_tag(&quota), None);
+    assert_eq!(words::scoped(&quota, now), [fable]);
 }
 
 const ALERTS: &str = include_str!(
@@ -4164,7 +4171,28 @@ fn an_alert_shows_its_account_on_its_machine(cx: &mut gpui::TestAppContext) {
             (devbox, Some("b"))
         );
     });
+    // Choosing the account shown ends the wait for one not read yet.
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.show_account(devbox.into(), "not-read".into(), cx);
+            assert!(pane.showing.is_some());
+            pane.select("b".into(), cx);
+            assert!(pane.showing.is_none());
+        })
+    });
     harness.finish();
+}
+
+/// Strategies with no conditions to change, or no longer written, take no
+/// timing edit.
+#[test]
+fn a_timing_edit_never_writes_back_a_retired_strategy() {
+    use super::{Plan, Strategy, Trigger, apply_plan_edit};
+    for strategy in [Strategy::NotifyOnly, Strategy::StopAndWait] {
+        for edit in [Plan::Grace(60), Plan::Exhausted(true)] {
+            assert!(apply_plan_edit(&strategy, Trigger::default(), 300, edit).is_none());
+        }
+    }
 }
 
 /// From an agent's pane, Usage opens on the account, on its own machine,
@@ -5142,6 +5170,21 @@ fn shared_revision_races_cli_invalidation_and_unknown_outcomes(cx: &mut gpui::Te
         accounts.update(cx, |pane, cx| {
             pane.name_cli_model(local, "codex", &claude_target, "", window, cx);
             assert!(pane.modelling.is_some());
+        })
+    });
+    // The account signed out meanwhile: the model typed stays, nothing is sent.
+    let mut rev5 = page.clone();
+    rev5["revision"] = json!(5);
+    rev5["cli_strategies"][1]["valid_targets"] = json!([]);
+    harness.core.route("GET", ROUTE, FakeReply::ok(&rev5));
+    harness.update(|_, _, cx| accounts.update(cx, |pane, cx| pane.read_strategies(cx)));
+    harness.wait_until(|_, cx| accounts.read(cx).strategies.revision == 5);
+    harness.draw();
+    harness.update(|_, _, cx| {
+        accounts.update(cx, |pane, cx| {
+            pane.finish_model("opus".into(), cx);
+            assert!(pane.modelling.is_some() && pane.strategies.saving.is_none());
+            assert_eq!(pane.notice.as_deref(), Some(words::MODEL_TARGET_GONE));
         })
     });
     let mut rev6 = page.clone();

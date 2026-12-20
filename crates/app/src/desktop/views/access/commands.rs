@@ -9,9 +9,10 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection,
     access::{Agent, GrantEntry},
-    commands::{Change as Invalidation, Failure, Run, RunFilter, RunState},
+    commands::{Change as Invalidation, Failure, Run, RunState},
 };
 use gpui::{Context, Div, Entity, SharedString, Subscription, div, prelude::*, px};
+use std::collections::HashMap;
 
 const PAGE: usize = 20;
 
@@ -28,7 +29,10 @@ pub(super) struct History {
     dirty: bool,
     failed: bool,
     stopping: Option<String>,
-    stop_note: Option<(String, String)>,
+    /// What each unresolved stop came to, by run. One stays until a read
+    /// shows its run ended, also while that run is on a page not shown or
+    /// its state is unknown, as when its machine is offline.
+    stop_notes: HashMap<String, String>,
     stops: u64,
 }
 
@@ -56,7 +60,7 @@ impl History {
             dirty: false,
             failed: false,
             stopping: None,
-            stop_note: None,
+            stop_notes: HashMap::new(),
             stops: 0,
         };
         history.read(false, cx);
@@ -89,8 +93,7 @@ impl History {
         let read = cx.background_executor().spawn(async move {
             let mut items = Vec::new();
             for _ in 0..pages {
-                let page =
-                    service.command_runs(RunFilter::Agent(&name), cursor.as_deref(), PAGE)?;
+                let page = service.command_runs(&name, cursor.as_deref(), PAGE)?;
                 items.extend(page.items);
                 cursor = page.next_before;
                 if cursor.is_none() {
@@ -113,10 +116,10 @@ impl History {
                     history.runs.extend(items);
                     history.pages = if older { history.pages + 1 } else { pages };
                     history.next = next;
-                    if let Some((id, _)) = &history.stop_note
-                        && !history.running(id)
-                    {
-                        history.stop_note = None;
+                    for run in history.runs.iter().flatten() {
+                        if !matches!(run.state, RunState::Running | RunState::Unknown) {
+                            history.stop_notes.remove(&run.id);
+                        }
                     }
                 } else {
                     history.failed = true;
@@ -143,7 +146,7 @@ impl History {
             return;
         }
         self.stopping = Some(id.to_owned());
-        self.stop_note = None;
+        self.stop_notes.remove(id);
         let (service, id) = (self.service.clone(), id.to_owned());
         let sent = cx
             .background_executor()
@@ -154,25 +157,15 @@ impl History {
                 history.stops += 1;
                 let id = history.stopping.take().unwrap();
                 let note = match result {
-                    Ok(stop) if stop.run.agent == history.agent => {
-                        if let Some(run) = history.runs.iter_mut().flatten().find(|r| r.id == id) {
-                            *run = stop.run;
-                        }
-                        stop.pending
-                            .then(|| "Stop pending. The machine is offline.".to_owned())
-                    }
+                    Ok(()) => "Stop requested. Waiting for the command to end.".into(),
                     Err(Failure::Refused(_, message) | Failure::Closed(message)) => {
-                        Some(core_text(&message))
+                        core_text(&message)
                     }
-                    _ => {
-                        history.dirty = true;
-                        Some("Couldn't confirm the stop.".into())
-                    }
+                    Err(Failure::Unconfirmed) => "Couldn't confirm the stop.".into(),
                 };
-                history.stop_note = note.map(|text| (id, text));
-                if history.dirty && !history.reading {
-                    history.read(false, cx);
-                }
+                history.stop_notes.insert(id, note);
+                // The run's own state says whether it ended.
+                history.read(false, cx);
                 cx.notify();
             });
         })
@@ -344,9 +337,7 @@ fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
     if let Some(detail) = &run.detail {
         row = row.child(line(core_text(detail)));
     }
-    if let Some((id, note)) = &history.stop_note
-        && id == &run.id
-    {
+    if let Some(note) = history.stop_notes.get(&run.id) {
         row = row.child(line(note.clone()));
     }
     if run.state == RunState::Running {
@@ -443,7 +434,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn older_runs_append_and_stop_uses_the_returned_state(cx: &mut TestAppContext) {
+    fn older_runs_append_and_each_stop_keeps_its_note_until_its_run_ends(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let core = FakeCore::start("command-history");
         let runs: Value = serde_json::from_str(include_str!(
@@ -473,31 +464,61 @@ mod tests {
             h.runs.len() == 2 && h.next.is_none() && h.running(id)
         });
         let path = format!("/api/command-runs/{id}/cancel");
-        let cursor = core.request_cursor();
-        core.enqueue("POST", &path, FakeReply::raw(200, ""));
+        let older = format!("/api/command-runs?agent=deployer&before=cursor&limit={PAGE}");
+        let noted =
+            |h: &History, text: &str| h.stop_notes.get(id).is_some_and(|n| n.contains(text));
+        core.enqueue("POST", &path, FakeReply::raw(503, ""));
         history.update(cx, |h, cx| h.stop(id, cx));
-        wait(cx, &history, |h| h.stop_note.is_some() && h.running(id));
-        assert!(core.requests()[cursor..].iter().any(|r| {
-            r.method == "GET"
-                && r.path
-                    .starts_with("/api/command-runs?agent=deployer&before=")
-        }));
-        history.read_with(cx, |h, _| {
-            assert!(!h.stop_note.as_ref().unwrap().1.contains("Checking"));
+        wait(cx, &history, |h| {
+            noted(h, "Couldn't confirm") && h.running(id)
         });
-        core.enqueue("POST", &path, FakeReply::json(202, running));
+        // Core accepts a stop with no body. Another run keeps its own note, and
+        // a page that no longer shows the run does not settle it.
+        let mut other = running.clone();
+        other["id"] = json!("other");
+        core.route(
+            "GET",
+            &older,
+            FakeReply::ok(json!({"items":[other], "next_before":null})),
+        );
+        core.enqueue("POST", &path, FakeReply::raw(202, ""));
         history.update(cx, |h, cx| h.stop(id, cx));
-        wait(cx, &history, |h| h.stop_note.is_some() && h.running(id));
+        wait(cx, &history, |h| {
+            noted(h, "Stop requested") && h.running("other")
+        });
+        core.enqueue(
+            "POST",
+            "/api/command-runs/other/cancel",
+            FakeReply::raw(202, ""),
+        );
+        history.update(cx, |h, cx| h.stop("other", cx));
+        wait(cx, &history, |h| h.stop_notes.len() == 2);
+        // An offline machine's run is unknown, which is not ended.
+        let mut unknown = running.clone();
+        unknown["state"] = json!("unknown");
+        core.route(
+            "GET",
+            &older,
+            FakeReply::ok(json!({"items":[unknown], "next_before":null})),
+        );
+        history.update(cx, |h, cx| h.read(false, cx));
+        wait(cx, &history, |h| {
+            let shown = h.runs.get(1).and_then(Option::as_ref);
+            shown.is_some_and(|run| run.id == id && run.state == RunState::Unknown)
+        });
+        history.read_with(cx, |h, _| assert!(noted(h, "Stop requested")));
         let mut finished = running.clone();
-        finished["state"] = json!("exited");
-        finished["exit_code"] = json!(1);
-        core.enqueue("POST", &path, FakeReply::ok(finished));
-        history.update(cx, |h, cx| h.stop(id, cx));
-        wait(cx, &history, |h| !h.running(id));
+        finished["state"] = json!("cancelled");
+        core.route(
+            "GET",
+            &older,
+            FakeReply::ok(json!({"items":[finished], "next_before":null})),
+        );
+        history.update(cx, |h, cx| h.read(false, cx));
+        wait(cx, &history, |h| !h.stop_notes.contains_key(id));
         history.read_with(cx, |h, _| {
-            let run = h.runs[1].as_ref().unwrap();
-            assert_eq!(run_status(run), "Failed with exit code 1");
-            assert!(h.stop_note.is_none());
+            assert_eq!(run_status(h.runs[1].as_ref().unwrap()), "Cancelled");
+            assert!(h.stop_notes.contains_key("other"));
         });
     }
 }

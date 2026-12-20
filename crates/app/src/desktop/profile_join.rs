@@ -742,6 +742,7 @@ impl Render for Pane {
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save if code_allowed(&pane.stage) => pane.start_code(cx),
                 NameEvent::Save => pane.again(cx),
+                NameEvent::Cancel if !pane.join_live() => pane.back(cx),
                 NameEvent::Cancel => {}
                 NameEvent::Changed(_) => {
                     if pane.note.take().is_some() {
