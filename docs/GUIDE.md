@@ -946,8 +946,9 @@ agent's environment, start or resume the agent.
 
 If an agent stopped before leaving notes, choose **Resume** to continue
 its saved session when available. If you've started a fresh session, ask
-the agent to run `agent-interface output --previous`. Only the agent, its
-managing agents and the profile owner can read the record. As owner, run
+the agent to run `agent-interface output --previous`. Anyone allowed to watch
+the agent's terminal can read the record, including the profile owner, the
+agent itself, agents that manage it and its swarm teammates. As owner, run
 `agent-interface output --previous NAME` to read it yourself.
 
 Core reads only the immediately preceding session for the same profile
