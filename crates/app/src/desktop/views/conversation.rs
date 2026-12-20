@@ -592,6 +592,11 @@ impl Stored {
         self.supported == Some(true)
     }
 
+    fn entry_key(&self, entry: u64) -> EntryKey {
+        let (origin, kind, id) = self.bound.thread();
+        (super::seen::origin_key(&origin), kind, id, entry)
+    }
+
     /// Reserve a read if idle, or record a follow-up refresh if one is already
     /// in flight. Returns `true` when the caller should launch a new request.
     fn begin_refresh(&mut self) -> bool {
@@ -636,10 +641,17 @@ enum Redelivery {
 }
 
 impl Redelivery {
-    fn begin(states: &mut HashMap<u64, Self>, entry: u64) -> Option<(String, bool)> {
-        let request = match states.get(&entry) {
-            Some(Self::Asking | Self::Queued(_)) => return None,
-            Some(Self::Unconfirmed { request, .. }) => (request.clone(), true),
+    /// The request to send for `entry`, and whether an earlier attempt with it
+    /// may have reached Core. `outstanding` is one another pane still waits on.
+    fn begin(
+        states: &mut HashMap<u64, Self>,
+        entry: u64,
+        outstanding: Option<String>,
+    ) -> Option<(String, bool)> {
+        let request = match (states.get(&entry), outstanding) {
+            (Some(Self::Asking | Self::Queued(_)), _) => return None,
+            (Some(Self::Unconfirmed { request, .. }), _) => (request.clone(), true),
+            (_, Some(request)) => (request, true),
             _ => (uuid::Uuid::now_v7().simple().to_string(), false),
         };
         states.insert(entry, Self::Asking);
@@ -681,9 +693,24 @@ impl Redelivery {
     }
 }
 
+/// A stored entry on its origin: the same one in every pane that shows it.
+type EntryKey = (String, Kind, String, u64);
+
 thread_local! {
+    /// The request of each redelivery without a confirmed answer, so a retry
+    /// from any pane repeats it.
+    static REDELIVERIES: RefCell<HashMap<EntryKey, String>> = RefCell::default();
     /// The documents whose conversation panel was last left open, by origin.
     static PANELS: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// Forget `request` once it is settled, unless a newer one took its place.
+fn forget_redelivery(key: &EntryKey, request: &str) {
+    REDELIVERIES.with_borrow_mut(|requests| {
+        if requests.get(key).is_some_and(|kept| kept == request) {
+            requests.remove(key);
+        }
+    });
 }
 
 /// A document on its origin, whatever the revision.
@@ -2637,16 +2664,23 @@ impl Conversation {
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
+        let key = stored.entry_key(entry);
+        let outstanding = REDELIVERIES.with_borrow(|requests| requests.get(&key).cloned());
         let Some((request, previously_unconfirmed)) =
-            Redelivery::begin(&mut stored.redelivery, entry)
+            Redelivery::begin(&mut stored.redelivery, entry, outstanding)
         else {
             return;
         };
+        REDELIVERIES.with_borrow_mut(|requests| requests.insert(key.clone(), request.clone()));
+        let sent = request.clone();
         let worker = cx.background_executor().spawn(async move {
             Redelivery::send(&target, entry, request, previously_unconfirmed)
         });
         cx.spawn(async move |this, cx| {
             let (state, accepted) = worker.await;
+            if !matches!(state, Redelivery::Unconfirmed { .. }) {
+                forget_redelivery(&key, &sent);
+            }
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
                     conversation.add_entry(*accepted);

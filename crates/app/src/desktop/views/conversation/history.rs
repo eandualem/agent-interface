@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use agent_interface_roster::conversations::{self as stored, Body};
 
+use super::super::seen::origin_key;
 use super::{Redelivery, Stored};
 
 /// What [`Stored::receive`] changed, without cloning the conversation history.
@@ -225,6 +226,9 @@ impl Stored {
         if noted.is_empty() {
             return self.redelivery.len() != before;
         }
+        let (origin, kind, artifact) = self.bound.thread();
+        let origin = origin_key(&origin);
+        let key = |entry| (origin.clone(), kind, artifact.clone(), entry);
         for entry in self
             .earlier
             .iter()
@@ -245,8 +249,11 @@ impl Stored {
                     }
                     _ => delivery != Some(Failed),
                 };
-                if settled {
-                    self.redelivery.remove(&entry.id);
+                if settled
+                    && let Some(Redelivery::Unconfirmed { request, .. }) =
+                        self.redelivery.remove(&entry.id)
+                {
+                    super::forget_redelivery(&key(entry.id), &request);
                 }
                 if noted.is_empty() {
                     break;

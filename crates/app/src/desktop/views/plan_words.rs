@@ -60,16 +60,14 @@ pub(super) fn group(plan: &Plan, status: Option<&Status>) -> Group {
     if working(status) {
         return Group::Working;
     }
-    let Some((direction, work)) =
-        direction.and_then(|direction| Some((direction, current(direction.below())?)))
-    else {
-        return Group::Quiet;
-    };
-    let held = work.shown_as == Shown::WaitingOnAgent
-        || (direction.shown_as == Shown::WaitingOnAgent && work.shown_as != Shown::Now);
+    let work = direction.and_then(|direction| current(direction.below()));
+    let waits = |node: &Node| node.shown_as == Shown::WaitingOnAgent;
+    let held = work.is_some_and(waits)
+        || (direction.is_some_and(waits) && work.is_none_or(|work| work.shown_as != Shown::Now));
     match status {
         _ if held => Group::Waiting,
         Some(status) if status.waiting_on_runs().is_some() => Group::Waiting,
+        _ if work.is_none() => Group::Quiet,
         Some(status) if status.stale => Group::Unknown,
         None => Group::Stopped,
         Some(status) => match status.state {
@@ -331,6 +329,10 @@ mod tests {
         assert_eq!(of(free, Idle), Group::Stopped);
 
         assert_eq!(of(json!([node("1", "done")]), Offline), Group::Quiet);
+
+        // Also without work left of its own.
+        let blocked = plan(json!([direction("d", "waiting_on_agent", json!([]))]));
+        assert_eq!(group(&blocked, Some(&Status::new(Idle))), Group::Waiting);
         assert_eq!(group(&plan(json!([])), None), Group::Quiet);
     }
 }

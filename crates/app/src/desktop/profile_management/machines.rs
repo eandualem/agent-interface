@@ -73,6 +73,9 @@ pub(super) struct Section {
     code: Option<(String, String)>,
     busy: bool,
     reading: bool,
+    /// Asked for while a read was already under way, whose answer may predate
+    /// what asked for it: read once more after it.
+    reload_again: bool,
     copied: bool,
     note: Option<String>,
     /// The machines, by ID, that had no workspace root when last read since
@@ -153,6 +156,7 @@ impl Section {
                     section.connection = Some(connection);
                     section.apply_machines_list(machines);
                     section.read_upgrade(cx);
+                    section.take_undelivered_replace(cx);
                 }
                 Err(error) => {
                     section.list = List::Unavailable(super::unconnected(
@@ -175,6 +179,7 @@ impl Section {
             code: None,
             busy: false,
             reading: false,
+            reload_again: false,
             copied: false,
             note: None,
             rootless: Vec::new(),
@@ -195,8 +200,11 @@ impl Section {
                 move |_, cx| pro::drop_held(|held| held == key, cx)
             }),
         };
-        cx.observe_global::<replace::UnansweredReplaces>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<replace::UnansweredReplaces>(|section, cx| {
+            section.take_undelivered_replace(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<leave::UnansweredLeaves>(|section, cx| {
             if let Some(pending) = section.pending_leave(cx)
                 && !pending.in_flight
@@ -228,7 +236,11 @@ impl Section {
 
     /// Read machines again after upgrade polling recovers from a Home restart.
     pub(super) fn reload_machines_only(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone().filter(|_| !self.reading) else {
+        if self.reading {
+            self.reload_again = true;
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         self.reading = true;
@@ -238,13 +250,20 @@ impl Section {
             .spawn(async move { connection.machines_with_membership() });
         cx.spawn(async move |this, cx| {
             let machines = work.await;
-            let _ = this.update(cx, |section, cx| {
-                section.reading = false;
-                section.apply_machines_list(machines);
-                cx.notify();
-            });
+            let _ = this.update(cx, |section, cx| section.finish_list(machines, cx));
         })
         .detach();
+    }
+
+    /// Show the list just read, or read again when one was asked for meanwhile.
+    fn finish_list(&mut self, machines: Result<Vec<MachineEntry>, Error>, cx: &mut Context<Self>) {
+        self.reading = false;
+        if std::mem::take(&mut self.reload_again) {
+            self.reload_machines_only(cx);
+            return;
+        }
+        self.apply_machines_list(machines);
+        cx.notify();
     }
 
     /// Read the machines again, keeping what was shared. Always refreshes local
@@ -253,6 +272,7 @@ impl Section {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.read_offline(cx);
         if self.reading {
+            self.reload_again = true;
             return;
         }
         if let Some(connection) = self.connection.clone() {
@@ -267,11 +287,7 @@ impl Section {
                 .spawn(async move { connection.machines_with_membership() });
             cx.spawn(async move |this, cx| {
                 let machines = work.await;
-                let _ = this.update(cx, |section, cx| {
-                    section.reading = false;
-                    section.apply_machines_list(machines);
-                    cx.notify();
-                });
+                let _ = this.update(cx, |section, cx| section.finish_list(machines, cx));
             })
             .detach();
             return;
@@ -306,10 +322,12 @@ impl Section {
                 match read {
                     Ok((connection, machines)) => {
                         section.connection = Some(connection);
-                        section.apply_machines_list(machines);
+                        section.finish_list(machines, cx);
                         section.read_upgrade(cx);
+                        section.take_undelivered_replace(cx);
                     }
                     Err(error) => {
+                        section.reload_again = false;
                         section.list = List::Unavailable(super::unconnected(
                             error,
                             "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",

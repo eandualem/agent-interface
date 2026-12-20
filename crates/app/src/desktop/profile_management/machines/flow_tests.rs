@@ -1306,3 +1306,176 @@ fn dropped_view_settlement_updates_globals_for_replace_and_leave(cx: &mut gpui::
         );
     });
 }
+
+/// A Home with `builder` on MEMBER_ID and `studio` as another member, and the
+/// check Core answers for moving `builder` there.
+fn replace_home(name: &str, registration: &str) -> (FakeCore, Json) {
+    let server = FakeCore::start(name);
+    let local_id = server.connection().identity().installation_id.clone();
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        FakeReply::ok(json!({
+            "machines": [
+                {"id": local_id, "name": "laptop", "home": true, "state": "online"},
+                {"id": MEMBER_ID, "name": "desktop", "home": false, "state": "online", "membership_generation": GEN_1},
+                {"id": DEST_MEMBER_ID, "name": "studio", "home": false, "state": "online", "membership_generation": GEN_4}
+            ]
+        })),
+    );
+    server.route(
+        "GET",
+        "/api/profile/upgrade",
+        FakeReply::ok(json!({"machines": []})),
+    );
+    server.route(
+        "GET",
+        "/api/agents",
+        FakeReply::ok(json!({"items": [{
+            "name": "builder",
+            "state": "running",
+            "registration_id": registration,
+            "machine": {"id": MEMBER_ID, "name": "desktop"}
+        }]})),
+    );
+    let mut checked = parse_json(include_str!(
+        "../../../../../roster/src/profiles/machines/fixtures/agent-replace-checked.json"
+    ));
+    checked["to"]["machine_id"] = json!(DEST_MEMBER_ID);
+    checked["to"]["machine"] = json!("studio");
+    checked["destination_membership_generation"] = json!(GEN_4);
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::ok(checked.clone()),
+    );
+    (server, checked)
+}
+
+const REGISTRATION: &str = "1234567890abcdef1234567890abcdef";
+
+#[gpui::test]
+fn a_replace_answer_outlives_the_page_that_asked(cx: &mut gpui::TestAppContext) {
+    let (server, _) = replace_home("replace-closed", REGISTRATION);
+    server.enqueue(
+        "POST",
+        "/api/agents/builder/replace",
+        FakeReply::json(
+            409,
+            parse_json(include_str!(
+                "../../../../../roster/src/profiles/machines/fixtures/error-replace-affected-agents-changed.json"
+            )),
+        ),
+    );
+    let (section, vcx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    vcx.run_until_parked();
+    section.update(vcx, |s, cx| s.open_replace(cx));
+    vcx.run_until_parked();
+    section.update(vcx, |s, cx| {
+        s.select_replace_agent("builder".into(), cx);
+        s.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+        s.run_replace_check(cx);
+    });
+    vcx.run_until_parked();
+
+    // The page closes while Core still works on the replacement.
+    section.update(vcx, |s, cx| {
+        assert!(s.replace.preview.is_some());
+        s.toggle_replace_overlap(cx);
+        s.execute_replace(cx);
+        assert!(s.pending_replace(cx).is_some());
+    });
+    let closed = section.downgrade();
+    drop(section);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
+    assert!(closed.upgrade().is_none());
+    let posts = || {
+        let requests = server.requests();
+        requests.iter().filter(|r| r.method == "POST").count()
+    };
+    assert_eq!(posts(), 2);
+
+    for shown in [true, false] {
+        let (section, vcx) =
+            cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+        vcx.run_until_parked();
+        section.read_with(vcx, |s, cx| {
+            assert!(s.pending_replace(cx).is_none());
+            assert_eq!(s.replace.open, shown);
+            assert_eq!(s.replace.changed_warning.is_some(), shown);
+            assert_eq!(
+                s.replace.selected_destination.as_deref(),
+                shown.then_some(DEST_MEMBER_ID)
+            );
+        });
+    }
+    assert_eq!(posts(), 2, "nothing is sent until the person acts");
+}
+
+#[gpui::test]
+fn replace_asks_again_when_the_chosen_agent_was_registered_anew(cx: &mut gpui::TestAppContext) {
+    let (server, _) = replace_home("replace-recreated", "fedcba0987654321fedcba0987654321");
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| s.open_replace(cx));
+    cx.run_until_parked();
+    section.update(cx, |s, cx| {
+        s.select_replace_destination(MEMBER_ID.into(), cx);
+        s.select_replace_agent("builder".into(), cx);
+        assert_eq!(
+            s.replace.selected_destination, None,
+            "its own machine is no destination"
+        );
+        s.select_replace_destination(DEST_MEMBER_ID.into(), cx);
+        s.run_replace_check(cx);
+    });
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert!(s.replace.preview.is_none());
+        assert_eq!(s.replace.selected_agent, None);
+        assert!(
+            s.replace
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("Choose the agent again"))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_refresh_asked_for_during_a_read_is_not_lost(cx: &mut gpui::TestAppContext) {
+    let server = FakeCore::start("reload-again");
+    let local_id = server.connection().identity().installation_id.clone();
+    let home = json!({"id": local_id, "name": "laptop", "home": true, "state": "online"});
+    let member = json!({"id": MEMBER_ID, "name": "desktop", "home": false, "state": "online", "membership_generation": GEN_1});
+    let listed = |machines: Json| FakeReply::ok(json!({"machines": machines}));
+    server.route(
+        "GET",
+        "/api/profile/machines",
+        listed(json!([home, member])),
+    );
+    server.route("GET", "/api/profile/upgrade", listed(json!([])));
+    let (section, cx) =
+        cx.add_window_view(|_, cx| Section::with_service(server.profile(), None, cx));
+    cx.run_until_parked();
+
+    // The read under way still lists the machine that was disconnected.
+    server.enqueue(
+        "GET",
+        "/api/profile/machines",
+        listed(json!([home, member])),
+    );
+    server.route("GET", "/api/profile/machines", listed(json!([home])));
+    section.update(cx, |s, cx| {
+        s.reload(cx);
+        s.reload(cx);
+    });
+    cx.run_until_parked();
+    section.read_with(cx, |s, _| {
+        assert_eq!(s.machine_entries().len(), 1);
+        assert!(!s.reading);
+    });
+}

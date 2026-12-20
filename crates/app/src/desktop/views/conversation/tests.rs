@@ -78,8 +78,8 @@ fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
     .unwrap();
     let mut states = HashMap::new();
     let attempt = |states: &mut HashMap<_, _>, entry| {
-        let (id, previously_unconfirmed) = Redelivery::begin(states, entry).unwrap();
-        assert!(Redelivery::begin(states, entry).is_none());
+        let (id, previously_unconfirmed) = Redelivery::begin(states, entry, None).unwrap();
+        assert!(Redelivery::begin(states, entry, None).is_none());
         let (state, _) = Redelivery::send(&client, entry, id, previously_unconfirmed);
         states.insert(entry, state);
         requests.try_recv().unwrap()
@@ -1526,6 +1526,15 @@ mod view_tests {
             cx,
         );
 
+        // Another pane asked already and got no answer: its request repeats.
+        let unanswered = uuid::Uuid::now_v7().simple().to_string();
+        let key = harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_ref().unwrap().entry_key(42)
+            })
+            .unwrap();
+        REDELIVERIES.with_borrow_mut(|requests| requests.insert(key.clone(), unanswered.clone()));
         let since = harness.core.requests().len();
         harness
             .window
@@ -1539,7 +1548,10 @@ mod view_tests {
             &expected_redeliver,
             TEST_TIMEOUT,
         );
-        assert!(req.header("x-agent-interface-request-id").is_some());
+        assert_eq!(
+            req.header("x-agent-interface-request-id"),
+            Some(unanswered.as_str())
+        );
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(|s| {
                 matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
@@ -1557,6 +1569,7 @@ mod view_tests {
                     })
             })
         });
+        assert!(!REDELIVERIES.with_borrow(|requests| requests.contains_key(&key)));
         draw_window(&mut harness.visual);
         harness.finish();
     }
