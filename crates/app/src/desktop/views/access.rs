@@ -2422,7 +2422,10 @@ impl Pane {
                 cx.notify();
                 return true;
             }
-            if self.shown == Shown::Agents && self.fold == Some(agents::Fold::Docker) && self.ssh_field().is_some() {
+            if self.shown == Shown::Agents
+                && self.fold == Some(agents::Fold::Docker)
+                && self.ssh_field().is_some()
+            {
                 self.close_ssh(window, cx);
                 return true;
             }
