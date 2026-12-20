@@ -111,6 +111,9 @@ def main():
     if output("zig", "version") != "0.15.2":
         raise SystemExit("The native engine requires Zig 0.15.2.")
     native = Path(output("python3", "scripts/prepare-native.py"))
+    # Inherit .cargo/config.toml's content-addressed .native/zig-cache:
+    # sweep_target.py never deletes it (only prints a notice past 2 GiB)
+    # and prepare-native.py never touches it.
     env = dict(os.environ, LIBGHOSTTY_VT_SYS_OPTIMIZE="ReleaseFast",
                LIBGHOSTTY_VT_SYS_CPU="baseline", GHOSTTY_SOURCE_DIR=str(native),
                CARGO_INCREMENTAL="0")
