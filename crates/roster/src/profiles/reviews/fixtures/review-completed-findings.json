@@ -1,0 +1,55 @@
+{
+  "review_id": "019b8bfa9c207d118a3b4c5d6e7f8a10",
+  "run_id": "019b8bfa9c217d118a3b4c5d6e7f8a11",
+  "requester": {
+    "name": "web-app",
+    "agent_id": "0190c3a2b4d87e1fa2b3c4d5e6f70900"
+  },
+  "repository": "example/web-app",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "base_ref": "develop",
+  "head_ref": "feat/discount-rules",
+  "runtime": "codex",
+  "model": "gpt-5.4",
+  "effort": "high",
+  "policy": {
+    "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+    "version_id": "4"
+  },
+  "verification": "development",
+  "state": "completed",
+  "failure": null,
+  "verdict": "request_changes",
+  "finding_count": 2,
+  "requested_at": "2026-12-20T13:50:00Z",
+  "started_at": "2026-12-20T13:50:05Z",
+  "finished_at": "2026-12-20T13:54:12Z",
+  "usage": {
+    "input_tokens": 12400,
+    "cache_read_tokens": 48000,
+    "cache_write_tokens": 6200,
+    "output_tokens": 3400,
+    "reasoning_tokens": 1900,
+    "total_tokens": 70000
+  },
+  "instructions": "Focus on tax rounding and coupon stacking edge cases.",
+  "summary": "Found one high-severity rounding overflow when percentage and fixed discounts combine, plus one minor missing error check.",
+  "findings": [
+    {
+      "severity": "high",
+      "title": "Negative subtotal possible when fixed coupon exceeds discounted total",
+      "body": "apply_coupons subtracts fixed amounts after percentage discounts without clamping to zero, producing a negative charge in checkout.",
+      "file": "src/pricing/coupons.rs",
+      "line": 142
+    },
+    {
+      "severity": "low",
+      "title": "Missing regression test for zero-cent line items",
+      "body": "Add a unit test covering free promotional items alongside percentage discounts.",
+      "file": null,
+      "line": null
+    }
+  ],
+  "captured": false
+}

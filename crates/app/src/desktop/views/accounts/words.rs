@@ -37,7 +37,7 @@ pub(super) fn ordered(snapshot: &Snapshot) -> impl Iterator<Item = &Pool> {
 }
 
 /// A CLI's name as the person knows it.
-pub(super) fn runtime_label(runtime: &str) -> &str {
+pub(in crate::desktop::views) fn runtime_label(runtime: &str) -> &str {
     match runtime {
         "antigravity" => "Antigravity",
         "claude" => "Claude Code",

@@ -994,7 +994,7 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports view's source also pauses while Sheets,
-Plans or Interactions draws over its record feed. The feed reads at once when a
+Plans, Interactions or Reviews draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document pages. A pane the layout hides keeps its
@@ -1262,8 +1262,19 @@ seconds; these reads do not supply live status. Activity's historical spans
 remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
-agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. The policies themselves are the provider's
+agents per refresh. File-based skills merge by path. Skill paths and tag
+membership use indexed lookup. The connection captures `runtime_skills_v1`
+from `GET /api/profile` at the same handshake as `document_streams_v1`.
+Only then does `Loadout` read `runtime_skills` from those same previews.
+An absent list leaves runtime skills unknown. Preview notices stay separate from
+source groups because Core does not identify the source of each notice.
+The team’s read-only Runtime shelf merges by origin, CLI and name and
+deduplicates notices. Only the agent card shows `suppressed` for the next
+start. `true` means suppressed and `false` means will load. A null value or
+an unrecognized origin leaves the state unknown. Runtime entries have no file
+path, reader target or artifact identity.
+
+The policies themselves are the provider's
 catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), each listed once in one `Category` with all its scopes on
@@ -1310,13 +1321,15 @@ when the view closes. Deliveries are ticks and
 each agent's state now sits beside its lane. When history fails to load, the
 timeline still shows deliveries and current states, and the legend says so.
 Quick views (`quick.rs`) are Decisions, Responses, Notes, Plans, Activity,
-Interactions, Usage, Team, Access, Skills and Policies, opened from the status
+Interactions, Reviews, Usage, Team, Access, Skills and Policies, opened from the status
 row as one panel lifted over the panes; apart from Notes, these views open
 nowhere else (`Layout::show_view` refuses them in a pane). Which of
 them the row shows, in what order, which groups are folded, and whether it shows
 the presence is `[status_row]` in `settings.toml` (`order`, `off` and `fold`);
 a view the file does not name shows after those it does, so a new
-view appears without a migration. Each but Notes (below) is an
+view appears without a migration. `Quick::offered` says whether the shown
+workspace's connection can back a view at all, for the row, for opening it and
+for keeping it open: Reviews needs a service that lists `review_runs_v1`. Each but Notes (below) is an
 ordinary `ViewPane` bound to the shown workspace's profile with `quick` set;
 it is never saved in the layout. Opened views are kept per profile connection, so reopening one keeps its place.
 When the shown workspace's profile changes, views without unfinished work are
@@ -1707,7 +1720,7 @@ applying an update. Document revision navigation retains the same pane origin.
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
 constructor supports Reports (Waiting on You, Responses, Plans, Documents,
-Sheets and Interactions), Usage, Activity, Skills, Policies, Team,
+Sheets, Interactions and Reviews), Usage, Activity, Skills, Policies, Team,
 Connections, Access and registration-pinned Agent views (requiring matching
 live-status ownership). Activity refreshes share the bound content worker, including generation checks, hidden-pane cancellation and
 the original connection. Only name-only Agent cards and name-only terminal
@@ -2982,6 +2995,45 @@ is selected, otherwise an explicit choice is required. A retry retains the chose
 registration ID. A changed connection cannot silently redirect it. These discussions never fall back to unanchored feedback,
 edit the original, or infer an explanation for its send. No additional process,
 web renderer or third-party dependency is introduced.
+
+### Reviews
+
+`roster::profiles::reviews` is the client for the independent reviews the
+service keeps: the paged list, one review with its findings, the stop of a
+queued or running one, and the change stream. `Connection::reviews_listed` is
+read from the profile's capabilities when the connection is verified, and
+without it nothing asks for reviews. A list or record that does not decode is an
+error, never a row left out, as a missing review would read as one that did not
+happen. Values this version does not know (a state, verdict, severity or
+verification mode) decode as unknown. A stop counts as refused only on a client
+error in the service's own words; any other reply that does not carry that
+review's record is unconfirmed.
+
+`desktop::views::reviews` owns what was read, and reads only while shown. It
+does not poll: it reads on show and when the stream opens, names a changed
+review, may have missed some, or ends. The stream runs on an I/O thread of its
+own and stays open while the view is hidden; only the reads wait for it to show.
+It is opened again two seconds after it ends, where attempts that open nothing
+cause no reads, and is not tried again on a service without it (404). Every read
+and stop runs on a short-lived thread, since each waits on the service.
+
+**Show older** appends the next page. A refresh reads the list from the top, as
+many rows as are shown, and replaces it whole. That costs a few pages once older
+ones are shown, and in return a change to a row on an older page is never missed
+and nothing is merged. One read of the list runs at a time, and whatever asks
+meanwhile gets a single one after it. The open review has its own reads,
+numbered, so one begun before another review was opened or a stop was answered is
+dropped. After any reply to a stop, everything is read again. How far a stop has
+come is kept by review ID, and counts only while that review's record says it
+has not ended. A failed read keeps what was read before and says that it may be
+out of date.
+
+`render::outcome` alone decides the words and tone of a review, in the list and
+in full. Only one that completed and approves gets the tone of an approval; a
+verdict on a review that did not complete counts for nothing, and unknown values
+are named as such. The service marks a result it took from the reviewer's last
+message as `captured`. Its list of findings is empty whatever the summary says,
+so the view says where the result came from in place of the findings.
 
 ### Linux HTML document host
 

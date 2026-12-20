@@ -30,8 +30,8 @@ with that team.
   core. tmux keeps every process running, and you can attach the sessions you
   already use.
 - **The team beside the work.** Open Team, Activity, Usage, Skills, Policies,
-  Access, Decisions, Responses, Plans, Interactions and Notes from the status
-  row as quick views lifted over your panes.
+  Access, Decisions, Responses, Plans, Interactions, Reviews and Notes from the
+  status row as quick views lifted over your panes.
 - **Documents and Sheets.** Open Documents and Sheets in panes beside your
   terminals, and reply to the author from the record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.

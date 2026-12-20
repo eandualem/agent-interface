@@ -1,0 +1,57 @@
+{
+  "name": "builder",
+  "runtime": "claude",
+  "tags": ["web"],
+  "directories": [".claude/skills"],
+  "skills": [
+    {
+      "name": "page-layout",
+      "tags": ["web"],
+      "description": "Lay out a page from its sections.",
+      "links": {".claude/skills": "will link"}
+    }
+  ],
+  "repository": [
+    {
+      "name": "release-notes",
+      "description": "Write the release notes.",
+      "error": null,
+      "path": "/work/project/.agents/skills/release-notes",
+      "directories": [".agents/skills"],
+      "state": "will link as .claude/skills/release-notes"
+    }
+  ],
+  "user_directories": ["/home/example/.claude/skills"],
+  "user": [
+    {
+      "name": "personal-notes",
+      "description": "Keep notes.",
+      "error": null,
+      "path": "/home/example/.claude/skills/personal-notes",
+      "directory": "/home/example/.claude/skills"
+    }
+  ],
+  "runtime_skills": [
+    {
+      "name": "cli-help",
+      "description": "Explain built-in CLI workflows.",
+      "origin": "builtin",
+      "suppressed": true
+    },
+    {
+      "name": "team-style-guide",
+      "description": "Account-synced writing conventions.",
+      "origin": "account_synced",
+      "suppressed": false
+    },
+    {
+      "name": "diagram-helper",
+      "description": "Generate architecture diagrams from a plugin.",
+      "origin": "plugin",
+      "suppressed": null
+    }
+  ],
+  "notices": [
+    "remote plugin skills could not be listed while the machine is offline"
+  ]
+}

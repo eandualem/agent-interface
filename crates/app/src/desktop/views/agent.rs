@@ -2,15 +2,15 @@
 //! Its state and work, its connections, the skills it loads and why each
 //! reaches it, what it receives at its next start, and its usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_interface_model::AgentSection;
 use agent_interface_roster::{
     Background, Waiting,
     profiles::runs::{Requester, RequesterKind, Run, Runs},
     views::{
-        Agent, Instructions, Layer, Loadout, LocalSkill, Process, Reason, Received, Scope, Source,
-        SourceKind, Usage, epoch_seconds, now,
+        Agent, Instructions, Layer, Loadout, LocalSkill, Process, Reason, Received, RuntimeOrigin,
+        RuntimePreview, Scope, Source, SourceKind, Usage, epoch_seconds, now,
     },
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
@@ -254,11 +254,18 @@ pub(super) fn skills_section<V: 'static>(
     let c = colors();
     let groups = skill_rows(loadout, &agent.runtime);
     let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
-    let mut column = div().child(ui::group_note(format!(
-        "{total} skill{} load for {}. Each says why it reaches this agent.",
-        if total == 1 { "" } else { "s" },
-        agent.name
-    )));
+    let summary = match &loadout.runtime_skills {
+        RuntimePreview::Unsupported => format!(
+            "{total} skill{} load for {}. Each says why it reaches this agent.",
+            if total == 1 { "" } else { "s" },
+            agent.name
+        ),
+        _ => format!(
+            "Skills preview for {}’s next start in {}.",
+            agent.name, agent.runtime
+        ),
+    };
+    let mut column = div().child(ui::group_note(summary));
     let mut store_skills: HashMap<&str, &agent_interface_roster::views::Skill> =
         HashMap::with_capacity(loadout.skills.len());
     for skill in &loadout.skills {
@@ -314,15 +321,62 @@ pub(super) fn skills_section<V: 'static>(
         }
         column = column.child(card);
     }
-    column = column.child(ui::group_title(
-        "Plugin skills",
-        format!(
-            "Loaded by {} itself; Agent Interface Core does not list them.",
-            agent.runtime
-        ),
-    ));
+    match &loadout.runtime_skills {
+        RuntimePreview::Unsupported => {
+            column = column.child(
+                ui::group_title(
+                    "Plugin skills",
+                    format!(
+                        "Loaded by {} itself; Agent Interface Core does not list them.",
+                        agent.runtime
+                    ),
+                )
+                .debug_selector(|| "legacy-plugin-note".into()),
+            );
+        }
+        RuntimePreview::Unknown => {
+            column = column.child(ui::group_note(
+                "Runtime skills: not known for this preview.",
+            ))
+        }
+        RuntimePreview::Listed(entries) => {
+            let mut sources = BTreeMap::new();
+            for skill in entries {
+                sources
+                    .entry(skill.origin)
+                    .or_insert_with(Vec::new)
+                    .push(skill);
+            }
+            for (origin, group) in sources {
+                let mut card = ui::group_card();
+                for (index, skill) in group.into_iter().enumerate() {
+                    let state = match (origin, skill.suppressed) {
+                        (RuntimeOrigin::Unknown, _) | (_, None) => "Not known",
+                        (_, Some(true)) => "Suppressed",
+                        (_, Some(false)) => "Will load",
+                    };
+                    card = card.child(skills::runtime_row(
+                        &skill.name,
+                        &skill.description,
+                        Some(state),
+                        index == 0,
+                    ));
+                }
+                column = column
+                    .child(ui::group_title(
+                        skills::runtime_source(origin),
+                        "At the next start",
+                    ))
+                    .child(card);
+            }
+        }
+    }
+    if !loadout.notices.is_empty() && !matches!(loadout.runtime_skills, RuntimePreview::Unsupported)
+    {
+        column = column.child(ui::group_title("Preview notices", ""));
+    }
     for notice in &loadout.notices {
-        column = column.child(ui::group_note(notice.clone()));
+        column = column.child(skills::preview_notice(notice));
     }
     ui::grouped_page("agent-skills", column).into_any_element()
 }

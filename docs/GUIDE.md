@@ -192,7 +192,8 @@ In a workspace with a profile, the status row also opens quick views over the
 panes, in groups. After your presence at the left, **For you** holds
 **Decisions**, **Responses** and **Notes** (which shows without a profile
 too); at the right, **Fleet** holds
-**Plans**, **Activity**, **Interactions** and **Usage** (and **Team** once you
+**Plans**, **Activity**, **Interactions**, **Reviews** (where Agent Interface
+Core keeps them) and **Usage** (and **Team** once you
 switch it on), and **Setup** holds **Access**, **Skills** and **Policies**. A group starts at a divider: click it to fold the group to its
 name, with the sum of its counts, and click the divider or the name to unfold
 it; drag a divider toward its group to fold it, or away to unfold it. While a
@@ -455,13 +456,23 @@ that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `agent-interface templates give POLICY SCOPE`.
 
-**Skills**, in the status row, lists every skill an agent can load beside
-the skill you open, under **Shared**, **Repository** and **User-level** in its
-header: shared skills from the skill catalog, and repository and user-level
-skills sampled from agent previews (up to 32 agents; plugin skills are not
-listed). Each skill's tags group the shared list, an open skill says which
-agents it reaches, and **Find a skill** searches the list; **Add skill…**
-adds one.
+Open **Skills** in the status row to browse the team’s skills. **Shared**
+groups the skill catalog by tag. Open a shared skill to see which agents it
+reaches. **Repository** lists skills kept in projects, and **User-level**
+lists those in the user’s own CLI folders. **Find a skill** searches the
+list. **Add skill…** adds one to the shared store.
+
+When Agent Interface Core supports it, **Runtime** groups read-only skills
+by CLI and source. It lists skills built into the CLI, synced from the
+signed-in account or supplied by plugins. Like **Repository** and **User-level**,
+it samples previews from up to 32 agents. A notice explains when Core can’t list a
+source. A missing group doesn’t mean the source has no skills.
+
+Open **Skills** on an agent’s card to preview its **next start**. The preview
+can’t tell you what the current session has loaded.
+**Will load** means the CLI expects to load that skill.
+**Suppressed** means it will skip it for this agent. **Not known** means
+the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by folder, tag, swarm or (on multi-machine
@@ -652,7 +663,8 @@ each read, and Skills and Policies after 30; Usage reads its accounts every
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
-when opened or refreshed. An empty pane in a profile's workspace reads the
+when opened or refreshed. Reviews are read when shown and when Agent Interface
+Core reports a change. An empty pane in a profile's workspace reads the
 documents and sheets lists when it shows and every 15 seconds after, so it can
 find them as you type. Access is read every three seconds while shown,
 except while an agent's own record is still being read.
@@ -830,7 +842,7 @@ choose the numbered rows. **AGENTS** lists every agent that needs you or is
 working, then three of the others: first one whose swarm member needs you or
 works, or that runs a review, then those you went to last, from an empty pane
 or the panel; typing a name finds the rest. Nothing else opens in a pane:
-Decisions, Responses, Plans, Interactions, Activity, Usage, Team, Access,
+Decisions, Responses, Plans, Interactions, Reviews, Activity, Usage, Team, Access,
 Skills and Policies open from the status row, and Settings from the panel. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
 never leaves your machine. Each agent shows with
@@ -2308,6 +2320,42 @@ A chosen message opens in the third column, and **Chat** opens the
 conversation in its place. In a narrow frame the agents step aside while a
 message is open. Escape closes the open message, then the view. Narrower
 still, the agents and one agent's messages take turns.
+
+## Reviews
+
+**Reviews**, in the status row, lists the independent reviews that Agent
+Interface Core keeps for the profile, newest first. It is there only when your
+version of Agent Interface Core keeps reviews. Each row shows the repository,
+how the review stands, when it was asked for, the commits, who asked and which
+CLI and model reviewed. **Show older** adds the next ones.
+
+Only a review that ran to its end and approves reads **Approved**, with the
+number of findings if it has any. The others say what they are:
+
+| It reads | What it means |
+| --- | --- |
+| **Changes requested** | The reviewer wants changes first |
+| **Completed, no verdict** | It ran to its end without a verdict, which is not an approval: read its summary |
+| **Queued**, **Running** | It has not ended |
+| **Failed** | It ended with an error, which the open review gives |
+| **Stopped** | Someone stopped it |
+| **Lost** | It ended without Agent Interface Core recording how |
+
+Choose a review to read it in full: its summary, each finding with its severity
+and place in the code, the instructions the reviewer was given, the version of
+the review policy it followed, whether it could run tests and type checks, and
+the tokens it used. Some results are taken from the reviewer's last message
+because the reviewer submitted none. The review then says that its findings were
+not recorded separately: read the summary for them.
+
+To stop a queued or running review, open it, choose **Stop**, then **Stop
+review**; **Keep** leaves it running. If Agent Interface Core refuses, or no
+answer confirms the stop, the review says so. Escape goes back to the list,
+then closes the view.
+
+The list follows changes by itself while shown. When it cannot be read, it says
+so, keeps what it read before and offers **Try again**. Reviews are started by
+agents or from the command line, not here.
 
 ## Sheets
 
