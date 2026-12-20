@@ -75,9 +75,9 @@ impl ViewPane {
             field.set_value(text, cx);
             field
         });
-        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
-            NameEvent::Save => pane.save_policy(cx),
-            NameEvent::Cancel => pane.cancel_policy(cx),
+        let events = cx.subscribe_in(&field, window, |pane, _, event, window, cx| match event {
+            NameEvent::Save => pane.save_policy(window, cx),
+            NameEvent::Cancel => pane.cancel_policy(window, cx),
             NameEvent::Changed(_) => {
                 if let Some(editor) = pane.editor() {
                     editor.discard = false;
@@ -97,7 +97,11 @@ impl ViewPane {
         cx.notify();
     }
 
-    pub(in crate::desktop::views) fn cancel_policy(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::desktop::views) fn cancel_policy(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &mut self.open else { return };
         match &mut open.policy_mode {
             Some(Mode::Edit(editor)) => {
@@ -120,14 +124,18 @@ impl ViewPane {
             }
             _ => {}
         }
-        self.leave_policy_mode(cx);
+        self.leave_policy_mode(window, cx);
     }
 
-    fn leave_policy_mode(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
-            open.policy_mode = None;
+    fn leave_policy_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A save can finish after the person has returned to a terminal.
+        if let Some(Mode::Edit(editor)) =
+            self.open.as_mut().and_then(|open| open.policy_mode.take())
+            && self.visible.get()
+            && editor.field.read(cx).focus.is_focused(window)
+        {
+            cx.emit(super::super::ViewEvent::Focus);
         }
-        cx.emit(super::super::ViewEvent::Focus);
         cx.notify();
     }
 
@@ -150,7 +158,7 @@ impl ViewPane {
         }
     }
 
-    fn save_policy(&mut self, cx: &mut Context<Self>) {
+    fn save_policy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let Some(Mode::Edit(editor)) = &mut open.policy_mode else {
             return;
@@ -181,18 +189,18 @@ impl ViewPane {
         let save = cx
             .background_executor()
             .spawn(async move { (artifact.save_policy(&draft, &replaces), draft) });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (result, draft) = save.await;
-            let _ = this.update(cx, |pane, cx| {
+            let _ = this.update_in(cx, |pane, window, cx| {
                 let Some(open) = &mut pane.open else { return };
                 let Some(bound) = &mut open.bound else { return };
                 let Some(Mode::Edit(editor)) = &mut open.policy_mode else { return };
                 if !bound.accepts(&ticket) { return; }
                 match result {
                     Ok(policy) => {
-                        bound.policy_changed(&policy);
+                        bound.policy_changed(&policy, &mut pane.data);
                         open.text = None;
-                        pane.leave_policy_mode(cx);
+                        pane.leave_policy_mode(window, cx);
                         pane.load_bound_snapshot(cx);
                         pane.refetch(false, cx);
                     }
@@ -203,9 +211,9 @@ impl ViewPane {
                     }
                     Err(SaveError::Conflict(reason)) => {
                         let reason = reason.unwrap_or_default();
-                        pane.check_policy(format!("This policy changed elsewhere. {reason} Compare the current text before saving again."), None, cx);
+                        pane.check_policy(format!("This policy changed elsewhere. {reason} Compare the current text before saving again."), None, window, cx);
                     }
-                    Err(SaveError::Unknown) => pane.check_policy("Save not confirmed. Compare the current text before saving again.".into(), Some(draft), cx),
+                    Err(SaveError::Unknown) => pane.check_policy("Save not confirmed. Compare the current text before saving again.".into(), Some(draft), window, cx),
                 }
             });
         }).detach();
@@ -216,6 +224,7 @@ impl ViewPane {
         &mut self,
         message: String,
         unconfirmed: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &mut self.open else { return };
@@ -249,9 +258,9 @@ impl ViewPane {
             snapshot.content.as_ref()?;
             Some((row, snapshot))
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let current = read.await;
-            let _ = this.update(cx, |pane, cx| {
+            let _ = this.update_in(cx, |pane, window, cx| {
                 let Some(open) = &mut pane.open else { return };
                 let Some(bound) = &mut open.bound else { return };
                 let Some(Mode::Edit(editor)) = &mut open.policy_mode else {
@@ -263,14 +272,14 @@ impl ViewPane {
                 let available = current.is_some();
                 if let Some((row, snapshot)) = current {
                     open.text = Some(Ok(snapshot.content.clone().unwrap_or_default().into()));
-                    bound.reconciled(row, snapshot);
+                    bound.reconciled(row, snapshot, &mut pane.data);
                 }
                 let draft = editor.field.read(cx).value();
                 if available
                     && unconfirmed.as_deref() == Some(draft)
                     && open.text.as_ref().and_then(|text| text.as_deref().ok()) == Some(draft)
                 {
-                    pane.leave_policy_mode(cx);
+                    pane.leave_policy_mode(window, cx);
                 } else {
                     editor
                         .field
@@ -382,25 +391,30 @@ pub(super) fn body(
                 bar = bar
                     .child("Discard your changes?")
                     .child(
-                        ui::button("policy-keep", "Keep editing", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.cancel_policy(cx))),
+                        ui::button("policy-keep", "Keep editing", ui::Button::Secondary).on_click(
+                            cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
+                        ),
                     )
                     .child(
-                        ui::button("policy-discard", "Discard", ui::Button::Danger)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.leave_policy_mode(cx))),
+                        ui::button("policy-discard", "Discard", ui::Button::Danger).on_click(
+                            cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
+                        ),
                     );
             } else if matches!(editor.state, Save::Pending) {
                 bar = bar.child("Saving and checking…");
             } else {
                 bar = bar.child(
-                    ui::button("policy-cancel", "Cancel", ui::Button::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.cancel_policy(cx))),
+                    ui::button("policy-cancel", "Cancel", ui::Button::Secondary).on_click(
+                        cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
+                    ),
                 );
                 if !matches!(editor.state, Save::Check { shown: false, .. }) {
                     bar = bar.child(
                         ui::button("policy-save", "Save", ui::Button::Primary)
                             .debug_selector(|| "policy-save".into())
-                            .on_click(cx.listener(|pane, _, _, cx| pane.save_policy(cx))),
+                            .on_click(
+                                cx.listener(|pane, _, window, cx| pane.save_policy(window, cx)),
+                            ),
                     );
                 }
             }
@@ -453,8 +467,13 @@ pub(super) fn body(
                         let unconfirmed = unconfirmed.clone();
                         body = body.child("Could not read the current policy.").child(
                             ui::button("policy-recheck", "Check again", ui::Button::Secondary)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.check_policy(message.clone(), unconfirmed.clone(), cx)
+                                .on_click(cx.listener(move |pane, _, window, cx| {
+                                    pane.check_policy(
+                                        message.clone(),
+                                        unconfirmed.clone(),
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         );
                     }
@@ -467,8 +486,9 @@ pub(super) fn body(
         }
         Mode::History(history) => {
             bar = bar.child(
-                ui::button("policy-current", "Back to current", ui::Button::Secondary)
-                    .on_click(cx.listener(|pane, _, _, cx| pane.leave_policy_mode(cx))),
+                ui::button("policy-current", "Back to current", ui::Button::Secondary).on_click(
+                    cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
+                ),
             );
             let mut body = div()
                 .id("policy-history")
@@ -477,8 +497,9 @@ pub(super) fn body(
                 .overflow_y_scroll();
             if let Some(snapshot) = &history.selected {
                 bar = bar.child(
-                    ui::button("policy-history-list", "Versions", ui::Button::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.cancel_policy(cx))),
+                    ui::button("policy-history-list", "Versions", ui::Button::Secondary).on_click(
+                        cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx)),
+                    ),
                 );
                 body = body
                     .child(format!(

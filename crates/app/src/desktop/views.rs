@@ -2368,7 +2368,7 @@ impl ViewPane {
                             open.removal = Default::default();
                             open.text = Some(Ok(text.clone().into()));
                             if let Some(bound) = &mut open.bound {
-                                bound.policy_changed(&policy);
+                                bound.policy_changed(&policy, &mut pane.data);
                             }
                             pane.anchor_restored(policy.latest_revision_id, text, cx);
                         }
@@ -2458,7 +2458,6 @@ impl ViewPane {
     /// Back from the reader to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.editing_policy() {
-            self.cancel_policy(cx);
             return;
         }
         self.leave_warned = false;
@@ -2513,7 +2512,7 @@ impl ViewPane {
             && !key.modifiers.modified()
         {
             match key.key.as_str() {
-                "escape" => self.cancel_policy(cx),
+                "escape" => self.cancel_policy(window, cx),
                 "[" | "]" => {}
                 _ => return false,
             }

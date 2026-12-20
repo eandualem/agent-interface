@@ -3,7 +3,7 @@
 use agent_interface_roster::{
     library_snapshots::{Artifact, Error, Kind, Policy, Snapshot},
     profiles::{Connection, Error as ProfileError},
-    views::{Skill, Source},
+    views::{Data, Skill, Source},
 };
 use std::sync::{
     Arc,
@@ -95,13 +95,45 @@ impl Open {
         }
     }
 
-    /// Invalidate the previous discussion and outstanding reads after a write.
-    pub fn policy_changed(&mut self, policy: &Policy) {
-        if let Metadata::Policy(source) = &mut self.metadata {
-            source.built_in = policy.built_in;
-            source.has_default = policy.has_default;
-            source.latest_revision_id = Some(policy.latest_revision_id.clone());
+    /// A reopen uses the last catalog even while a refresh is pending or
+    /// unavailable. Update the captured row and its catalog counterpart together.
+    fn policy_revision(
+        &mut self,
+        data: &mut Option<Data>,
+        revision: Option<String>,
+        built_in: bool,
+        has_default: bool,
+    ) {
+        let Metadata::Policy(source) = &mut self.metadata else {
+            return;
+        };
+        source.built_in = built_in;
+        source.has_default = has_default;
+        source.latest_revision_id = revision;
+        if let Some(Data::Policies(library)) = data
+            && let Some(artifact) = &self.artifact
+            && let Some(row) = library
+                .categories
+                .iter_mut()
+                .flat_map(|category| &mut category.sources)
+                .chain(&mut library.unassigned)
+                .find(|row| row.artifact_id.as_deref() == Some(artifact.id()))
+        {
+            row.built_in = built_in;
+            row.has_default = has_default;
+            row.latest_revision_id
+                .clone_from(&source.latest_revision_id);
         }
+    }
+
+    /// Invalidate the previous discussion and outstanding reads after a write.
+    pub fn policy_changed(&mut self, policy: &Policy, data: &mut Option<Data>) {
+        self.policy_revision(
+            data,
+            Some(policy.latest_revision_id.clone()),
+            policy.built_in,
+            policy.has_default,
+        );
         self.snapshot = None;
         self.live.store(false, Ordering::Release);
         self.live = Arc::new(AtomicBool::new(true));
@@ -112,12 +144,9 @@ impl Open {
         &mut self,
         row: agent_interface_roster::library_snapshots::Entry,
         snapshot: Snapshot,
+        data: &mut Option<Data>,
     ) {
-        if let Metadata::Policy(source) = &mut self.metadata {
-            source.built_in = row.built_in;
-            source.has_default = row.has_default;
-            source.latest_revision_id = row.latest_revision_id;
-        }
+        self.policy_revision(data, row.latest_revision_id, row.built_in, row.has_default);
         self.snapshot = Some(snapshot);
     }
 
