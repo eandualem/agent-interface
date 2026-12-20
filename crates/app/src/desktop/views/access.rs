@@ -1284,7 +1284,9 @@ impl Pane {
                 && self.bulk.is_none()
                 && self.fold == Some(agents::Fold::Docker)
                 && (agent.access.ssh_last_refusal.is_some()
-                    || model::grants(agent).iter().any(|g| matches!(g.grant, Grant::SshDestination(_))));
+                    || model::grants(agent)
+                        .iter()
+                        .any(|g| matches!(g.grant, Grant::SshDestination(_))));
             if !mismatch_held
                 && (refresh_ssh
                     || self.restart.is_refreshing(agent)

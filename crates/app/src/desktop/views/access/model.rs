@@ -1189,7 +1189,8 @@ mod tests {
     fn ssh_refusal_survives_overviews_until_the_detail_clears_it() {
         let detail: AgentAccess = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let mut model = Model::default();
         model.overview.agents.push(Agent {
             name: detail.name.clone(),

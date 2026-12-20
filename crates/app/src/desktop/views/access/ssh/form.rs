@@ -473,7 +473,10 @@ impl Pane {
         let explanation = match outcome {
             Outcome::Record(record) => {
                 model.apply_for_seq(agent, Some(*record), started);
-                if model.agent(agent).is_some_and(|a| recorded(&a.access, &request)) {
+                if model
+                    .agent(agent)
+                    .is_some_and(|a| recorded(&a.access, &request))
+                {
                     if form.is_some() {
                         self.ssh.form = None;
                     }
@@ -482,7 +485,10 @@ impl Pane {
                 if let Some(form) = &mut form {
                     form.step = Step::Editing;
                 }
-                format!("The sign-in isn't in {}'s access yet. It couldn't be confirmed. Check again before adding it.", token(agent))
+                format!(
+                    "The sign-in isn't in {}'s access yet. It couldn't be confirmed. Check again before adding it.",
+                    token(agent)
+                )
             }
             Outcome::Unconfirmed => {
                 model.apply_for_seq(agent, None, started);
@@ -508,10 +514,15 @@ impl Pane {
             form.seq = started;
             form.error = Some(explanation);
             let locked = matches!(form.step, Step::RetryRead(_));
-            form.field.update(cx, |field, _| field.set_read_only(locked));
+            form.field
+                .update(cx, |field, _| field.set_read_only(locked));
         } else {
             self.notice = Some(Notice {
-                text: format!("{} · {} · {explanation}", token(agent), address(&request.grant.server)),
+                text: format!(
+                    "{} · {} · {explanation}",
+                    token(agent),
+                    address(&request.grant.server)
+                ),
                 refused: true,
             });
         }
