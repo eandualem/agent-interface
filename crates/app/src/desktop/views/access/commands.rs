@@ -1,6 +1,6 @@
 //! Command grants are effective immediately. Their runs belong to the
 //! selected registration, independently of the agent's current launch.
-use super::{Change, Grant, GrantStatus, Pane, agents, fold_card, model};
+use super::{Change, Grant, GrantStatus, Pane, agents, fold_card, github, model};
 use crate::desktop::{
     command_requests::{CommandRequests, arguments, core_text, line, run_status, token},
     components as ui,
@@ -293,7 +293,7 @@ impl Pane {
         };
         row = row
             .child(line(location(name.as_deref(), machine.as_deref(), folder)))
-            .child(agents::status_tag(entry));
+            .child(div().flex().child(agents::status_tag(entry)));
         if let Some(detail) = &entry.status_detail {
             row = row.child(line(core_text(detail)));
         }
@@ -338,7 +338,9 @@ fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
         )))
         .child(line(run_status(run)));
     if let Some(started) = &run.started_at {
-        row = row.child(line(token(started)));
+        row = row.child(line(
+            github::clock(Some(started)).unwrap_or_else(|| token(started)),
+        ));
     }
     if let Some(detail) = &run.detail {
         row = row.child(line(core_text(detail)));

@@ -1284,7 +1284,7 @@ fn automatic_words(identity: &Identity) -> Option<&'static str> {
 }
 
 /// An RFC 3339 time as the person's clock shows it.
-fn clock(at: Option<&str>) -> Option<String> {
+pub(super) fn clock(at: Option<&str>) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(at?).ok()?;
     let local = at.with_timezone(&chrono::Local);
     Some(if local.date_naive() == chrono::Local::now().date_naive() {

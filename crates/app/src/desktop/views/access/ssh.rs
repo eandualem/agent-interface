@@ -1,6 +1,6 @@
 //! SSH sign-in for one agent and one remote account.
 
-use super::{Change, Grant, GrantStatus, Mode, Pane, Shown, agents, fold_card, model};
+use super::{Change, Grant, GrantStatus, Mode, Pane, Shown, agents, fold_card, github, model};
 use crate::desktop::{
     command_requests::{core_text, line, token},
     components as ui,
@@ -52,7 +52,7 @@ fn key_help(machine: &str, platform: Option<&str>) -> Option<String> {
 fn refusal_line(refusal: &LastRefusal) -> String {
     format!(
         "{} · {}",
-        core_text(&refusal.at),
+        github::clock(Some(&refusal.at)).unwrap_or_else(|| core_text(&refusal.at)),
         core_text(&refusal.message)
     )
 }
