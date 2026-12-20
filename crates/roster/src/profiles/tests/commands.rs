@@ -71,7 +71,7 @@ fn commands_are_approved_only_as_a_whole_request() {
     }
     assert!(matches!(c.deny_command(id), Err(Failure::Closed(text)) if text.contains("withdrawn")));
     assert!(
-        matches!(c.approve_command(id, &Approval::Once), Err(Failure::Closed(text)) if text.contains("heroku"))
+        matches!(c.approve_command(id, &Approval::Once), Err(Failure::Refused(Reason::Unknown, text)) if text.contains("heroku"))
     );
     assert!(
         matches!(c.approve_command(id, &Approval::Once), Err(Failure::Refused(Reason::GithubTarget, text)) if text.contains("repository access"))

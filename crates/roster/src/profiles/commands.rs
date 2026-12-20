@@ -204,7 +204,7 @@ pub enum Reason {
 /// A definitive refusal or an exchange with no reliable outcome.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// Request already closed or executable changed.
+    /// Request already closed.
     Closed(String),
     /// Refusal and Core's user-facing message.
     Refused(Reason, String),
@@ -399,9 +399,7 @@ impl Connection {
         let Body { detail } =
             serde_json::from_slice(&response.body).map_err(|_| Failure::Unconfirmed)?;
         Err(match (response.status, detail.code.as_str()) {
-            (409, "command_request_closed" | "command_executable_changed") => {
-                Failure::Closed(detail.message)
-            }
+            (409, "command_request_closed") => Failure::Closed(detail.message),
             (400..=499, code) if code != "outcome_unknown" && code != "internal" => {
                 Failure::Refused(detail.reason, detail.message)
             }
