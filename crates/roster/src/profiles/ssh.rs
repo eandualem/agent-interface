@@ -1,5 +1,8 @@
 //! Owner-only SSH sign-in. Only Core contacts the server and the SSH agent.
-use super::{Connection, Error, access::{AgentAccess, Grant, agent_path}};
+use super::{
+    Connection, Error,
+    access::{AgentAccess, Grant, agent_path},
+};
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -241,7 +244,11 @@ fn decode<T: DeserializeOwned>(response: local::Response) -> Result<T, Failure> 
 
 impl Connection {
     /// Read the owner's loaded keys for this machine and optionally a destination.
-    pub fn ssh_identities(&self, machine: &str, destination: Option<&str>) -> Result<Identities, Failure> {
+    pub fn ssh_identities(
+        &self,
+        machine: &str,
+        destination: Option<&str>,
+    ) -> Result<Identities, Failure> {
         let mut path = format!("/api/ssh-identities?machine={}", encode(machine));
         if let Some(destination) = destination {
             path.push_str("&destination=");
@@ -255,10 +262,22 @@ impl Connection {
     }
 
     /// Resolve and check one server without granting access.
-    pub fn check_ssh_destination(&self, machine: &str, destination: &str) -> Result<Check, Failure> {
-        let check: Check = self.ssh_post("/api/ssh-destinations/check", json!({ "machine": machine, "destination": destination }))?;
-        if check.requested != destination || check.server.machine != machine || !check.server.readable()
-            || check.profile_machine.as_ref().is_some_and(|m| m.name.trim().is_empty() || m.id.trim().is_empty())
+    pub fn check_ssh_destination(
+        &self,
+        machine: &str,
+        destination: &str,
+    ) -> Result<Check, Failure> {
+        let check: Check = self.ssh_post(
+            "/api/ssh-destinations/check",
+            json!({ "machine": machine, "destination": destination }),
+        )?;
+        if check.requested != destination
+            || check.server.machine != machine
+            || !check.server.readable()
+            || check
+                .profile_machine
+                .as_ref()
+                .is_some_and(|m| m.name.trim().is_empty() || m.id.trim().is_empty())
         {
             return Err(Error::Invalid.into());
         }

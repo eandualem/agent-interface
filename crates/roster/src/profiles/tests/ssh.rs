@@ -6,7 +6,8 @@ use crate::profiles::{
 
 macro_rules! fixture {
     ($name:literal) => {
-        serde_json::from_str::<Value>(include_str!(concat!("../ssh/fixtures/", $name, ".json"))).unwrap()
+        serde_json::from_str::<Value>(include_str!(concat!("../ssh/fixtures/", $name, ".json")))
+            .unwrap()
     };
 }
 
@@ -14,20 +15,27 @@ macro_rules! fixture {
 fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     let (dir, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(dir.path(), &socket);
-    let access = serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
-    let server = serve(listener, vec![
-        (200, identity),
-        (200, fixture!("ssh-identities-empty")),
-        (200, fixture!("ssh-destination-check")),
-        (200, fixture!("ssh-identities")),
-        (200, access),
-        (200, fixture!("ssh-destination-check-profile-machine")),
-        (409, fixture!("error-ssh-identity-not-loaded")),
-    ]);
+    let access =
+        serde_json::from_str(include_str!("../access/fixtures/agent-access-ssh.json")).unwrap();
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, fixture!("ssh-identities-empty")),
+            (200, fixture!("ssh-destination-check")),
+            (200, fixture!("ssh-identities")),
+            (200, access),
+            (200, fixture!("ssh-destination-check-profile-machine")),
+            (409, fixture!("error-ssh-identity-not-loaded")),
+        ],
+    );
     let c = profile.connect().unwrap();
     let machine = "5f2c9e0d1b7a4e38";
     let text = "deploy@server.example.com";
-    assert_eq!(c.ssh_identities(machine, None).unwrap().agent, AgentState::Empty);
+    assert_eq!(
+        c.ssh_identities(machine, None).unwrap().agent,
+        AgentState::Empty
+    );
     let check = c.check_ssh_destination(machine, text).unwrap();
     assert_eq!(check.known_host, KnownHost::Known);
     assert!(check.profile_machine.is_none());
@@ -35,7 +43,10 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     assert_eq!(keys.agent, AgentState::Ready);
     let mut request = Request {
         destination: check.requested,
-        grant: Destination { server: check.server, identity: keys.identities.into_iter().next().unwrap() },
+        grant: Destination {
+            server: check.server,
+            identity: keys.identities.into_iter().next().unwrap(),
+        },
         confirm_profile_machine: false,
     };
     let mut expected = fixture!("ssh-grant-request");
@@ -52,30 +63,60 @@ fn ssh_grant_uses_checked_server_and_destination_specific_key() {
     expected["destination"] = json!("server-2");
     expected["grant"]["host"] = json!("server-2.example.com");
     assert_eq!(request.body().unwrap(), expected);
-    assert!(matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded"));
+    assert!(
+        matches!(c.grant_ssh("deployer", &request), Err(Failure::Refused {code, ..}) if code == "ssh_identity_not_loaded")
+    );
     let sent = server.join().unwrap();
     assert!(sent[1].starts_with(&format!("get /api/ssh-identities?machine={machine} ")));
     assert!(sent[2].starts_with("post /api/ssh-destinations/check "));
-    let body = |i: usize| serde_json::from_str::<Value>(sent[i].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let body = |i: usize| {
+        serde_json::from_str::<Value>(sent[i].split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
     assert_eq!(body(2), fixture!("ssh-destination-check-request"));
-    assert!(sent[3].starts_with(&format!("get /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com ")));
+    assert!(sent[3].starts_with(&format!(
+        "get /api/ssh-identities?machine={machine}&destination=deploy%40server.example.com "
+    )));
     for (index, grant) in [(4, fixture!("ssh-grant-request")), (6, expected)] {
         assert!(sent[index].starts_with("post /api/agents/deployer/grant "));
-        assert_eq!(body(index), serde_json::from_str::<Value>(&grant.to_string().to_ascii_lowercase()).unwrap());
+        assert_eq!(
+            body(index),
+            serde_json::from_str::<Value>(&grant.to_string().to_ascii_lowercase()).unwrap()
+        );
     }
 
     let grants = record.execution_access.grants;
-    assert_eq!(grants.iter().map(|entry| entry.status).collect::<Vec<_>>(), [
-        GrantStatus::Active, GrantStatus::KeyNotLoaded, GrantStatus::RevocationPending,
-        GrantStatus::SshAgentUnavailable, GrantStatus::ClientUnsupported,
-    ]);
-    assert_eq!(record.ssh_last_refusal.unwrap().grant_id.as_deref(), Some(grants[0].id.as_str()));
+    assert_eq!(
+        grants.iter().map(|entry| entry.status).collect::<Vec<_>>(),
+        [
+            GrantStatus::Active,
+            GrantStatus::KeyNotLoaded,
+            GrantStatus::RevocationPending,
+            GrantStatus::SshAgentUnavailable,
+            GrantStatus::ClientUnsupported,
+        ]
+    );
+    assert_eq!(
+        record.ssh_last_refusal.unwrap().grant_id.as_deref(),
+        Some(grants[0].id.as_str())
+    );
     let mut grant = grants[0].grant.clone();
     assert!(grant.readable());
-    assert_eq!(c.grant("worker", &grant), Err(AccessFailure::Connection(Error::Invalid)));
-    let edit = BulkEdit { agents: vec!["worker".into()], add_grants: vec![grant.clone()], ..Default::default() };
-    assert_eq!(c.bulk_edit(&edit), Err(AccessFailure::Connection(Error::Invalid)));
-    let Grant::SshDestination(destination) = &mut grant else { panic!() };
+    assert_eq!(
+        c.grant("worker", &grant),
+        Err(AccessFailure::Connection(Error::Invalid))
+    );
+    let edit = BulkEdit {
+        agents: vec!["worker".into()],
+        add_grants: vec![grant.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        c.bulk_edit(&edit),
+        Err(AccessFailure::Connection(Error::Invalid))
+    );
+    let Grant::SshDestination(destination) = &mut grant else {
+        panic!()
+    };
     destination.server.host_keys.clear();
     assert!(!grant.readable());
 }
@@ -85,21 +126,52 @@ fn ssh_check_preserves_refusals_and_rejects_a_different_destination() {
     let (dir, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(dir.path(), &socket);
     let cases = [
-        (422, fixture!("error-ssh-destination-github"), Reason::Github),
-        (422, fixture!("error-ssh-destination-route"), Reason::IndirectRoute),
-        (422, fixture!("error-ssh-destination-this-machine"), Reason::ThisMachine),
-        (422, json!({"detail":{"code":"ssh_destination_refused","reason":"future","message":"Refused"}}), Reason::Unknown),
-        (502, fixture!("error-ssh-destination-unreachable"), Reason::Unknown),
+        (
+            422,
+            fixture!("error-ssh-destination-github"),
+            Reason::Github,
+        ),
+        (
+            422,
+            fixture!("error-ssh-destination-route"),
+            Reason::IndirectRoute,
+        ),
+        (
+            422,
+            fixture!("error-ssh-destination-this-machine"),
+            Reason::ThisMachine,
+        ),
+        (
+            422,
+            json!({"detail":{"code":"ssh_destination_refused","reason":"future","message":"Refused"}}),
+            Reason::Unknown,
+        ),
+        (
+            502,
+            fixture!("error-ssh-destination-unreachable"),
+            Reason::Unknown,
+        ),
         (409, fixture!("error-ssh-host-key-changed"), Reason::Unknown),
     ];
     let mut replies = vec![(200, identity)];
-    replies.extend(cases.iter().map(|(status, body, _)| (*status, body.clone())));
+    replies.extend(
+        cases
+            .iter()
+            .map(|(status, body, _)| (*status, body.clone())),
+    );
     replies.push((200, fixture!("ssh-destination-check")));
     let server = serve(listener, replies);
     let c = profile.connect().unwrap();
     let check = || c.check_ssh_destination("5f2c9e0d1b7a4e38", "other");
     for (_, body, expected) in cases {
-        let Err(Failure::Refused { code, reason, message }) = check() else { panic!() };
+        let Err(Failure::Refused {
+            code,
+            reason,
+            message,
+        }) = check()
+        else {
+            panic!()
+        };
         assert_eq!(body["detail"]["code"], code);
         assert_eq!(body["detail"]["message"], message);
         assert_eq!(reason, expected);
