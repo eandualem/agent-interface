@@ -1501,6 +1501,8 @@ impl Pane {
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
                     .child(
                         div()
+                            .max_w_full()
+                            .whitespace_normal()
                             .text_color(c.text_2)
                             .child("Repository access isn't readable by this version."),
                     )
@@ -1558,6 +1560,8 @@ impl Pane {
                     ))
                     .children(beyond.filter(|_| !read_only).map(|(access, through)| {
                         ui::text(div().text_color(c.muted), &t.text.meta)
+                            .max_w_full()
+                            .whitespace_normal()
                             .child(format!("Reaches {} {through}", repository_label(access)))
                     }))
                     .when(!unknown_access && (reach_unknown || unknown_source), |el| {
@@ -2127,10 +2131,13 @@ pub(super) fn status_tag(entry: &GrantEntry) -> Div {
 /// What Core says of a grant's status, filling the row's free space.
 fn status_detail(pane: &Pane, cx: &Context<Pane>, entry: Option<&GrantEntry>) -> Div {
     let (t, c) = (tokens(), colors());
+    let said = entry.is_some_and(|entry| entry.status_detail.is_some());
     ui::text(
         div()
             .flex_1()
             .min_w_0()
+            // Room to be read: a full row puts it on the next line.
+            .when(said, |el| el.min_w(px(t.size.access_label)))
             .overflow_hidden()
             .text_ellipsis()
             .text_color(c.muted),
