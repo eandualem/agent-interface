@@ -285,6 +285,13 @@ fn merge_overview(
     if !stale && record.ssh_last_refusal.is_none() {
         record.ssh_last_refusal = shown.ssh_last_refusal.take();
     }
+    // Nor does the list carry SSH grants, which only a detail or change reply
+    // names. Either raises the revision, so the record is read again.
+    let ssh = |entry: &GrantEntry| matches!(entry.grant, Grant::SshDestination(_));
+    if !stale && !record.execution_access.grants.iter().any(ssh) {
+        let known = shown.execution_access.grants.iter().filter(|e| ssh(e));
+        record.execution_access.grants.extend(known.cloned());
+    }
     if !record.complete() {
         if stale {
             shown.mark_incomplete();
@@ -1194,7 +1201,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn ssh_refusal_survives_overviews_until_the_detail_clears_it() {
+    fn ssh_grants_and_refusal_survive_overviews_until_the_detail_clears_them() {
         let detail: AgentAccess = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-ssh.json"
         ))
@@ -1210,13 +1217,22 @@ mod tests {
             let record = &mut overview.agents[0].access;
             record.revision = revision;
             record.ssh_last_refusal = None;
+            record.execution_access.grants.clear();
             model.read_overview(overview);
-            assert!(model.overview.agents[0].access.ssh_last_refusal.is_some());
+            let shown = &model.overview.agents[0].access;
+            assert!(shown.ssh_last_refusal.is_some());
+            assert_eq!(
+                shown.execution_access.grants,
+                detail.execution_access.grants
+            );
         }
         let mut cleared = model.overview.agents[0].access.clone();
         cleared.ssh_last_refusal = None;
+        cleared.execution_access.grants.clear();
         assert!(model.apply_access(cleared));
-        assert!(model.overview.agents[0].access.ssh_last_refusal.is_none());
+        let shown = &model.overview.agents[0].access;
+        assert!(shown.ssh_last_refusal.is_none());
+        assert!(shown.execution_access.grants.is_empty());
     }
 
     use super::*;
