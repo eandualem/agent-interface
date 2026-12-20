@@ -319,9 +319,8 @@ pub(in crate::desktop) struct Outgoing {
     /// sent" across restart for explicit Edit as new / Discard.
     #[serde(default)]
     pub replay_conflicted: bool,
-    /// Set when a submission was definitively refused while a newer editable
-    /// draft already existed at the same key, preserving the refused message
-    /// alongside the newer draft without ever marking it uncertain.
+    /// Set when a submission was definitively refused, preserving the refused
+    /// message apart from the editable draft without ever marking it uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_reason: Option<String>,
     pub payload: OutgoingPayload,
@@ -334,8 +333,8 @@ pub(in crate::desktop) enum RefusalSettlement {
     Cleared,
     /// Outgoing slot cleared and the refused text restored as current draft.
     RestoredDraft(u64),
-    /// A newer draft already existed, so the refused submission stays in the
-    /// single outgoing slot with `refused_reason` until retried or discarded.
+    /// The refused submission stays in the single outgoing slot with
+    /// `refused_reason` until retried, edited or discarded.
     KeptRefusedOutgoing,
 }
 
@@ -929,11 +928,11 @@ impl Store {
     /// Settle an explicit refusal (`Refused` / fresh `Conflict` / upload or
     /// pre-send persist error). If the outgoing request was already uncertain
     /// (`was_uncertain == true`), the refusal cannot prove the earlier attempt
-    /// failed and the uncertain record is preserved unchanged. When a newer
-    /// editable draft already exists and `refused_reason` is provided, keeps
-    /// the single refused submission in the outgoing slot alongside that newer
-    /// draft (never marked uncertain). Otherwise restores `restore_draft_if_empty`
-    /// into the empty draft slot and returns its new `edit_gen`.
+    /// failed and the uncertain record is preserved unchanged. When
+    /// `refused_reason` is provided, keeps the refused submission in the
+    /// outgoing slot (never marked uncertain), so a draft typed next cannot
+    /// replace it. Otherwise restores `restore_draft_if_empty` into an empty
+    /// draft slot and returns its new `edit_gen`.
     fn settle_refused(
         &mut self,
         profile_id: &str,
@@ -959,7 +958,7 @@ impl Store {
             .entries
             .get(&storage_key)
             .is_some_and(|record| record.draft.is_some());
-        if has_newer_draft && let Some(reason) = refused_reason {
+        if let Some(reason) = refused_reason {
             if let Some(record) = state.entries.get_mut(&storage_key)
                 && let Some(outgoing) = &mut record.outgoing
             {
@@ -1464,7 +1463,13 @@ fn flush_profile_under_write_lock(
     let mut guard = store.lock().unwrap_or_else(|poison| poison.into_inner());
     match result {
         Ok(merged) => {
+            let held = !merged.held.is_empty();
             guard.finish_write(profile_id, &ours, merged);
+            if held {
+                return Err(std::io::Error::other(
+                    "another copy of the app has an unfinished message for the same item",
+                ));
+            }
             Ok(())
         }
         Err(error) => {
@@ -1683,9 +1688,8 @@ pub(in crate::desktop) fn settle_accepted_on_worker(
 }
 
 /// Settle a refusal directly against the shared store and flush synchronously
-/// on the worker. Never clears an already-uncertain entry. When a newer draft
-/// already exists and `refused_reason` is `Some`, keeps the single refused
-/// submission in the outgoing slot alongside the newer draft.
+/// on the worker. Never clears an already-uncertain entry. With a
+/// `refused_reason`, the refused submission stays in the outgoing slot.
 pub(in crate::desktop) fn settle_refused_on_worker(
     profile_id: &str,
     key: &DraftKey,
@@ -2289,7 +2293,8 @@ mod tests {
         assert!(send(&b, &out_b).is_err());
         let text = Some(doc_draft("kept", "1", Vec::new()));
         b.lock().unwrap().set_draft("p1", &note, text.clone());
-        flush_store_checked(&b, "p1", None).expect("B's other draft is saved");
+        // Saved, but B's own message still isn't, which quitting must say.
+        assert!(flush_store_checked(&b, "p1", None).is_err());
         let reopened = Mutex::new(Store::with_dir(dir.path().join("drafts")));
         assert_eq!(draft_of(&reopened, &note), text);
         assert_eq!(outgoing(&reopened), Some(req_a.clone()));
@@ -2297,13 +2302,10 @@ mod tests {
 
         // B's refused text comes back as its draft, and A's submission shows.
         let back = doc_draft("from B", "1", Vec::new());
-        let settled = b.lock().unwrap().settle_refused(
-            "p1",
-            &key,
-            &req_b,
-            Some(back.clone()),
-            Some("not saved"),
-        );
+        let settled =
+            b.lock()
+                .unwrap()
+                .settle_refused("p1", &key, &req_b, Some(back.clone()), None);
         assert!(matches!(settled, RefusalSettlement::RestoredDraft(_)));
         flush_store_checked(&b, "p1", None).unwrap();
         assert_eq!(draft_of(&b, &key), Some(back));

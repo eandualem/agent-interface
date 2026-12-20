@@ -688,11 +688,55 @@ mod view_tests {
         });
         draw_window(&mut harness.visual);
 
+        // Another text typed now doesn't take the refused one's place.
+        let profile_id = harness.core.profile_id().to_owned();
+        let key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
         harness
             .window
-            .update(&mut harness.visual, |c, window, cx| c.edit(0, window, cx))
+            .update(&mut harness.visual, |c, _, cx| {
+                c.set_draft_for_test("Another note", cx);
+            })
+            .unwrap();
+        drafts::reload_profile_for_test(&profile_id);
+        let saved = drafts::get(&profile_id, &key).expect("both kept");
+        assert!(matches!(
+            saved.draft,
+            Some(DraftData::Discussion { ref text, .. }) if text == "Another note"
+        ));
+        assert!(matches!(
+            saved.outgoing.expect("refused message kept").payload,
+            OutgoingPayload::StoredConversation { ref text, .. } if text == "Oversized note"
+        ));
+
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.set_draft_for_test("", cx))
+            .unwrap();
+        harness
+            .window
+            .update(&mut harness.visual, |c, window, cx| {
+                // Sent to one of two agents, whose ID the message keeps.
+                c.candidates = vec!["ada".into(), "ben".into()];
+                for (name, id) in [("ada", "id-a"), ("ben", "id-b")] {
+                    c.interaction_roles
+                        .insert(name.into(), (id.into(), "received it".into()));
+                }
+                c.recipient = Some("ada".into());
+                c.messages[0].recipient = Some("id-b".into());
+                c.edit(0, window, cx);
+                assert_eq!(c.recipient.as_deref(), Some("ben"));
+                c.restore_recipient(Some("id-gone".into()));
+                assert_eq!(c.recipient, None);
+            })
             .unwrap();
         draw_window(&mut harness.visual);
+        assert!(
+            drafts::get(&profile_id, &key)
+                .is_some_and(|record| record.draft.is_some() && record.outgoing.is_none())
+        );
         let (draft, delivery) = harness
             .window
             .read_with(&harness.visual, |c, cx| {
@@ -1555,6 +1599,36 @@ mod view_tests {
                 .unwrap(),
             ("image/png", None)
         );
+        // A discarded message keeps neither the bytes nor the pixels.
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                let mut message = Message::local(
+                    "r".into(),
+                    Some(Via::Stored),
+                    "With a picture".into(),
+                    None,
+                    0.0,
+                    Delivery::NotSent("Refused.".into()),
+                );
+                message.images = std::mem::take(&mut c.draft_images);
+                c.messages.push(message);
+                c.discard_not_sent(c.messages.len() - 1, cx);
+                assert!(c.messages.last().unwrap().images.is_empty());
+                assert_eq!(c.retired.len(), 1);
+
+                // What is written on the shown content names the part chosen.
+                c.anchor = Some("Runs!C4".into());
+                let shown = c.draft_binding.as_ref().unwrap().revision_id.clone();
+                c.draft_revision = Some((shown, "rev 1".into()));
+                c.set_draft_for_test("About this cell", cx);
+                c.send(cx);
+                assert_eq!(
+                    c.messages.last().unwrap().anchor.as_deref(),
+                    Some("Runs!C4")
+                );
+            })
+            .unwrap();
         harness.finish();
     }
 

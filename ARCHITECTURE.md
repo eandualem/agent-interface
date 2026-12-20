@@ -720,7 +720,9 @@ window close and `on_app_quit` (waiting for the serialized write lock). Each
 save joins this copy's changes with those another copy of the app has saved
 since, per entry and under the folder lock: a submission either copy settled is
 never brought back, a second submission for the same item is refused before it
-is sent, and when both edited one draft the later save wins. An unreadable file
+is sent, and when both edited one draft the later save wins. A refused message
+keeps the entry's submission slot, apart from the draft, until it is retried,
+edited or discarded. An unreadable file
 is never overwritten, and quitting or closing the last window asks first when
 drafts could not be saved. Before
 dispatching any allow-listed send, the worker durably flushes the exact

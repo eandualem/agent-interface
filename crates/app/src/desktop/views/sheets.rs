@@ -8,8 +8,8 @@ use crate::desktop::{
     components as ui,
     design::{colors, tokens},
     drafts::{
-        self, DiscussionKey, DraftData, DraftKey, Origin, Outgoing, OutgoingPayload,
-        PersistedSheetAnchor, ReplayCheck,
+        self, DiscussionKey, DraftKey, Origin, Outgoing, OutgoingPayload, PersistedSheetAnchor,
+        ReplayCheck,
     },
 };
 use agent_interface_roster::{
@@ -121,7 +121,6 @@ struct PendingMeta {
     profile_id: String,
     key: DraftKey,
     outgoing: Outgoing,
-    restore_draft: DraftData,
     captured_draft_gen: Option<u64>,
 }
 
@@ -1100,7 +1099,7 @@ impl Sheets {
                     &meta.profile_id,
                     &meta.key,
                     &meta.outgoing.request_id,
-                    Some(meta.restore_draft.clone()),
+                    None,
                     Some(drafts::not_saved(was_uncertain)),
                 );
                 return (Err(SheetSubmitError::PersistFailed), settlement);
@@ -1136,7 +1135,7 @@ impl Sheets {
                                 &meta.profile_id,
                                 &meta.key,
                                 &meta.outgoing.request_id,
-                                Some(meta.restore_draft.clone()),
+                                None,
                                 Some(error.message()),
                             );
                         }
@@ -1490,13 +1489,6 @@ impl Sheets {
                         profile_id: identity.profile_id,
                         key: draft_key,
                         outgoing,
-                        restore_draft: DraftData::Discussion {
-                            text,
-                            revision_id: Some(observed_revision_id),
-                            revision_label: Some(orig_label),
-                            recipient: None,
-                            dropped_images: Vec::new(),
-                        },
                         captured_draft_gen: None,
                     });
                 }

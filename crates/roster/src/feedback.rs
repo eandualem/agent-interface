@@ -319,7 +319,8 @@ pub fn tell_registration(
             return unknown();
         };
         let detail = sanitize_detail(&delivery.detail);
-        if delivery.outcome == "delivery_failed" {
+        // Queued after a failed first attempt: Core still delivers it.
+        if delivery.outcome == "delivery_failed" && !delivery.queued {
             return RegistrationTell::Unknown(if detail.is_empty() {
                 format!(
                     "Delivery needs checking. The request may have arrived; check with {agent} before asking again."
@@ -469,7 +470,8 @@ fn deliver(
         .filter(|ch| !ch.is_control())
         .take(2000)
         .collect();
-    if delivery.outcome == "delivery_failed" {
+    // Queued after a failed first attempt: Core still delivers it.
+    if delivery.outcome == "delivery_failed" && !delivery.queued {
         Outcome::Unknown(format!("Delivery needs checking. {detail}"))
     } else if (delivery.ok && delivery.outcome == "delivered") || delivery.queued {
         Outcome::Accepted(detail)
@@ -1086,6 +1088,41 @@ mod tests {
             outcome,
             Outcome::Unknown("Delivery needs checking. pane closed".into())
         );
+    }
+
+    #[test]
+    fn a_failed_attempt_core_queued_is_accepted() {
+        let reply = serde_json::json!({
+            "ok": false,
+            "queued": true,
+            "outcome": "delivery_failed",
+            "detail": "Queued for worker"
+        })
+        .to_string();
+        let (_dir, connection, listener) = served_connection();
+        let server = serve_requests(
+            listener,
+            vec![
+                (200, reply.clone()),
+                (200, valid_author_body(42, Some("worker"))),
+                (200, reply),
+            ],
+        );
+        assert_eq!(
+            tell_registration(
+                &connection,
+                "worker",
+                "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+                "Restart"
+            ),
+            RegistrationTell::Asked("Queued for worker".into())
+        );
+        let origin = connection.identity().clone();
+        let client =
+            Client::new(connection, &origin, response_item(42, Some(AUTHOR_UUID))).unwrap();
+        let outcome = client.send("Look again");
+        server.join().unwrap();
+        assert_eq!(outcome, Outcome::Accepted("Queued for worker".into()));
     }
 
     #[test]

@@ -950,7 +950,13 @@ mod tests {
         assert_eq!(staged.asset_refs()[0].media_type, "image/png");
         assert_eq!(staged.media_refs().len(), 1);
         let mut encoded = Vec::new();
-        staged.read_asset_base64(0, &mut encoded).unwrap();
+        assert!(
+            !staged
+                .read_asset_base64(0, &mut encoded, &|| false)
+                .unwrap()
+        );
+        assert!(encoded.is_empty());
+        assert!(staged.read_asset_base64(0, &mut encoded, &|| true).unwrap());
         use base64::Engine as _;
         assert_eq!(
             encoded,
