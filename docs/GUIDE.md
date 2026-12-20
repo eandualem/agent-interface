@@ -323,8 +323,10 @@ back to having none, once you confirm it. A Dedicated profile's new terminals
 start in the machine's workspace root; a Flexible profile's start in the folder
 chosen for each machine under **Machines**; a split usually keeps
 the folder of the pane it splits), **Secrets**
-(one set for the profile, kept on its home machine only, and whose values are
-never shown back),
+(the sign-in values Agent Interface Core itself uses, such as its GitHub
+token: **Set**, **Replace** or **Remove** each one it lists. They are one set
+for the profile, kept on its home machine only, and never shown back. Secrets
+for agents' own programs are not stored here),
 **Machines** (shared by the whole profile: the same list on every machine), and **Add agent**
 for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
@@ -535,16 +537,16 @@ out (**Only tell me**, or **Move to** another account of the same CLI or
 another CLI and model) or **Clear setting** to remove the CLI's saved rule.
 Moving automatically is offered only for CLIs whose accounts Core manages on
 that machine (OpenCode and unmanaged CLIs allow only **Only tell me** and
-**Clear setting**), and **Stop and wait** is never offered on a CLI row.
-Offline machines show their CLI settings read-only and say why. Any notices
+**Clear setting**). Offline machines show their CLI settings read-only and say why. Any notices
 from Core about updated saved strategies appear once above all machines.
 
 Under each agent's account, the Agents tab says what the agent does when
 its account gives out and, when Core reports it, whether that setting is set
 for this agent, inherited from its CLI setting, or the default. Click the line
-to change it: **Only tell me**, **Stop and wait**, or **Move to** another
-account of its CLI or to another CLI and model, from the accounts Agent
-Interface Core says it can move to. When Core supports per-CLI settings,
+to change it: **Only tell me**, or **Move to** another account of its CLI or
+to another CLI and model, from the accounts Agent Interface Core says it can
+move to. An agent still set to stop and wait by an older version of Core says
+so on its line until you choose again. When Core supports per-CLI settings,
 choosing **Only tell me** saves an explicit setting for that agent; choose
 **Use the CLI’s setting** on an agent override to clear it and follow its CLI
 setting or the default again. Core suggests models for some CLIs. To run any
@@ -1450,9 +1452,22 @@ systems. Core checks the server key and remote user. A different name or
 port can reach a server with the same key. The signing key stays in your
 SSH agent. On an unsandboxed agent the grant is only recorded.
 
-**Ready** works immediately. **Configured (next launch)** takes effect
-when the agent next starts. If the key is missing, follow the instructions
-on the agent's machine and check again. A refused sign-in shows Core's
+Some servers are refused at the check. For GitHub, give the agent repository
+access instead. The agent's own machine needs no sign-in. A server reached
+through a jump host or proxy can't be added.
+
+Each sign-in shows its state:
+
+- **Ready** works immediately.
+- **Configured (next launch)** takes effect when the agent next starts.
+- **Key not loaded**: load the key on the agent's machine, then check again.
+  On a Mac, run `ssh-add --apple-load-keychain`; if the key's passphrase is
+  not in your Keychain yet, run `ssh-add --apple-use-keychain` once with the
+  path of the key. On Linux, run `ssh-add` with the path of the key.
+- **SSH agent unavailable**: Core can't reach an SSH agent on that machine.
+- **Client unsupported**: OpenSSH on that machine is older than 8.9.
+
+A refused sign-in shows Core's
 message and the time. An older server or a client that cannot prove which
 server it reached can cause this refusal. If the reply to an add is lost,
 Interface reads the agent's access. If that read fails too, **Read again**
@@ -1742,7 +1757,11 @@ card with the reason. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
 
 Agents can also [ask to run commands outside their sandbox](#answer-a-command-request).
-You answer these requests directly on the card.
+You answer these requests directly on the card. If the program changed after
+the agent asked, Core refuses the approval and says so on the card. The
+request stays open there until you deny it or the agent withdraws it; ask the
+agent to request the command again. Core can also refuse a command meant for
+GitHub, where repository access under **Access** applies instead.
 
 Each decision card says who asks and what it is about, the question and a short
 outline, and the options; the recommended one says so.
@@ -1770,7 +1789,11 @@ the direction of writing waits until they are removed, and one whose
 question no longer takes a note waits until you discard the note. When Agent Interface Core
 does not confirm a submission, **Submit again** sends the same answers, which
 are taken once; **Change answers** unlocks them instead. If sending them
-again is refused, the earlier submission is still unconfirmed and stays. Unsent answers and unconfirmed submissions stay with the profile while you close Waiting on You or switch workspaces; disconnecting the profile or closing the app discards them.
+again is refused, the earlier submission is still unconfirmed and stays. Unsent answers stay while you close Waiting on You or switch workspaces.
+Notes and unconfirmed submissions are also
+[saved on this computer](#documents), so they return after you disconnect the
+profile or restart the app. An option you chose without a note, and had not
+submitted, is not saved.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn
 or replaced, by the day they closed. Open one to see the question as it was
@@ -2016,11 +2039,20 @@ without reading local checkouts.
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 32 MiB, including inline assets. Images,
-audio and video published as named assets show in place, up to 56 MiB with
-the HTML. A
-document larger than this version opens is still listed, and opening it says
-to update the app. Network
+Images, audio and video published as named assets show in place. When Agent
+Interface Core can stream Documents, they open at any size. The exceptions are
+a Document kept from a peer's share and every Document on an older Core: those
+open up to 32 MiB of HTML, inline assets included, and 56 MiB with named
+assets. A larger one is still listed, and opening it says to update the app.
+A file you add with **Add document…** can be up to 32 MiB.
+
+A streamed Document can also name large files that stay on an agent's machine,
+such as a recording. Each shows as one line with its name and size, and does
+not play in the page. When the file can't be had, the line says why: it was
+not found, its machine is offline, it changed since publication, access to it
+was revoked, or its kind is not supported.
+
+Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 

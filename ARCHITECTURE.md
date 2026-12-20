@@ -782,6 +782,10 @@ Neither read supplies the choice of key. After
 `POST /api/ssh-destinations/check`, the form requests identities with the
 original destination because an alias can select another SSH agent.
 The check and single grant POST allow 60 seconds for server contact.
+A refusal carries a `Reason`: `Github` (repository access applies instead),
+`ThisMachine`, `IndirectRoute` (a jump host or proxy) or
+`ProfileMachineUnconfirmed`. The first two, and a changed host key, stop the
+form; the others leave it open for another try.
 
 `views/access/ssh` keeps the draft in the pane. A sequence number rejects
 late replies even if the owner edits back to the same text. Registration,
@@ -1428,6 +1432,9 @@ checks a click against the displayed request, locks that request across
 windows during submission and discards reads begun before an answer settled.
 An uncertain approval or denial triggers reads only, first of open requests
 and then of runs filtered by request ID if the request is no longer pending.
+A refusal keeps the request on its card with Core's message, whether it
+carries a known `Reason` (such as `GithubTarget`, where repository access
+applies) or only a code, as `command_executable_changed` does.
 
 `CommandSet` and `ToolFamily` come only from approval. The access adapter
 excludes them from direct grant and bulk writes while retaining revocation
@@ -2321,9 +2328,9 @@ build-time advisory exception are described below.
 - **`serde` 1.0.230, `serde_json` 1.0.157, `uuid` 1.28.0 and `tempfile` 3.27.0:** existing workspace
   dependencies. `tempfile` 3.27.0 is a caret requirement, used in production by the
   app, `store`, `install` and `native/gpui-macos` (pinned `=3.27.0` for drag
-  image staging) for atomic writes and staging, by `test-support` and the
-  benchmark for private tmux and work directories, and as a dev-dependency by
-  `roster`.
+  image staging) for atomic writes and staging, by `roster` for the unnamed
+  file a streamed Document is staged in, and by `test-support` and the
+  benchmark for private tmux and work directories.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
@@ -3588,12 +3595,13 @@ shared strategies' revision, sending only the conditions that are set, and
 `PUT /api/runtime-accounts/strategies/{machine}/{source_runtime}` sets a
 per-CLI strategy against the same shared revision (`expected_revision` in the
 JSON body) and `DELETE` clears it (`expected_revision` in the query string, no
-body). The strategy kinds are a closed set (`StopAndWait` remains intact for
-compatibility with older Cores). Core's refusals carry what is needed to answer
-them: either the agent's or the CLI's strategy (`CurrentStrategy`) as it stands
-for an older revision, the field and its bounds for a value out of range, and
-the accounts it can move to for a target it can't. A CLI the strategy can't
-work on (`runtime_unsupported`) is said in Core's own message.
+body). The strategy kinds are a closed set (`StopAndWait` is retired: the app
+reads and shows it from an older Core and never offers it). Core's refusals
+carry what is needed to answer them: either the agent's or the CLI's strategy
+(`CurrentStrategy`) as it stands for an older revision, the field and its
+bounds for a value out of range, and the accounts it can move to for a target
+it can't. A CLI the strategy can't work on (`runtime_unsupported`) is said in
+Core's own message.
 The Agents tab reads the strategies as it is shown, on each poll while it
 is, on a resync, after each save or clear, and on any `account.changed`,
 `account.strategy`, or `account.cli_strategy` event. Top-level
@@ -3607,13 +3615,12 @@ for each machine that has agents (even with an older Core that omits
 `cli_strategies`). Switching on a CLI row requires a usable current snapshot
 for that machine with a pool for that source CLI reporting
 `capabilities.managed && !managed_modes.is_empty()` and excludes OpenCode;
-otherwise both the menu and action guards allow only `notify_only` and clear
-(`StopAndWait` is never offered or accepted on CLI rows). Trigger and grace
-controls on a CLI row are shown and accepted only when the saved switching
-target is currently in Core's `valid_targets`; otherwise the owner can clear,
-choose `notify_only`, or pick a listed replacement target. Each agent row shows
-its effective strategy and origin (making no origin claim when missing or
-unknown); when `cli_strategies` is present (even empty), **Only tell me**
+otherwise both the menu and action guards allow only `notify_only` and clear.
+Trigger and grace controls on a CLI row are shown and accepted only when the
+saved switching target is currently in Core's `valid_targets`; otherwise the
+owner can clear, choose `notify_only`, or pick a listed replacement target.
+Each agent row shows its effective strategy and origin (making no origin claim
+when missing or unknown); when `cli_strategies` is present (even empty), **Only tell me**
 PUTs an explicit `notify_only` override (no-op only when `origin` is already
 `agent`) and **Use the CLI's setting** DELETEs only an `agent` override,
 while an absent `cli_strategies` field preserves the older Core's DELETE and

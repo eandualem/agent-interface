@@ -181,8 +181,9 @@ URIs:
 ```
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
-4 MiB (4,194,304 bytes) of UTF-8 HTML, inline images included; served Documents
-accept up to 32 MiB (33,554,432 bytes). Optional
+4 MiB (4,194,304 bytes) of UTF-8 HTML, inline images included; the
+app accepts up to 32 MiB (33,554,432 bytes) on the single-JSON route, the one
+the stress fixture serves. Streamed Documents have no such limit. Optional
 `--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-agent-interface-json="1">`
 blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
 tokenizer control. Use a different `--seed` for each Document that must differ.
