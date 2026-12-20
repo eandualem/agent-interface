@@ -247,6 +247,9 @@ pub(super) struct Pane {
     ssh: ssh::State,
     menu: Option<Menu>,
     adding: Option<Adding>,
+    /// The grant, by its ID, whose revocation waits for the person to confirm
+    /// that it stops the agent.
+    revoking: Option<String>,
     add_field: Entity<NameField>,
     /// Inline refusal for the open add-repository/folder form.
     add_error: Option<String>,
@@ -618,6 +621,7 @@ impl Pane {
             ssh: ssh::State::default(),
             menu: None,
             adding: None,
+            revoking: None,
             add_field,
             add_error: None,
             add_drafts: HashMap::new(),
@@ -1350,6 +1354,7 @@ impl Pane {
             bulk.agents.retain(other);
         }
         if self.selected.as_deref() == Some(name) {
+            self.revoking = None;
             self.adding = None;
             self.active_add_gen = 0;
             self.add_error = None;
@@ -1381,6 +1386,7 @@ impl Pane {
             .next()
             .map(|agent| agent.name.clone());
         self.restart.clear_draft();
+        self.revoking = None;
         self.menu = None;
         self.adding = None;
         self.active_add_gen = 0;
@@ -1419,6 +1425,7 @@ impl Pane {
         self.sending = Some(key);
         self.notice = None;
         self.menu = None;
+        self.revoking = None;
         // The agent a form or panel's change is for: its reply settles only
         // that agent's form, should another be open by then.
         let target = match &change {
@@ -2390,6 +2397,7 @@ impl Pane {
         }
         self.shown = shown;
         self.menu = None;
+        self.revoking = None;
         self.adding = None;
         self.active_add_gen = 0;
         self.add_error = None;
@@ -2446,6 +2454,10 @@ impl Pane {
             }
             if self.shown == Shown::Agents && self.restart.confirming.is_some() {
                 self.cancel_restart_now(window, cx);
+                return true;
+            }
+            if self.revoking.take().is_some() {
+                cx.notify();
                 return true;
             }
             // Only a form that is drawn: one in a closed row stays kept.

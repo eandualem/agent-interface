@@ -1350,7 +1350,9 @@ the grant was added after its current launch started), **Path missing**,
 can't change such a grant's level, but you can still revoke it.
 Repository changes and browser holds apply live. Revoking launch-carried access
 excludes it from future launches and immediately starts stopping affected
-running launches. While a launch is stopping, **Access** shows a
+running launches. When a running agent is using a folder, file or Docker grant,
+removing it from the agent's rows first names the agent it stops: choose
+**Revoke** to go on, or **Keep** (or Escape) to leave it. While a launch is stopping, **Access** shows a
 **Revocation pending** card above the agent's rows and hides restart choices
 until Agent Interface Core confirms the launch has cleared. If the only
 pending revocations are SSH sign-ins, restart choices stay available so you

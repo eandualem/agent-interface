@@ -377,6 +377,7 @@ impl Pane {
             self.newest_due = true;
             self.read_newest(cx);
             self.menu = None;
+            self.revoking = None;
             self.adding = None;
             self.active_add_gen = 0;
             self.add_error = None;
@@ -585,6 +586,7 @@ impl Pane {
                 Some(fold)
             };
             pane.menu = None;
+            pane.revoking = None;
             pane.sync_commands(cx);
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
@@ -1259,11 +1261,88 @@ impl Pane {
         self.busy(
             ui::icon_button(SharedString::from(id), "x").on_click(cx.listener(
                 move |pane, _, _, cx| {
-                    pane.send(key.clone(), Change::Revoke(name.clone(), grant.clone()), cx);
+                    pane.revoke(key.clone(), name.clone(), grant.clone(), cx);
                 },
             )),
         )
         .into_any_element()
+    }
+
+    /// Take `agent`'s grant `id` away, asking first where that stops it.
+    pub(super) fn revoke(
+        &mut self,
+        key: String,
+        agent: String,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let stops = self
+            .model
+            .as_ref()
+            .and_then(|model| model.agent(&agent))
+            .is_some_and(|agent| {
+                model::grants(agent)
+                    .iter()
+                    .any(|entry| entry.id == id && model::revoke_stops_agent(entry))
+            });
+        if stops {
+            self.revoking = Some(id);
+            cx.notify();
+        } else {
+            self.send(key, Change::Revoke(agent, id), cx);
+        }
+    }
+
+    /// "Revoking this stops <agent>" with Keep and Revoke, under the row of
+    /// the grant `entry` while the person decides.
+    fn confirm_revoke(
+        &self,
+        key: String,
+        agent: &Agent,
+        entry: &GrantEntry,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.revoking.as_ref() != Some(&entry.id)
+            || !model::revocable(agent, entry)
+            || !model::revoke_stops_agent(entry)
+        {
+            return None;
+        }
+        let (t, c) = (tokens(), colors());
+        let (name, id) = (agent.name.clone(), entry.id.clone());
+        Some(
+            ui::text(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .px(px(t.space.s12))
+                    .py(px(t.space.s8))
+                    .bg(c.attention_soft)
+                    .text_color(c.text),
+                &t.text.meta,
+            )
+            .child(div().flex_1().min_w_0().child(format!(
+                "{name} is running with this access. Revoking it stops {name}."
+            )))
+            .child(
+                ui::button("access-revoke-keep", "Keep", Button::Secondary)
+                    .h(px(t.size.chip + t.space.s4))
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.revoking = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.busy(
+                    ui::button("access-revoke-confirm", "Revoke", Button::Danger)
+                        .h(px(t.size.chip + t.space.s4))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                        })),
+                ),
+            ),
+        )
     }
 
     /// A card's last line: "Add a …", or while adding, the field, the access
@@ -1772,6 +1851,7 @@ impl Pane {
                     ),
                 );
             }
+            card = card.children(self.confirm_revoke(key, agent, entry, cx));
             first = false;
         }
         if agent.access.writable() {
@@ -1814,6 +1894,8 @@ impl Pane {
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());
             let (agent_name, switch_key) = (agent.name.clone(), key.clone());
             let on = docker.is_some();
+            let confirm =
+                docker.and_then(|entry| self.confirm_revoke(key.clone(), agent, entry, cx));
             let machine_chip =
                 model::grant_machine_chip_label(id.as_deref(), name.as_deref(), agent)
                     .map(ui::machine_chip);
@@ -1846,22 +1928,23 @@ impl Pane {
                             switch.opacity(c.pane_dim).cursor_default()
                         } else {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
-                                let change = match revoked.clone() {
-                                    Some(id) => Change::Revoke(agent_name.clone(), id),
-                                    None => Change::Grant(
-                                        agent_name.clone(),
-                                        Grant::Docker {
+                                let (key, agent) = (switch_key.clone(), agent_name.clone());
+                                match revoked.clone() {
+                                    Some(id) => pane.revoke(key, agent, id, cx),
+                                    None => {
+                                        let grant = Grant::Docker {
                                             machine: None,
                                             machine_name: None,
-                                        },
-                                    ),
-                                };
-                                pane.send(switch_key.clone(), change, cx);
+                                        };
+                                        pane.send(key, Change::Grant(agent, grant), cx);
+                                    }
+                                }
                             }))
                         }
                     }))
                     .into_any_element(),
             );
+            rows.extend(confirm.map(IntoElement::into_any_element));
         }
         fold_card().children(rows)
     }

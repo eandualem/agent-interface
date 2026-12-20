@@ -1150,6 +1150,42 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
     h.finish();
 }
 
+/// Taking a folder from the running launch that uses it asks first, and Escape
+/// keeps it; a grant that applies live, or whose agent isn't using it, is
+/// revoked at once.
+#[gpui::test]
+fn revoking_asks_first_only_where_it_stops_the_agent(cx: &mut gpui::TestAppContext) {
+    const FOLDER: &str = "019c0000000070008000000000000001";
+    const REPOSITORY: &str = "019c0000000070008000000000000002";
+    let mut h = AccessHarness::open(cx, "grant-revoke-asks", r#"{"items":[]}"#);
+    h.open_fold(agents::Fold::Folders);
+    let revoke = |pane: &mut Pane, id: &str, cx: &mut gpui::Context<Pane>| {
+        pane.revoke("revoke".into(), "worker".into(), id.into(), cx);
+    };
+
+    h.window
+        .update(&mut h.visual, |pane, _, cx| revoke(pane, FOLDER, cx))
+        .unwrap();
+    draw_window(&mut h.visual);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            assert_eq!(pane.revoking.as_deref(), Some(FOLDER));
+            assert!(pane.sending.is_none());
+            assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
+            assert!(pane.revoking.is_none() && pane.sending.is_none());
+
+            let access = &mut pane.model.as_mut().unwrap().overview.agents[0].access;
+            access.execution_access.grants[0].status = GrantStatus::Configured;
+            for id in [FOLDER, REPOSITORY] {
+                revoke(pane, id, cx);
+                assert!(pane.revoking.is_none());
+                assert!(pane.sending.take().is_some());
+            }
+        })
+        .unwrap();
+    h.finish();
+}
+
 /// Cleanup notices are read once, not with every poll; dismissing one asks
 /// Core, hides it and reads them again.
 #[gpui::test]

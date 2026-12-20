@@ -501,6 +501,13 @@ pub(super) fn revocable(agent: &Agent, entry: &GrantEntry) -> bool {
         && entry.status != GrantStatus::RevocationPending
 }
 
+/// Whether taking the grant `entry` away stops its agent: a folder, file or
+/// Docker grant its running launch was started with.
+pub(super) fn revoke_stops_agent(entry: &GrantEntry) -> bool {
+    entry.status == GrantStatus::ActiveInLaunch
+        && matches!(entry.grant, Grant::Folder { .. } | Grant::Docker { .. })
+}
+
 /// Whether a grant's row is read-only for what it is now: its outcome is
 /// not known or its revocation is still under way.
 fn unsettled(entry: &GrantEntry) -> bool {
