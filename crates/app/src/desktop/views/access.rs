@@ -244,6 +244,7 @@ pub(super) struct Pane {
     /// The chosen agent's row opened in place, if any.
     fold: Option<agents::Fold>,
     commands: Option<(Entity<commands::History>, Subscription)>,
+    ssh: ssh::State,
     menu: Option<Menu>,
     adding: Option<Adding>,
     add_field: Entity<NameField>,
@@ -614,6 +615,7 @@ impl Pane {
             all_main: false,
             fold: None,
             commands: None,
+            ssh: ssh::State::default(),
             menu: None,
             adding: None,
             add_field,
@@ -1438,6 +1440,9 @@ impl Pane {
             Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
             _ => None,
         };
+        let ssh_revoke = matches!(&change, Change::Revoke(name, id)
+            if self.model.as_ref().and_then(|model| model.agent(name)).is_some_and(|agent|
+                model::grants(agent).iter().any(|entry| entry.id == *id && matches!(entry.grant, Grant::SshDestination(_)))));
         let revoked_agent = match &change {
             Change::Revoke(name, _) => Some(name.clone()),
             _ => None,
@@ -1450,7 +1455,11 @@ impl Pane {
                     .grant(&name, &grant)
                     .map(|access| Applied::Access(access, None)),
                 Change::Revoke(name, id) => connection.revoke(&name, &id).map(|revoked| {
-                    let note = unconfirmed(&revoked.revocation);
+                    let note = if ssh_revoke && revoked.revocation.status == RevocationStatus::Pending {
+                        Some(ssh::pending_message(&name))
+                    } else {
+                        unconfirmed(&revoked.revocation)
+                    };
                     Applied::Access(revoked.access, note)
                 }),
                 Change::Capability(name, capability, enabled) => connection
@@ -2075,10 +2084,13 @@ impl Pane {
                     text,
                     refused: true,
                 }));
+                if ssh_revoke && let Some(notice) = &mut pane.notice {
+                    notice.text = crate::desktop::command_requests::core_text(&notice.text);
+                }
                 pane.revocation_notice_agent = revoked_agent.filter(|_| {
                     pane.notice
                         .as_ref()
-                        .is_some_and(|n| !n.refused && n.text.starts_with("Revocation "))
+                        .is_some_and(|n| !n.refused && (ssh_revoke || n.text.starts_with("Revocation ")))
                 });
                 pane.sync_restart_selected();
                 if let Some(name) = pane.selected.clone()

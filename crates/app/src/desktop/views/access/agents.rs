@@ -463,7 +463,7 @@ impl Pane {
                 Fold::GitHub => self.github(agent, cx),
                 Fold::Folders => self.folders(agent, cx),
                 Fold::Browsers => self.browsers_section(agent, model, cx),
-                Fold::Docker => self.docker(agent, cx),
+                Fold::Docker => self.docker(agent, cx).child(self.ssh_section(agent, cx)),
                 Fold::Commands => self.approved_commands(agent, cx),
                 Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                 Fold::Manages => div()
@@ -585,6 +585,9 @@ impl Pane {
             };
             pane.menu = None;
             pane.sync_commands(cx);
+            if pane.fold == Some(Fold::Docker) {
+                pane.read_ssh_platforms(cx);
+            }
             // A field in the row that closed is no longer drawn.
             pane.leave_field(window, cx);
         }))
@@ -2209,7 +2212,7 @@ impl Fold {
             Self::GitHub => "GitHub",
             Self::Folders => "Folders and files",
             Self::Browsers => "Browsers",
-            Self::Docker => "Docker",
+            Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
             Self::Other => "Other",
             Self::Manages => "Manages",
@@ -2381,10 +2384,20 @@ pub(super) fn fold_summary(
             let docker = grants
                 .iter()
                 .any(|entry| matches!(entry.grant, Grant::Docker { .. }));
+            let count = grants.iter().filter(|g| matches!(g.grant, Grant::SshDestination(_))).count();
+            let mut parts = Vec::new();
             if docker {
-                ("Granted".into(), Summary::Warm)
-            } else {
+                parts.push("Docker".to_owned());
+            }
+            match count {
+                0 => {}
+                1 => parts.push("1 SSH sign-in".to_owned()),
+                n => parts.push(format!("{n} SSH sign-ins")),
+            }
+            if parts.is_empty() {
                 ("None".into(), Summary::Quiet)
+            } else {
+                (parts.join(" · "), Summary::Warm)
             }
         }
         Fold::Commands => match grants.iter().filter(|g| g.grant.is_command()).count() {

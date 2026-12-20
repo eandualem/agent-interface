@@ -1431,7 +1431,12 @@ impl Connection {
             return Err(Error::Invalid.into());
         }
         let path = agent_path(name, &format!("grants/{}", encode(id)))?;
-        self.change_access_within("DELETE", path, None, super::LIFECYCLE_WAIT)
+        let response = self.send_change_within("DELETE", &path, None, super::LIFECYCLE_WAIT)?;
+        let mut revoked: Revoked = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        if response.status == 202 {
+            revoked.revocation.status = RevocationStatus::Pending;
+        }
+        Ok(revoked)
     }
 
     /// Read what Core no longer uses and left on disk; none from a Core
