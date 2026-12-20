@@ -833,7 +833,7 @@ fn extras_are_read_each_on_its_own_and_never_make_a_record_incomplete() {
             ),
             (
                 Extra::SyncedSkills,
-                false,
+                true,
                 Some(false),
                 ExtraControl::Partial
             ),
@@ -849,10 +849,7 @@ fn extras_are_read_each_on_its_own_and_never_make_a_record_incomplete() {
         controls.restart_context.as_deref().unwrap().pending_changes,
         [
             PendingChange::RuntimeExtra(Extra::HostedConnectors),
-            PendingChange::Unknown {
-                kind: "development_access".into(),
-                grant_id: None,
-            },
+            PendingChange::DevelopmentAccess,
         ]
     );
 
@@ -981,4 +978,100 @@ fn changing_an_extra_puts_its_category_alone_and_keeps_the_refusal() {
         let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body, set);
     }
+}
+
+#[test]
+fn development_access_changes_only_the_saved_choice_and_preserves_the_restart_guard() {
+    use crate::profiles::access::Failure;
+
+    let read = |text| serde_json::from_str::<Value>(text).unwrap();
+    let off = read(include_str!(
+        "../access/fixtures/agent-access-extras-default.json"
+    ));
+    let pending = read(include_str!(
+        "../access/fixtures/agent-access-extras-controls.json"
+    ));
+    let on = read(include_str!(
+        "../access/fixtures/agent-access-development-on.json"
+    ));
+    let unavailable = read(include_str!(
+        "../access/fixtures/agent-access-development-unavailable.json"
+    ));
+    let owner = read(include_str!(
+        "../access/fixtures/error-outside-authority-development-access.json"
+    ));
+    let mode = read(include_str!(
+        "../access/fixtures/error-development-access-unsandboxed.json"
+    ));
+    let mut job = read(include_str!(
+        "../access/fixtures/agent-restart-guarded-recovery.json"
+    ));
+    job["session"] = json!("builder");
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, mut identity) = profile_at(dir.path(), &socket);
+    identity["capabilities"] = json!(["development_access_v1"]);
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, off),
+            (403, owner.clone()),
+            (200, pending.clone()),
+            (200, job),
+            (200, on),
+            (200, unavailable),
+            (422, mode.clone()),
+        ],
+    );
+    let c = profile.connect().unwrap();
+    assert!(!c.runtime_extras_listed());
+    let read_state = |name| c.agent_access(name).unwrap().development_access.unwrap();
+    let saved = read_state("builder");
+    assert!(!saved.enabled && saved.available && saved.live == Some(false));
+    let refusal = |name| match c.set_development_access(name, true).unwrap_err() {
+        Failure::Refused(reason) => reason.message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(refusal("builder"), owner["detail"]["message"]);
+    let changed = c.set_development_access("builder", true).unwrap();
+    let state = changed.development_access.as_ref().unwrap();
+    assert!(state.enabled && state.live == Some(false));
+    assert_eq!(state.read_only, saved.read_only);
+    assert!(state.writable.is_empty());
+    c.restart_with_context(&changed, "Apply development access")
+        .unwrap();
+    assert_eq!(read_state("builder").live, Some(true));
+    let native = read_state("ops");
+    assert!(!native.available && native.live.is_none());
+    assert_eq!(refusal("ops"), mode["detail"]["message"]);
+
+    let requests = server.join().unwrap();
+    let body = |index: usize| read(requests[index].split_once("\r\n\r\n").unwrap().1);
+    assert!(requests[3].starts_with("put /api/agents/builder/development-access "));
+    assert_eq!(
+        body(3),
+        read(include_str!(
+            "../access/fixtures/agent-development-access-set.json"
+        ))
+    );
+    assert_eq!(
+        body(4)["expected_restart_context"],
+        pending["restart_context"]
+    );
+}
+
+#[test]
+fn an_older_service_receives_no_development_access_write() {
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, mut identity) = profile_at(dir.path(), &socket);
+    identity["capabilities"] = json!(["runtime_extras_v1"]);
+    let server = serve(listener, vec![(200, identity)]);
+    let c = profile.connect().unwrap();
+    assert!(matches!(
+        c.set_development_access("worker", true),
+        Err(crate::profiles::access::Failure::Connection(
+            Error::Unsupported
+        ))
+    ));
+    assert_eq!(server.join().unwrap().len(), 1);
 }

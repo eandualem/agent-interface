@@ -33,6 +33,7 @@ mod agents;
 mod browsers;
 mod bulk;
 mod commands;
+mod development;
 mod extras;
 mod github;
 mod model;
@@ -94,8 +95,8 @@ struct LaunchSigns {
     agent: String,
     live_mode: Option<Mode>,
     /// Whether its mode waits for a restart, and its machine's ID, from a
-    /// Core whose records carry the CLI's extras.
-    extras: Option<(Option<bool>, Option<String>)>,
+    /// Core whose records carry machine-dependent settings.
+    settings: Option<(Option<bool>, Option<String>)>,
 }
 
 /// A thing being added to the chosen agent, with the access chosen for it.
@@ -117,6 +118,7 @@ enum Change {
     Capability(String, Capability, bool),
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
+    DevelopmentAccess(String, bool),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
     SkipPrompts(String, bool),
@@ -1082,7 +1084,7 @@ impl Pane {
         if !self.records_reading.insert(name.clone()) {
             return;
         }
-        if self.visible.get() && self.extras_missing(&name) {
+        if self.visible.get() && self.settings_missing(&name) {
             cx.notify();
         }
         let connection = self.connection.clone();
@@ -1193,7 +1195,7 @@ impl Pane {
                     (Err(_), model) => {
                         // What runs may have changed since the last record.
                         if let Some(model) = model {
-                            model.forget_extras(&name);
+                            model.forget_launch_settings(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
                             pane.record_retry = current.map(|reg| (name.clone(), reg));
@@ -1227,7 +1229,7 @@ impl Pane {
                 if again {
                     pane.read_record(name.clone(), cx);
                 }
-                if pane.visible.get() && (applied || pane.extras_missing(&name)) {
+                if pane.visible.get() && (applied || pane.settings_missing(&name)) {
                     cx.notify();
                 }
             });
@@ -1246,22 +1248,27 @@ impl Pane {
         }
     }
 
-    /// Whether the agent `name` is shown without its CLI's extras, from a
-    /// Core whose records carry them.
-    fn extras_missing(&self, name: &str) -> bool {
-        self.connection.runtime_extras_listed()
-            && self
-                .model
-                .as_ref()
-                .and_then(|model| model.agent(name))
-                .is_some_and(|agent| agent.access.extras.is_empty())
+    /// Both settings depend on the machine and can change without a new revision.
+    fn has_launch_settings(&self) -> bool {
+        self.connection.runtime_extras_listed() || self.connection.development_access_listed()
+    }
+
+    fn settings_missing(&self, name: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(name))
+            .is_some_and(|agent| {
+                (self.connection.runtime_extras_listed() && agent.access.extras.is_empty())
+                    || (self.connection.development_access_listed()
+                        && agent.access.development_access.is_none())
+            })
     }
 
     /// Read the chosen agent's own record once when a change left it without
-    /// its CLI's extras, as nothing else may ask for it.
-    fn read_missing_extras(&mut self, cx: &mut Context<Self>) {
+    /// a setting Core advertises, as nothing else may ask for it.
+    fn read_missing_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(name) = self.selected.clone()
-            && self.extras_missing(&name)
+            && self.settings_missing(&name)
         {
             self.read_record(name, cx);
         }
@@ -1272,7 +1279,7 @@ impl Pane {
         Some(LaunchSigns {
             agent: agent.name.clone(),
             live_mode: agent.access.live_mode,
-            extras: self.connection.runtime_extras_listed().then(|| {
+            settings: self.has_launch_settings().then(|| {
                 (
                     agent.access.mode_pending_until_restart,
                     agent.machine.as_ref().map(|machine| machine.id.clone()),
@@ -1286,7 +1293,7 @@ impl Pane {
     /// session. A machine list that was not read, or that does not say, keeps
     /// what was known.
     fn machine_moved(&mut self) -> bool {
-        if !self.connection.runtime_extras_listed() {
+        if !self.has_launch_settings() {
             return false;
         }
         let Some((agent, machine)) = self
@@ -1533,19 +1540,19 @@ impl Pane {
             self.restore_add_draft_for_agent(cx);
         }
         self.fold = self.draft_fold();
-        if self.connection.runtime_extras_listed()
+        if self.has_launch_settings()
             && let Some(name) = self.selected.clone()
         {
-            self.forget_extras(&name);
+            self.forget_launch_settings(&name);
             self.read_record_again(name, cx);
         }
     }
 
-    /// Drop what is known of the agent `name`'s CLI extras until its own
+    /// Drop the agent's machine-dependent settings until its own
     /// record is read.
-    fn forget_extras(&mut self, name: &str) {
+    fn forget_launch_settings(&mut self, name: &str) {
         if let Some(model) = self.model.as_mut() {
-            model.forget_extras(name);
+            model.forget_launch_settings(name);
         }
     }
 
@@ -1592,6 +1599,7 @@ impl Pane {
             | Change::Revoke(name, _)
             | Change::Capability(name, ..)
             | Change::RuntimeExtra(name, ..)
+            | Change::DevelopmentAccess(name, _)
             | Change::Mode(name, _)
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
@@ -1647,6 +1655,9 @@ impl Pane {
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::RuntimeExtra(name, extra, enabled) => connection
                     .set_runtime_extra(&name, extra, enabled)
+                    .map(|access| Applied::Access(Box::new(access), None)),
+                Change::DevelopmentAccess(name, enabled) => connection
+                    .set_development_access(&name, enabled)
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Mode(name, mode) => connection.set_mode(&name, mode).map(|changed| {
                     Applied::Access(Box::new(changed.access), changed.session_reset_notice)
@@ -1911,7 +1922,7 @@ impl Pane {
                         }
                         _ => {}
                     }
-                    pane.read_missing_extras(cx);
+                    pane.read_missing_settings(cx);
                     cx.notify();
                     return;
                 }
@@ -2081,7 +2092,7 @@ impl Pane {
                                 .and_then(|model| settle(model, other, started_seq));
                         }
                     }
-                    pane.read_missing_extras(cx);
+                    pane.read_missing_settings(cx);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -2093,7 +2104,7 @@ impl Pane {
                     .find(|list| key.starts_with(list.prefix()))
                 {
                     settle_browser_add(pane, list, result, started_seq);
-                    pane.read_missing_extras(cx);
+                    pane.read_missing_settings(cx);
                     pane.read(cx);
                     if pane.visible.get() {
                         cx.notify();
@@ -2263,6 +2274,19 @@ impl Pane {
                     other => Some(other),
                 };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
+                    // Core distinguishes enabling (owner only) from turning it off.
+                    (Some(Err(Failure::Refused(reason))), _)
+                        if key == development::SWITCH
+                            && matches!(
+                                reason.code.as_str(),
+                                "outside_authority" | "invalid_request"
+                            ) =>
+                    {
+                        Some(Notice {
+                            text: crate::desktop::command_requests::core_text(&reason.message),
+                            refused: true,
+                        })
+                    }
                     (Some(result), Some(model)) => settle(model, result, started_seq),
                     _ => released,
                 }
@@ -2289,7 +2313,7 @@ impl Pane {
                 {
                     pane.read_record(name, cx);
                 }
-                pane.read_missing_extras(cx);
+                pane.read_missing_settings(cx);
                 pane.read(cx);
                 if pane.visible.get() {
                     cx.notify();
@@ -3162,11 +3186,11 @@ impl BrowserStream {
                             }
                         }
                         // Only a newer record is read, and the chosen agent's
-                        // at the same revision too, as what runs of its CLI's
-                        // extras changes without a new one; the poll keeps
+                        // at the same revision too, as its launch settings
+                        // can change without a new one. The poll keeps
                         // the rest of the list.
                         served::Change::Access { agent, revision } => {
-                            let same = pane.connection.runtime_extras_listed()
+                            let same = pane.has_launch_settings()
                                 && pane.selected.as_deref() == Some(agent.as_str());
                             if pane
                                 .model

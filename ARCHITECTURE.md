@@ -798,6 +798,26 @@ the versions checked. Each is read on its own, and one that is missing or
 unreadable is not known: it gets no switch. Only an `enforced` control with `live: false` in
 a launch known to run is shown as missing from the session. Without the token
 the pane shows no **CLI extras** row and sends nothing for it.
+
+Independently, `development_access_v1` enables **Development access**.
+The agent's own schema-2 record and mutation replies carry
+`development_access`. The switch reflects `enabled` (off by default).
+`live` describes the running sandbox and null never means off.
+`available` and `note` describe the next start on the agent's machine.
+Core alone selects the read-and-run folders in `read_only`. Only `writable`
+adds write access beyond existing grants, the workspace, private home and
+temporary folder. It is normally empty. Tools needing credentials from
+the owner's home or writes to their installation may fail. This setting
+neither uses nor changes approvals to run commands outside the sandbox.
+
+Without the token the pane omits the row and the client refuses the write
+locally. Missing or malformed detail leaves the choice unknown and locked.
+An unavailable setting can only be switched off. The owner connection sends
+only `enabled` to `PUT /api/agents/{name}/development-access` and displays
+Core's own owner-only and unsandboxed refusals. A pending
+`development_access` change joins the existing restart list and is echoed
+unchanged in the restart guard.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -881,14 +901,15 @@ with an SSH grant or a recent refusal, the same poll refreshes the agent's
 detail. A refusal can change without a revision increase. An overview that
 omits it preserves the last report for that registration until a detail or
 change reply clears it, and so for SSH grants, which the overview never lists.
-With `runtime_extras_v1`, what runs of the CLI's extras changes without a
-revision increase too. The pane then also reads the selected agent's record on an
+With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
+can change without a revision increase too. The pane then also reads the selected agent's record on an
 `agent.access` event at the revision shown, when the overview changes its live
 mode, pending mode or machine, when its machine goes offline or comes back in
-the roster's machine list, when **CLI extras** is opened, and once after a change
-that left the record without them. An event during a read leads to one more read
-after it. The overview never carries the extras, so it never clears them; a
-failed read and choosing another agent do, until the next good read. A CLI
+the roster's machine list, when **CLI extras** or **Development access** is
+opened, and once after a change that omitted an advertised setting. An event
+during a read leads to one more read after it. The overview never carries
+these settings, so it never clears them. A failed read and choosing another
+agent do, until the next good read. A CLI
 upgraded while its agent is idle and its machine online sends no event until
 Core's next probe or launch; choosing the agent or opening the row reads it.
 Switching mode first reads
@@ -902,7 +923,8 @@ merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
-read errors leave the shown record as it is, apart from its CLI's extras. For access-record mutations and
+read errors leave the shown record as it is, apart from CLI extras and
+development access. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result

@@ -1306,7 +1306,8 @@ so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
 **GitHub**, **Folders and files**, **Browsers**, **Docker and SSH**, **Approved commands**,
-**CLI extras** (only when your Agent Interface Core reports them), **Other** (only when it holds grants this version can't change),
+**Development access** and **CLI extras** (each shown when Agent Interface Core
+offers it), **Other** (only when it holds grants this version can't change),
 **Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
@@ -1356,6 +1357,23 @@ The rows from **Runs** through **CLI extras** show the agent's own access.
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
+- **Development access** lets a sandboxed agent read and run installed
+  developer tools. It starts off for each agent. Open the row to see which
+  folders Core would make available on that agent's machine at its next start.
+  Only the profile owner can turn it on. It never approves commands outside
+  the sandbox, and approving a command leaves this switch alone.
+
+  Tool folders are read-only. The agent keeps its existing write access,
+  including its workspace, private home and temporary folder. Only folders
+  Core lists as extra writable folders add write access. Usually there are
+  none. The switch grants no access to your personal files, credentials or
+  other agents' folders outside the listed paths. Tools that need credentials
+  from your home folder or write to their installation folder may fail.
+
+  The switch shows the saved choice. Check the running session beside it
+  and any limits Core reports. If the machine or mode can't support the
+  setting, you can still turn a saved choice off. If Core cannot report the
+  choice, reopen the row to check again.
 - **CLI extras** are things an agent's CLI brings along by itself: **Hosted
   connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
   tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
@@ -1395,7 +1413,8 @@ can end open connections. The card names each affected server. If Core
 cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
-**Skip prompts**, account selection, CLI extras, or launch-carried grants), **Access**
+**Skip prompts**, account selection, development access, CLI extras, or
+launch-carried grants), **Access**
 lists all pending changes together above the agent's rows and offers three
 choices. **Apply on next restart** keeps the saved settings and sends no
 restart request. **Ask agent to restart** sends a message to the running agent

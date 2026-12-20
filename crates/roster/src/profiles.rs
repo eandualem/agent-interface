@@ -407,6 +407,11 @@ impl Connection {
         self.local_machine.runtime_extras_listed
     }
 
+    /// Whether Core advertised per-agent development access on connection.
+    pub fn development_access_listed(&self) -> bool {
+        self.local_machine.development_access_listed
+    }
+
     pub(crate) fn runtime_skills_listed(&self) -> bool {
         self.local_machine.runtime_skills_listed
     }
