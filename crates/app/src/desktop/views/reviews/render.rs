@@ -188,10 +188,13 @@ fn list(view: &Reviews, cx: &mut Context<Reviews>) -> AnyElement {
             column = column.child(ui::group_note("Reading the reviews…"));
         }
         Some([]) if view.list_error.is_none() => {
-            column = column.child(listing::empty(
-                "No reviews yet",
-                "Each independent review stays here with its verdict and findings.",
-            ));
+            column = column.child(
+                listing::empty(
+                    "No reviews yet",
+                    "Each independent review stays here with its verdict and findings.",
+                )
+                .debug_selector(|| "reviews-none".into()),
+            );
         }
         None | Some([]) => {}
         Some(items) => {
@@ -311,6 +314,7 @@ fn stop_control(view: &Reviews, cx: &mut Context<Reviews>) -> Div {
             )
             .child(
                 ui::link(div().id("review-stop-keep"))
+                    .debug_selector(|| "review-stop-keep".into())
                     .child("Keep")
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.keep_running();
@@ -327,18 +331,18 @@ fn stop_control(view: &Reviews, cx: &mut Context<Reviews>) -> Div {
     }
 }
 
-/// What came of asking the review to stop, while that is still news.
-fn stop_words(stopping: Option<&Stopping>, active: bool) -> Option<String> {
+/// What came of asking the review to stop.
+fn stop_words(stopping: Option<&Stopping>) -> Option<String> {
     match stopping? {
         Stopping::Refused(message) => Some(format!("The review was not stopped. {message}")),
-        Stopping::Asked if active => {
+        Stopping::Asked => {
             Some("The review was asked to stop and is still reported as not ended.".into())
         }
-        Stopping::Unconfirmed if active => Some(
+        Stopping::Unconfirmed => Some(
             "Whether the review was stopped could not be confirmed. Its state here is as last read."
                 .into(),
         ),
-        _ => None,
+        Stopping::Confirming | Stopping::Sending => None,
     }
 }
 
@@ -371,7 +375,7 @@ fn detail(view: &Reviews, open: &Open, cx: &mut Context<Reviews>) -> AnyElement 
         };
         column = column.child(failed(view, "review-again", &words, Reviews::read_open, cx));
     }
-    if let Some(words) = stop_words(view.stopping(), active) {
+    if let Some(words) = stop_words(view.stopping()) {
         column = column.child(ui::notice_with("info", selectable(view, &words, cx), None));
     }
     if let Some(failure) = &review.failure {

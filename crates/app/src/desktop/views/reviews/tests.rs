@@ -6,7 +6,7 @@ use std::sync::{
     mpsc,
 };
 
-use agent_interface_roster::profiles::reviews::Verdict;
+use agent_interface_roster::profiles::reviews::{State, Verdict};
 use gpui::{Entity, Modifiers};
 use serde_json::{Value, json};
 
@@ -133,6 +133,11 @@ fn press_review(harness: &mut BoundViewHarness, number: u32) {
     settle(harness);
 }
 
+fn press_escape(harness: &mut BoundViewHarness) {
+    let escape = gpui::Keystroke::parse("escape").expect("a key");
+    assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+}
+
 #[gpui::test]
 fn only_a_completed_approval_reads_as_one(cx: &mut gpui::TestAppContext) {
     let approve = || json!("approve");
@@ -234,8 +239,7 @@ fn a_review_shows_its_findings_and_one_that_failed_says_why(cx: &mut gpui::TestA
         assert!(text.contains(part), "{part} is not in {text}");
     }
 
-    let escape = gpui::Keystroke::parse("escape").expect("a key");
-    assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+    press_escape(&mut harness);
     press_review(&mut harness, 2);
     let text = drawn(&mut harness);
     for part in [
@@ -402,12 +406,26 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
         cx,
     );
     assert!(drawn(&mut harness).contains("The reviews could not be read."));
+    assert!(harness.visual.debug_bounds("reviews-none").is_none());
 
-    // Read once, a later failure keeps what was read and says so.
+    // Read as empty it says there are none, until a read fails again.
+    harness.core.route("GET", LIST, page(&[], None));
+    changed(&harness.core, 1);
+    wait(&mut harness, |view| view.list.is_some());
+    settle(&mut harness);
+    assert!(!drawn(&mut harness).contains("could not"));
+    assert!(harness.visual.debug_bounds("reviews-none").is_some());
+    harness.core.route("GET", LIST, FakeReply::raw(503, ""));
+    changed(&harness.core, 1);
+    wait(&mut harness, |view| view.list_error.is_some());
+    assert!(drawn(&mut harness).contains("The reviews could not be read."));
+    assert!(harness.visual.debug_bounds("reviews-none").is_none());
+
+    // Once some were read, a later failure keeps them and says so.
     let running = review(1, "running", Value::Null);
     harness.core.route("GET", LIST, page(&[running], None));
     changed(&harness.core, 1);
-    wait(&mut harness, |view| view.list.is_some());
+    wait(&mut harness, |view| view.list_error.is_none());
     settle(&mut harness);
     assert!(!drawn(&mut harness).contains("could not"));
     press_review(&mut harness, 1);
@@ -422,6 +440,14 @@ fn a_read_that_failed_never_looks_like_no_reviews(cx: &mut gpui::TestAppContext)
     let text = drawn(&mut harness);
     assert!(text.contains("These reviews may be out of date."), "{text}");
     assert!(text.contains("example/repo-1"), "{text}");
+
+    // The stream opening again has it read, with no change reported.
+    let ended = review(1, "completed", json!("approve"));
+    harness.core.route("GET", LIST, page(&[ended], None));
+    wait(&mut harness, |view| view.list_error.is_none());
+    let text = drawn(&mut harness);
+    assert!(text.contains("example/repo-1\n\nApproved"), "{text}");
+    assert!(!text.contains("out of date"), "{text}");
     harness.finish();
 }
 
@@ -482,16 +508,137 @@ fn stopping_shows_what_the_service_answered(cx: &mut gpui::TestAppContext) {
         press(&mut harness, "review-stop");
     }
 
-    let stopped = review(1, "cancelled", Value::Null);
-    harness.core.route("GET", &one, FakeReply::ok(&stopped));
-    harness.core.route("GET", LIST, page(&[stopped], None));
+    // The reply alone says it stopped: the read after it fails.
+    harness.core.route("GET", &one, FakeReply::raw(503, ""));
     press(&mut harness, "review-stop-confirm");
     wait(&mut harness, |view| view.stopping().is_none());
     settle(&mut harness);
     let text = drawn(&mut harness);
     assert!(text.contains("example/repo-1\n\nStopped"), "{text}");
+    assert!(text.contains("This review may be out of date."), "{text}");
     assert!(harness.visual.debug_bounds("review-stop").is_none());
     assert_eq!(posted(&harness), 4);
+    harness.finish();
+}
+
+/// Stop and Keep on one review leave the stop under way of another alone.
+#[gpui::test]
+fn each_review_keeps_its_own_stop(cx: &mut gpui::TestAppContext) {
+    let (arrived, held) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let posts = Arc::new(AtomicUsize::new(0));
+    let mut harness = {
+        let posts = posts.clone();
+        open(
+            "reviews-two-stops",
+            move |core| {
+                let both = [1, 2].map(|number| review(number, "running", Value::Null));
+                core.route("GET", LIST, page(&both, None));
+                for (review, number) in both.iter().zip(1..) {
+                    core.route(
+                        "GET",
+                        &format!("/api/reviews/{}", id(number)),
+                        FakeReply::ok(review),
+                    );
+                }
+                core.route_fn("POST", &format!("/api/reviews/{}/stop", id(1)), move |_| {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    arrived.send(()).expect("the test waits");
+                    released.lock().unwrap().recv().expect("the test releases");
+                    FakeReply::refused(409, "review_busy", "The reviewer is being set up.")
+                });
+            },
+            cx,
+        )
+    };
+    press_review(&mut harness, 1);
+    press(&mut harness, "review-stop");
+    press(&mut harness, "review-stop-confirm");
+    wait(&mut harness, |_| held.try_recv().is_ok());
+
+    // The service answers nothing meanwhile, so the rows are what is known.
+    press_escape(&mut harness);
+    press(&mut harness, &format!("review-{}", id(2)));
+    press(&mut harness, "review-stop");
+    press(&mut harness, "review-stop-keep");
+    press_escape(&mut harness);
+    press(&mut harness, &format!("review-{}", id(1)));
+    harness.draw();
+    assert!(harness.visual.debug_bounds("review-stop").is_none());
+
+    release.send(()).expect("the service waits");
+    wait(&mut harness, |view| {
+        matches!(view.stopping(), Some(Stopping::Refused(_)))
+    });
+    settle(&mut harness);
+    let text = drawn(&mut harness);
+    assert!(
+        text.contains("The review was not stopped. The reviewer is being set up."),
+        "{text}"
+    );
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    harness.finish();
+}
+
+/// A stop that was refused, or waits for its confirm, is over once the review
+/// itself is, and the open review follows its own change.
+#[gpui::test]
+fn a_review_that_ended_has_no_stop_left(cx: &mut gpui::TestAppContext) {
+    let path = |number| format!("/api/reviews/{}", id(number));
+    let mut harness = open(
+        "reviews-stop-ended",
+        |core| {
+            core.enable_peer_stream();
+            let both = [1, 2].map(|number| review(number, "running", Value::Null));
+            core.route("GET", LIST, page(&both, None));
+            for (review, number) in both.iter().zip(1..) {
+                core.route("GET", &path(number), FakeReply::ok(review));
+            }
+            core.route(
+                "POST",
+                &format!("{}/stop", path(1)),
+                FakeReply::refused(409, "review_busy", "The reviewer is being set up."),
+            );
+        },
+        cx,
+    );
+    wait(&mut harness, |view| view.heard == 1);
+    settle(&mut harness);
+    let stopped_elsewhere = |harness: &mut BoundViewHarness, number| {
+        let stopped = review(number, "cancelled", Value::Null);
+        harness
+            .core
+            .route("GET", &path(number), FakeReply::ok(&stopped));
+        changed(&harness.core, number);
+        wait(harness, |view| {
+            view.open
+                .as_ref()
+                .is_some_and(|open| open.review().state == State::Cancelled)
+        });
+        settle(harness);
+    };
+
+    press_review(&mut harness, 1);
+    press(&mut harness, "review-stop");
+    press(&mut harness, "review-stop-confirm");
+    wait(&mut harness, |view| {
+        matches!(view.stopping(), Some(Stopping::Refused(_)))
+    });
+    settle(&mut harness);
+    assert!(drawn(&mut harness).contains("The review was not stopped."));
+    stopped_elsewhere(&mut harness, 1);
+    let text = drawn(&mut harness);
+    assert!(text.contains("example/repo-1\n\nStopped"), "{text}");
+    assert!(!text.contains("was not stopped"), "{text}");
+    press_escape(&mut harness);
+
+    press_review(&mut harness, 2);
+    press(&mut harness, "review-stop");
+    stopped_elsewhere(&mut harness, 2);
+    press_escape(&mut harness);
+    let reviews = view(&harness);
+    assert!(harness.read(|_, cx| reviews.read(cx).open.is_none()));
     harness.finish();
 }
 

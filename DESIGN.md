@@ -345,8 +345,10 @@ a review that completed and approves. `Attention` marks one that asks for
 changes, failed, was lost, has no verdict, or has a state or verdict this version
 does not know. Running is `Tag`, queued `Quiet` and stopped `Plain`. A finding is
 an `info_card` with its severity as a tag, its title, its place in mono and its
-body. Loading, error, empty and possibly out of date read differently, and an
-empty list of findings says "None recorded.", never that the change is clean.
+body. Loading, error, empty and possibly out of date read differently. An empty
+list of findings says "None recorded.", never that the change is clean; for a
+result taken from the reviewer's last message it says instead that findings were
+not recorded separately.
 
 ## Opening scene
 

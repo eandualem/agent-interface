@@ -11,6 +11,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -106,8 +107,9 @@ pub(super) struct Reviews {
     detail_read: u64,
     detail_reading: bool,
     detail_wanted: bool,
-    /// The review last asked to stop, by ID.
-    stop: Option<(String, Stopping)>,
+    /// By review ID. Read through [`Self::stopping`], as it counts only
+    /// while the review has not ended.
+    stops: HashMap<String, Stopping>,
     selection: RefCell<Selection>,
     clock: Clock,
     live: StreamCancel,
@@ -223,7 +225,7 @@ impl Reviews {
             detail_read: 0,
             detail_reading: false,
             detail_wanted: false,
-            stop: None,
+            stops: HashMap::new(),
             selection: RefCell::default(),
             clock: Clock::default(),
             live,
@@ -413,39 +415,42 @@ impl Reviews {
         .detach();
     }
 
-    /// How far stopping the open review has come.
+    /// How far stopping the open review has come; nothing once its record
+    /// says it ended.
     fn stopping(&self) -> Option<&Stopping> {
         let open = self.open.as_ref()?;
-        self.stop
-            .as_ref()
-            .filter(|(id, _)| id == open.id())
-            .map(|(_, stopping)| stopping)
+        self.stops
+            .get(open.id())
+            .filter(|_| open.review().state.active())
     }
 
     /// Ask for a confirm before the open review is stopped.
     fn ask_stop(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
-            self.stop = Some((open.id().to_owned(), Stopping::Confirming));
+            self.stops
+                .insert(open.id().to_owned(), Stopping::Confirming);
             cx.notify();
         }
     }
 
+    /// The open review's ID, while its stop waits for a confirm.
+    fn confirming(&self) -> Option<String> {
+        let open = self.open.as_ref()?;
+        (self.stopping() == Some(&Stopping::Confirming)).then(|| open.id().to_owned())
+    }
+
     /// Leave a stop that waits for its confirm; whether one did.
     fn keep_running(&mut self) -> bool {
-        let confirming = matches!(self.stop, Some((_, Stopping::Confirming)));
-        if confirming {
-            self.stop = None;
-        }
-        confirming
+        self.confirming()
+            .is_some_and(|id| self.stops.remove(&id).is_some())
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some((id, stopping @ Stopping::Confirming)) = &mut self.stop else {
+        let Some(id) = self.confirming() else {
             return;
         };
-        *stopping = Stopping::Sending;
-        let (connection, id) = (self.connection.clone(), id.clone());
-        let asked = id.clone();
+        self.stops.insert(id.clone(), Stopping::Sending);
+        let (connection, asked) = (self.connection.clone(), id.clone());
         let reply = on_worker(move || connection.stop_review(&asked));
         cx.spawn(async move |this, cx| {
             let stopped = reply.await.unwrap_or(Err(StopFailure::Unconfirmed));
@@ -469,9 +474,10 @@ impl Reviews {
             Err(StopFailure::Refused(message)) => Some(Stopping::Refused(message.clone())),
             Err(StopFailure::Unconfirmed) => Some(Stopping::Unconfirmed),
         };
-        if self.stop.as_ref().is_some_and(|(asked, _)| *asked == id) {
-            self.stop = outcome.map(|outcome| (id.clone(), outcome));
-        }
+        match outcome {
+            Some(outcome) => self.stops.insert(id.clone(), outcome),
+            None => self.stops.remove(&id),
+        };
         if let Some(open) = self.open.as_mut().filter(|open| open.id() == id) {
             if let Ok(detail) = stopped {
                 open.detail = Some(detail);

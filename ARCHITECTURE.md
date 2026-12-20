@@ -2958,17 +2958,20 @@ review's record is unconfirmed.
 `desktop::views::reviews` owns what was read, and reads only while shown. It
 does not poll: it reads on show and when the stream opens, names a changed
 review, may have missed some, or ends. The stream runs on an I/O thread of its
-own and is opened again two seconds after it ends; attempts that open nothing
-cause no reads. Every read and stop runs on a short-lived thread, since each
-waits on the service.
+own and stays open while the view is hidden; only the reads wait for it to show.
+It is opened again two seconds after it ends, where attempts that open nothing
+cause no reads, and is not tried again on a service without it (404). Every read
+and stop runs on a short-lived thread, since each waits on the service.
 
-The list is read from the top, as many rows as are shown, and replaced whole.
-That costs a few pages after **Show older**, and in return a change to a row on
-an older page is never missed and no pages are merged. One read of the list runs
-at a time, and whatever asks meanwhile gets a single one after it. The open
-review has its own reads, numbered, so one begun before another review was
-opened or a stop was answered is dropped. After any reply to a stop, everything
-is read again. A failed read keeps what was read before and says that it may be
+**Show older** appends the next page. A refresh reads the list from the top, as
+many rows as are shown, and replaces it whole. That costs a few pages once older
+ones are shown, and in return a change to a row on an older page is never missed
+and nothing is merged. One read of the list runs at a time, and whatever asks
+meanwhile gets a single one after it. The open review has its own reads,
+numbered, so one begun before another review was opened or a stop was answered is
+dropped. After any reply to a stop, everything is read again. How far a stop has
+come is kept by review ID, and counts only while that review's record says it
+has not ended. A failed read keeps what was read before and says that it may be
 out of date.
 
 `render::outcome` alone decides the words and tone of a review, in the list and

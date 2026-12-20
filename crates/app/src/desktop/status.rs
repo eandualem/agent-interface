@@ -125,6 +125,7 @@ fn quick_item(
     cx: &mut Context<Browser>,
 ) -> AnyElement {
     word_frame(format!("quick-{}", kind.id()), open)
+        .debug_selector(move || format!("quick-{}", kind.id()))
         .child(kind.label())
         .children((count > 0).then(|| match kind {
             // What the accounts need is shown in the view, not counted here.

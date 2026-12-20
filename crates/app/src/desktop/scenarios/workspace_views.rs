@@ -1359,6 +1359,17 @@ fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
         wait_until(&mut vcx, window, |browser, _| {
             browser.quick_connection().is_some()
         });
+        // The row folds to the width it was last drawn at.
+        for _ in 0..2 {
+            vcx.refresh().expect("draw");
+            vcx.run_until_parked();
+        }
+        assert!(vcx.debug_bounds("quick-interactions").is_some(), "{label}");
+        assert_eq!(
+            vcx.debug_bounds("quick-reviews").is_some(),
+            offered,
+            "{label}"
+        );
         let open = window
             .update(&mut vcx, |browser, window, cx| {
                 let connection = browser.quick_connection();
