@@ -754,7 +754,7 @@ reads each configured agent's role (including role-less agents and `Reviewer`),
 place and per-agent access record (its execution grants, each with an ID and
 a `GrantStatus` — `ActiveInLaunch`, `Configured` for next launch when offline
 or added after launch started, `PathMissing`, `RevocationPending`,
-`RecordedOnly` or `Unknown` — its repository reach, target scope and
+`RecordedOnly`, `Active`, `ExecutableChanged` or `Unknown` — its repository reach, target scope and
 capabilities, at schema version 2 and a revision) from the agents endpoint. A
 folder grant's `entry` says whether it names a folder or one file, which is
 only ever read; a grant whose entry is unknown or missing, or a file to write,
@@ -792,9 +792,10 @@ verbatim `expected_restart_context`, `resume: false`, `start: true`,
 Confirmation drafts clear on selection, tab, or registration change, while
 in-flight requests, accepted jobs, and outcomes stay pinned per registration so
 switching agents never unlocks a duplicate restart or drops a job ID.
-`revocation_pending` and any `RevocationPending` grant outrank refresh holds
-and hide all three choices until a fresh detail read confirms revocation
-cleared.
+Core's `restart_context.revocation_pending` and a `RevocationPending` launch
+grant outrank refresh holds and hide all three choices until a fresh detail
+read confirms revocation cleared. A command grant in that state is stopping a
+command independently. Only the grant-based restart check excludes it.
 `409 stale_restart_context`, lost or job-ID-less replies, and terminal job
 outcomes clear the stale cached context and hold actionable choices until a
 fresh post-result detail read succeeds for that agent, never resending or
@@ -1379,6 +1380,31 @@ identity ignores the feed, so a pending save never rebuilds the pane. A
 Workspace pane saved with a feed this version does not know, or none, opens as
 an empty pane rather than failing; a feed on another kind of view is ignored,
 and earlier versions ignore the key.
+
+Waiting on You also hosts command requests. `roster::profiles::commands`
+uses the verified profile connection for all reads and writes. Core prepares
+the executable paths, scope boundaries and warnings, authorizes decisions,
+runs commands on the target machine and owns the run records. An unreadable
+command invalidates the entire request so approval indices never shift.
+Other list items remain visible. A Core without these routes has empty lists.
+
+`desktop::command_requests` shares one source per connection across the
+queue, status count, workspace dot and Access. Its separate stream keeps
+older services' browser subscriptions independent of command event support.
+`command.request.changed` invalidates the open list and `command.run.changed`
+invalidates the named agent's runs. Reconnection refreshes both. The source
+checks a click against the displayed request, locks that request across
+windows during submission and discards reads begun before an answer settled.
+An uncertain approval or denial triggers reads only, first of open requests
+and then of runs filtered by request ID if the request is no longer pending.
+
+`CommandSet` and `ToolFamily` come only from approval. The access adapter
+excludes them from direct grant and bulk writes while retaining revocation
+by ID. `views/access/commands.rs` binds a history entity to the selected
+registration while **Approved commands** is open. Older pages use Core's
+`next_before` cursor. Invalidation rereads visible pages because even an older
+run can still be running. Stop uses the run ID and displays the returned
+state, including a pending stop when the machine is offline.
 
 Waiting on You reads Agent Interface Core's Decisions routes (`views/decisions.rs`
 in the roster crate, `desktop/views/decisions.rs` in the app):

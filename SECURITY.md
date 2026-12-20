@@ -77,8 +77,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
   its own and opens no network listener. When an agent runs **Sandboxed**,
   Agent Interface Core enforces OS confinement and credential custody, while
   Interface renders the `GrantStatus` badge Agent Interface Core returns (`Active in
-  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`, or
-  `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
+  launch`, `Configured (next launch)`, `Path missing`, `Revocation pending`,
+  `Active`, `Executable changed`, or `Status unknown`) and warns that Docker daemon access can weaken or bypass OS
   confinement. When an agent runs **Unsandboxed**, the native CLI mediates
   local actions under your OS account; Interface renders Agent Interface Core's
   reported grant statuses—normally `Recorded only (unsandboxed)` for
@@ -104,6 +104,21 @@ capabilities. It opens no network listener and runs no daemon of its own.
     folder entry, status, access level, or malformed GitHub identity locks only the affected
     control, row or section read-only while leaving the rest of a complete
     schema-2 record writable.
+  - **Commands outside the sandbox.** An owner can authorize Core to run
+    commands for an agent using the target machine's sign-ins. The agent
+    receives the output. A tool can also execute code from an agent-writable
+    folder. The card marks the agent's description of its task, sign-in and
+    target as unverified. The decision covers the displayed commands and any
+    standing scope you choose. A command set allows arbitrary arguments after
+    each approved prefix. A tool approval covers the resolved executable.
+    Both are specific to an agent, machine and working directory.
+  - **Approval integrity.** Interface shows every command in order, with
+    resolved paths, separate quoted arguments and visible escapes for control,
+    directional formatting and zero-width characters. Incomplete requests
+    and unknown states offer no approval. The app never automatically resends
+    an uncertain answer. Changing the executable requires a fresh request.
+    Stop and revocation target the command's process group. A child that left
+    the group can survive. Pending stops and unknown outcomes remain explicit.
   - *Cleanup notices:* Interface shows the path and variable names Agent
     Interface Core reports for old secret storage left on disk, never a value,
     and neither opens nor deletes the file; dismissing a notice only hides it.
@@ -175,6 +190,11 @@ sharing, and delete them when no longer needed. No AI or regular-expression
 filter can guarantee that arbitrary diagnostic text is free of secrets; the app
 does not promise universal secret scrubbing. See the
 [logging guide](docs/GUIDE.md#find-work-and-change-appearance) for file locations.
+
+Command arguments can contain sensitive information. They appear on request
+cards and in run history. Interface keeps them out of diagnostic records,
+errors, notifications, window titles and saved layouts. Neither Interface
+nor Core retains command output in this history.
 
 Off controls optional diagnostics, not the data needed to perform the work:
 saved layouts and settings, setup requests and resumable progress, terminal

@@ -1273,8 +1273,9 @@ a matching swarm membership entry appear under **MAIN AGENTS**
 so none are hidden). Under **MAIN AGENTS**, agents
 that are running come first, so none of them is folded away under **and N
 more**. Choose an agent to see its access as one row per kind: **Runs**,
-**GitHub**, **Folders and files**, **Browsers**, **Docker**, **Other** (only when it
-holds grants this version can't change), **Manages** and **Role**, each saying
+**GitHub**, **Folders and files**, **Browsers**, **Docker**, **Approved commands**,
+**Other** (only when it holds grants this version can't change),
+**Manages** and **Role**, each saying
 what it holds in one line. Click a row to open its controls in place, closing
 the one open before. Role and **Answers to**
 are offered for change only while the agents read is fresh, and **Answers to**
@@ -1286,7 +1287,7 @@ than assuming the local host.
 first shows what an agent of that role manages and the capabilities it starts
 with; **Make it ROLE** confirms it.
 
-The rows from **Runs** to **Docker** are what the agent itself may reach:
+The rows from **Runs** through **Approved commands** show the agent's own access.
 
 - **Runs**: **Sandboxed** keeps it OS-confined to its workspace and its
   grants; **Unsandboxed** runs it without OS confinement. Choosing the other
@@ -1315,13 +1316,30 @@ The rows from **Runs** to **Docker** are what the agent itself may reach:
   file is only ever read, so it has no level to change, and is revoked the same
   way. **Add a folder** grants folders only. **Docker** has the switch for
   Docker access.
+- **Approved commands** lists the commands you let this agent run outside its
+  sandbox. Each grant shows the tool, resolved path, folder, machine and
+  status. An **Active** grant takes effect immediately. If you see
+  **Executable changed**, the agent needs to ask again. You can revoke the old
+  grant by switching it off. You can grant command access only by
+  [answering a request](#answer-a-command-request). Bulk edits leave these
+  grants alone.
+
+Under **Approved commands**, **Recent runs** shows the newest runs first.
+Choose **Show older** to read further back. An exit code of zero means success.
+A nonzero code means failure. **Status unknown** leaves the outcome open.
+Use **Stop** on a running command to end that run. Switching off its grant also
+prevents future use and stops commands running under it. Both actions target
+the command's process group. A child that left the group may continue running.
+If the machine is offline, a stop may remain pending. **Revocation pending**
+on a command means Core is still stopping the command. This does not require
+an agent restart or hide restart choices for other changes.
 
 When Agent Interface Core reports an old program secrets file or AWS accounts
 folder it no longer uses, a line above the agents says where it still is, the
 names in it (never their values) and the agents that used it. Dismissing the
 line hides it and leaves the file on disk.
 
-Each grant shows its status badge: **Active in launch**, **Configured (next
+Other grants show their status as **Active in launch**, **Configured (next
 launch)** (for launch-carried grants such as folders, files and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
@@ -1675,7 +1693,11 @@ asked use the site, and **Cancel** lets nobody new use it (agents that
 could already still can). A refused answer stays on its
 card with the reason. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
-Each card says who asks and what it is about, the question and a short
+
+Agents can also [ask to run commands outside their sandbox](#answer-a-command-request).
+You answer these requests directly on the card.
+
+Each decision card says who asks and what it is about, the question and a short
 outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
@@ -1686,7 +1708,7 @@ sources it had: documents and sheets open in a pane, responses in
 **Chat with** the agent's name opens what it
 has been doing in Interactions; going back from that agent returns here.
 
-Nothing is sent until you submit. The bar under the queue counts the answers
+Decision answers wait for you to submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
 **⌘↵** (Ctrl-Enter on Linux), sends them all at once. One submission holds at
 most 100 answers and 128 KiB; past that, the first ones go and the rest stay
@@ -1708,6 +1730,38 @@ or replaced, by the day they closed. Open one to see the question as it was
 put to you, what happened next, and its trace: the links the agent had when it
 asked. Escape closes the agent list or the open decision first. An answer
 cannot be edited; to change your mind, tell the agent.
+
+#### Answer a command request
+
+In **Waiting on You**, check the agent, machine, folder and every command
+before you answer. Commands run outside the agent's sandbox with the sign-ins
+on that machine. The output goes back to the agent. The task, intended sign-in
+and target are the agent's statements. Core does not verify those statements.
+Some tools may also run code from the agent's folder. Look for the warning
+under each affected command.
+
+The card shows the resolved path and quotes each argument separately.
+For example, `["a b"]` is one argument and `["a", "b"]` is two. Invisible
+characters appear as escapes such as `\u{200b}`. A literal backslash in a
+quoted value appears as `\\`.
+
+- **Deny** refuses the whole request.
+- **Run once** runs all listed commands in order, stopping at the first failure.
+- **Allow these commands** also lets the agent repeat the named subcommands
+  with any arguments after them. For example, allowing `git push` leaves the
+  remote and branch open to change. Every command needs a subcommand for
+  this choice to appear.
+- **Allow any TOOL command** also covers other subcommands and arguments
+  for that resolved executable. When other tools appear in the request,
+  the button names the commands that will run once.
+
+Both standing approvals apply only to this agent, machine and folder until
+you revoke them in **Access → Agents → Approved commands**. A button sends
+your answer immediately. If the reply is lost, the app checks the open
+requests and, if necessary, the runs for that request. It never sends the
+answer again on its own. If Core still lists the request as open, you can
+answer again. A closed request with no visible runs leaves the outcome
+uncertain.
 
 ### Documents
 
