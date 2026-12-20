@@ -155,7 +155,21 @@ impl BoundViewHarness {
         ),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        let core = FakeCore::start(label);
+        Self::open_on(FakeCore::start(label), view, setup, configure, cx)
+    }
+
+    /// [`Self::open_configured`] on a fake Core already started.
+    fn open_on(
+        core: FakeCore,
+        view: View,
+        setup: impl FnOnce(&FakeCore),
+        configure: impl FnOnce(
+            &mut super::ViewPane,
+            &mut gpui::Window,
+            &mut gpui::Context<super::ViewPane>,
+        ),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         core.route(
             "GET",
             "/api/agents",
@@ -261,8 +275,18 @@ impl BoundViewHarness {
         setup: impl FnOnce(&FakeCore),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
-        Self::open_configured(
-            label,
+        Self::open_section_on(FakeCore::start(label), section, setup, cx)
+    }
+
+    /// [`Self::open_section`] on a fake Core already started.
+    pub fn open_section_on(
+        core: FakeCore,
+        section: super::Section,
+        setup: impl FnOnce(&FakeCore),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
+        Self::open_on(
+            core,
             View::of(agent_interface_model::ViewKind::Reports),
             setup,
             move |pane, window, cx| {

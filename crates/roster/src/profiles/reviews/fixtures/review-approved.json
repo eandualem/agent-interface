@@ -1,0 +1,39 @@
+{
+  "review_id": "019b8be102f07c019b4c5d6e7f8a9b20",
+  "run_id": "019b8be102f17c019b4c5d6e7f8a9b21",
+  "requester": {
+    "name": "operator",
+    "agent_id": null
+  },
+  "repository": "example/web-app",
+  "base": "cccccccccccccccccccccccccccccccccccccccc",
+  "head": "dddddddddddddddddddddddddddddddddddddddd",
+  "base_ref": "develop",
+  "head_ref": "fix/header-cache-control",
+  "runtime": "claude",
+  "model": "claude-opus-4-6",
+  "effort": null,
+  "policy": {
+    "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b88",
+    "version_id": "4"
+  },
+  "verification": "static",
+  "state": "completed",
+  "failure": null,
+  "verdict": "approve",
+  "finding_count": 0,
+  "requested_at": "2026-12-20T13:10:00Z",
+  "started_at": "2026-12-20T13:10:04Z",
+  "finished_at": "2026-12-20T13:12:41Z",
+  "usage": {
+    "input_tokens": 9200,
+    "cache_read_tokens": 18400,
+    "cache_write_tokens": 0,
+    "output_tokens": 1400,
+    "total_tokens": 29000
+  },
+  "instructions": null,
+  "summary": "Cache-Control headers match the static asset route contract with no regressions.",
+  "findings": [],
+  "captured": false
+}

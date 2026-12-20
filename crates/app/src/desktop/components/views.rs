@@ -130,6 +130,11 @@ pub enum Tone {
 
 /// A pill naming how something is delivered: `all`, a tag, `direct`.
 pub fn tag(label: impl Into<SharedString>, tone: Tone) -> Div {
+    tag_with(label.into(), tone)
+}
+
+/// [`tag`] over an element, such as a label a person can select.
+pub fn tag_with(label: impl IntoElement, tone: Tone) -> Div {
     let (t, c) = (tokens(), colors());
     let pill = text(
         div()
@@ -156,7 +161,7 @@ pub fn tag(label: impl Into<SharedString>, tone: Tone) -> Div {
             .text_color(c.attention_text),
         Tone::Done => pill.border_color(c.line_strong).text_color(c.ok),
     }
-    .child(label.into())
+    .child(label)
 }
 
 // ---------------------------------------------------------------- grouped lists

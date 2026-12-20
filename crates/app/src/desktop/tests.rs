@@ -133,11 +133,36 @@ struct ServerState {
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
 }
 
-/// What the held peer streams send after their hello, and whether they end.
+/// One thing the held peer streams do after their hello.
+struct PeerFrame {
+    /// The path of the streams it is for; none for all of them.
+    path: Option<String>,
+    /// What they send; none ends them.
+    text: Option<String>,
+}
+
+impl PeerFrame {
+    fn is_for(&self, path: &str) -> bool {
+        self.path.as_deref().is_none_or(|only| only == path)
+    }
+}
+
+/// What the held peer streams do after their hello, and whether they stop.
 #[derive(Default)]
 struct PeerStreams {
-    frames: Vec<String>,
+    frames: Vec<PeerFrame>,
     stopped: bool,
+}
+
+impl PeerStreams {
+    /// Where a stream opened now with `path` starts: after the last end of
+    /// such streams, so that one opened again repeats nothing.
+    fn start(&self, path: &str) -> usize {
+        self.frames
+            .iter()
+            .rposition(|frame| frame.text.is_none() && frame.is_for(path))
+            .map_or(0, |end| end + 1)
+    }
 }
 
 /// Route-table HTTP-over-Unix-socket fake Agent Interface Core server for desktop tests.
@@ -348,6 +373,12 @@ impl FakeCore {
         state.routes.insert(key, reply);
     }
 
+    /// Take the standing reply of [`Self::route`] away again.
+    pub fn unroute(&self, method: &str, path: &str) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.routes.remove(&RouteKey::new(method, path));
+    }
+
     /// Dynamic handler invoked for every matching `(method, path)` request when
     /// no one-shot reply is queued for that key. Runs without holding the server
     /// state mutex and completes before the request is recorded / condvar-notified.
@@ -390,10 +421,26 @@ impl FakeCore {
     /// Send an event on the held peer streams; one opened later sends it
     /// after its hello.
     pub fn push_event(&self, kind: &str, data: &serde_json::Value) {
+        self.push_frame(None, Some(format!("event: {kind}\ndata: {data}\n\n")));
+    }
+
+    /// [`Self::push_event`] on the streams opened with `path` alone.
+    pub fn push_event_on(&self, path: &str, kind: &str, data: &serde_json::Value) {
+        self.push_frame(Some(path), Some(format!("event: {kind}\ndata: {data}\n\n")));
+    }
+
+    /// End the held peer streams opened with `path`. One opened later sends
+    /// nothing from before.
+    pub fn end_streams(&self, path: &str) {
+        self.push_frame(Some(path), None);
+    }
+
+    fn push_frame(&self, path: Option<&str>, text: Option<String>) {
         let mut streams = self.peer_streams.0.lock().expect("lock fake core streams");
-        streams
-            .frames
-            .push(format!("event: {kind}\ndata: {data}\n\n"));
+        streams.frames.push(PeerFrame {
+            path: path.map(str::to_owned),
+            text,
+        });
         self.peer_streams.1.notify_all();
     }
 
@@ -563,7 +610,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     enum Action {
         Reply(FakeReply),
         Dynamic(RouteHandler),
-        HoldPeerStream,
+        HoldPeerStream(String),
         UpgradeRemoteTerminal {
             agent: String,
             access: String,
@@ -625,7 +672,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             && (key.path == "/api/stream" || key.path.starts_with("/api/stream?"))
         {
             if state.peer_stream {
-                (Action::HoldPeerStream, false)
+                (Action::HoldPeerStream(key.path.clone()), false)
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
@@ -716,8 +763,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     .push(handle);
             }
         }
-        Action::HoldPeerStream => {
+        Action::HoldPeerStream(path) => {
             let streams = std::sync::Arc::clone(peer_streams);
+            let mut sent = streams
+                .0
+                .lock()
+                .expect("lock fake core streams")
+                .start(&path);
             if let Ok(handle) = std::thread::Builder::new()
                 .name("fake-peer-sse".into())
                 .spawn(move || {
@@ -725,11 +777,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: hello\ndata: {\"cursor\":\"c1\"}\n\n",
                     );
                     let _ = stream.flush();
-                    let mut sent = 0;
                     let mut held = streams.0.lock().expect("lock fake core streams");
                     while !held.stopped {
-                        for frame in &held.frames[sent..] {
-                            let _ = stream.write_all(frame.as_bytes());
+                        for frame in held.frames[sent..].iter().filter(|frame| frame.is_for(&path)) {
+                            let Some(text) = &frame.text else {
+                                return;
+                            };
+                            let _ = stream.write_all(text.as_bytes());
                         }
                         sent = held.frames.len();
                         held = streams.1.wait(held).expect("wait on fake core streams");

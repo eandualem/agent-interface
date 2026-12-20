@@ -235,6 +235,8 @@ pub(super) struct LocalMachine {
     /// Whether the connected Core listed `document_streams_v1` in
     /// `GET /api/profile`'s `capabilities`.
     pub document_streams_listed: bool,
+    /// Whether it listed `review_runs_v1` there.
+    pub reviews_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
 }
@@ -276,6 +278,7 @@ pub(super) fn verify(
     Ok(LocalMachine {
         name,
         document_streams_listed: listed("document_streams_v1"),
+        reviews_listed: listed("review_runs_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
     })
 }
