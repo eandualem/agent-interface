@@ -533,7 +533,7 @@ impl Pane {
             let revoked = model
                 .agent(&given.agent)
                 .and_then(|agent| {
-                    browser_entry(agent, &browser.id).filter(|e| model::changeable(agent, e))
+                    browser_entry(agent, &browser.id).filter(|e| model::revocable(agent, e))
                 })
                 .map(|entry| entry.id.clone());
             let agent = given.agent.clone();

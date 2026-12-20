@@ -1346,6 +1346,8 @@ launch)** (for launch-carried grants such as folders, files and Docker,
 recorded and enforced from the agent's next launch when the agent is offline or
 the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
+**Status unknown** can mean that Core could not reach the grant's machine. You
+can't change such a grant's level, but you can still revoke it.
 Repository changes and browser holds apply live. Revoking launch-carried access
 excludes it from future launches and immediately starts stopping affected
 running launches. While a launch is stopping, **Access** shows a

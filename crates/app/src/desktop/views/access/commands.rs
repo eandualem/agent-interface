@@ -301,7 +301,7 @@ impl Pane {
         }
         let key = format!("command-revoke-{}", entry.id);
         let switch = ui::switch(SharedString::from(key.clone()), true);
-        let switch = if model::changeable(agent, entry) {
+        let switch = if model::revocable(agent, entry) {
             let change = Change::Revoke(agent.name.clone(), entry.id.clone());
             self.busy(switch.on_click(cx.listener(move |pane, _, _, cx| {
                 pane.send(key.clone(), change.clone(), cx);

@@ -1251,7 +1251,7 @@ impl Pane {
         entry: &GrantEntry,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !model::changeable(agent, entry) {
+        if !model::revocable(agent, entry) {
             return no_remove().into_any_element();
         }
         let (name, grant) = (agent.name.clone(), entry.id.clone());
@@ -1595,7 +1595,7 @@ impl Pane {
             );
             let key = format!("access-browser-switch-{}", browser.id);
             let change = match granted {
-                Some(entry) if !model::changeable(agent, entry) => None,
+                Some(entry) if !model::revocable(agent, entry) => None,
                 Some(entry) => Some(Change::Revoke(agent.name.clone(), entry.id.clone())),
                 None if !agent.access.writable() => None,
                 None => Some(Change::Grant(
@@ -1738,7 +1738,7 @@ impl Pane {
                         .map(ui::machine_chip),
                     )
                     .child(status_tag(entry))
-                    .child(status_detail(self, cx, Some(entry)))
+                    .child(div().flex_1())
                     // A file, and any external path, is only ever read.
                     .child(if unknown {
                         unknown_access()
@@ -1762,6 +1762,15 @@ impl Pane {
                     })
                     .child(self.remove(key.clone(), agent, entry, cx)),
             );
+            // Below the row, which the path and its level can fill.
+            if entry.status_detail.is_some() {
+                card = card.child(
+                    div()
+                        .px(px(t.space.s12))
+                        .pb(px(t.space.s8))
+                        .child(status_detail(self, cx, Some(entry)).whitespace_normal()),
+                );
+            }
             first = false;
         }
         if agent.access.writable() {
@@ -1798,7 +1807,7 @@ impl Pane {
             };
             let revoked = docker.map(|entry| entry.id.clone());
             let changeable = match docker {
-                Some(entry) => model::changeable(agent, entry),
+                Some(entry) => model::revocable(agent, entry),
                 None => agent.access.writable(),
             };
             let key = format!("access-docker-{}", id.as_deref().unwrap_or_default());

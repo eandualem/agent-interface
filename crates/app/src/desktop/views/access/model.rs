@@ -491,6 +491,16 @@ pub(super) fn changeable(agent: &Agent, entry: &GrantEntry) -> bool {
     agent.access.writable() && entry.grant.readable() && !unsettled(entry)
 }
 
+/// Whether the grant `entry` may be taken away. Core names it by ID and only
+/// narrows access, so a status Core can't verify, as while the grant's machine
+/// is offline, doesn't hold it.
+pub(super) fn revocable(agent: &Agent, entry: &GrantEntry) -> bool {
+    agent.access.writable()
+        && entry.grant.readable()
+        && !entry.id.is_empty()
+        && entry.status != GrantStatus::RevocationPending
+}
+
 /// Whether a grant's row is read-only for what it is now: its outcome is
 /// not known or its revocation is still under way.
 fn unsettled(entry: &GrantEntry) -> bool {
@@ -1684,6 +1694,14 @@ mod tests {
         assert!(!changeable(&target, &pending_entry));
         assert!(!changeable(&target, &empty_id));
         assert!(!changeable(&target, &unreadable));
+
+        // A status Core can't verify locks the level, not the revocation.
+        let unverified = grant_entry("g-un", ok_entry.grant.clone(), GrantStatus::Unknown);
+        assert!(!changeable(&target, &unverified));
+        assert!(revocable(&target, &unverified));
+        for entry in [&pending_entry, &empty_id, &unreadable] {
+            assert!(!revocable(&target, entry));
+        }
 
         target.access.mark_incomplete();
         assert!(!changeable(&target, &ok_entry));
