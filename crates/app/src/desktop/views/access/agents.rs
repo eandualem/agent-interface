@@ -37,8 +37,7 @@ impl Pane {
             .child({
                 // Too narrow for both side by side, the list goes above
                 // the detail, which then has the pane's whole width.
-                let width = self.width.get();
-                let stacked = width > 0.0 && width < tokens().size.access_stacked;
+                let stacked = self.stacked();
                 let list = self.list(model, cx);
                 div()
                     .relative()
@@ -391,6 +390,12 @@ impl Pane {
         cx.notify();
     }
 
+    /// Whether the pane is too narrow for the list beside the detail.
+    fn stacked(&self) -> bool {
+        let width = self.width.get();
+        width > 0.0 && width < tokens().size.access_stacked
+    }
+
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) else {
@@ -453,6 +458,7 @@ impl Pane {
         .child(above)
         .children(model::agent_machine_label(agent).map(ui::machine_chip));
         let open = self.fold;
+        let stacked = self.stacked();
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
             let refreshing = self.restart.is_refreshing(agent);
@@ -486,7 +492,9 @@ impl Pane {
                     .child(self.fold_head(fold, summary, tone, is_open, cx))
                     .children(body.map(|body| {
                         div()
-                            .pl(px(t.size.access_label - t.space.s12))
+                            // Under the labels too where the pane is too
+                            // narrow to spare their column.
+                            .when(!stacked, |el| el.pl(px(t.size.access_label - t.space.s12)))
                             .pb(px(t.space.s14))
                             .child(body)
                     })),
@@ -1542,7 +1550,7 @@ impl Pane {
             .then(|| (agent.name.clone(), repo.clone()));
             card = card.child(
                 line(!has_rows)
-                    .child(target("git-branch", selection::text(self, repo, cx)))
+                    .child(target("git-branch", &key, selection::text(self, repo, cx)))
                     .when(*source == Source::OwnRepository, |el| {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
@@ -1811,6 +1819,7 @@ impl Pane {
                             Entry::File => "file-text",
                             Entry::Unknown => "circle-help",
                         },
+                        &key,
                         selection::text(self, path, cx),
                     ))
                     .children(
@@ -2277,8 +2286,9 @@ pub(super) fn offers_add_repo(agent: &Agent) -> bool {
 
 /// What a grant's row is for, a path or a repository: its icon and its name,
 /// which wraps rather than being cut short.
-fn target(icon: &'static str, name: impl IntoElement) -> Div {
+fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
+    let selector = format!("{key}-target");
     div()
         .flex()
         .items_center()
@@ -2292,7 +2302,7 @@ fn target(icon: &'static str, name: impl IntoElement) -> Div {
                 .font_family(t.font.mono.clone())
                 .text_color(c.text)
                 .child(name)
-                .debug_selector(|| "access-grant-target".into()),
+                .debug_selector(move || selector),
         )
 }
 
