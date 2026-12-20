@@ -1413,6 +1413,14 @@ mod view_tests {
             cx,
         );
 
+        // A pane that closed left a retry of an older message open.
+        let key = harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                c.stored.as_ref().unwrap().entry_key(8)
+            })
+            .unwrap();
+        open_redelivery(&key, "first");
         let since = harness.core.requests().len();
         harness
             .window
@@ -1445,6 +1453,7 @@ mod view_tests {
             })
             .unwrap();
         assert_eq!(ids, vec![8, 9]);
+        assert!(!REDELIVERIES.with_borrow(|requests| requests.contains_key(&key)));
         harness.finish();
     }
 

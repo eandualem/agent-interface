@@ -271,7 +271,7 @@ impl Stored {
         super::REDELIVERIES.with_borrow_mut(|open| {
             open.retain(|(at, of, thread, id), redelivery| {
                 let read = redelivery.since < started
-                    && (&*at, *of, &*thread) == (&origin, kind, &artifact)
+                    && (at, *of, thread) == (&origin, kind, &artifact)
                     && returned.contains(id);
                 !read
                     || !self.entry_mut(*id).is_some_and(|entry| {

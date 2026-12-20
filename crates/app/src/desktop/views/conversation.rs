@@ -2241,6 +2241,7 @@ impl Conversation {
             return;
         };
         stored.reading = true;
+        let started = std::time::Instant::now();
         let worker = cx
             .background_executor()
             .spawn(async move { target.show(&stored::Page::Before(cursor)) });
@@ -2262,6 +2263,7 @@ impl Conversation {
                     entries.dedup_by_key(|entry| entry.id);
                     stored.earlier = entries;
                     stored.earlier_cursor = page.older;
+                    stored.settle(started, &loaded_ids);
                 }
                 let follow_up = stored.finish_refresh(shown);
                 if !loaded_ids.is_empty() {
