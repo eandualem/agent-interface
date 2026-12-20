@@ -1276,21 +1276,28 @@ impl Pane {
         id: String,
         cx: &mut Context<Self>,
     ) {
-        let stops = self
-            .model
-            .as_ref()
-            .and_then(|model| model.agent(&agent))
-            .is_some_and(|agent| {
-                model::grants(agent)
-                    .iter()
-                    .any(|entry| entry.id == id && model::revoke_stops_agent(entry))
-            });
-        if stops {
+        // A dimmed control still takes the click.
+        if self.sending.is_some() {
+            return;
+        }
+        if self.revoke_stops(&agent, &id) {
             self.revoking = Some(id);
             cx.notify();
         } else {
             self.send(key, Change::Revoke(agent, id), cx);
         }
+    }
+
+    /// Whether taking the grant `id` away from `agent` stops it, as last read.
+    pub(super) fn revoke_stops(&self, agent: &str, id: &str) -> bool {
+        self.model
+            .as_ref()
+            .and_then(|model| model.agent(agent))
+            .is_some_and(|agent| {
+                model::grants(agent)
+                    .iter()
+                    .any(|entry| entry.id == id && model::revoke_stops_agent(agent, entry))
+            })
     }
 
     /// "Revoking this stops <agent>" with Keep and Revoke, under the row of
@@ -1302,10 +1309,7 @@ impl Pane {
         entry: &GrantEntry,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if self.revoking.as_ref() != Some(&entry.id)
-            || !model::revocable(agent, entry)
-            || !model::revoke_stops_agent(entry)
-        {
+        if self.revoking.as_ref() != Some(&entry.id) || !model::revoke_stops_agent(agent, entry) {
             return None;
         }
         let (t, c) = (tokens(), colors());

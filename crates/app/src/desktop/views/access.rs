@@ -1178,6 +1178,7 @@ impl Pane {
                     pane.read_unread_record(cx);
                 }
                 if applied {
+                    pane.sync_revoking();
                     if let Some(model) = &pane.model
                         && let Some(agent) = model.agent(&name)
                     {
@@ -1316,9 +1317,21 @@ impl Pane {
         }
     }
 
-    /// Reconcile any open restart confirmation or status with the selected
-    /// agent's latest record.
+    /// Drop the question a revoke asked once it would no longer stop the
+    /// chosen agent, so it neither holds Escape unseen nor comes back later.
+    fn sync_revoking(&mut self) {
+        let asked = self.revoking.take();
+        self.revoking = asked.filter(|id| {
+            self.selected
+                .as_deref()
+                .is_some_and(|agent| self.revoke_stops(agent, id))
+        });
+    }
+
+    /// Reconcile an open revoke question, and any open restart confirmation
+    /// or status, with the selected agent's latest record.
     fn sync_restart_selected(&mut self) {
+        self.sync_revoking();
         let Some(model) = &self.model else {
             return;
         };

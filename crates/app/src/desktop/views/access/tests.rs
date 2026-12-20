@@ -1174,8 +1174,18 @@ fn revoking_asks_first_only_where_it_stops_the_agent(cx: &mut gpui::TestAppConte
             assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
             assert!(pane.revoking.is_none() && pane.sending.is_none());
 
+            // Nothing is asked while another change is being sent.
+            pane.sending = Some("other".into());
+            revoke(pane, FOLDER, cx);
+            assert!(pane.revoking.is_none());
+            pane.sending = None;
+
+            // The question goes once the launch no longer uses the grant.
+            revoke(pane, FOLDER, cx);
             let access = &mut pane.model.as_mut().unwrap().overview.agents[0].access;
             access.execution_access.grants[0].status = GrantStatus::Configured;
+            pane.sync_revoking();
+            assert!(pane.revoking.is_none());
             for id in [FOLDER, REPOSITORY] {
                 revoke(pane, id, cx);
                 assert!(pane.revoking.is_none());

@@ -72,6 +72,7 @@ impl Pane {
                 pane.leave_field(window, cx);
             }
         });
+        self.revoking = None;
         self.bulk = Some(Bulk {
             agents: Vec::new(),
             edit: Edit::Add,

@@ -501,10 +501,11 @@ pub(super) fn revocable(agent: &Agent, entry: &GrantEntry) -> bool {
         && entry.status != GrantStatus::RevocationPending
 }
 
-/// Whether taking the grant `entry` away stops its agent: a folder, file or
-/// Docker grant its running launch was started with.
-pub(super) fn revoke_stops_agent(entry: &GrantEntry) -> bool {
-    entry.status == GrantStatus::ActiveInLaunch
+/// Whether the grant `entry` may be taken away and that stops its agent: a
+/// folder, file or Docker grant its running launch was started with.
+pub(super) fn revoke_stops_agent(agent: &Agent, entry: &GrantEntry) -> bool {
+    revocable(agent, entry)
+        && entry.status == GrantStatus::ActiveInLaunch
         && matches!(entry.grant, Grant::Folder { .. } | Grant::Docker { .. })
 }
 
