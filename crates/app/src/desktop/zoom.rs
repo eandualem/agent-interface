@@ -707,7 +707,7 @@ impl PlatformWindow for Window {
     fn on_request_frame(&self, mut callback: Box<dyn FnMut(RequestFrameOptions)>) {
         let turning = self.1.clone();
         self.0.on_request_frame(Box::new(move |mut options| {
-            options.require_presentation |= turning.due();
+            turning.request(&mut options);
             callback(options)
         }))
     }

@@ -441,10 +441,11 @@ rendered. GPUI renders from the window's root whichever view is notified, and
 replaying a cached root would leave out its accessibility nodes. So the arc is
 painted once with a tagged transformation, and the platform window wrapper
 (`desktop::zoom`) presents the last frame again at each of the turn's 24
-positions, from a copy of the scene with the tagged sprites turned. The arc
-keeps its clipping and its layer, and a hidden window gets no frames. A
-script's cursor and a running review's pulse still redraw the view that shows
-them.
+positions, from a copy of the scene with the tagged sprites turned. It asks at
+most 30 times a second, so it does not lift GPUI's limit for an inactive window
+with other work waiting. The arc keeps its clipping and its layer, and a hidden
+window gets no frames. A script's cursor and a running review's pulse still
+redraw the view that shows them.
 
 Once Terms are accepted, first run checks this computer. tmux uses the terminal pane's
 `tmux_binary` resolver and version check: one older than 3.4 counts as missing, and the

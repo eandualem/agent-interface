@@ -12,10 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{MonochromeSprite, Scene, TransformationMatrix, radians};
+use gpui::{MonochromeSprite, RequestFrameOptions, Scene, TransformationMatrix, radians};
 
 /// Positions in one turn.
 const STEPS: u32 = 24;
+
+/// The shortest time between two frames shown for the marks alone. A frame
+/// that must be shown also renders whatever else waits, so asking sooner
+/// would lift GPUI's limit of 30 frames a second for an inactive window.
+const INTERVAL: Duration = Duration::from_micros(33_333);
 
 /// The transformation that marks a sprite as turning. It moves nothing by
 /// itself, and no rotation or scale gives this matrix.
@@ -44,16 +49,23 @@ fn step_at(elapsed: Duration, turn_ms: f32) -> u32 {
 /// One window's turning marks.
 #[derive(Default)]
 pub(super) struct Turning {
-    /// The position last shown, while the window's frame has a mark.
-    shown: Cell<Option<u32>>,
+    /// The position last shown and when, while the window's frame has a mark.
+    shown: Cell<Option<(u32, Instant)>>,
     /// The frame with its marks turned. Kept for its allocations.
     turned: RefCell<Scene>,
 }
 
 impl Turning {
-    /// Whether the frame must be shown again for its marks to move.
-    pub(super) fn due(&self) -> bool {
-        self.shown.get().is_some_and(|shown| shown != step_now())
+    /// Ask for the frame to be shown again when its marks are to move.
+    pub(super) fn request(&self, options: &mut RequestFrameOptions) {
+        self.request_at(step_now(), Instant::now(), options)
+    }
+
+    fn request_at(&self, step: u32, now: Instant, options: &mut RequestFrameOptions) {
+        options.require_presentation |= self
+            .shown
+            .get()
+            .is_some_and(|(shown, at)| shown != step && now.duration_since(at) >= INTERVAL);
     }
 
     /// Show `scene` through `draw`, its marks at their position now.
@@ -66,7 +78,7 @@ impl Turning {
             self.shown.set(None);
             return draw(scene);
         }
-        self.shown.set(Some(step));
+        self.shown.set(Some((step, Instant::now())));
         let mut turned = self.turned.borrow_mut();
         // Every list a renderer reads, already in drawing order.
         turned.shadows.clone_from(&scene.shadows);
@@ -220,8 +232,19 @@ mod tests {
         assert!((a * center.x.0 + b * center.y.0 + moved[0] - center.x.0).abs() < 1e-3);
         assert!((c * center.x.0 + d * center.y.0 + moved[1] - center.y.0).abs() < 1e-3);
 
-        // With no agent working, no frame is asked for.
-        assert!(screen.turning.shown.get().is_some());
+        // A frame is asked for once the arc has moved on, but not so soon
+        // that an inactive window would render more often for it.
+        let (step, at) = screen.turning.shown.get().unwrap();
+        let asks = |step, after| {
+            let mut options = RequestFrameOptions::default();
+            screen.turning.request_at(step, at + after, &mut options);
+            options.require_presentation
+        };
+        assert!(asks(step + 1, INTERVAL));
+        assert!(!asks(step + 1, INTERVAL / 2));
+        assert!(!asks(step, INTERVAL));
+
+        // With no agent working, none is.
         window
             .update(&mut cx, |agent, _, cx| {
                 agent.state = AgentState::Idle;
@@ -232,7 +255,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
         cx.capture_screenshot(window.into()).unwrap();
-        assert!(!screen.turning.due());
+        assert!(!asks(step + 1, INTERVAL));
     }
 
     #[test]
