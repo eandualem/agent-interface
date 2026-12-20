@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "command_executable_changed",
+    "message": "heroku is no longer the program this request named. Ask the agent to request it again."
+  }
+}

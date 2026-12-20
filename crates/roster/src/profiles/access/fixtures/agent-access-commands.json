@@ -1,0 +1,144 @@
+{
+  "schema_version": 2,
+  "name": "deployer",
+  "revision": 12,
+  "mode": "sandboxed",
+  "live_mode": "sandboxed",
+  "mode_pending_until_restart": false,
+  "unsandboxed_skip_prompts": false,
+  "live_unsandboxed_skip_prompts": false,
+  "skip_prompts_pending_until_restart": false,
+  "execution_access": {
+    "grants": [
+      {
+        "id": "019c0000000070008000000000000021",
+        "grant": {
+          "kind": "command_set",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "working_directory": "/home/user/project",
+          "entries": [
+            {
+              "executable_realpath": "/usr/bin/git",
+              "label": "git",
+              "subcommand": [
+                "push"
+              ]
+            },
+            {
+              "executable_realpath": "/opt/heroku/9.1.0/bin/heroku",
+              "label": "heroku",
+              "subcommand": [
+                "releases"
+              ]
+            }
+          ]
+        },
+        "status": "active",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": null
+      },
+      {
+        "id": "019c0000000070008000000000000022",
+        "grant": {
+          "kind": "tool_family",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "working_directory": "/home/user/project",
+          "executable_realpath": "/opt/heroku/9.1.0/bin/heroku",
+          "label": "heroku"
+        },
+        "status": "active",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": null
+      },
+      {
+        "id": "019c0000000070008000000000000023",
+        "grant": {
+          "kind": "tool_family",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "working_directory": "/home/user/project",
+          "executable_realpath": "/opt/heroku/9.1.0/bin/heroku",
+          "label": "heroku"
+        },
+        "status": "executable_changed",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": "heroku was updated. Approve it again to keep using it."
+      },
+      {
+        "id": "019c0000000070008000000000000024",
+        "grant": {
+          "kind": "command_set",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "working_directory": "/home/user/project",
+          "entries": [
+            {
+              "executable_realpath": "/usr/bin/git",
+              "label": "git",
+              "subcommand": [
+                "push"
+              ]
+            },
+            {
+              "executable_realpath": "/opt/heroku/9.1.0/bin/heroku",
+              "label": "heroku",
+              "subcommand": [
+                "releases"
+              ]
+            }
+          ]
+        },
+        "status": "revocation_pending",
+        "agent_machine": "5f2c9e0d1b7a4e38",
+        "agent_machine_name": "laptop",
+        "granted_at": "2026-12-20T09:01:00Z",
+        "granted_by": null,
+        "status_detail": "Stopping the command's process group."
+      }
+    ],
+    "reach": {
+      "kind": "repositories",
+      "items": []
+    }
+  },
+  "target_scope": {
+    "kind": "none",
+    "agents": []
+  },
+  "capabilities": {
+    "folders": false,
+    "repos": false,
+    "agents": false,
+    "revoke": false,
+    "profile_settings": false,
+    "named_browsers": false,
+    "docker": false,
+    "unsandbox_subordinates": false,
+    "unsandboxed_prompts": false,
+    "machines": false
+  },
+  "consequences": {
+    "agents": "Can create, configure, place, start, stop, and restart subordinate agents within its target scope.",
+    "docker": "Can grant Docker socket access to agents within its target scope (full host privilege where Docker runs).",
+    "folders": "Can grant read or write access to folders inside the profile workspace root to agents within its target scope.",
+    "machines": "Can manage profile machines and approve or deny headless machine join requests.",
+    "named_browsers": "Can grant signed-in named browser access to agents within its target scope.",
+    "profile_settings": "Can change routine profile settings, policies, skills, and templates (excludes root-owner-only security settings such as agents.toolchains and agents.writable_dirs).",
+    "repos": "Can grant GitHub repository access to agents within its target scope.",
+    "revoke": "Can revoke grants and tighten agents to sandboxed mode within its target scope.",
+    "unsandbox_subordinates": "Can switch agents within its target scope to unsandboxed mode (removing OS sandbox confinement).",
+    "unsandboxed_prompts": "Can approve or deny interactive CLI permission prompts on unsandboxed agents within its target scope."
+  },
+  "warning": null
+}

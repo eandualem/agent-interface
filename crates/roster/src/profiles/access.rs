@@ -490,9 +490,20 @@ pub enum RepositoryAccess {
     Unknown,
 }
 
+/// One executable and the leading arguments authorized by a command set.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CommandEntry {
+    /// Resolved executable path on the agent's machine.
+    pub executable_realpath: String,
+    /// Tool name.
+    pub label: String,
+    /// Arguments which must match, in order.
+    pub subcommand: Vec<String>,
+}
+
 /// Something outside its own workspace an agent may reach. A folder or file
 /// is on one machine, named by ID with its name beside it in a reply; a browser and Docker belong to the profile, their machine only
-/// informative. A grant from a reply is sent back as it is.
+/// informative. Command grants can only be revoked by ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Grant {
@@ -536,6 +547,30 @@ pub enum Grant {
         /// The browser's ID.
         browser: String,
     },
+    /// Commands approved together, each with its own argument prefix.
+    CommandSet {
+        /// Machine ID.
+        machine: String,
+        /// Machine name.
+        machine_name: String,
+        /// Folder in which these commands may run.
+        working_directory: String,
+        /// Every approved command.
+        entries: Vec<CommandEntry>,
+    },
+    /// Any command for one executable.
+    ToolFamily {
+        /// Machine ID.
+        machine: String,
+        /// Machine name.
+        machine_name: String,
+        /// Folder in which the tool may run.
+        working_directory: String,
+        /// Resolved executable path.
+        executable_realpath: String,
+        /// Tool name.
+        label: String,
+    },
     /// Control of Docker.
     Docker {
         /// The machine Docker runs on, by ID.
@@ -553,8 +588,13 @@ pub enum Grant {
 }
 
 impl Grant {
-    /// Whether this version understands the grant fully, so it can be sent
-    /// back as the same grant: not one it could not read, nor one with an
+    /// Only a command request can create these grants.
+    pub fn is_command(&self) -> bool {
+        matches!(self, Self::CommandSet { .. } | Self::ToolFamily { .. })
+    }
+
+    /// Whether this version understands the grant fully: not one it could
+    /// not read, nor one with an
     /// entry or access level it does not know, nor a file that is not only
     /// read.
     pub fn readable(&self) -> bool {
@@ -586,13 +626,17 @@ impl Grant {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantStatus {
+    /// Command approval is effective immediately.
+    Active,
+    /// The approved executable changed. A new request is needed.
+    ExecutableChanged,
     /// Enforced in the agent's running launch.
     ActiveInLaunch,
     /// Recorded, and enforced from its next launch.
     Configured,
     /// Its path does not exist on its machine now.
     PathMissing,
-    /// Taken away, while a live launch still holds it.
+    /// A launch or command is still being stopped.
     RevocationPending,
     /// Recorded on an unsandboxed agent, which no sandbox confines.
     RecordedOnly,
@@ -1516,8 +1560,16 @@ impl Connection {
             sendable(grant)?;
         }
         for revoke in &edit.revoke {
-            if let BulkRevoke::Grant { grant } = revoke {
-                sendable(grant)?;
+            match revoke {
+                BulkRevoke::Grant { grant } => {
+                    sendable(grant)?;
+                }
+                BulkRevoke::All { grant_kind }
+                    if matches!(grant_kind.as_deref(), None | Some("command_set" | "tool_family")) =>
+                {
+                    return Err(Error::Invalid.into());
+                }
+                BulkRevoke::All { .. } => {}
             }
         }
         let body = serde_json::to_value(edit).map_err(|_| Error::Invalid)?;
@@ -1623,7 +1675,7 @@ fn agent_path(name: &str, action: &str) -> Result<String, Error> {
 /// with an access level it does not know, is never sent, as it would not be
 /// the same grant.
 fn sendable(grant: &Grant) -> Result<Value, Error> {
-    if !grant.readable() {
+    if grant.is_command() || !grant.readable() {
         return Err(Error::Invalid);
     }
     serde_json::to_value(grant).map_err(|_| Error::Invalid)

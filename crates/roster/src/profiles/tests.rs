@@ -275,6 +275,7 @@ fn served_entry(socket: &str) -> Value {
 mod access;
 
 mod browsers;
+mod commands;
 mod peer_shares;
 mod peers;
 

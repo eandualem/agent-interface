@@ -205,7 +205,7 @@ fn preserve_safer_statuses(
 ) -> bool {
     let mut conflicted = false;
     for grant in &mut record.execution_access.grants {
-        if grant.id.is_empty() || grant.status != GrantStatus::ActiveInLaunch {
+        if grant.id.is_empty() || !matches!(grant.status, GrantStatus::Active | GrantStatus::ActiveInLaunch) {
             continue;
         }
         if let Some(prev) = shown
@@ -213,7 +213,7 @@ fn preserve_safer_statuses(
             .grants
             .iter()
             .find(|g| g.id == grant.id)
-            && (prev.status == GrantStatus::Unknown
+            && (matches!(prev.status, GrantStatus::Unknown | GrantStatus::ExecutableChanged)
                 || (check_revoke && prev.status == GrantStatus::RevocationPending))
         {
             grant.status = prev.status;
@@ -449,6 +449,8 @@ pub(super) fn scope_note(kind: ScopeKind) -> &'static str {
 /// A grant's status as its badge says it.
 pub(super) fn status_label(status: GrantStatus) -> &'static str {
     match status {
+        GrantStatus::Active => "Active",
+        GrantStatus::ExecutableChanged => "Executable changed",
         GrantStatus::ActiveInLaunch => "Active in launch",
         GrantStatus::Configured => "Configured (next launch)",
         GrantStatus::PathMissing => "Path missing",

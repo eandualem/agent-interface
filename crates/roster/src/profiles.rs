@@ -11,6 +11,7 @@ use std::{
 pub mod access;
 pub mod agent_browser;
 pub mod browsers;
+pub mod commands;
 pub mod files;
 pub mod github_identity;
 pub mod github_setup;

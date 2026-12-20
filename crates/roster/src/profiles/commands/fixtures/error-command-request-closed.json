@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "command_request_closed",
+    "message": "This request was already answered or withdrawn."
+  }
+}
