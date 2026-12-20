@@ -136,9 +136,10 @@ pub(super) enum CardKind {
     /// Absent `restart_context` (older Core) and no status/revocation, or no
     /// pending changes / unknown launch state.
     Hidden,
-    /// `revocation_pending` or a launch grant pending revocation: hides all three
-    /// restart choices even if other `pending_changes` exist.
+    /// A pending revocation that cannot be attributed solely to commands.
     RevocationPending,
+    /// Restart is blocked while Core stops a command, even though the agent runs.
+    StoppingCommand,
     /// `restart_context` failed registration/revision/guard validation.
     ContextInvalid,
     /// Waiting for a fresh post-result detail read after stale/lost/terminal
@@ -156,14 +157,18 @@ pub(super) enum CardKind {
     StatusOnly,
 }
 
-fn has_revocation_pending_grant(agent: &Agent) -> bool {
+fn pending_grants(agent: &Agent) -> impl Iterator<Item = &Grant> {
     agent
         .access
         .execution_access
         .grants
         .iter()
-        // Command revocation stops the command independently of the launch.
-        .any(|g| g.status == GrantStatus::RevocationPending && !g.grant.is_command())
+        .filter(|g| g.status == GrantStatus::RevocationPending)
+        .map(|g| &g.grant)
+}
+
+fn has_revocation_pending_grant(agent: &Agent) -> bool {
+    pending_grants(agent).next().is_some()
 }
 
 impl State {
@@ -333,8 +338,15 @@ pub(super) fn classify(
     refreshing: bool,
     pending_revocation: bool,
 ) -> CardKind {
+    let mut pending = pending_grants(agent).peekable();
+    if pending.peek().is_some() {
+        return if pending.all(Grant::is_command) {
+            CardKind::StoppingCommand
+        } else {
+            CardKind::RevocationPending
+        };
+    }
     if pending_revocation
-        || has_revocation_pending_grant(agent)
         || agent
             .access
             .restart_context
@@ -583,19 +595,24 @@ impl Pane {
         );
         match kind {
             CardKind::Hidden => None,
-            CardKind::RevocationPending => {
-                let mut card = card_shell(true)
-                    .child(card_header(
+            CardKind::RevocationPending | CardKind::StoppingCommand => {
+                let (title, tag, message) = if kind == CardKind::StoppingCommand {
+                    (
+                        "Stopping a revoked command",
+                        "Revocation pending",
+                        "The agent keeps running. Restart choices return once the command has stopped.",
+                    )
+                } else {
+                    (
                         "Revocation pending",
                         "Stopping launch",
-                        Tone::Attention,
-                        true,
-                    ))
-                    .child(
-                        ui::text(div().text_color(c.attention_text), &t.text.meta).child(
-                            "Agent Interface Core is stopping this agent because a permission was revoked. It stays pending until Core confirms the launch has cleared.",
-                        ),
-                    );
+                        "Agent Interface Core is stopping this agent because a permission was revoked. It stays pending until Core confirms the launch has cleared.",
+                    )
+                };
+                let detail = ui::text(div().text_color(c.attention_text), &t.text.meta);
+                let mut card = card_shell(true)
+                    .child(card_header(title, tag, Tone::Attention, true))
+                    .child(detail.child(message));
                 if let Some(status) = status.filter(|s| !matches!(s, Status::ApplyOnNextRestart)) {
                     card = card.child(self.restart_status_banner(&agent.name, status, cx));
                 }

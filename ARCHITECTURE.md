@@ -792,10 +792,12 @@ verbatim `expected_restart_context`, `resume: false`, `start: true`,
 Confirmation drafts clear on selection, tab, or registration change, while
 in-flight requests, accepted jobs, and outcomes stay pinned per registration so
 switching agents never unlocks a duplicate restart or drops a job ID.
-Core's `restart_context.revocation_pending` and a `RevocationPending` launch
-grant outrank refresh holds and hide all three choices until a fresh detail
-read confirms revocation cleared. A command grant in that state is stopping a
-command independently. Only the grant-based restart check excludes it.
+Core blocks guarded restarts during any pending revocation. Either
+`restart_context.revocation_pending` or a grant with `RevocationPending`
+outranks refresh holds and hides all three choices. The card says Core is
+stopping a command only when at least one grant is pending and every pending
+grant is a command. A mixed set, an unreadable pending grant or the flag
+alone keeps the launch card. A fresh detail read clears the context hold.
 `409 stale_restart_context`, lost or job-ID-less replies, and terminal job
 outcomes clear the stale cached context and hold actionable choices until a
 fresh post-result detail read succeeds for that agent, never resending or

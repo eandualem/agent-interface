@@ -378,7 +378,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn stopping_commands_leave_restart_choices_unless_core_holds_the_launch() {
+    fn only_pending_command_grants_show_a_command_stop_while_restart_is_blocked() {
         let access: AgentAccess = serde_json::from_str(include_str!(
             "../../../../../roster/src/profiles/access/fixtures/agent-access-restart-context.json"
         ))
@@ -393,6 +393,17 @@ mod tests {
             access,
             ..Default::default()
         };
+        agent
+            .access
+            .restart_context
+            .as_mut()
+            .unwrap()
+            .revocation_pending = Some(true);
+        // The flag alone cannot tell us what is stopping.
+        assert_eq!(
+            classify(&agent, None, false, false),
+            CardKind::RevocationPending
+        );
         for mut grant in commands.execution_access.grants {
             assert!(grant.grant.is_command());
             assert_eq!(
@@ -401,14 +412,17 @@ mod tests {
             );
             grant.status = GrantStatus::RevocationPending;
             agent.access.execution_access.grants.push(grant);
-            assert_eq!(classify(&agent, None, false, false), CardKind::Choices);
+            assert_eq!(
+                classify(&agent, None, false, false),
+                CardKind::StoppingCommand
+            );
         }
-        agent
-            .access
-            .restart_context
-            .as_mut()
-            .unwrap()
-            .revocation_pending = Some(true);
+        agent.access.execution_access.grants[0].status = GrantStatus::RevocationPending;
+        assert_eq!(
+            classify(&agent, None, false, false),
+            CardKind::RevocationPending
+        );
+        agent.access.execution_access.grants[0].grant = Grant::Unknown;
         assert_eq!(
             classify(&agent, None, false, false),
             CardKind::RevocationPending

@@ -1330,9 +1330,11 @@ A nonzero code means failure. **Status unknown** leaves the outcome open.
 Use **Stop** on a running command to end that run. Switching off its grant also
 prevents future use and stops commands running under it. Both actions target
 the command's process group. A child that left the group may continue running.
-If the machine is offline, a stop may remain pending. **Revocation pending**
-on a command means Core is still stopping the command. This does not require
-an agent restart or hide restart choices for other changes.
+If the machine is offline, a stop may remain pending. When only command
+grants are being revoked, **Stopping a revoked command** appears above the
+agent's rows. The agent keeps running. Core blocks restarts during any
+pending revocation, so restart choices for other changes return once the
+command has stopped and the revocation clears.
 
 When Agent Interface Core reports an old program secrets file or AWS accounts
 folder it no longer uses, a line above the agents says where it still is, the
@@ -1346,7 +1348,7 @@ the grant was added after its current launch started), **Path missing**,
 **Revocation pending**, **Recorded only (unsandboxed)**, or **Status unknown**.
 Repository changes and browser holds apply live. Revoking launch-carried access
 excludes it from future launches and immediately starts stopping affected
-running launches. While a stop is still in progress, **Access** shows a
+running launches. While a launch is stopping, **Access** shows a
 **Revocation pending** card above the agent's rows and hides restart choices
 until Agent Interface Core confirms the launch has cleared. Revocations never
 appear in the pending changes list and never offer **Apply on next restart**. A

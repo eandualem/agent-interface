@@ -119,6 +119,9 @@ capabilities. It opens no network listener and runs no daemon of its own.
     an uncertain answer. Changing the executable requires a fresh request.
     Stop and revocation target the command's process group. A child that left
     the group can survive. Pending stops and unknown outcomes remain explicit.
+    Revoking command access leaves the agent running. Core blocks guarded
+    restarts during any pending revocation, including a command revocation.
+    Interface hides restart choices until the revocation clears.
   - *Cleanup notices:* Interface shows the path and variable names Agent
     Interface Core reports for old secret storage left on disk, never a value,
     and neither opens nor deletes the file; dismissing a notice only hides it.
