@@ -809,7 +809,13 @@ mod tests {
             cx.executor().advance_clock(READ_AGAIN);
             cx.run_until_parked();
             assert_eq!(core.request_cursor(), cursor);
-            assert_eq!(core.requests().iter().filter(|r| r.method == "DELETE").count(), 1);
+            assert_eq!(
+                core.requests()
+                    .iter()
+                    .filter(|r| r.method == "DELETE")
+                    .count(),
+                1
+            );
         }
     }
 

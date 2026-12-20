@@ -477,7 +477,9 @@ mod tests {
         history.update(cx, |h, cx| h.stop(id, cx));
         wait(cx, &history, |h| h.stop_note.is_some() && h.running(id));
         assert!(core.requests()[cursor..].iter().any(|r| {
-            r.method == "GET" && r.path.starts_with("/api/command-runs?agent=deployer&before=")
+            r.method == "GET"
+                && r.path
+                    .starts_with("/api/command-runs?agent=deployer&before=")
         }));
         history.read_with(cx, |h, _| {
             assert!(!h.stop_note.as_ref().unwrap().1.contains("Checking"));
