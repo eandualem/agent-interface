@@ -357,6 +357,7 @@ fn visible(value: &str) -> String {
 }
 
 fn escape(value: &str, quoted: bool) -> String {
+    use unicode_bidi::{BidiClass, bidi_class};
     use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
     let mut text = String::new();
     for ch in value.chars() {
@@ -365,6 +366,11 @@ fn escape(value: &str, quoted: bool) -> String {
             '\\' if quoted => text.push_str("\\\\"),
             ' ' => text.push(' '),
             '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' => {
+                text.extend(ch.escape_unicode())
+            }
+            // Ordinary RTL text can reorder arguments or path components
+            // across the punctuation between them, even without controls.
+            _ if matches!(bidi_class(ch), BidiClass::R | BidiClass::AL | BidiClass::AN) => {
                 text.extend(ch.escape_unicode())
             }
             _ if matches!(
@@ -576,8 +582,17 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
     for (index, choice) in choices(request).into_iter().enumerate() {
         let entity = entity.clone();
         let snapshot = request.clone();
+        let mut group = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .gap(px(t.space.s4))
+            .border_t(px(t.size.hairline))
+            .border_color(colors().line)
+            .pt(px(t.space.s10));
         if !choice.detail.is_empty() {
-            card = card.child(line(choice.detail));
+            group = group.child(line(choice.detail));
         }
         let button = ui::button_frame(
             SharedString::from(format!("command-{}-{index}", request.id)),
@@ -593,7 +608,7 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
                 .whitespace_normal()
                 .child(choice.label),
         );
-        card = card.child(if enabled {
+        let button = if enabled {
             button.on_click(move |_, _, cx| {
                 entity.update(cx, |source, cx| {
                     source.answer(&snapshot, choice.approval.clone(), cx)
@@ -601,7 +616,8 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
             })
         } else {
             button.opacity(colors().pane_dim).cursor_default()
-        });
+        };
+        card = card.child(group.child(button));
     }
     card
 }
@@ -710,24 +726,37 @@ mod tests {
         let mut r = request();
         let hostile = "x\u{202e}\u{200b}\u{fe0f}\n\\\"";
         r.task = hostile.into();
+        r.working_directory = "/srv/\u{0627}/\u{0661}".into();
         r.commands[1].executable = hostile.into();
+        r.commands[1].executable_realpath = "/srv/\u{05d0}/\u{05d1}".into();
         r.commands[1].argv = vec![
             "a b".into(),
             "a".into(),
             "b".into(),
             "".into(),
+            "\u{05d0}".into(),
+            "\u{05d1}".into(),
+            "\u{0627}\u{0661}".into(),
+            "café".into(),
             hostile.into(),
         ];
         let lines = description(&r).join("\n");
         let escaped = r#"x\u{202e}\u{200b}\u{fe0f}\u{a}\\\""#;
         assert!(lines.contains(r#"["a b", "a", "b", "", "#));
+        assert!(lines.contains(r#""\u{5d0}", "\u{5d1}", "\u{627}\u{661}", "café""#));
+        let path = r"/srv/\u{5d0}/\u{5d1}";
+        assert!(lines.contains(path));
+        let folder = r"/srv/\u{627}/\u{661}";
+        assert!(lines.contains(folder));
+        assert_eq!(core_text(&r.working_directory), folder);
         assert_eq!(lines.matches(escaped).count(), 3);
         assert!(lines.contains("This tool may also run code from the agent's folder."));
         assert!(!lines.contains('\u{202e}'));
         let offered = choices(&r);
         assert!(offered[2].detail.contains(escaped));
+        assert!(offered[2].detail.contains(folder));
         assert!(offered[3].label.contains(escaped));
-        assert!(offered[3].label.contains("/opt/heroku/9.1.0/bin/heroku"));
+        assert!(offered[3].label.contains(path));
     }
 
     fn wait(

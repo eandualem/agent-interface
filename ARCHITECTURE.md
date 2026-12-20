@@ -2347,6 +2347,10 @@ build-time advisory exception are described below.
   servers and the diagnostics' ownership checks in the app, and the current
   user's ID (for ordinary-shell socket/lock ownership checks) and home folder
   of `tmux`'s shells when `HOME` is unset.
+- **`unicode-bidi` 0.3.18** (MIT OR Apache-2.0, pinned exactly) supplies
+  bidirectional character classes. The app escapes right-to-left letters
+  and Arabic numbers (classes R, AL and AN) in command requests, grants and
+  runs so text layout preserves argument and path order.
 - **`unicode-segmentation` 1.13.3:** MIT OR Apache-2.0, pinned exactly.
   Grapheme boundaries for the app's text fields, theme editor and selection.
 - **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its

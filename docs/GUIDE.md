@@ -1744,8 +1744,11 @@ under each affected command.
 
 The card shows the resolved path and quotes each argument separately.
 For example, `["a b"]` is one argument and `["a", "b"]` is two. Invisible
-characters appear as escapes such as `\u{200b}`. A literal backslash in a
-quoted value appears as `\\`.
+characters appear as escapes such as `\u{200b}`. In Hebrew or Arabic names
+and folders, right-to-left letters and some digits appear as escapes such
+as `\u{5d0}` so arguments and path components stay in order.
+A literal backslash in a quoted value appears as `\\`. Read the explanation
+directly above each approval button to see what it allows.
 
 - **Deny** refuses the whole request.
 - **Run once** runs all listed commands in order, stopping at the first failure.

@@ -114,9 +114,12 @@ capabilities. It opens no network listener and runs no daemon of its own.
     Both are specific to an agent, machine and working directory.
   - **Approval integrity.** Interface shows every command in order, with
     resolved paths, separate quoted arguments and visible escapes for control,
-    directional formatting and zero-width characters. Incomplete requests
-    and unknown states offer no approval. The app never automatically resends
-    an uncertain answer. Changing the executable requires a fresh request.
+    directional formatting and zero-width characters. It also escapes
+    right-to-left letters and Arabic numbers that can reorder arguments or
+    path components on screen. Each approval button is grouped with its
+    scope. Incomplete requests and unknown states offer no approval.
+    The app never automatically resends an uncertain answer. Changing the
+    executable requires a fresh request.
     Stop and revocation target the command's process group. A child that left
     the group can survive. Pending stops and unknown outcomes remain explicit.
     Revoking command access leaves the agent running. Core blocks guarded
