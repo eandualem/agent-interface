@@ -1344,6 +1344,44 @@ fn keys_under_a_quick_view_never_stay_hidden_there(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// Reviews is in the status row only over a service that keeps them, and
+/// opens nothing over an older one.
+#[gpui::test]
+fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
+    use crate::desktop::quick::Quick;
+    for (label, capabilities, offered) in [
+        ("quick-reviews", &["review_runs_v1"][..], true),
+        ("quick-no-reviews", &[][..], false),
+    ] {
+        let core = FakeCore::start_with_capabilities(label, capabilities);
+        route_default_core(&core);
+        let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+        wait_until(&mut vcx, window, |browser, _| {
+            browser.quick_connection().is_some()
+        });
+        let open = window
+            .update(&mut vcx, |browser, window, cx| {
+                let connection = browser.quick_connection();
+                assert_eq!(Quick::Reviews.offered(connection.as_ref()), offered);
+                browser.open_quick(Quick::Reviews, window, cx);
+                browser.quick.open()
+            })
+            .expect("open Reviews");
+        assert_eq!(open, offered.then_some(Quick::Reviews), "{label}");
+        if offered {
+            core.wait_for_request(0, "GET", "/api/reviews?limit=50");
+        }
+        vcx.run_until_parked();
+        vcx.refresh().expect("draw");
+        close_browser(window, &mut vcx);
+        let asked = core
+            .requests()
+            .iter()
+            .any(|request| request.path.starts_with("/api/reviews"));
+        assert_eq!(asked, offered, "{label}");
+    }
+}
+
 /// A press beside a quick view leaves it open, its keys going to what is
 /// beside: Escape there is no longer the view's.
 #[gpui::test]

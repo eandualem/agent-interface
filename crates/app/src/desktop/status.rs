@@ -7,7 +7,7 @@
 //! keys in the middle; saving, its problems and other messages take the
 //! middle too.
 
-use agent_interface_roster::profiles::{AddError, presence::PresenceState};
+use agent_interface_roster::profiles::{AddError, Connection, presence::PresenceState};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, Pixels, Rgba,
     SharedString, Window, div, prelude::*, px,
@@ -476,7 +476,7 @@ impl Browser {
     fn drawn_groups(
         &self,
         chosen: &StatusRow,
-        connected: bool,
+        connection: Option<&Connection>,
         fixed: (f32, f32),
         room: Option<f32>,
         measure: &mut Measure,
@@ -487,10 +487,9 @@ impl Browser {
             .into_iter()
             .map(|group| Drawn {
                 group,
-                // Notes are this computer's; the other views read the profile.
                 views: chosen
                     .in_group(group)
-                    .filter(|(kind, on)| *on && (connected || *kind == Quick::Notes))
+                    .filter(|(kind, on)| *on && kind.offered(connection))
                     .map(|(kind, _)| kind)
                     .collect(),
                 folded: chosen.is_folded(group),
@@ -860,7 +859,7 @@ impl Browser {
         } else if self.row_editing {
             (left, right) = self.row_editor(&chosen, cx);
         } else if shows_workspace {
-            let connected = self.quick_connection().is_some();
+            let connection = self.quick_connection();
             let presence = self.status_bar_presence().filter(|_| chosen.presence);
             // What does not fold: the presence or the mode on the left and
             // the editor's control on the right. The row's padding and the
@@ -885,7 +884,7 @@ impl Browser {
                 .map(|width| f32::from(width) - t.space.s10 - t.space.s18 - t.space.s18 * 2.0);
             let groups = self.drawn_groups(
                 &chosen,
-                connected,
+                connection.as_ref(),
                 (left_width, right_width),
                 room,
                 &mut measure,

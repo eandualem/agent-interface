@@ -31,6 +31,7 @@ mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
+pub(super) use words::runtime_label;
 
 /// How often the pane reads Core again while shown, besides each change
 /// the stream announces.

@@ -1,6 +1,6 @@
 //! Native information views: pane views (Agent card, Connections, Documents
 //! and Sheets) and status-row quick views (Decisions, Responses, Plans,
-//! Activity, Interactions, Usage, Team, Access, Skills and Policies).
+//! Activity, Interactions, Reviews, Usage, Team, Access, Skills and Policies).
 //!
 //! A saved pane's [`ViewPane`] exists while its pane is in the layout, shown or
 //! not, so it keeps what it shows while hidden; quick views live in
@@ -79,6 +79,7 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
+mod reviews;
 pub(super) mod seen;
 mod selection;
 mod share_menu;
@@ -243,6 +244,7 @@ pub(super) enum Shown {
     Records,
     Plans,
     Interactions,
+    Reviews,
     Sheets,
 }
 
@@ -387,6 +389,7 @@ pub(super) struct ViewPane {
     sheets: Option<Entity<sheets::Sheets>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
+    reviews: Option<Entity<reviews::Reviews>>,
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The open record was opened from Interactions, where Back returns.
     pub(super) from_interactions: bool,
@@ -880,7 +883,7 @@ impl ViewPane {
     }
 
     /// Read the shown section again now that the pane can be seen: plans,
-    /// interactions, an agent card and the open record's
+    /// interactions, reviews, an agent card and the open record's
     /// conversation otherwise wait for their next poll.
     /// The view source reads at once by itself. Drawn again, the pane and
     /// its children bring their ages up to date and wake for the next.
@@ -907,6 +910,7 @@ impl ViewPane {
                     view.update(cx, |view, cx| view.wake(cx));
                 }
             }
+            Shown::Reviews => self.reviews_shown(true, cx),
             Shown::Sheets => {
                 if let Some(sheets) = &self.sheets {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
@@ -1139,6 +1143,7 @@ impl ViewPane {
             sheets: None,
             plans: None,
             interactions: None,
+            reviews: None,
             bound_agent: None,
             shown: Shown::Records,
             quick: false,
@@ -1500,6 +1505,7 @@ impl ViewPane {
         let query = match section {
             Section::Plans => return self.show_plans(cx),
             Section::Interactions => return self.show_interactions(window, cx),
+            Section::Reviews => return self.show_reviews(cx),
             Section::Sheets => return self.show_sheets(window, cx),
             Section::Waiting => views::ReportQuery::Waiting,
             Section::Responses => views::ReportQuery::Responses(None),
@@ -1554,6 +1560,7 @@ impl ViewPane {
         self.reports.waiting.drop_links();
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
         let section = std::mem::discriminant(&query);
         let entered =
@@ -1708,6 +1715,7 @@ impl ViewPane {
 
     fn show_plans(&mut self, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
         let Some(connection) = &self.connection else {
             return;
@@ -1755,6 +1763,7 @@ impl ViewPane {
             return;
         }
         self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
         self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
@@ -1780,6 +1789,35 @@ impl ViewPane {
         if let Some(view) = &self.interactions {
             view.update(cx, |view, cx| view.set_shown(shown, cx));
         }
+    }
+
+    /// Whether the Reviews section is selected; it reads Core only then.
+    fn reviews_shown(&self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(reviews) = &self.reviews {
+            reviews.update(cx, |reviews, cx| reviews.set_shown(shown, cx));
+        }
+    }
+
+    /// Show the profile's reviews, when its service keeps them.
+    fn show_reviews(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .connection
+            .clone()
+            .filter(|connection| connection.reviews_listed())
+        else {
+            return;
+        };
+        self.switch_section(Shown::Reviews, cx);
+        self.plans_shown(false, cx);
+        self.interactions_shown(false, cx);
+        self.sheets_shown(false, cx);
+        if self.reviews.is_none() {
+            let visible = self.visible.clone();
+            self.reviews = Some(cx.new(|cx| reviews::Reviews::new(connection, visible, cx)));
+        } else {
+            self.reviews_shown(true, cx);
+        }
+        cx.notify();
     }
 
     /// Open the conversation with the agent whose author ID is `author_id`,
@@ -1835,6 +1873,7 @@ impl ViewPane {
             return;
         }
         self.switch_section(Shown::Interactions, cx);
+        self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         if self.interactions.is_none() {
@@ -2509,6 +2548,13 @@ impl ViewPane {
             let handled = view.update(cx, |view, cx| view.key(key, window, cx));
             return handled || self.leave_on(key, cx);
         }
+        if let Some(view) = self
+            .reviews
+            .clone()
+            .filter(|_| self.shown == Shown::Reviews)
+        {
+            return view.update(cx, |view, cx| view.key(key, cx)) || self.leave_on(key, cx);
+        }
         if let Some(sheets) = self.sheets.as_ref().filter(|_| self.shown == Shown::Sheets)
             && sheets.update(cx, |sheets, cx| sheets.notice_key(key, cx))
         {
@@ -2797,6 +2843,17 @@ impl ViewPane {
             .interactions
             .clone()
             .filter(|_| self.shown == Shown::Interactions)
+        {
+            if let Some(conversation) = self.conversation.take() {
+                conversation.update(cx, |c, cx| c.set_active(false, cx));
+            }
+            // It draws its own header.
+            return div().size_full().bg(colors().surface).child(view);
+        }
+        if let Some(view) = self
+            .reviews
+            .clone()
+            .filter(|_| self.shown == Shown::Reviews)
         {
             if let Some(conversation) = self.conversation.take() {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
