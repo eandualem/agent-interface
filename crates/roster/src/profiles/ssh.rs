@@ -168,6 +168,8 @@ pub struct LastRefusal {
     pub at: String,
     /// Explanation for the owner.
     pub message: String,
+    /// Key of the server the agent tried to reach, when Core saw one.
+    pub host_key_fingerprint: Option<String>,
 }
 
 impl std::fmt::Debug for LastRefusal {

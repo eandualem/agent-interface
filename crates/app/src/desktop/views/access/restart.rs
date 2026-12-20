@@ -894,6 +894,16 @@ impl Pane {
                         "Restart accepted (job #{id}{phase_text}). Not completed yet…"
                     ))
                 }
+                JobState::Completed
+                    if self
+                        .restart
+                        .operations
+                        .get(agent)
+                        .is_some_and(|op| op.refresh_min_seq.is_none()) =>
+                {
+                    ui::text(div().text_color(c.text_2), &t.text.meta)
+                        .child(format!("Restart job #{id} completed."))
+                }
                 JobState::Completed => ui::text(div().text_color(c.text_2), &t.text.meta).child(
                     format!(
                         "Restart job #{id} completed. Refreshing access to check whether updated settings are live."

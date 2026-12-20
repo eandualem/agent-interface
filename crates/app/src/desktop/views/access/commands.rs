@@ -296,8 +296,7 @@ impl Pane {
             .child(div().flex().child(agents::status_tag(entry)));
         if let Some(detail) = &entry.status_detail {
             row = row.child(line(core_text(detail)));
-        }
-        if entry.status == GrantStatus::ExecutableChanged {
+        } else if entry.status == GrantStatus::ExecutableChanged {
             row = row.child(line("The agent needs to ask again.".into()));
         }
         let key = format!("command-revoke-{}", entry.id);

@@ -50,11 +50,15 @@ fn key_help(machine: &str, platform: Option<&str>) -> Option<String> {
 }
 
 fn refusal_line(refusal: &LastRefusal) -> String {
-    format!(
+    let mut text = format!(
         "{} · {}",
         github::clock(Some(&refusal.at)).unwrap_or_else(|| core_text(&refusal.at)),
         core_text(&refusal.message)
-    )
+    );
+    if let Some(key) = &refusal.host_key_fingerprint {
+        text.push_str(&format!(" · Server key {}", core_text(key)));
+    }
+    text
 }
 
 impl Pane {
@@ -164,8 +168,7 @@ impl Pane {
                 row = row.child(line(help));
             } else if let Some(detail) = &entry.status_detail {
                 row = row.child(line(core_text(detail)));
-            }
-            if pending {
+            } else if pending {
                 row = row.child(line(pending_message(&agent.name)));
             }
             if let Some(last) = refusal.take_if(|last| last.grant_id.as_ref() == Some(&entry.id)) {
@@ -186,9 +189,10 @@ fn ssh_refusal_keeps_untrusted_user_and_time_on_one_visible_line() {
         grant_id: None,
         at: "09:05\r".into(),
         message: "Sign-in refused for ro\u{202e}ot\nReady\u{200b}".into(),
+        host_key_fingerprint: Some("SHA256:k\u{202e}ey".into()),
     };
     assert_eq!(
         refusal_line(&refusal),
-        r"09:05\u{d} · Sign-in refused for ro\u{202e}ot\u{a}Ready\u{200b}"
+        r"09:05\u{d} · Sign-in refused for ro\u{202e}ot\u{a}Ready\u{200b} · Server key SHA256:k\u{202e}ey"
     );
 }
