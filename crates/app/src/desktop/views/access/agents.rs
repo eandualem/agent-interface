@@ -37,8 +37,7 @@ impl Pane {
             .child({
                 // Too narrow for both side by side, the list goes above
                 // the detail, which then has the pane's whole width.
-                let width = self.width.get();
-                let stacked = width > 0.0 && width < tokens().size.access_stacked;
+                let stacked = self.stacked();
                 let list = self.list(model, cx);
                 div()
                     .relative()
@@ -391,6 +390,12 @@ impl Pane {
         cx.notify();
     }
 
+    /// Whether the pane is too narrow for the list beside the detail.
+    fn stacked(&self) -> bool {
+        let width = self.width.get();
+        width > 0.0 && width < tokens().size.access_stacked
+    }
+
     fn detail(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let Some(agent) = self.selected.as_deref().and_then(|name| model.agent(name)) else {
@@ -453,6 +458,7 @@ impl Pane {
         .child(above)
         .children(model::agent_machine_label(agent).map(ui::machine_chip));
         let open = self.fold;
+        let stacked = self.stacked();
         let mut folds = div().flex().flex_shrink_0().flex_col();
         for fold in Fold::ALL {
             let refreshing = self.restart.is_refreshing(agent);
@@ -486,7 +492,9 @@ impl Pane {
                     .child(self.fold_head(fold, summary, tone, is_open, cx))
                     .children(body.map(|body| {
                         div()
-                            .pl(px(t.size.access_label - t.space.s12))
+                            // Under the labels too where the pane is too
+                            // narrow to spare their column.
+                            .when(!stacked, |el| el.pl(px(t.size.access_label - t.space.s12)))
                             .pb(px(t.space.s14))
                             .child(body)
                     })),
@@ -1501,6 +1509,8 @@ impl Pane {
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
                     .child(
                         div()
+                            .max_w_full()
+                            .whitespace_normal()
                             .text_color(c.text_2)
                             .child("Repository access isn't readable by this version."),
                     )
@@ -1540,7 +1550,7 @@ impl Pane {
             .then(|| (agent.name.clone(), repo.clone()));
             card = card.child(
                 line(!has_rows)
-                    .child(target("git-branch", selection::text(self, repo, cx)))
+                    .child(target("git-branch", &key, selection::text(self, repo, cx)))
                     .when(*source == Source::OwnRepository, |el| {
                         el.child(ui::tag("its own repository", Tone::Quiet))
                     })
@@ -1558,6 +1568,8 @@ impl Pane {
                     ))
                     .children(beyond.filter(|_| !read_only).map(|(access, through)| {
                         ui::text(div().text_color(c.muted), &t.text.meta)
+                            .max_w_full()
+                            .whitespace_normal()
                             .child(format!("Reaches {} {through}", repository_label(access)))
                     }))
                     .when(!unknown_access && (reach_unknown || unknown_source), |el| {
@@ -1807,6 +1819,7 @@ impl Pane {
                             Entry::File => "file-text",
                             Entry::Unknown => "circle-help",
                         },
+                        &key,
                         selection::text(self, path, cx),
                     ))
                     .children(
@@ -2127,10 +2140,13 @@ pub(super) fn status_tag(entry: &GrantEntry) -> Div {
 /// What Core says of a grant's status, filling the row's free space.
 fn status_detail(pane: &Pane, cx: &Context<Pane>, entry: Option<&GrantEntry>) -> Div {
     let (t, c) = (tokens(), colors());
+    let said = entry.is_some_and(|entry| entry.status_detail.is_some());
     ui::text(
         div()
             .flex_1()
             .min_w_0()
+            // Room to be read: a full row puts it on the next line.
+            .when(said, |el| el.min_w(px(t.size.access_label)))
             .overflow_hidden()
             .text_ellipsis()
             .text_color(c.muted),
@@ -2270,8 +2286,9 @@ pub(super) fn offers_add_repo(agent: &Agent) -> bool {
 
 /// What a grant's row is for, a path or a repository: its icon and its name,
 /// which wraps rather than being cut short.
-fn target(icon: &'static str, name: impl IntoElement) -> Div {
+fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
+    let selector = format!("{key}-target");
     div()
         .flex()
         .items_center()
@@ -2285,7 +2302,7 @@ fn target(icon: &'static str, name: impl IntoElement) -> Div {
                 .font_family(t.font.mono.clone())
                 .text_color(c.text)
                 .child(name)
-                .debug_selector(|| "access-grant-target".into()),
+                .debug_selector(move || selector),
         )
 }
 

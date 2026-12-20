@@ -14,6 +14,7 @@ The [owner API contract](peer-connections.md) defines the direction, review and 
 | [peer-actions.json](peer-actions.json) | Owner decisions and their outcomes |
 | [peer-disconnect.json](peer-disconnect.json) | Local revocation awaiting peer confirmation |
 | [peer-disconnect-refused.json](peer-disconnect-refused.json) | Local revocation the relay refused for good |
+| [peer-connection-relay-forgot.json](peer-connection-relay-forgot.json) | Connection that ended because the relay forgot it |
 | [stream-peer-connections-changed.json](stream-peer-connections-changed.json) | Content-free refresh event |
 | [peer-overview-relay-identity-limit.json](peer-overview-relay-identity-limit.json) | Relay refusing a profile over its account's identity limit; waiting shares in the badge |
 | [peer-overview-relay-licence-required.json](peer-overview-relay-licence-required.json) | Relay needing a Pro licence from this machine |
@@ -33,3 +34,6 @@ The [owner API contract](peer-connections.md) defines the direction, review and 
 | [documents-origin.json](documents-origin.json) | The Documents list carrying a kept Document's origin |
 | [sheet-origin.json](sheet-origin.json) | A Sheet kept from a share, with its origin and no peer name |
 | [sheets-origin.json](sheets-origin.json) | The Sheets list carrying a kept Sheet's origin |
+
+The contract is copied as it is and links two fixtures that stay in Agent
+Interface Core: `peer-orchestrator-connections.json` and `sheet-create.json`.

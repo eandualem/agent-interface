@@ -63,10 +63,9 @@ impl Pane {
                         .pr(px(t.space.s12))
                         .child(ui::agent_mark(member, t.space.s20))
                         .child(ui::text(
-                            ui::mono(member.clone()).text_color(c.text),
+                            ui::mono(member.clone()).flex_1().text_color(c.text),
                             &t.text.status,
                         ))
-                        .child(div().flex_1())
                         .when(writable, |el| {
                             el.child(
                                 self.busy(

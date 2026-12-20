@@ -2780,10 +2780,11 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
         );
     };
 
-    for (fold, adding, remove, field, submit) in [
+    for (fold, adding, name, remove, field, submit) in [
         (
             agents::Fold::Folders,
             Adding::Folder(Access::Read),
+            "access-folder-5f2c9e0d1b7a4e38-/home/user/projects/example/research/data/archive-target",
             "access-folder-5f2c9e0d1b7a4e38-/home/user/projects/example/research/data/archive-remove",
             "access-add-folder-field",
             "access-add-folder-submit",
@@ -2791,6 +2792,7 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
         (
             agents::Fold::GitHub,
             Adding::Repository(RepositoryAccess::ReadIssues),
+            "access-repo-example/library-target",
             "access-repo-example/library-remove",
             "access-add-repo-field",
             "access-add-repo-submit",
@@ -2803,10 +2805,10 @@ fn access_controls_stay_inside_the_pane_at_the_default_window_size(cx: &mut gpui
             })
             .unwrap();
         draw_window(&mut h.visual);
-        inside(&mut h, "access-grant-target", 100.0);
+        inside(&mut h, name, 100.0);
         if fold == agents::Fold::Folders {
             // The whole path shows, on more than one line.
-            let path = h.visual.debug_bounds("access-grant-target").unwrap();
+            let path = h.visual.debug_bounds(name).unwrap();
             assert!(
                 path.size.height > px(tokens().text.status.size * 2.0),
                 "{path:?}"

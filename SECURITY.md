@@ -120,14 +120,17 @@ capabilities. It opens no network listener and runs no daemon of its own.
     path components on screen. Each approval button is grouped with its
     scope. Incomplete requests and unknown states offer no approval.
     The app never automatically resends an uncertain answer. Changing the
-    executable requires a fresh request.
+    executable requires a fresh request: Core refuses to approve the old one,
+    which stays open with that message until it is denied or withdrawn.
     Stop and revocation target the command's process group. A child that left
     the group can survive. Pending stops and unknown outcomes remain explicit.
     Revoking command access leaves the agent running. A pending command
     revocation blocks guarded restarts.
   - **SSH sign-in.** Only the owner can grant one agent use of one loaded
     identity for a remote user and server keys. Core checks the binding
-    between the sign-in and the server's key. Host names and ports are
+    between the sign-in and the server's key, which OpenSSH 8.9 and later
+    send to the SSH agent (`session-bind@openssh.com`), before the key signs.
+    The private key never enters the agent's sandbox. Host names and ports are
     connection details. Another server sharing a key can satisfy the same
     check. The agent gains the remote user's authority, including access
     to other systems and potentially control of Core on another profile
@@ -162,8 +165,8 @@ capabilities. It opens no network listener and runs no daemon of its own.
     selection and scrolling without transmitting input, and Interface exposes
     no terminal-input API to agents.
   - *Drafts and credentials:* Failed Access form drafts stay intact with inline
-    refusals, while masked profile secret and GitHub token values are wiped
-    once sent and never kept or shown back.
+    refusals, while masked GitHub token values and Core's own profile secrets
+    are wiped once sent and never kept or shown back.
 - **Intended by design, real security defects, and non-goals:** Security
   reviews of Agent Interface follow the same boundaries as
   `assets/docs/security.md` and `contributing/security.md` in the Agent
